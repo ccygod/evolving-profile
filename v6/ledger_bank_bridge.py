@@ -188,7 +188,7 @@ def run(*, bank: str, hosts: tuple[str, ...], state_path: Path, api_base: str, d
                     "context": (f"说话者：{speaker}与 {label} 智能体在本地客户端中的会话，由 EP 事件账本桥接自动捕获，未经人工筛选。"
                                 "[role: user] 为人类发言，[role: assistant] 为智能体输出；助手自报的执行结果、状态与判断不等于用户确认。"),
                     "timestamp": batch[0][2].astimezone().isoformat(),
-                    "metadata": {"source": f"{host}-ledger-bridge", "host": host, "project": project,
+                    "metadata": {"source": f"{host}-ledger-bridge", "host": host, "origin_agent": host, "project": project,
                                  "session_ids": sid, "seq_range": f"{first}-{last}", "turn_count": str(len(batch)),
                                  "estimated_tokens": str(len(content) // 3)},
                     "tags": tags,

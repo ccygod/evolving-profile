@@ -7,6 +7,7 @@ import { homedir } from "node:os";
 import { access, stat } from "node:fs/promises";
 import { JEV_BASE_URL, JEV_MODEL, normalizeJevJudge } from "@/lib/jev-provider";
 import { effectiveRecallPolicy, normalizeRecallSettings, RECALL_POLICY_DEFAULTS, RAG_MINIMUM_RELEVANCE_DEFAULT, validateRecallSettingsInput } from "@/lib/recall-policy";
+import { syncProvidersToEnvAndRestart } from "@/lib/provider-http";
 import { maskRetrievalModels, restoreMaskedRetrievalKeys } from "@/lib/retrieval-model-identity";
 import {normalizeCoverageSettings,coverageRegistry} from "@/lib/scenario-coverage";
 
@@ -139,6 +140,33 @@ function mask(value: any) {
   return copy;
 }
 
+function resolveProviderKey(incomingItem: any, defaultSlot: "primary" | number, currentProviders: any): string {
+  const rawKey = String(incomingItem?.api_key ?? "");
+  if (rawKey && !rawKey.startsWith("••••")) return rawKey;
+  const sourceSlot = incomingItem?._source_slot;
+  if (sourceSlot === "primary" && currentProviders?.primary?.api_key) {
+    return String(currentProviders.primary.api_key);
+  }
+  if (typeof sourceSlot === "number" && currentProviders?.fallbacks?.[sourceSlot]?.api_key) {
+    return String(currentProviders.fallbacks[sourceSlot].api_key);
+  }
+  if (rawKey.startsWith("••••")) {
+    const suffix = rawKey.slice(-4);
+    const incomingUrl = String(incomingItem?.base_url ?? "").trim().replace(/\/+$/, "");
+    const candidates = [currentProviders?.primary, ...(currentProviders?.fallbacks ?? [])].filter(
+      (item) => item?.api_key && String(item.api_key).endsWith(suffix),
+    );
+    if (candidates.length > 0) {
+      const urlMatch = incomingUrl
+        ? candidates.find((item) => String(item?.base_url ?? "").trim().replace(/\/+$/, "") === incomingUrl)
+        : undefined;
+      return String((urlMatch ?? candidates[0]).api_key);
+    }
+  }
+  if (defaultSlot === "primary") return String(currentProviders?.primary?.api_key ?? "");
+  return String(currentProviders?.fallbacks?.[defaultSlot]?.api_key ?? "");
+}
+
 function embeddingSignature(model: any) {
   return [model?.profile_id || "", model?.mode || "", model?.model || "", model?.local_path || "", model?.dimensions || ""].join("|");
 }
@@ -183,9 +211,21 @@ export async function POST(request: Request) {
       value.rag.index_signature = nextSignature;
       value.rag.index_status = "ready";
     }
-    // Masked values from the UI mean "keep the existing secret".
-    if (incoming.providers?.primary?.api_key?.startsWith("••••")) value.providers.primary.api_key = current.providers.primary.api_key;
-    for (let i = 0; i < (incoming.providers?.fallbacks ?? []).length; i++) if (incoming.providers.fallbacks[i]?.api_key?.startsWith("••••")) value.providers.fallbacks[i].api_key = current.providers.fallbacks[i]?.api_key ?? "";
+    // Masked values from the UI mean "keep the existing secret", resolving via _source_slot when reordered.
+    if (incoming.providers?.primary && value.providers?.primary) {
+      value.providers.primary.api_key = resolveProviderKey(incoming.providers.primary, "primary", current.providers);
+      delete value.providers.primary._source_slot;
+      delete value.providers.primary._uid;
+    }
+    for (let i = 0; i < (value.providers?.fallbacks ?? []).length; i++) {
+      value.providers.fallbacks[i].api_key = resolveProviderKey(
+        incoming.providers?.fallbacks?.[i],
+        i,
+        current.providers,
+      );
+      delete value.providers.fallbacks[i]._source_slot;
+      delete value.providers.fallbacks[i]._uid;
+    }
     restoreMaskedRetrievalKeys(incoming.retrieval_models, current.retrieval_models, value.retrieval_models);
     await validate(value);
     value.updated_at = new Date().toISOString();
@@ -193,6 +233,12 @@ export async function POST(request: Request) {
     const temporary = `${settingsPath}.${randomUUID()}.tmp`;
     try { await writeFile(temporary, JSON.stringify(value, null, 2) + "\n", { mode: 0o600, flag: "wx" }); await rename(temporary, settingsPath); }
     finally { await unlink(temporary).catch(() => undefined); }
-    return NextResponse.json({ ...mask(value), recall_policy_effective: effectiveRecallPolicy(value), applied: true });
+    const providerSync = incoming.providers ? await syncProvidersToEnvAndRestart(value.providers, envPath) : undefined;
+    return NextResponse.json({
+      ...mask(value),
+      recall_policy_effective: effectiveRecallPolicy(value),
+      applied: true,
+      ...(providerSync ? { provider_sync: providerSync } : {}),
+    });
   } catch (error) { return NextResponse.json({ error: error instanceof Error ? error.message : "runtime_settings_failed" }, { status: 400 }); }
 }

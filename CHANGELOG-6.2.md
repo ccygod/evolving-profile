@@ -1,4 +1,20 @@
-# Evolving Profile 6.2.2
+# Evolving Profile 6.2.3
+
+## 6.2.3 — 2026-12-01
+
+- **Web Console Provider Workbench (主供应商与备用供应商)**:
+  - Full Chinese UI localization (`主供应商与备用供应商`, `主供应商`, `备用供应商 N`, `供应商名称`, `添加备用供应商`, `保存供应商配置`).
+  - Drag-and-drop card reordering plus one-click priority buttons (`设为主供应商`, `上移`, `下移`, `移除`), with `_uid`/`_source_slot` tracking and `resolveProviderKey` in `/api/evolving-profile/runtime-settings` so masked API keys never swap or get lost across slot reordering.
+  - Upgraded「连接测试」(`/api/evolving-profile/provider-test`) from a `GET /v1/models` check to a real minimal `POST /v1/chat/completions` probe (with `max_completion_tokens` fallback on HTTP 400 reasoning models) and verbatim upstream error pass-through so `503 model_service_unavailable` and auth errors surface accurately.
+  - Proxy-aware Python `urllib.request` transport (`src/lib/provider-http.ts`) for model listing and connection tests, plus automatic `.env` sync and `launchctl` service restart on save.
+- **Memory Consistency & Conflict Governance**:
+  - Added scoped `superseded_by` tracking and tombstone claim-reflux prevention (`api/evolving_profile_api/engine/memories/supersession.py`, `consolidator.py`, `retain/orchestrator.py`, `curation.py`, and idempotent migration `scripts/migrate_6_2_3_supersession.sql`).
+  - Added 4-tier conflict arbitration (`arbitrate_conflicting_candidates`) and automatic receipt compaction in `controller/controller.py`.
+  - Deterministic index/substring `source_quote_ref` repair in `api/evolving_profile_api/engine/retain/source_attribution.py`.
+- **Cross-Session & Multi-Agent Isolation**:
+  - 30-minute TTL and session-isolated `ProjectStateStore.active_source` scoping in `controller/controller.py`.
+  - Structured `source_status: "not_found"` fallback on MCP `read_source` HTTP 404 plus `host_id` activity telemetry in `host-adapter/evolving_profile_controller_mcp.py`.
+  - SQLite WAL + `busy_timeout=10000` in `v6/daemon.py` and `origin_agent` metadata propagation in `v6/ledger_bank_bridge.py`.
 
 ## 6.2.2 — 2026-11-27
 

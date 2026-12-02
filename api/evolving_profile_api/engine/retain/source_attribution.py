@@ -445,7 +445,23 @@ def verify_attribution(chunk, raw_fact, metadata):
                 raise ValueError("source_quote_selector_invalid")
         else:
             selected = next((e for e in source_quote_catalog(chunk)["entries"] if e["id"] == selector), None)
-        if selector_repair is not None or (
+        if selected and selected["source_role"] == role and (quote == "" or (isinstance(quote, str) and quote in selected["text"])):
+            if selected["source_message_index"] != index:
+                selector_repair = {
+                    "kind": "selector_index_corrected",
+                    "model_index": index,
+                    "resolved_index": selected["source_message_index"],
+                    "model_selector": selector,
+                }
+                index = selected["source_message_index"]
+                message = messages[index]
+                text = _text(message)
+            if quote == "":
+                quote = selected["text"]
+            elif quote != selected["text"]:
+                # Model picked a valid catalog entry and a shorter verbatim substring inside it.
+                selected = None
+        elif selector_repair is not None or (
             not selected
             or selected["source_message_index"] != index
             or selected["source_role"] != role

@@ -1,5 +1,15 @@
 # Evolving Profile Release Ledger
 
+### 2026-12-01：6.2.3 供应商工作台、跨会话隔离与冲突防回流
+
+- 产品版本：`6.2.3`（[VERSION](../VERSION) 与 [release-manifest.json](../config/release-manifest.json)）。基线：`main`（`6.2.2` 之后至 `df33f4e`）。
+- 本次更新：
+  - Web Console「主供应商与备用供应商」中文化、卡片拖拽与一键优先级调整（设为主供应商 / 上移 / 下移）及换位防 Key 串号；连接测试升级为真实极简对话探测并透传上游错误；获取模型列表与测试支持跟随系统代理；保存配置自动同步 `.env` 并重启服务。
+  - 新增作用域 `superseded_by` 与 tombstone 防回流（`supersession.py` + `scripts/migrate_6_2_3_supersession.sql`）、Controller 4 级冲突仲裁与回执压缩、`source_attribution.py` 确定性归因修复。
+  - 修复 `ProjectStateStore.active_source` 跨会话污染（30 分钟 TTL）、MCP `read_source` 404 结构化降级与 `host_id` 采集、`v6/daemon.py` SQLite WAL + `busy_timeout` 及 `v6/ledger_bank_bridge.py` 的 `origin_agent` 字段。
+- 本地验证：Console 生产与 standalone 构建通过；Controller 隔离与冲突仲裁测试通过；API 归因测试通过；提交 diff 去敏感扫描无硬编码本机路径或密钥。
+- GitHub 状态：推送 `main`、`release/6.2.3`、Tag `v6.2.3` 至 `ccygod/evolving-profile` 与 `gtkj/evolving-profile`，并在双仓创建 `v6.2.3` Release。
+
 ### 2026-11-27：6.2.2 Prompt 列表提速与示例名
 
 - 本次更新：链路页 Prompt 列表改为控制台本地列表优先（原先先等状态服务 3 秒超时再兜底），回执目录增量索引，状态服务 hook 回执投影按文件缓存；温请求 4.3 秒降到 0.5–0.7 秒。历史版本中的真实地名、机构名、人名全部替换为示例名，并重写 gtkj 与 ccygod 两个仓库的历史。

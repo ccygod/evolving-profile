@@ -113,7 +113,7 @@ DEFAULT_MENTAL_MODEL_CACHE = STATE_ROOT / "control-plane/mental-model-cache.json
 # vector/LLM operation. It is never an authority source and every row still
 # crosses the normal Controller/Hook admission and time-governance gates.
 DEFAULT_FAST_MEMORY_INDEX = STATE_ROOT / "control-plane/fast-memory-index.sqlite3"
-DEFAULT_FAST_MEMORY_SNAPSHOT = STATE_ROOT / "backups/v2-cutover-20260812T191145/personal-memory.memory_units.jsonl"
+DEFAULT_FAST_MEMORY_SNAPSHOT = STATE_ROOT / "backups/v2-cutover-20260812T191145/liuzhongyang-memory-core-v2-shadow-20260811.memory_units.jsonl"
 # Direct user policies are a small auditable retrieval sidecar. They are not a
 # second memory bank: each row points to its source Hindsight fact and remains
 # explicitly provisional until independent later evidence upgrades it.
@@ -1120,11 +1120,25 @@ def receipt_index_events(path: Path, execution_ids: set[str]) -> list[dict[str, 
     return rows
 
 
+def _compact_receipt_event(row: dict[str, Any]) -> dict[str, Any]:
+    """Strip multi-hundred-KB nested guidance blobs from the UI receipt index."""
+    out = dict(row)
+    for heavy_key in ("guidance_receipt", "guidance_sidecar", "entry_guidance"):
+        val = out.get(heavy_key)
+        if isinstance(val, dict) and len(json.dumps(val, ensure_ascii=False)) > 4096:
+            summary: dict[str, Any] = {"_compacted": True, "keys": sorted(val.keys())[:20]}
+            for keep_k in ("version", "mode", "coverage", "included_count", "deferred_count", "status"):
+                if keep_k in val:
+                    summary[keep_k] = val[keep_k]
+            out[heavy_key] = summary
+    return out
+
+
 def upsert_receipt_index(
     path: Path,
     event: dict[str, Any],
     *,
-    max_executions: int = 120,
+    max_executions: int = 80,
 ) -> None:
     """Persist the latest full feedback receipts for recent visible turns.
 
@@ -1164,6 +1178,7 @@ def upsert_receipt_index(
         projected_event["pipeline_stages"] = projected["pipeline_stages"]
     if isinstance(projected.get("relevance_admission"), dict):
         projected_event["relevance_admission"] = projected["relevance_admission"]
+    projected_event = _compact_receipt_event(projected_event)
     current.append(projected_event)
     current.sort(key=lambda row: str(row.get("at") or ""))
     entries[execution_id] = current
@@ -4515,7 +4530,7 @@ def _usable_entity_form(value: str) -> bool:
     # can be short if they include a digit or a separator, but require >=3 chars.
     # Explicit family/person anchors are meaningful even at two CJK chars;
     # ordinary short fragments remain rejected by the generic guard.
-    if len(compact) >= 3 or compact in {"老婆", "妻子", "小雨", "女儿", "儿子"}:
+    if len(compact) >= 3 or compact in {"老婆", "妻子", "优优", "女儿", "儿子"}:
         return True
     return bool(re.search(r"[0-9._/]", str(value))) and len(compact) >= 2
 
@@ -5876,7 +5891,7 @@ def qualify_stable_mental_model(query: str, item: dict[str, Any], *, task_contex
     # The cognition model can contain a generic-looking “冲突与未决项”
     # section.  It remains a learning/teaching framework and must not enter a
     # delivery or acceptance question merely because both mention a boundary.
-    if (str(metadata.get("mental_model_id") or "") == "ep-user-cognition-learning"
+    if (str(metadata.get("mental_model_id") or "") == "liuzhongyang-cognition-learning"
             and not any(term in compact_query for term in ("学习", "复习", "背诵", "术语", "知识", "讲解", "教学", "训练", "因果"))):
         return False, {
             "reason": "认知学习模型只用于学习、解释和训练问题；当前交付/验收任务不采用其通用未决项。",
@@ -6053,6 +6068,129 @@ def admit_stable_guidance_sidecar(
         admitted.extend(promoted)
     rejected.extend(sidecar_rejected)
     return admitted, rejected
+
+
+def _candidate_scope_key(item: dict[str, Any]) -> str:
+    meta = item.get("metadata") if isinstance(item.get("metadata"), dict) else {}
+    return str(
+        item.get("supersession_scope")
+        or item.get("scope_key")
+        or meta.get("supersession_scope")
+        or meta.get("scope_key")
+        or ""
+    ).strip()
+
+
+def _candidate_authority_tier(item: dict[str, Any]) -> int:
+    meta = item.get("metadata") if isinstance(item.get("metadata"), dict) else {}
+    if item.get("is_current_authority") or meta.get("authority_tier") == "current":
+        return 4
+    if item.get("edited_at") or meta.get("edited_at"):
+        return 3
+    fact_type = str(item.get("fact_type") or item.get("type") or "").strip().lower()
+    if fact_type in ("world", "experience"):
+        return 2
+    if fact_type == "observation":
+        return 1
+    return 2
+
+
+def _candidate_valid_time(item: dict[str, Any]) -> datetime | None:
+    raw = item.get("occurred_start") or item.get("event_date")
+    if not raw:
+        return None
+    try:
+        dt = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+
+
+def arbitrate_conflicting_candidates(
+    candidates: list[dict[str, Any]],
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """4-tier conflict arbitration:
+    1. Explicit superseded_by_id edge (same scope)
+    2. Authority tier (current > edited > world/experience > observation)
+    3. Valid-time (occurred_start / event_date, NOT created_at)
+    4. Tied live candidates -> keep both tagged as unresolved_conflict
+    """
+    if not candidates:
+        return [], {"suppressed_ids": [], "unresolved_conflict_groups": []}
+
+    items = [dict(c) for c in candidates]
+    by_id = {str(c.get("id") or ""): c for c in items if c.get("id")}
+    suppressed_ids: set[str] = set()
+
+    for c in items:
+        cid = str(c.get("id") or "")
+        meta = c.get("metadata") if isinstance(c.get("metadata"), dict) else {}
+        sup_id = str(c.get("superseded_by_id") or meta.get("superseded_by_id") or "").strip()
+        if not cid or not sup_id or sup_id not in by_id or sup_id == cid:
+            continue
+        winner = by_id[sup_id]
+        c_scope = _candidate_scope_key(c)
+        w_scope = _candidate_scope_key(winner)
+        if c_scope and w_scope and c_scope != w_scope:
+            continue
+        suppressed_ids.add(cid)
+        prev = list(winner.get("supersedes") or [])
+        if cid not in prev:
+            prev.append(cid)
+        winner["supersedes"] = prev
+
+    survivors = [c for c in items if str(c.get("id") or "") not in suppressed_ids]
+
+    groups: dict[str, list[dict[str, Any]]] = {}
+    for c in survivors:
+        meta = c.get("metadata") if isinstance(c.get("metadata"), dict) else {}
+        cgroup = str(c.get("conflict_group") or meta.get("conflict_group") or "").strip()
+        slot = str(c.get("slot_key") or meta.get("slot_key") or "").strip()
+        scope = _candidate_scope_key(c) or "global"
+        key = cgroup or (f"{scope}::{slot}" if slot else "")
+        if key:
+            groups.setdefault(key, []).append(c)
+
+    unresolved_groups: list[str] = []
+    tier_suppressed: set[str] = set()
+    for key, grp in groups.items():
+        if len(grp) < 2:
+            continue
+        scored = []
+        for idx, c in enumerate(grp):
+            vt = _candidate_valid_time(c)
+            vt_ts = vt.timestamp() if vt is not None else -1.0
+            scored.append((_candidate_authority_tier(c), vt_ts, idx, c))
+        scored.sort(key=lambda t: (t[0], t[1]), reverse=True)
+        top_auth, top_vt, _, top_c = scored[0]
+        tied = [c for auth, vt, _, c in scored if auth == top_auth and vt == top_vt]
+        if len(tied) > 1:
+            unresolved_groups.append(key)
+            for c in tied:
+                c["conflict_status"] = "unresolved_conflict"
+            for auth, vt, _, c in scored:
+                if (auth, vt) < (top_auth, top_vt):
+                    cid = str(c.get("id") or "")
+                    if cid:
+                        tier_suppressed.add(cid)
+        else:
+            winner_id = str(top_c.get("id") or "")
+            sup_list = list(top_c.get("supersedes") or [])
+            for auth, vt, _, c in scored[1:]:
+                cid = str(c.get("id") or "")
+                if cid and cid != winner_id:
+                    tier_suppressed.add(cid)
+                    if cid not in sup_list:
+                        sup_list.append(cid)
+            if sup_list:
+                top_c["supersedes"] = sup_list
+
+    final = [c for c in survivors if str(c.get("id") or "") not in tier_suppressed]
+    all_suppressed = sorted(suppressed_ids | tier_suppressed)
+    return final, {
+        "suppressed_ids": all_suppressed,
+        "unresolved_conflict_groups": unresolved_groups,
+    }
 
 
 def merge_recall_responses(
@@ -6688,11 +6826,50 @@ class ProjectStateStore:
         self.state.setdefault("schema", 1)
         self.state.setdefault("projects", {})
 
+    ACTIVE_SOURCE_TTL_SECONDS = 1800
+
+    @staticmethod
+    def _parse_utc(value: Any) -> datetime | None:
+        raw = str(value or "").strip()
+        if not raw:
+            return None
+        try:
+            dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(timezone.utc)
+
+    @classmethod
+    def _is_active_source_valid(
+        cls,
+        source: dict[str, Any] | None,
+        current_session_id: str,
+        now_dt: datetime | None = None,
+        ttl_seconds: int = ACTIVE_SOURCE_TTL_SECONDS,
+    ) -> bool:
+        if not isinstance(source, dict) or not source:
+            return False
+        source_session = str(source.get("session_id") or "").strip()
+        cur_session = str(current_session_id or "").strip()
+        if source_session and cur_session and source_session != cur_session:
+            return False
+        seen_dt = cls._parse_utc(source.get("seen_at"))
+        if seen_dt is None:
+            return False
+        ref_dt = now_dt or datetime.now(timezone.utc)
+        if (ref_dt - seen_dt).total_seconds() > ttl_seconds:
+            return False
+        return True
+
     def touch(self, context: dict[str, Any], query: str) -> dict[str, Any]:
         key = str(context.get("project_key") or "")
         if not key:
             return {"available": False, "reason": "当前调用没有提供项目上下文。"}
-        now = utc_now()
+        now_dt = datetime.now(timezone.utc)
+        now = now_dt.isoformat()
+        current_session_id = str(context.get("session_id") or "")[:160]
         with self.lock:
             projects = self.state.setdefault("projects", {})
             row = dict(projects.get(key) or {})
@@ -6700,7 +6877,7 @@ class ProjectStateStore:
                 "project_key": key,
                 "project_cwd": str(context.get("project_cwd") or row.get("project_cwd") or "")[:1024],
                 "last_seen_at": now,
-                "last_session_id": str(context.get("session_id") or row.get("last_session_id") or "")[:160],
+                "last_session_id": str(current_session_id or row.get("last_session_id") or "")[:160],
                 "last_prompt_preview": latest_query(query)[:480],
             })
             sources = list(row.get("sources") or [])[-12:]
@@ -6709,6 +6886,7 @@ class ProjectStateStore:
                     "fingerprint": str(context.get("source_fingerprint") or hashlib.sha256(str(context.get("source_label") or "").encode()).hexdigest()[:16]),
                     "label": str(context.get("source_label") or "当前附件/打开文件")[:480],
                     "kind": str(context.get("source_kind") or "attachment"),
+                    "session_id": current_session_id,
                     "seen_at": now,
                     "status": "source_first_pending_inspection",
                 }
@@ -6718,6 +6896,12 @@ class ProjectStateStore:
                     sources[-1] = source
                 row["active_source"] = source
                 row["authority_mode"] = "source_first"
+            elif row.get("active_source") and not self._is_active_source_valid(
+                row.get("active_source"), current_session_id, now_dt=now_dt
+            ):
+                row["active_source"] = None
+                if row.get("authority_mode") == "source_first":
+                    row["authority_mode"] = "shared_memory_fallback"
             # An attached/open current source remains the authority even when
             # the wording also looks like a correction (for example: "以这份
             # 最新附件为准").  Record ordinary corrections only when there is
@@ -6735,7 +6919,7 @@ class ProjectStateStore:
                 for item in oldest:
                     projects.pop(item, None)
             atomic_json(self.path, self.state)
-            return self._summary(row)
+            return self._summary(row, current_session_id=current_session_id, now_dt=now_dt)
 
     def record_correction(self, event: dict[str, Any]) -> None:
         key = str(event.get("project_key") or "")
@@ -6763,20 +6947,31 @@ class ProjectStateStore:
 
     def summary(self, context: dict[str, Any]) -> dict[str, Any]:
         key = str(context.get("project_key") or "")
+        current_session_id = str(context.get("session_id") or "")[:160]
         with self.lock:
             row = ((self.state.get("projects") or {}).get(key) or {}) if key else {}
-            return self._summary(row) if row else {"available": False, "reason": "当前项目尚无实时状态记录。"}
+            return self._summary(row, current_session_id=current_session_id) if row else {"available": False, "reason": "当前项目尚无实时状态记录。"}
 
-    @staticmethod
-    def _summary(row: dict[str, Any]) -> dict[str, Any]:
-        source = dict(row.get("active_source") or {})
+    @classmethod
+    def _summary(
+        cls,
+        row: dict[str, Any],
+        current_session_id: str = "",
+        now_dt: datetime | None = None,
+    ) -> dict[str, Any]:
+        raw_source = dict(row.get("active_source") or {})
+        valid = cls._is_active_source_valid(raw_source, current_session_id, now_dt=now_dt) if raw_source else False
+        source = raw_source if valid else {}
+        authority_mode = row.get("authority_mode") or "shared_memory_fallback"
+        if raw_source and not valid and authority_mode == "source_first":
+            authority_mode = "shared_memory_fallback"
         return {
             "available": bool(row),
             "project_key": row.get("project_key"),
             "project_cwd": row.get("project_cwd"),
             "last_seen_at": row.get("last_seen_at"),
             "last_session_id": row.get("last_session_id"),
-            "authority_mode": row.get("authority_mode") or "shared_memory_fallback",
+            "authority_mode": authority_mode,
             "active_source": source or None,
             "source_count": len(row.get("sources") or []),
             "correction_count": len(row.get("corrections") or []),
@@ -8011,7 +8206,7 @@ class MemoryQueryController:
                                 ]
 
                             # EP v6.3 Hybrid Lane 2: Deliverable/Artifact direct match on rare search terms
-                            ep_v6_code = os.environ.get("EP_CODE_ROOT", str(Path(__file__).resolve().parents[1]))
+                            ep_v6_code = os.environ.get("EP_CODE_ROOT") or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
                             if ep_v6_code not in sys.path and os.path.isdir(ep_v6_code):
                                 sys.path.insert(0, ep_v6_code)
                             try:
@@ -8938,6 +9133,10 @@ class MemoryQueryController:
                 "rejected_memory_ids": [str(item.get("id") or item.get("chunk_id") or "") for item in brand_rejected],
                 "reason": "当前 Evolving Profile 查询不采用已被当前架构取代的旧产品完整保留约束。",
             }
+        arb_kept, arb_meta = arbitrate_conflicting_candidates(list(merged.get("results") or []))
+        merged["results"] = arb_kept
+        if arb_meta["suppressed_ids"] or arb_meta["unresolved_conflict_groups"]:
+            merged["query_controller"]["conflict_arbitration"] = arb_meta
         # Use the resolved task wording for claim/coverage descriptions.  This
         # is a naming boundary only; admission itself has already happened
         # inside ``merge_recall_responses``.

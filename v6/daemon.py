@@ -32,7 +32,11 @@ class SchedulerDaemon:
         self._init_db()
 
     def _connect(self) -> sqlite3.Connection:
-        return sqlite3.connect(str(self.state_db), timeout=10.0)
+        self.state_db.parent.mkdir(parents=True, exist_ok=True)
+        conn = sqlite3.connect(str(self.state_db), timeout=10.0)
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA busy_timeout=10000")
+        return conn
 
     def _init_db(self) -> None:
         with self._connect() as conn:

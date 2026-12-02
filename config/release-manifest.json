@@ -1,8 +1,8 @@
 {
   "product": "Evolving Profile",
-  "product_version": "6.2.2",
+  "product_version": "6.2.3",
   "release_channel": "stable",
-  "build_id": "ep622-fast-prompt-list",
+  "build_id": "ep623-provider-workbench-and-supersession",
   "schema_versions": {
     "runtime_settings": "1",
     "backup_settings": "1",

@@ -2999,8 +2999,35 @@ async def _execute_delete_action(
     bank_id: str,
     observation_id: str,
     txn=None,
+    reason: str | None = "consolidation_superseded",
+    superseded_by_id: str | None = None,
 ) -> None:
-    """Delete a superseded or contradicted observation."""
+    """Delete a superseded or contradicted observation and record a scoped tombstone."""
+    from ..memories.supersession import record_supersession
+
+    try:
+        obs_row = await conn.fetchrow(
+            f"SELECT text, tags, occurred_start FROM {fq_table('memory_units')} "
+            f"WHERE id = $1 AND bank_id = $2 AND fact_type = 'observation'",
+            uuid.UUID(observation_id),
+            bank_id,
+        )
+        if obs_row and obs_row["text"]:
+            tags = sorted(str(t) for t in (obs_row["tags"] or []) if t)
+            scope_key = "|".join(tags) if tags else "global"
+            await record_supersession(
+                conn,
+                bank_id=bank_id,
+                old_memory_id=observation_id,
+                superseded_by_id=superseded_by_id,
+                scope_key=scope_key,
+                old_claim_text=obs_row["text"],
+                reason=reason,
+                effective_from=obs_row["occurred_start"],
+            )
+    except Exception as exc:
+        logger.debug("Best-effort tombstone recording skipped for %s: %s", observation_id, exc)
+
     store = get_memories()
     if store.writes_memory_rows_in_sql_for(bank_id):
         await conn.execute(

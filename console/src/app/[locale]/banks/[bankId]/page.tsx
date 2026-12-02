@@ -422,7 +422,7 @@ export default function BankPage() {
                       className={`relative whitespace-nowrap px-3 py-3 text-sm font-semibold ${bankConfigTab === "providers" ? "text-primary" : "text-muted-foreground hover:text-foreground"}`}
                     >
                       {locale.startsWith("zh")
-                        ? inlineUiText("Provider 与 Fallback")
+                        ? inlineUiText("主供应商与备用供应商")
                         : "Providers and fallback"}
                     </button>
                     <button

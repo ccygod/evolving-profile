@@ -4,15 +4,19 @@ import { createContext, useContext, useCallback, useEffect, useState, type React
 import { useLocale, useTranslations } from "next-intl";
 import {
   Activity,
+  ArrowDown,
+  ArrowUp,
   Bot,
   CheckCircle2,
   Cloud,
   Database,
   FolderOpen,
+  GripVertical,
   HardDrive,
   Route,
   Save,
   ShieldCheck,
+  Star,
 } from "lucide-react";
 
 import { inlineUiText, enumUiText } from "@/lib/inline-i18n";
@@ -1172,10 +1176,11 @@ function ModelCard({ title, model, update, fields, inventory = [], kind, profile
 }
 function friendlyProviderClientError(error: unknown) {
   const message = error instanceof Error ? error.message : String(error ?? "");
+  if (message.startsWith("连接测试失败")) return message;
   if (/ByteString|greater than 255|character at index/i.test(message))
     return inlineUiText("连接测试失败：页面中的掩码密钥不能直接发送，请重新输入真实 API Key。");
   if (/fetch|network|timeout|timed out|aborted/i.test(message))
-    return inlineUiText("连接测试失败：无法连接到 Provider，请检查地址、代理服务和端口。");
+    return inlineUiText("连接测试失败：无法连接到供应商，请检查地址、代理服务和端口。");
   return inlineUiText("连接测试失败：请求未完成，请稍后重试。");
 }
 function RuntimeOverview({ state }: { state: any }) {
@@ -1232,55 +1237,103 @@ function RuntimeOverview({ state }: { state: any }) {
     </section>
   );
 }
+function hydrateProviders(raw: any) {
+  return {
+    primary: {
+      ...(raw?.primary ?? {}),
+      _uid: "primary-init",
+      _source_slot: "primary" as const,
+    },
+    fallbacks: (raw?.fallbacks ?? []).map((item: any, idx: number) => ({
+      ...item,
+      _uid: `fb-init-${idx}`,
+      _source_slot: idx,
+    })),
+  };
+}
 function ProviderPanel({ state }: { state: any }) {
   const actionText = useTranslations("actionFeedback");
   const commonText = useTranslations("common");
-  const [draft, setDraft] = useState(state.runtimeSettings.providers);
-  useEffect(() => setDraft(state.runtimeSettings.providers), [state.runtimeSettings.providers]);
+  const [draft, setDraft] = useState(() => hydrateProviders(state.runtimeSettings.providers));
+  useEffect(() => setDraft(hydrateProviders(state.runtimeSettings.providers)), [state.runtimeSettings.providers]);
   const [message, setMessage] = useState<string | null>(null);
-  const [testing, setTesting] = useState<number | "primary" | null>(null);
-  // 每个 Provider（primary 或 fallback 下标）各自获取到的模型列表，仅保存在页面内存中
+  const [testing, setTesting] = useState<string | null>(null);
+  // 每个供应商（按卡片 _uid 索引）各自获取到的模型列表，仅保存在页面内存中
   const [modelOptions, setModelOptions] = useState<Record<string, string[]>>({});
   const [fetchingModels, setFetchingModels] = useState<string | null>(null);
-  const providers = [
-    { key: "primary" as const, value: draft.primary ?? {} },
-    ...(draft.fallbacks ?? []).map((value: any, index: number) => ({ key: index, value })),
-  ];
-  const update = (key: "primary" | number, field: string, value: string) => {
-    if (key === "primary") setDraft({ ...draft, primary: { ...draft.primary, [field]: value } });
+  const [dragIndex, setDragIndex] = useState<number | null>(null);
+  const [dragOverIndex, setDragOverIndex] = useState<number | null>(null);
+  const allItems: any[] = [draft.primary ?? {}, ...(draft.fallbacks ?? [])];
+  const update = (listIndex: number, field: string, value: string) => {
+    if (listIndex === 0) setDraft({ ...draft, primary: { ...draft.primary, [field]: value } });
     else
       setDraft({
         ...draft,
         fallbacks: (draft.fallbacks ?? []).map((item: any, index: number) =>
-          index === key ? { ...item, [field]: value } : item
+          index === listIndex - 1 ? { ...item, [field]: value } : item
         ),
       });
   };
   const addFallback = () =>
     setDraft({
       ...draft,
-      fallbacks: [...(draft.fallbacks ?? []), { name: "", base_url: "", model: "", api_key: "" }],
+      fallbacks: [
+        ...(draft.fallbacks ?? []),
+        {
+          name: "",
+          base_url: "",
+          model: "",
+          api_key: "",
+          _uid: `fb-new-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          _source_slot: null,
+        },
+      ],
     });
-  const removeFallback = (index: number) =>
+  const removeFallback = (fallbackIndex: number) =>
     setDraft({
       ...draft,
-      fallbacks: (draft.fallbacks ?? []).filter((_: any, i: number) => i !== index),
+      fallbacks: (draft.fallbacks ?? []).filter((_: any, i: number) => i !== fallbackIndex),
     });
+  const reorderProviders = (fromIndex: number, toIndex: number) => {
+    if (fromIndex === toIndex || fromIndex < 0 || toIndex < 0 || fromIndex >= allItems.length || toIndex >= allItems.length) {
+      return;
+    }
+    const next = [...allItems];
+    const [moved] = next.splice(fromIndex, 1);
+    next.splice(toIndex, 0, moved);
+    setDraft({
+      ...draft,
+      primary: next[0],
+      fallbacks: next.slice(1),
+    });
+  };
+  const promoteToPrimary = (index: number) => reorderProviders(index, 0);
   const [revealedKeys, setRevealedKeys] = useState<Record<string, boolean>>({});
   // Only toggles how the field is drawn. The saved key is never sent back to the
   // browser: the server returns a masked value, and an empty field keeps the saved key.
-  const toggleRevealKey = (key: "primary" | number) => {
-    const id = String(key);
-    setRevealedKeys((prev) => ({ ...prev, [id]: !prev[id] }));
+  const toggleRevealKey = (uid: string) => {
+    setRevealedKeys((prev) => ({ ...prev, [uid]: !prev[uid] }));
   };
-  const test = async (key: "primary" | number, value: any) => {
-    setTesting(key);
+  const slotForItem = (item: any, listIndex: number) =>
+    item?._source_slot !== undefined && item?._source_slot !== null
+      ? item._source_slot
+      : listIndex === 0
+        ? "primary"
+        : listIndex - 1;
+  const test = async (uid: string, slot: "primary" | number, value: any) => {
+    setTesting(uid);
     setMessage(null);
     try {
       const response = await fetch("/api/evolving-profile/provider-test", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ ...value, slot: key }),
+        body: JSON.stringify({
+          name: value.name,
+          base_url: value.base_url,
+          model: value.model,
+          api_key: value.api_key,
+          slot,
+        }),
       });
       const body = await response.json();
       if (!response.ok || body.ok !== true)
@@ -1291,20 +1344,19 @@ function ProviderPanel({ state }: { state: any }) {
       setTesting(null);
     }
   };
-  const fetchModels = async (key: "primary" | number, value: any) => {
-    const id = String(key);
-    setFetchingModels(id);
+  const fetchModels = async (uid: string, slot: "primary" | number, value: any) => {
+    setFetchingModels(uid);
     setMessage(null);
     try {
       const response = await fetch("/api/evolving-profile/provider-models", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ base_url: value.base_url, api_key: value.api_key }),
+        body: JSON.stringify({ base_url: value.base_url, api_key: value.api_key, slot }),
       });
       const body = await response.json();
       if (!response.ok || body.ok !== true || !Array.isArray(body.models))
         throw new Error(body.error || inlineUiText("获取模型列表失败，请检查配置后重试。"));
-      setModelOptions((prev) => ({ ...prev, [id]: body.models }));
+      setModelOptions((prev) => ({ ...prev, [uid]: body.models }));
       setMessage(inlineUiText(`已获取 ${body.models.length} 个模型，请在「模型名称」下拉框中选择`));
     } catch (error) {
       setMessage(error instanceof Error ? error.message : inlineUiText("获取模型列表失败"));
@@ -1313,137 +1365,227 @@ function ProviderPanel({ state }: { state: any }) {
     }
   };
   const save = async () => {
+    const stripUid = (item: any) => {
+      const { _uid, ...rest } = item ?? {};
+      return rest;
+    };
+    const payloadProviders = {
+      primary: stripUid(draft.primary),
+      fallbacks: (draft.fallbacks ?? []).map(stripUid),
+    };
     const response = await fetch("/api/evolving-profile/runtime-settings", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ ...state.runtimeSettings, providers: draft }),
+      body: JSON.stringify({ ...state.runtimeSettings, providers: payloadProviders }),
     });
     const body = await response.json();
     if (!response.ok || body.saved === false)
       throw new Error(body.error || inlineUiText("保存失败"));
-    setMessage(inlineUiText("Provider 配置已保存"));
+    if (body.providers) {
+      setDraft(hydrateProviders(body.providers));
+    }
+    setMessage(
+      body.provider_sync?.services_restarted
+        ? inlineUiText("供应商配置已保存，已自动同步到后台并重启服务生效")
+        : inlineUiText("供应商配置已保存")
+    );
   };
   return (
     <section className="space-y-4">
       <SectionHeading
         icon={<Bot className="h-4 w-4" />}
-        title={inlineUiText("Provider 与 Fallback")}
+        title={inlineUiText("主供应商与备用供应商")}
         description={inlineUiText(
-          "主 Provider 失败时按顺序切换备用 Provider；API Key 只显示掩码。"
+          "主供应商失败时按顺序切换备用供应商；支持拖拽卡片或点击按钮调整优先级，API Key 只显示掩码。"
         )}
         message={message}
       />
-      {providers.map(({ key, value }) => (
-        <div key={String(key)} className="rounded-lg border p-4">
-          <div className="mb-3 flex items-center justify-between">
-            <div className="font-medium">
-              {key === "primary" ? inlineUiText("主 Provider") : `Fallback ${Number(key) + 1}`}
+      {allItems.map((value, listIndex) => {
+        const uid = String(value._uid ?? listIndex);
+        const slot = slotForItem(value, listIndex);
+        const isDragging = dragIndex === listIndex;
+        const isDragOver = dragOverIndex === listIndex && dragIndex !== listIndex;
+        return (
+          <div
+            key={uid}
+            onDragOver={(e) => {
+              e.preventDefault();
+              if (dragOverIndex !== listIndex) setDragOverIndex(listIndex);
+            }}
+            onDragLeave={() => {
+              if (dragOverIndex === listIndex) setDragOverIndex(null);
+            }}
+            onDrop={(e) => {
+              e.preventDefault();
+              if (dragIndex !== null && dragIndex !== listIndex) {
+                reorderProviders(dragIndex, listIndex);
+              }
+              setDragIndex(null);
+              setDragOverIndex(null);
+            }}
+            className={`rounded-lg border p-4 transition ${
+              isDragOver ? "border-primary ring-1 ring-primary/40" : ""
+            } ${isDragging ? "opacity-60" : ""}`}
+          >
+            <div
+              draggable
+              onDragStart={(e) => {
+                setDragIndex(listIndex);
+                e.dataTransfer.effectAllowed = "move";
+                e.dataTransfer.setData("text/plain", String(listIndex));
+              }}
+              onDragEnd={() => {
+                setDragIndex(null);
+                setDragOverIndex(null);
+              }}
+              className="mb-3 flex flex-wrap items-center justify-between gap-2"
+            >
+              <div className="flex cursor-grab items-center gap-1.5 font-medium active:cursor-grabbing">
+                <GripVertical className="h-4 w-4 text-muted-foreground" />
+                <span>
+                  {listIndex === 0
+                    ? inlineUiText("主供应商")
+                    : `${inlineUiText("备用供应商")} ${listIndex}`}
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {listIndex > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => promoteToPrimary(listIndex)}
+                    className="inline-flex items-center gap-1 rounded border px-2 py-1 text-xs hover:bg-muted"
+                  >
+                    <Star className="h-3 w-3" />
+                    {inlineUiText("设为主供应商")}
+                  </button>
+                )}
+                {listIndex > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => reorderProviders(listIndex, listIndex - 1)}
+                    className="inline-flex items-center gap-1 rounded border px-2 py-1 text-xs hover:bg-muted"
+                  >
+                    <ArrowUp className="h-3 w-3" />
+                    {inlineUiText("上移")}
+                  </button>
+                )}
+                {listIndex < allItems.length - 1 && (
+                  <button
+                    type="button"
+                    onClick={() => reorderProviders(listIndex, listIndex + 1)}
+                    className="inline-flex items-center gap-1 rounded border px-2 py-1 text-xs hover:bg-muted"
+                  >
+                    <ArrowDown className="h-3 w-3" />
+                    {inlineUiText("下移")}
+                  </button>
+                )}
+                {listIndex > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => removeFallback(listIndex - 1)}
+                    className="px-2 py-1 text-xs text-rose-700 hover:underline"
+                  >
+                    {inlineUiText("移除")}
+                  </button>
+                )}
+              </div>
             </div>
-            {key !== "primary" && (
-              <button
-                type="button"
-                onClick={() => removeFallback(Number(key))}
-                className="text-xs text-rose-700"
-              >
-                {inlineUiText("移除")}
-              </button>
-            )}
-          </div>
-          <div className="grid gap-3 md:grid-cols-2">
-            <label className="space-y-1 text-xs">
-              <span>{inlineUiText("提供商名称")}</span>
-              <input
-                className="h-9 w-full rounded border bg-background px-2"
-                value={value.name ?? ""}
-                onChange={(e) => update(key, "name", e.target.value)}
-                placeholder={inlineUiText("OpenAI / DeepSeek / Ollama")}
-              />
-            </label>
-            <label className="space-y-1 text-xs">
-              <span>{inlineUiText("模型名称")}</span>
-              {modelOptions[String(key)]?.length ? (
-                <select
-                  className="h-9 w-full rounded border bg-background px-2 font-mono"
-                  value={value.model ?? ""}
-                  onChange={(e) => update(key, "model", e.target.value)}
-                >
-                  {!modelOptions[String(key)].includes(value.model ?? "") && (
-                    <option value={value.model ?? ""}>
-                      {value.model ? `${value.model}（${inlineUiText("当前值")}）` : inlineUiText("请选择模型")}
-                    </option>
-                  )}
-                  {modelOptions[String(key)].map((model) => (
-                    <option key={model} value={model}>
-                      {model}
-                    </option>
-                  ))}
-                </select>
-              ) : (
+            <div className="grid gap-3 md:grid-cols-2">
+              <label className="space-y-1 text-xs">
+                <span>{inlineUiText("供应商名称")}</span>
                 <input
                   className="h-9 w-full rounded border bg-background px-2"
-                  value={value.model ?? ""}
-                  onChange={(e) => update(key, "model", e.target.value)}
-                  placeholder={inlineUiText("模型 ID（可先点击下方「获取模型列表」）")}
+                  value={value.name ?? ""}
+                  onChange={(e) => update(listIndex, "name", e.target.value)}
+                  placeholder={inlineUiText("OpenAI / DeepSeek / Ollama")}
                 />
-              )}
-            </label>
-            <label className="space-y-1 text-xs md:col-span-2">
-              <span>{inlineUiText("Base URL")}</span>
-              <input
-                className="h-9 w-full rounded border bg-background px-2 font-mono"
-                value={value.base_url ?? ""}
-                onChange={(e) => update(key, "base_url", e.target.value)}
-                placeholder="https://api.example.com/v1"
-              />
-            </label>
-            <label className="space-y-1 text-xs">
-              <span>{inlineUiText("API Key")}</span>
-              <div className="flex gap-2">
+              </label>
+              <label className="space-y-1 text-xs">
+                <span>{inlineUiText("模型名称")}</span>
+                {modelOptions[uid]?.length ? (
+                  <select
+                    className="h-9 w-full rounded border bg-background px-2 font-mono"
+                    value={value.model ?? ""}
+                    onChange={(e) => update(listIndex, "model", e.target.value)}
+                  >
+                    {!modelOptions[uid].includes(value.model ?? "") && (
+                      <option value={value.model ?? ""}>
+                        {value.model ? `${value.model}（${inlineUiText("当前值")}）` : inlineUiText("请选择模型")}
+                      </option>
+                    )}
+                    {modelOptions[uid].map((model) => (
+                      <option key={model} value={model}>
+                        {model}
+                      </option>
+                    ))}
+                  </select>
+                ) : (
+                  <input
+                    className="h-9 w-full rounded border bg-background px-2"
+                    value={value.model ?? ""}
+                    onChange={(e) => update(listIndex, "model", e.target.value)}
+                    placeholder={inlineUiText("模型 ID（可先点击下方「获取模型列表」）")}
+                  />
+                )}
+              </label>
+              <label className="space-y-1 text-xs md:col-span-2">
+                <span>{inlineUiText("Base URL")}</span>
                 <input
-                  type={revealedKeys[String(key)] ? "text" : "password"}
                   className="h-9 w-full rounded border bg-background px-2 font-mono"
-                  value={value.api_key ?? ""}
-                  onChange={(e) => update(key, "api_key", e.target.value)}
-                  placeholder={inlineUiText("留空表示保留原 Key")}
+                  value={value.base_url ?? ""}
+                  onChange={(e) => update(listIndex, "base_url", e.target.value)}
+                  placeholder="https://api.example.com/v1"
                 />
+              </label>
+              <label className="space-y-1 text-xs">
+                <span>{inlineUiText("API Key")}</span>
+                <div className="flex gap-2">
+                  <input
+                    type={revealedKeys[uid] ? "text" : "password"}
+                    className="h-9 w-full rounded border bg-background px-2 font-mono"
+                    value={value.api_key ?? ""}
+                    onChange={(e) => update(listIndex, "api_key", e.target.value)}
+                    placeholder={inlineUiText("留空表示保留原 Key")}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => toggleRevealKey(uid)}
+                    className="shrink-0 rounded border px-3 text-xs"
+                  >
+                    {revealedKeys[uid] ? inlineUiText("隐藏") : inlineUiText("显示")}
+                  </button>
+                </div>
+              </label>
+              <div className="flex items-end gap-2">
                 <button
                   type="button"
-                  onClick={() => toggleRevealKey(key)}
-                  className="shrink-0 rounded border px-3 text-xs"
+                  onClick={() => fetchModels(uid, slot, value)}
+                  disabled={fetchingModels !== null || !value.base_url}
+                  className="rounded border px-3 py-2 text-xs disabled:opacity-50"
                 >
-                  {revealedKeys[String(key)] ? inlineUiText("隐藏") : inlineUiText("显示")}
+                  {fetchingModels === uid
+                    ? inlineUiText("获取中…")
+                    : inlineUiText("获取模型列表")}
                 </button>
+                <ActionButton
+                  type="button"
+                  variant="outline"
+                  onAction={() => test(uid, slot, value)}
+                  resetKey={value}
+                  successLabel={actionText("connected")}
+                  disabled={testing !== null}
+                  className="rounded border px-3 py-2 text-xs"
+                >
+                  {actionText("testConnection")}
+                </ActionButton>
               </div>
-            </label>
-            <div className="flex items-end gap-2">
-              <button
-                type="button"
-                onClick={() => fetchModels(key, value)}
-                disabled={fetchingModels !== null || !value.base_url}
-                className="rounded border px-3 py-2 text-xs disabled:opacity-50"
-              >
-                {fetchingModels === String(key)
-                  ? inlineUiText("获取中…")
-                  : inlineUiText("获取模型列表")}
-              </button>
-              <ActionButton
-                type="button"
-                variant="outline"
-                onAction={() => test(key, value)}
-                resetKey={value}
-                successLabel={actionText("connected")}
-                disabled={testing !== null}
-                className="rounded border px-3 py-2 text-xs"
-              >
-                {actionText("testConnection")}
-              </ActionButton>
             </div>
           </div>
-        </div>
-      ))}
+        );
+      })}
       <div className="flex flex-wrap gap-2">
         <button type="button" onClick={addFallback} className="rounded border px-3 py-2 text-xs">
-          {inlineUiText("添加 Fallback")}
+          {inlineUiText("添加备用供应商")}
         </button>
         <ActionButton
           type="button"
@@ -1454,11 +1596,11 @@ function ProviderPanel({ state }: { state: any }) {
           errorLabel={actionText("saveFailed")}
           className="rounded bg-primary px-4 py-2 text-xs text-primary-foreground"
         >
-          {inlineUiText("保存 Provider 配置")}
+          {inlineUiText("保存供应商配置")}
         </ActionButton>
       </div>
       <p className="text-xs text-muted-foreground">
-        {inlineUiText("连接测试只访问 Provider 的模型列表接口，不会发送 EP 记忆内容。")}
+        {inlineUiText("连接测试会发送一次极简对话请求验证模型可用性，不会发送 EP 记忆内容。")}
       </p>
     </section>
   );

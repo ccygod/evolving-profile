@@ -1229,6 +1229,7 @@ async def _extract_and_embed(
     pool: Any = None,
     operation_id: str | None = None,
     schema: str | None = None,
+    bank_id: str | None = None,
 ) -> tuple[list, list[ProcessedFact], list[ChunkMetadata], TokenUsage]:
     """
     Shared pipeline: extract facts from contents and generate embeddings.
@@ -1259,8 +1260,21 @@ async def _extract_and_embed(
     log_buffer.append(f"  Generate embeddings: {len(embeddings)} embeddings in {time.time() - step_start:.3f}s")
 
     fact_batch = _process_extracted_facts(extracted_facts, embeddings)
+    out_extracted = fact_batch.extracted_facts
+    out_processed = fact_batch.processed_facts
 
-    return fact_batch.extracted_facts, fact_batch.processed_facts, chunks, usage
+    if pool is not None and bank_id and out_processed:
+        from ..memories.supersession import fetch_bank_tombstones, filter_extracted_against_tombstones
+
+        tombstones = await fetch_bank_tombstones(pool, bank_id)
+        if tombstones:
+            out_extracted, out_processed, suppressed = filter_extracted_against_tombstones(
+                out_extracted, out_processed, tombstones
+            )
+            if suppressed:
+                log_buffer.append(f"  Tombstone reflux guard: suppressed {len(suppressed)} overturned claim(s)")
+
+    return out_extracted, out_processed, chunks, usage
 
 
 def _remap_causal_relations(
@@ -2342,6 +2356,7 @@ async def _streaming_retain_batch(
                     pool,
                     operation_id,
                     schema,
+                    bank_id=bank_id,
                 )
             finally:
                 reset_call_metadata(meta_token)
@@ -3554,6 +3569,7 @@ async def _try_delta_retain(
             pool,
             operation_id,
             schema,
+            bank_id=bank_id,
         )
     finally:
         reset_call_metadata(meta_token)
