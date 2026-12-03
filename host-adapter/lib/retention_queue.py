@@ -7,6 +7,7 @@ import json
 import math
 import os
 import re
+import time
 from bisect import bisect_left
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -129,8 +130,11 @@ class RetentionQueue:
         data.setdefault("version", 1)
         data.setdefault("sessions", {})
         data.setdefault("items", [])
+        data.setdefault("recent_content_hashes", {})
         if not isinstance(data['items'],list) or not isinstance(data['sessions'],dict):
             raise ValueError('retention_queue_shape_invalid')
+        if not isinstance(data['recent_content_hashes'], dict):
+            data['recent_content_hashes'] = {}
         return data
 
     def _write(self, data):
@@ -193,6 +197,7 @@ class RetentionQueue:
             if int(message_count) <= previous_count:
                 return False
             state["sessions"][session_key] = int(message_count)
+            enqueued_any = False
             if content:
                 parts = split_content(content, self.threshold_tokens)
                 # Keep the original part as audit while carrying a bounded,
@@ -218,6 +223,13 @@ class RetentionQueue:
                     message_spans.append((message,text,start,offsets))
                 search_start = 0
                 origin_agent = str((metadata or {}).get("origin_agent") or "unknown")
+                now_epoch = time.time()
+                recent_hashes = state.setdefault("recent_content_hashes", {})
+                recent_cutoff = now_epoch - 86400
+                recent_hashes = {k: ts for k, ts in recent_hashes.items() if isinstance(ts, (int, float)) and ts >= recent_cutoff}
+                if len(recent_hashes) > 1000:
+                    recent_hashes = dict(sorted(recent_hashes.items(), key=lambda kv: kv[1])[-1000:])
+                state["recent_content_hashes"] = recent_hashes
                 for part_index, part in enumerate(parts, start=1):
                     item_id = hashlib.sha256(
                         f"{session_key}\0{message_count}\0{part_index}\0{part}".encode("utf-8")
@@ -257,8 +269,23 @@ class RetentionQueue:
                                                                      'original_message_length':len(text),
                                                                      'original_message_content_sha256':hashlib.sha256(text.encode()).hexdigest(),
                                                                      'original_message_quoted_ranges':non_testimony_ranges(message.get('role'),text)}})
+                    if source_messages:
+                        pure_payload = [
+                            (m.get("role"), " ".join(str(m.get("content") or "").split()))
+                            for m in source_messages
+                        ]
+                        pure_sha256 = hashlib.sha256(
+                            json.dumps(pure_payload, ensure_ascii=False).encode("utf-8")
+                        ).hexdigest()
+                    else:
+                        pure_sha256 = content_sha256
+                    recent_key = f"{bank_id}:{pure_sha256}"
+                    if recent_key in state["recent_content_hashes"]:
+                        continue
+                    state["recent_content_hashes"][recent_key] = now_epoch
                     if original_messages and not source_messages:
                         item_metadata['retention_plane']='raw_audit'
+                    enqueued_any = True
                     state["items"].append(
                         {
                             "id": item_id,
@@ -284,7 +311,7 @@ class RetentionQueue:
                         }
                     )
             self._write(state)
-            return bool(content)
+            return enqueued_any
 
     def _select_batches(self, state, force_tail=False, min_age_seconds=0):
         now = _utcnow()

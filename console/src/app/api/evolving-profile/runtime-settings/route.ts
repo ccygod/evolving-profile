@@ -33,6 +33,14 @@ const defaults = {
     judge: { enabled: false, provider: "jev", mode: "systemone", base_url: JEV_BASE_URL, model: JEV_MODEL, api_key: "", timeout_ms: 5000, max_tokens: 600, mode_policy: "off", fallback: "rules", send_scope: "metadata_summary", risk_gate_enabled: false, status: "disabled" },
   },
   providers: { primary: { name: "", base_url: "", model: "", api_key: "" }, fallbacks: [] as Array<Record<string, unknown>> },
+  daily_token_budget: {
+    enabled: true,
+    warn_tokens: 8_000_000,
+    downgrade_tokens: 15_000_000,
+    hard_cap_tokens: 25_000_000,
+    downgrade_mode: "eco_same_model",
+    bypass_date: "",
+  },
 };
 
 async function effectiveDefaults() {
@@ -130,6 +138,21 @@ async function validate(value: any) {
   if (!Number.isInteger(value.rag?.max_chunks) || value.rag.max_chunks < 1 || value.rag.max_chunks > 50) throw new Error("invalid_rag_max_chunks");
   if (value.rag?.enabled && !value.routing?.external_rag_enabled) throw new Error("rag_requires_external_route");
   if (value.budgets.total_tokens < value.budgets.ep_total_tokens) throw new Error("total_budget_below_ep_budget");
+  const dtb = value.daily_token_budget;
+  if (dtb !== undefined) {
+    if (typeof dtb.enabled !== "boolean") throw new Error("invalid_daily_token_budget_enabled");
+    for (const field of ["warn_tokens", "downgrade_tokens", "hard_cap_tokens"] as const) {
+      if (!Number.isInteger(dtb[field]) || dtb[field] < 100_000) {
+        throw new Error(`invalid_daily_token_budget_${field}`);
+      }
+    }
+    if (dtb.warn_tokens > dtb.downgrade_tokens || dtb.downgrade_tokens > dtb.hard_cap_tokens) {
+      throw new Error("每日 Token 预算阈值必须满足：提醒线 ≤ 自动降档线 ≤ 后台暂停线");
+    }
+    if (dtb.downgrade_mode !== undefined && !["eco_same_model", "local_4b"].includes(String(dtb.downgrade_mode))) {
+      throw new Error("invalid_daily_token_budget_downgrade_mode");
+    }
+  }
 }
 
 function mask(value: any) {

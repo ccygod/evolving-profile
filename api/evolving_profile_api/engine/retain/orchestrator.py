@@ -1830,7 +1830,9 @@ async def retain_batch(
     # handed the wrong config (StaticConfigProxy raises ConfigFieldAccessError,
     # an AttributeError subclass, for bank-configurable fields) — which re-chunks
     # at different boundaries and makes every stored chunk look changed. Fail loud.
-    chunk_size = config.retain_chunk_size
+    from ..daily_token_budget import is_eco_mode_active
+
+    chunk_size = min(12000, config.retain_chunk_size * 2) if is_eco_mode_active() else config.retain_chunk_size
     structured_chunk_size = config.retain_structured_chunk_size
     all_pre_chunks: list[str] = []
     chunk_to_content: list[int] = []  # maps chunk index -> index into contents
@@ -4013,7 +4015,9 @@ def _chunk_contents_for_delta(contents: list[RetainContent], config) -> dict[int
     result = {}
     global_chunk_idx = 0
     # Same resolved-config invariant as the streaming path — see the note there.
-    chunk_size = config.retain_chunk_size
+    from ..daily_token_budget import is_eco_mode_active
+
+    chunk_size = min(12000, config.retain_chunk_size * 2) if is_eco_mode_active() else config.retain_chunk_size
     structured_chunk_size = config.retain_structured_chunk_size
     for content in contents:
         chunks = fact_extraction.chunk_text(

@@ -1,8 +1,8 @@
 {
   "product": "Evolving Profile",
-  "product_version": "6.2.3",
+  "product_version": "6.2.4",
   "release_channel": "stable",
-  "build_id": "ep623-provider-workbench-and-supersession",
+  "build_id": "ep624-token-budget-guard-and-eco-downgrade",
   "schema_versions": {
     "runtime_settings": "1",
     "backup_settings": "1",

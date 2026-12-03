@@ -1,5 +1,15 @@
 # Evolving Profile Release Ledger
 
+### 2026-12-03：6.2.4 Token 异常治理、三段式每日预算护栏与双模式降档
+
+- 产品版本：`6.2.4`（[VERSION](../VERSION) 与 [release-manifest.json](../config/release-manifest.json)）。基线：`main`（`24240ac`，`v6.2.3`）。
+- 本次更新：
+  - 根治 4 类 Token 异常消耗：`consolidator.py` 将单条 `context-only` / 超批 `update` 自动降级为 `create` 不再整批 4 万～6 万 tokens 重试；`fact_extraction.py` 按真实对话正文长度打包 `source_message` 分块消除微块膨胀；`hook_bridge_desktop.py` 过滤 `<task-notification>` 噪音；`retention_queue.py` 增加 24 小时跨修订纯内容去重。
+  - 新增三段式每日 Token 预算护栏（`daily_token_budget.py`、`GET /v1/default/daily-token-budget`、Worker `DeferOperation` 非失败延后、本地队列 `budget_paused` 及 Web Console 实时仪表盘与按日临时放行）。
+  - 新增双模式降档策略（默认 `eco_same_model` 同模型省流模式，与 `local_4b` 本地 4B 零云端消耗兜底），并将 `consolidation_dedup` 常态下放本地 4B。
+- 本地验证：API 归因测试 28 项通过；双降档模式与状态评估单元测试通过；Console 生产/standalone 构建与 4 端口健康检查（`12079`、`12088`、`12089`、`9999`）通过；提交 diff 去敏感扫描无硬编码本机路径或密钥。
+- GitHub 状态：推送 `main`、`release/6.2.4`、Tag `v6.2.4` 至 `ccygod/evolving-profile` 与 `gtkj/evolving-profile`，并在双仓创建 `v6.2.4` Release。
+
 ### 2026-12-01：6.2.3 供应商工作台、跨会话隔离与冲突防回流
 
 - 产品版本：`6.2.3`（[VERSION](../VERSION) 与 [release-manifest.json](../config/release-manifest.json)）。基线：`main`（`6.2.2` 之后至 `df33f4e`）。

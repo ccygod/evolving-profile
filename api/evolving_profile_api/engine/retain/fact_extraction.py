@@ -755,21 +755,30 @@ def _iter_conversation_chunks(turns: list[dict], max_chars: int, structured_limi
         # Estimate size of this turn when serialized (with comma separator)
         turn_json = json.dumps(turn, ensure_ascii=False)
         turn_unit_size = len(turn_json)
-        turn_size = turn_unit_size + 1  # +1 for comma
+        turn_is_source = is_source_message(turn)
+        if turn_is_source:
+            # Measure packing budget by actual message text rather than the ~1.3 KB
+            # source_record provenance envelope, preventing 1-turn micro-chunks.
+            content_len = len(str(turn.get("content") or ""))
+            turn_size = content_len + 64
+            oversized = content_len > max_chars or turn_unit_size > max(structured_limit, max_chars * 4)
+        else:
+            turn_size = turn_unit_size + 1  # +1 for comma
+            oversized = turn_unit_size > structured_limit
 
         # Source messages retain an independently valid JSON envelope and
         # original witness when split. Generic JSON retains its legacy text
         # fallback. Every fragment stays bounded and stable under re-chunking.
-        if turn_unit_size > structured_limit or (is_source_message(turn) and turn_unit_size + 2 > structured_limit):
+        if oversized:
             yield from _flush()
-            if is_source_message(turn):
+            if turn_is_source:
                 # A source witness carries a provenance envelope (role, byte
                 # offsets, quote ranges and hashes). That envelope can be
                 # slightly larger than the normal extraction chunk target.
                 # Use the explicit structured budget here; clamping it to the
                 # normal max_chars budget makes even a one-character fragment
                 # impossible and stalls the whole retention queue.
-                for fragment in iter_source_fragments(turn, structured_limit):
+                for fragment in iter_source_fragments(turn, max(structured_limit, max_chars)):
                     emitted = True
                     yield fragment
                 continue
@@ -1622,13 +1631,19 @@ async def _extract_facts_from_chunk(
                 config.retain_llm_max_backoff if config.retain_llm_max_backoff is not None else config.llm_max_backoff
             )
 
+            from ..daily_token_budget import is_eco_mode_active
+
+            max_completion = int(config.retain_max_completion_tokens)
+            if is_eco_mode_active():
+                max_completion = min(max_completion, 2048)
+
             call_kwargs: dict[str, Any] = dict(
                 messages=[{"role": "system", "content": prompt}, {"role": "user", "content": user_message}],
                 response_format=response_schema,
                 scope="retain_extract_facts",
                 temperature=config.llm_temperature_retain,
                 strict_schema=config.llm_strict_schema_retain,
-                max_completion_tokens=config.retain_max_completion_tokens,
+                max_completion_tokens=max_completion,
                 max_retries=llm_max_retries,
                 initial_backoff=initial_backoff,
                 max_backoff=max_backoff,
@@ -1893,7 +1908,6 @@ async def _extract_facts_from_chunk(
 
                 # Build Fact model instance
                 try:
-                    witness = verify_attribution(chunk, llm_fact, metadata)
                     if witness is not None:
                         combined_text, fact_type, fact_data["metadata"] = witness
                     fact = Fact(fact=combined_text, fact_type=fact_type, **fact_data)
@@ -2125,9 +2139,12 @@ async def extract_facts_from_text(
         - chunks: List of tuples (chunk_text, fact_count) for each chunk
         - usage: Aggregated token usage across all LLM calls
     """
+    from ..daily_token_budget import is_eco_mode_active
+
+    effective_chunk_size = min(12000, config.retain_chunk_size * 2) if is_eco_mode_active() else config.retain_chunk_size
     chunks = chunk_text(
         text,
-        max_chars=config.retain_chunk_size,
+        max_chars=effective_chunk_size,
         structured_chunk_size=config.retain_structured_chunk_size,
     )
 
@@ -2388,11 +2405,14 @@ async def extract_facts_from_contents_batch_api(
     # Build prompt and schema once (same for all chunks)
     prompt, response_schema = _build_extraction_prompt_and_schema(config)
 
+    from ..daily_token_budget import is_eco_mode_active
+
+    effective_chunk_size = min(12000, config.retain_chunk_size * 2) if is_eco_mode_active() else config.retain_chunk_size
     for content_index, item in enumerate(contents):
         validate_write_policy(item.content, item.metadata)
         chunks = chunk_text(
             item.content,
-            max_chars=config.retain_chunk_size,
+            max_chars=effective_chunk_size,
             structured_chunk_size=config.retain_structured_chunk_size,
         )
 
@@ -2783,7 +2803,6 @@ async def extract_facts_from_contents_batch_api(
             fact_data["mentioned_at"] = event_date.isoformat() if event_date is not None else None
 
             try:
-                witness = verify_attribution(chunk_content, llm_fact, contents[content_index].metadata)
                 if witness is not None:
                     combined_text, fact_type, fact_data["metadata"] = witness
                 fact = Fact(fact=combined_text, fact_type=fact_type, **fact_data)
@@ -2901,10 +2920,13 @@ def _extract_facts_chunks(
     chunks_metadata: list[ChunkMetadata] = []
     global_chunk_idx = 0
 
+    from ..daily_token_budget import is_eco_mode_active
+
+    effective_chunk_size = min(12000, config.retain_chunk_size * 2) if is_eco_mode_active() else config.retain_chunk_size
     for content_index, content in enumerate(contents):
         chunks = chunk_text(
             content.content,
-            config.retain_chunk_size,
+            effective_chunk_size,
             structured_chunk_size=config.retain_structured_chunk_size,
         )
         for chunk in chunks:

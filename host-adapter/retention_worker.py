@@ -30,7 +30,16 @@ def atomic(path,value):
 
 
 def run_once(config,root):
-    q=RetentionQueue(config.get('retainQueuePath') or root/'codex/state/retention-queue.json',threshold_tokens=config.get('retainTokenThreshold',12000))
+    threshold_tokens = int(config.get('retainTokenThreshold', 12000))
+    client=HindsightClient(config['evolvingProfileApiUrl'],config.get('evolvingProfileApiToken'))
+    budget = None
+    try:
+        budget = client._request('GET', '/v1/default/daily-token-budget', timeout=3)
+        if isinstance(budget, dict) and budget.get('effective_tier') == 'downgrade':
+            threshold_tokens = threshold_tokens * 2
+    except Exception:
+        budget = None
+    q=RetentionQueue(config.get('retainQueuePath') or root/'codex/state/retention-queue.json',threshold_tokens=threshold_tokens)
     state_path=root/'retention/worker-state.json'
     previous=json.loads(state_path.read_text()) if state_path.exists() else {}
     base={k:previous.get(k,0) for k in ('submitted_total','completed_total')}
@@ -44,7 +53,6 @@ def run_once(config,root):
         atomic(state_path,report);return report
     if not config.get('autoRetain',True): return finish('disabled')
     if previous.get('next_retry_at_epoch',0)>time.time(): return previous
-    client=HindsightClient(config['evolvingProfileApiUrl'],config.get('evolvingProfileApiToken'))
     statuses={}
     rows=q._read()['items']
     intent_hint=previous.get('intent') or {}
@@ -113,7 +121,19 @@ def run_once(config,root):
             return finish('intent_policy_held',intent=intent,reason='knowledge_write_prohibited')
         batch={**intent,'content':batch_content(chosen),
                'project':chosen[0]['project'],'session_ids':sorted({r['session_id'] for r in chosen}),'estimated_tokens':sum(r.get('estimated_tokens',0) for r in chosen)}
-    elif batches: batch=batches[0]
+    elif batches:
+        try:
+            budget = client._request('GET', '/v1/default/daily-token-budget', timeout=3)
+            if isinstance(budget, dict) and budget.get('effective_tier') == 'hard_cap':
+                return finish(
+                    'budget_paused',
+                    today_tokens=budget.get('today_tokens'),
+                    hard_cap_tokens=budget.get('hard_cap_tokens'),
+                    next_retry_at_epoch=time.time() + 300,
+                )
+        except Exception:
+            pass
+        batch = batches[0]
     else: return finish('idle')
     op=intent['operation_id'] if intent else str(uuid.uuid5(uuid.NAMESPACE_URL,f"ep-retain:{batch['bank_id']}:{batch['batch_id']}"))
     intent={'batch_id':batch['batch_id'],'bank_id':batch['bank_id'],'operation_id':op,'item_ids':batch['item_ids']}

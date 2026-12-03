@@ -2146,6 +2146,23 @@ class MemoryEngine(MemoryEngineInterface):
         self._consolidation_llm_config = _build_llm(
             _consolidation_base_llm, config, "consolidation_", consolidation_call_defaults
         )
+        self._local_4b_llm_config = None
+        self._downgrade_llm_config = None
+        if config.llm_members:
+            local_member = next(
+                (
+                    m
+                    for m in config.llm_members
+                    if "127.0.0.1" in (m.base_url or "")
+                    or "localhost" in (m.base_url or "")
+                    or (m.provider or "").lower() == "ollama"
+                ),
+                None,
+            )
+            if local_member is not None:
+                self._local_4b_llm_config = _member_to_llm(local_member, config, default_call_defaults)
+            chosen_member = local_member or config.llm_members[-1]
+            self._downgrade_llm_config = _member_to_llm(chosen_member, config, default_call_defaults)
 
         # Initialize cross-encoder reranker (cached for performance)
         self._cross_encoder_reranker = CrossEncoderReranker(cross_encoder=cross_encoder)
@@ -3188,9 +3205,65 @@ class MemoryEngine(MemoryEngineInterface):
 
         consolidation_result: dict | None = None
         bank_id = task_dict.get("bank_id")
-        async with audit_context(
+        downgrade_token = None
+        eco_token = None
+        if task_type in ("batch_retain", "file_convert_retain", "consolidation", "refresh_mental_model"):
+            from .daily_token_budget import (
+                get_daily_token_budget,
+                reset_downgrade_llm_override,
+                reset_eco_mode_active,
+                set_downgrade_llm_override,
+                set_eco_mode_active,
+            )
+
+            budget = await get_daily_token_budget(await self._get_backend())
+            tier = budget.get("effective_tier", "ok")
+            if tier == "hard_cap":
+                defer_at = datetime.now(UTC) + timedelta(minutes=30)
+                logger.warning(
+                    "Deferring %s due to daily token hard cap (%s/%s)",
+                    task_type,
+                    budget.get("today_tokens"),
+                    budget.get("hard_cap_tokens"),
+                )
+                raise DeferOperation(
+                    exec_date=defer_at,
+                    reason=f"daily_token_budget_hard_cap:{budget.get('today_tokens')}/{budget.get('hard_cap_tokens')}",
+                )
+            if tier == "downgrade":
+                if task_type == "refresh_mental_model":
+                    defer_at = datetime.now(UTC) + timedelta(minutes=30)
+                    logger.info(
+                        "Deferring refresh_mental_model due to daily token downgrade (%s/%s)",
+                        budget.get("today_tokens"),
+                        budget.get("downgrade_tokens"),
+                    )
+                    raise DeferOperation(
+                        exec_date=defer_at,
+                        reason=f"daily_token_budget_downgrade:{budget.get('today_tokens')}/{budget.get('downgrade_tokens')}",
+                    )
+                eco_token = set_eco_mode_active(True)
+                downgrade_mode = budget.get("downgrade_mode", "eco_same_model")
+                if downgrade_mode == "local_4b" and self._downgrade_llm_config is not None:
+                    logger.info(
+                        "Downgrading %s to local/fallback LLM (%s) at %s/%s tokens",
+                        task_type,
+                        getattr(self._downgrade_llm_config, "model", "fallback"),
+                        budget.get("today_tokens"),
+                        budget.get("downgrade_tokens"),
+                    )
+                    downgrade_token = set_downgrade_llm_override(self._downgrade_llm_config)
+                else:
+                    logger.info(
+                        "Downgrading %s to eco_same_model mode at %s/%s tokens",
+                        task_type,
+                        budget.get("today_tokens"),
+                        budget.get("downgrade_tokens"),
+                    )
+        try:
+          async with audit_context(
             self._audit_logger, task_type or "unknown", "system", bank_id, request=task_dict
-        ) as audit_entry:
+          ) as audit_entry:
             try:
                 # Stage breadcrumb for the worker poller's WORKER_TASK log line.
                 # No-op outside a worker context.
@@ -3352,6 +3425,11 @@ class MemoryEngine(MemoryEngineInterface):
                             message=error_message,
                         )
                     raise
+        finally:
+          if downgrade_token is not None:
+            reset_downgrade_llm_override(downgrade_token)
+          if eco_token is not None:
+            reset_eco_mode_active(eco_token)
 
     async def _fire_consolidation_webhook(
         self,

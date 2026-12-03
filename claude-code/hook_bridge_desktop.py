@@ -13,7 +13,7 @@ protocol gaps found in the field:
 Contract: NEVER blocks Claude. Always exit 0. PreToolUse never emits a deny/ask decision.
 Usage: hook_bridge_desktop.py <session|recall|pretool|posttool|precompact|retain>
 """
-import json, os, re, subprocess, sys, time
+import hashlib, json, os, re, subprocess, sys, tempfile, time
 from pathlib import Path
 
 HOME = Path.home()
@@ -135,14 +135,41 @@ def normalize_transcript(source, session_id):
         content = text_of((msg or {}).get('content') if msg is not None else entry.get('content'))
         if not content or content.startswith('<system-reminder>') or content.startswith('<command-'):
             continue
+        # Claude transports completed background-agent notifications and hand-backs in user-role
+        # envelopes. Skip pure <task-notification> XML noise; keep hand-backs as assistant text.
+        if role == 'user' and (
+            content.startswith('<task-notification>')
+            and '<task-id>' in content and '<status>' in content
+            and '</task-notification>' in content
+        ):
+            continue
+        if role == 'user' and (
+            content.startswith('Another Claude session sent a message:')
+            and '<agent-message ' in content and '[Subagent hand-back]' in content
+        ):
+            role = 'assistant'
         key = (role, content)
         if key in seen:
             continue
         seen.add(key)
         records.append({'role': role, 'content': content})
-    # never clobber a good earlier snapshot with an empty one
+    # A memory source locator points into this file. Never rewrite a prior
+    # revision when Claude appends or filters its transcript. Keep the basename
+    # as the session ID for consumers that infer identity from the filename.
     if records or not target.exists():
-        target.write_text(''.join(json.dumps(x, ensure_ascii=False) + '\n' for x in records), encoding='utf-8')
+        body = ''.join(json.dumps(x, ensure_ascii=False) + '\n' for x in records)
+        revision = hashlib.sha256(body.encode('utf-8')).hexdigest()
+        target = TRANSCRIPTS / 'revisions' / revision / f'{safe}.jsonl'
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if not target.exists():
+            fd, temporary = tempfile.mkstemp(prefix='.snapshot-', dir=target.parent)
+            try:
+                with os.fdopen(fd, 'w', encoding='utf-8') as handle:
+                    handle.write(body)
+                os.replace(temporary, target)
+            finally:
+                if os.path.exists(temporary):
+                    os.unlink(temporary)
     return str(target), len(records), 'ok' if records else 'parsed_but_empty'
 
 

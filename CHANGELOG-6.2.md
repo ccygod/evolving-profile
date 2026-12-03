@@ -1,4 +1,20 @@
-# Evolving Profile 6.2.3
+# Evolving Profile 6.2.4
+
+## 6.2.4 — 2026-12-03
+
+- **3-Tier Daily Token Budget Guard & Web Console Meter (每日 Token 预算与熔断护栏)**:
+  - Added `api/evolving_profile_api/engine/daily_token_budget.py` and `GET /v1/default/daily-token-budget` to track real-time daily `total_tokens`, calls, and error tokens against three configurable thresholds (default `8M` warn / `15M` downgrade / `25M` hard cap) with per-day `bypass_date` override.
+  - Added non-failure `DeferOperation` backpressure in `memory_engine.py` and `budget_paused` safety in `host-adapter/retention_worker.py` so foreground `recall`/`research` remain uninterrupted while background queues pause safely without losing data.
+  - Added live usage progress bar, status badge, threshold inputs (in 万 tokens), downgrade strategy selector, and one-click daily bypass button in Web Console (`runtime-sections-view.tsx`, `runtime/route.ts`, `runtime-settings/route.ts`).
+- **Dual Downgrade Modes & Always-On Local 4B Dedup**:
+  - Added two selectable downgrade strategies when exceeding the Tier-2 threshold:
+    - `eco_same_model` (default): keeps the configured Primary + Fallback chain intact, defers `refresh_mental_model`, doubles `retain_chunk_size` (up to `12,000`) to cut repeated system-prompt input, caps `retain` (`2048`) and `consolidation` (`1536`) completion tokens, halves `consolidation_source_facts_max_tokens`, and doubles `retention_worker.py` batch threshold.
+    - `local_4b`: routes background `retain` and `consolidation` to local Ollama 4B for zero cloud token cost.
+  - Always routes lightweight `consolidation_dedup` checks to local Ollama 4B (`_local_4b_llm_config`) when configured, falling back seamlessly to `_consolidation_llm_config`.
+- **Root-Cause Token Burn Fixes**:
+  - `consolidator.py`: `_BatchBoundConsolidationResponse.bind_identifiers` downgrades `context-only` and out-of-batch `updates` to `creates` (when `text` and `source_fact_ids` are valid) and drops invalid `deletes` instead of failing/retrying entire 40K–60K token batches.
+  - `retain/fact_extraction.py`: `_iter_conversation_chunks` packs `is_source_message` turns by actual message `content` length (`content_len + 64`) rather than the ~1.3 KB `source_record` provenance envelope, eliminating 1-turn micro-chunk inflation while staying 100% idempotent.
+  - `claude-code/hook_bridge_desktop.py` & `host-adapter/lib/retention_queue.py`: skips pure `<task-notification>` XML envelopes and adds 24-hour persistent pure-content deduplication (`recent_content_hashes`) across transcript revisions.
 
 ## 6.2.3 — 2026-12-01
 

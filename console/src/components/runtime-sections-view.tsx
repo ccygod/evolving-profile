@@ -1602,7 +1602,205 @@ function ProviderPanel({ state }: { state: any }) {
       <p className="text-xs text-muted-foreground">
         {inlineUiText("连接测试会发送一次极简对话请求验证模型可用性，不会发送 EP 记忆内容。")}
       </p>
+      <DailyTokenBudgetCard state={state} />
     </section>
+  );
+}
+function DailyTokenBudgetCard({ state }: { state: any }) {
+  const live = state.dailyTokenBudget ?? {};
+  const savedCfg = state.runtimeSettings?.daily_token_budget ?? {};
+  const [budgetDraft, setBudgetDraft] = useState({
+    enabled: Boolean(savedCfg.enabled ?? true),
+    warn_tokens: Number(savedCfg.warn_tokens ?? 8_000_000),
+    downgrade_tokens: Number(savedCfg.downgrade_tokens ?? 15_000_000),
+    hard_cap_tokens: Number(savedCfg.hard_cap_tokens ?? 25_000_000),
+    downgrade_mode: String(savedCfg.downgrade_mode ?? "eco_same_model"),
+    bypass_date: String(savedCfg.bypass_date ?? ""),
+  });
+  useEffect(() => {
+    const cfg = state.runtimeSettings?.daily_token_budget ?? {};
+    setBudgetDraft({
+      enabled: Boolean(cfg.enabled ?? true),
+      warn_tokens: Number(cfg.warn_tokens ?? 8_000_000),
+      downgrade_tokens: Number(cfg.downgrade_tokens ?? 15_000_000),
+      hard_cap_tokens: Number(cfg.hard_cap_tokens ?? 25_000_000),
+      downgrade_mode: String(cfg.downgrade_mode ?? "eco_same_model"),
+      bypass_date: String(cfg.bypass_date ?? ""),
+    });
+  }, [state.runtimeSettings?.daily_token_budget]);
+  const [savingBudget, setSavingBudget] = useState(false);
+  const [budgetMsg, setBudgetMsg] = useState<string | null>(null);
+  const todayStr = String(live.local_date || new Date().toISOString().slice(0, 10));
+  const todayTokens = Number(live.today_tokens ?? 0);
+  const todayErrorTokens = Number(live.today_error_tokens ?? 0);
+  const todayCalls = Number(live.today_calls ?? 0);
+  const hardCap = Math.max(100_000, Number(budgetDraft.hard_cap_tokens || 25_000_000));
+  const pct = Math.min(100, Math.round((todayTokens / hardCap) * 100));
+  const isBypassedToday = budgetDraft.bypass_date === todayStr;
+  const tier = String(live.effective_tier || "ok");
+  const tierBadge =
+    tier === "hard_cap"
+      ? { label: inlineUiText("后台已暂停"), cls: "bg-rose-100 text-rose-800 border-rose-300" }
+      : tier === "downgrade"
+        ? { label: inlineUiText("已自动降档"), cls: "bg-amber-100 text-amber-800 border-amber-300" }
+        : tier === "warn"
+          ? {
+              label: isBypassedToday ? inlineUiText("今日已放行") : inlineUiText("已超提醒线"),
+              cls: "bg-amber-100 text-amber-800 border-amber-300",
+            }
+          : { label: inlineUiText("正常"), cls: "bg-emerald-100 text-emerald-800 border-emerald-300" };
+  const saveBudget = async (nextDraft = budgetDraft) => {
+    setSavingBudget(true);
+    setBudgetMsg(null);
+    try {
+      const response = await fetch("/api/evolving-profile/runtime-settings", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ ...state.runtimeSettings, daily_token_budget: nextDraft }),
+      });
+      const body = await response.json();
+      if (!response.ok || body.saved === false) {
+        throw new Error(body.error || inlineUiText("保存失败"));
+      }
+      setBudgetDraft(nextDraft);
+      setBudgetMsg(inlineUiText("每日 Token 预算护栏已保存"));
+    } catch (error) {
+      setBudgetMsg(error instanceof Error ? error.message : inlineUiText("保存失败"));
+    } finally {
+      setSavingBudget(false);
+    }
+  };
+  const toggleBypass = () => {
+    const next = { ...budgetDraft, bypass_date: isBypassedToday ? "" : todayStr };
+    void saveBudget(next);
+  };
+  const toWan = (tokens: number) => Math.round((tokens / 10_000) * 10) / 10;
+  return (
+    <div className="rounded-lg border p-4 space-y-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <div className="flex items-center gap-2 font-medium text-sm">
+            <span>{inlineUiText("每日 Token 预算与熔断护栏")}</span>
+            <span className={`rounded border px-2 py-0.5 text-[11px] font-medium ${tierBadge.cls}`}>
+              {tierBadge.label}
+            </span>
+          </div>
+          <p className="mt-0.5 text-xs text-muted-foreground">
+            {inlineUiText("超提醒线仅预警；超降档线将后台切到备用/本地模型；超熔断线仅暂停后台写入，前台记忆检索不受影响。")}
+          </p>
+        </div>
+        <label className="flex items-center gap-2 text-xs">
+          <input
+            type="checkbox"
+            checked={budgetDraft.enabled}
+            onChange={(e) => setBudgetDraft({ ...budgetDraft, enabled: e.target.checked })}
+          />
+          <span>{inlineUiText("启用护栏")}</span>
+        </label>
+      </div>
+      <div className="space-y-1.5">
+        <div className="flex flex-wrap justify-between text-xs">
+          <span>
+            {inlineUiText("今日已用")} <strong className="font-mono">{toWan(todayTokens)} 万</strong> /{" "}
+            <span className="font-mono">{toWan(hardCap)} 万</span> tokens
+          </span>
+          <span className="text-muted-foreground font-mono">
+            {inlineUiText("调用")} {todayCalls} {inlineUiText("次")} · {inlineUiText("失败消耗")}{" "}
+            {toWan(todayErrorTokens)} 万
+          </span>
+        </div>
+        <div className="h-2 w-full overflow-hidden rounded-full bg-muted">
+          <div
+            className={`h-full transition-all ${
+              tier === "hard_cap"
+                ? "bg-rose-500"
+                : tier === "downgrade" || tier === "warn"
+                  ? "bg-amber-500"
+                  : "bg-emerald-500"
+            }`}
+            style={{ width: `${pct}%` }}
+          />
+        </div>
+      </div>
+      <div className="grid gap-3 md:grid-cols-3">
+        <label className="space-y-1 text-xs">
+          <span>{inlineUiText("1. 提醒线（万 tokens）")}</span>
+          <input
+            type="number"
+            min={10}
+            step={50}
+            className="h-9 w-full rounded border bg-background px-2 font-mono"
+            value={Math.round(budgetDraft.warn_tokens / 10_000)}
+            onChange={(e) =>
+              setBudgetDraft({ ...budgetDraft, warn_tokens: Math.max(10, Number(e.target.value || 0)) * 10_000 })
+            }
+          />
+        </label>
+        <label className="space-y-1 text-xs">
+          <span>{inlineUiText("2. 自动降档线（万 tokens）")}</span>
+          <input
+            type="number"
+            min={10}
+            step={50}
+            className="h-9 w-full rounded border bg-background px-2 font-mono"
+            value={Math.round(budgetDraft.downgrade_tokens / 10_000)}
+            onChange={(e) =>
+              setBudgetDraft({
+                ...budgetDraft,
+                downgrade_tokens: Math.max(10, Number(e.target.value || 0)) * 10_000,
+              })
+            }
+          />
+        </label>
+        <label className="space-y-1 text-xs">
+          <span>{inlineUiText("3. 后台暂停熔断线（万 tokens）")}</span>
+          <input
+            type="number"
+            min={10}
+            step={50}
+            className="h-9 w-full rounded border bg-background px-2 font-mono"
+            value={Math.round(budgetDraft.hard_cap_tokens / 10_000)}
+            onChange={(e) =>
+              setBudgetDraft({ ...budgetDraft, hard_cap_tokens: Math.max(10, Number(e.target.value || 0)) * 10_000 })
+            }
+          />
+        </label>
+        <label className="space-y-1 text-xs md:col-span-3">
+          <span>{inlineUiText("超降档线策略（平时整合去重已默认使用本地 4B）")}</span>
+          <select
+            className="h-9 w-full rounded border bg-background px-2"
+            value={budgetDraft.downgrade_mode}
+            onChange={(e) => setBudgetDraft({ ...budgetDraft, downgrade_mode: e.target.value })}
+          >
+            <option value="eco_same_model">
+              {inlineUiText("同模型省流模式（保持当前主模型/备用链，延后心智刷新、合并分块并收紧输出）")}
+            </option>
+            <option value="local_4b">
+              {inlineUiText("本地 4B 模型兜底（0 云端 Token 消耗，写入/整合切到本地 Ollama 4B）")}
+            </option>
+          </select>
+        </label>
+      </div>
+      <div className="flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          disabled={savingBudget}
+          onClick={() => void saveBudget()}
+          className="rounded border px-3 py-1.5 text-xs hover:bg-muted disabled:opacity-50"
+        >
+          {savingBudget ? inlineUiText("保存中…") : inlineUiText("保存预算设置")}
+        </button>
+        <button
+          type="button"
+          disabled={savingBudget}
+          onClick={toggleBypass}
+          className="rounded border px-3 py-1.5 text-xs hover:bg-muted disabled:opacity-50"
+        >
+          {isBypassedToday ? inlineUiText("取消今日临时放行") : inlineUiText("今日临时放行")}
+        </button>
+        {budgetMsg && <span className="text-xs text-muted-foreground">{budgetMsg}</span>}
+      </div>
+    </div>
   );
 }
 function ScenarioPanel({ state }: { state: any }) {

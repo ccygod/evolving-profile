@@ -36,6 +36,14 @@ const RUNTIME_SETTINGS_DEFAULTS = {
   rag: { enabled: false, root_path: "", collection: "default", lexical_enabled: true, vector_enabled: true, fusion: "rrf", lexical_weight: 0.5, vector_weight: 0.5, rerank_enabled: true, rerank_provider: "local", rerank_model: "", top_k: 20, score_threshold: 0.35, max_chunks: 8, auto_index: false },
   retrieval_models: { embedding: { enabled: true, mode: "local", provider: "onnx", model: "intfloat/multilingual-e5-small", local_path: "", dimensions: 384, max_tokens: 512, device: "cpu", profile_id: "embedding-default", status: "configured" }, reranker: { enabled: true, mode: "local", provider: "local", model: "BAAI/bge-reranker-base", local_path: "", device: "cpu", profile_id: "reranker-default", status: "configured" }, embedding_profiles: [], reranker_profiles: [], fusion: { enabled: true, algorithm: "rrf", profile_id: "fusion-rrf" }, judge: { enabled: false, provider: "jev", mode: "api", base_url: "", model: "", api_key: "", timeout_ms: 5000, max_tokens: 600, mode_policy: "off", fallback: "rules", send_scope: "metadata_summary", risk_gate_enabled: false, status: "disabled" } },
   providers: { primary: { name: "", base_url: "", model: "", api_key: null }, fallbacks: [] },
+  daily_token_budget: {
+    enabled: true,
+    warn_tokens: 8_000_000,
+    downgrade_tokens: 15_000_000,
+    hard_cap_tokens: 25_000_000,
+    downgrade_mode: "eco_same_model",
+    bypass_date: "",
+  },
 };
 const execFileAsync = promisify(execFile);
 
@@ -201,7 +209,30 @@ export async function GET(request?: Request) {
   const wpsCache = { present: false, fileCount: 0, timedOut: false, probeSkipped: true };
   const cloudBackup = summarizeCloudBackups(mirrorSets, wpsCache, Date.now(), cloudReadback);
 
+  let dailyTokenBudget: any = {
+    ...(runtimeSettings.daily_token_budget ?? RUNTIME_SETTINGS_DEFAULTS.daily_token_budget),
+    today_tokens: 0,
+    today_calls: 0,
+    today_error_tokens: 0,
+    effective_tier: "ok",
+    raw_tier: "ok",
+    bypass_active: false,
+  };
+  try {
+    const apiBase = String(process.env.EVOLVING_PROFILE_API_URL || "http://127.0.0.1:12088").replace(/\/$/, "");
+    const budgetRes = await fetch(`${apiBase}/v1/default/daily-token-budget`, {
+      signal: AbortSignal.timeout(1500),
+      cache: "no-store",
+    });
+    if (budgetRes.ok) {
+      dailyTokenBudget = await budgetRes.json();
+    }
+  } catch {
+    // Keep safe defaults when dataplane is temporarily unreachable.
+  }
+
   return NextResponse.json({
+    dailyTokenBudget,
     schema: "evolving-profile.runtime.v1",
     runtimeLoad: await (async()=>{ await writeConsoleRuntimeProbe(EP_STATE_ROOT); return readRuntimeLoadEvidence(EP_STATE_ROOT); })(),
     release: releaseManifest,

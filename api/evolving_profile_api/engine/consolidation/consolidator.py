@@ -1018,6 +1018,7 @@ def _build_response_model(
                 if not isinstance(value, dict):
                     return value
                 normalized = dict(value)
+                downgraded_creates: list[dict[str, Any]] = []
                 for action in ("creates", "updates", "deletes"):
                     items = value.get(action, [])
                     if not isinstance(items, list):
@@ -1028,20 +1029,28 @@ def _build_response_model(
                             copied_items.append(item)
                             continue
                         copied = dict(item)
+                        obs_id_invalid = False
                         if action != "creates" and observation_ids is not None:
                             if "id" in copied:
                                 alias = copied["id"]
                                 if not isinstance(alias, str) or alias not in allowed_observations:
-                                    raise ValueError("Observation alias is outside this batch")
-                                if "observation_id" in copied and copied["observation_id"] != alias:
-                                    raise ValueError("Conflicting observation identifiers")
-                                copied["observation_id"] = alias
-                                copied.pop("id")
+                                    obs_id_invalid = True
+                                elif "observation_id" in copied and copied["observation_id"] != alias:
+                                    obs_id_invalid = True
+                                else:
+                                    copied["observation_id"] = alias
+                                    copied.pop("id")
                             if "observation_id" in copied and (
                                 not isinstance(copied["observation_id"], str)
                                 or copied["observation_id"] not in allowed_observations
                             ):
-                                raise ValueError("Observation identifier is outside this batch")
+                                obs_id_invalid = True
+                            if obs_id_invalid and action == "deletes":
+                                logger.warning(
+                                    "Dropping consolidation delete with out-of-batch observation id: %s",
+                                    copied.get("observation_id") or copied.get("id"),
+                                )
+                                continue
                         if action != "deletes" and source_fact_ids is not None and "source_fact_ids" in copied:
                             sources = copied["source_fact_ids"]
                             if isinstance(sources, str):
@@ -1050,21 +1059,47 @@ def _build_response_model(
                                 not sources or any(not isinstance(s, str) or s not in allowed_sources for s in sources)
                             ):
                                 raise ValueError("Action must cite nonempty source facts from this batch")
-                            if (
-                                action == "updates"
-                                and observation_source_ids is not None
-                                and isinstance(sources, list)
-                                and "observation_id" in copied
-                                and not set(sources).intersection(
-                                    observation_source_ids.get(copied["observation_id"], set())
+                            if action == "updates" and (
+                                obs_id_invalid
+                                or (
+                                    observation_source_ids is not None
+                                    and isinstance(sources, list)
+                                    and "observation_id" in copied
+                                    and not set(sources).intersection(
+                                        observation_source_ids.get(copied["observation_id"], set())
+                                    )
                                 )
                             ):
-                                raise PydanticCustomError(
-                                    "observation_source_relation",
-                                    "Update target is context-only for the cited source facts; use its eligible_source_fact_ids",
+                                text = copied.get("text")
+                                reason = "out-of-batch target" if obs_id_invalid else "context-only target"
+                                logger.warning(
+                                    "Downgrading consolidation update (%s: %s) instead of rejecting batch",
+                                    reason,
+                                    copied.get("observation_id") or copied.get("id"),
                                 )
+                                if (
+                                    isinstance(text, str)
+                                    and text.strip()
+                                    and isinstance(sources, list)
+                                    and sources
+                                    and all(isinstance(s, str) and s in allowed_sources for s in sources)
+                                ):
+                                    downgraded_creates.append({"text": text, "source_fact_ids": list(sources)})
+                                continue
+                        elif action == "updates" and obs_id_invalid:
+                            logger.warning(
+                                "Dropping consolidation update with out-of-batch observation id: %s",
+                                copied.get("observation_id") or copied.get("id"),
+                            )
+                            continue
                         copied_items.append(copied)
                     normalized[action] = copied_items
+                if downgraded_creates:
+                    existing_creates = normalized.get("creates")
+                    if isinstance(existing_creates, list):
+                        normalized["creates"] = [*existing_creates, *downgraded_creates]
+                    elif existing_creates is None:
+                        normalized["creates"] = downgraded_creates
                 return normalized
 
         response_model = _BatchBoundConsolidationResponse
@@ -2402,8 +2437,9 @@ async def _process_memory_batch(
     # "consolidation_dedup" (routes through the consolidation concurrency bucket via llm_wrapper's
     # "consolidation" prefix; recorded distinctly in llm_requests).
     dedup_enabled = _dedup_active(config)
+    dedup_provider = getattr(memory_engine, "_local_4b_llm_config", None) or memory_engine._consolidation_llm_config
     dedup_llm_config = (
-        memory_engine._consolidation_llm_config.with_config(config, bank_id=bank_id, operation="consolidation_dedup")
+        dedup_provider.with_config(config, bank_id=bank_id, operation="consolidation_dedup")
         if dedup_enabled
         else None
     )
@@ -3104,7 +3140,12 @@ async def _find_related_observations(
             tags=tags,  # Filter by source memory's tags
             tags_match=tags_match,  # Use strict matching for security
             include_source_facts=True,  # Embed source facts so we avoid a separate DB fetch
-            max_source_facts_tokens=config.consolidation_source_facts_max_tokens,
+            from ..daily_token_budget import is_eco_mode_active
+
+            src_facts_budget = config.consolidation_source_facts_max_tokens
+            if is_eco_mode_active():
+                src_facts_budget = max(1536, int(src_facts_budget) // 2)
+            max_source_facts_tokens=src_facts_budget,
             max_source_facts_tokens_per_observation=config.consolidation_source_facts_max_tokens_per_observation,
             # Round-robin interleave fusion (no cross-encoder): consolidation is looking
             # for an existing near-identical observation to merge into. Both the
@@ -3486,7 +3527,10 @@ async def _consolidate_batch_with_llm(
             # providers with a low hidden cap (notably Bedrock imported models, which truncate structured
             # consolidation JSON) set EVOLVING_PROFILE_API_CONSOLIDATION_MAX_COMPLETION_TOKENS to fix it.
             if config.consolidation_max_completion_tokens is not None:
-                call_kwargs["max_completion_tokens"] = config.consolidation_max_completion_tokens
+                from ..daily_token_budget import is_eco_mode_active
+
+                cap = int(config.consolidation_max_completion_tokens)
+                call_kwargs["max_completion_tokens"] = min(cap, 1536) if is_eco_mode_active() else cap
             if inner_max_retries is not None:
                 call_kwargs["max_retries"] = inner_max_retries
             if cached_prefix_name is not None:

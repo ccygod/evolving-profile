@@ -1515,7 +1515,11 @@ class LLMProvider:
                 trace_id=str(uuid.uuid4()),
                 operation_span_id=str(uuid.uuid4()),
             )
-        return ConfiguredLLMProvider(self, config.llm_gemini_safety_settings, trace_ctx)
+        from .daily_token_budget import get_downgrade_llm_override
+
+        override = get_downgrade_llm_override()
+        target_provider = override if override is not None else self
+        return ConfiguredLLMProvider(target_provider, config.llm_gemini_safety_settings, trace_ctx)
 
     async def cleanup(self) -> None:
         """Clean up resources (e.g. stop llamacpp subprocess)."""

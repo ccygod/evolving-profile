@@ -66,7 +66,6 @@ from evolving_profile_api.engine.repair_service import (
     save_repair_plan,
 )
 from evolving_profile_api.engine.retain.entity_labels import LabelGroup, _migrate_label_group
-from evolving_profile_api.engine.repair_service import RepairConflictError, RepairPlan, RepairService, load_repair_plan, save_repair_plan
 
 
 def _migrate_entity_labels_input(value: Any) -> Any:
@@ -9117,3 +9116,15 @@ def _register_routes(app: FastAPI):
 
             logger.error(f"Error getting LLM request stats: {traceback.format_exc()}")
             raise HTTPException(status_code=500, detail=str(e))
+
+    @app.get(
+        "/v1/default/daily-token-budget",
+        summary="Daily token budget status",
+        description="Get today's cumulative token usage and 3-tier budget guard state.",
+        tags=["LLM Traces"],
+    )
+    async def api_daily_token_budget():
+        from ..engine.daily_token_budget import get_daily_token_budget
+
+        backend = await app.state.memory._get_backend()
+        return await get_daily_token_budget(backend, force_refresh=True)
