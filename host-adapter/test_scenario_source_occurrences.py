@@ -30,6 +30,11 @@ def write_source(tmp_path, *, adjacent=False, same_turn=False):
     return path, read_session_source(SID, tmp_path)
 
 
+
+def _offline_draft(*args, **kwargs):
+    # Force the built-in deterministic draft so these tests never reach a provider.
+    raise ValueError('scenario_state_invalid')
+
 @pytest.mark.parametrize('adjacent', [False, True])
 def test_repeated_raw_records_keep_exact_episode_decision_coverage(tmp_path, monkeypatch, adjacent):
     _, source = write_source(tmp_path, adjacent=adjacent)
@@ -39,10 +44,14 @@ def test_repeated_raw_records_keep_exact_episode_decision_coverage(tmp_path, mon
         return [{'message_id': mid, 'decision': 'uncertain',
                  'method': 'model_boundary_review'} for mid in targets]
     monkeypatch.setattr(scenario_model, '_request_episode_decisions', classify)
+    monkeypatch.setattr(scenario_model, 'request_session_state_draft', _offline_draft)
     result = scenario_model.request_episode_bundle(source, base_url='https://test.invalid',
                                                    api_key='test', model='test')
     expected = [row['evidence_id'] for row in source['messages'][1:]]
-    assert result['status'] == 'episode_boundary_unresolved'
+    # Uncertain boundaries are joined with recorded provenance, never dropped.
+    assert result['status'] == 'source_linked_episode_draft'
+    assert result['resolved_uncertain_boundary_ids'] == expected
+    assert all(row['method'] == 'uncertain_default_join' for row in result['boundary_decisions'])
     assert calls == expected  # Distinct turns must not become same_turn_join.
     assert [row['message_id'] for row in result['boundary_decisions']] == expected
     assert len(set(expected)) == len(expected)
@@ -84,6 +93,7 @@ def test_identical_records_within_one_turn_are_unique_but_joined(tmp_path, monke
         return [{'message_id': mid, 'decision': 'uncertain',
                  'method': 'model_boundary_review'} for mid in targets]
     monkeypatch.setattr(scenario_model, '_request_episode_decisions', classify)
+    monkeypatch.setattr(scenario_model, 'request_session_state_draft', _offline_draft)
     result = scenario_model.request_episode_bundle(source, base_url='https://test.invalid',
                                                    api_key='test', model='test')
     assert len({row['evidence_id'] for row in source['messages']}) == 3

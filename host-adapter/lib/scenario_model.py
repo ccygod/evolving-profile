@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from . import http_identity  # noqa: F401  (default User-Agent for urllib)
 import json
 import hashlib
 import re
@@ -229,6 +230,23 @@ def validate_session_draft(source: dict, result: dict, *, model: str) -> dict:
 
 
 _STATE_ROLES = {"user_goal": "user", "user_correction": "user", "assistant_report": "assistant"}
+
+
+class StateRoleError(ValueError):
+    """Role mismatch between a state kind and its source message. Carries only enum-like fields."""
+    _ROLES = {"user", "assistant", "system", "tool"}
+
+    def __init__(self, kind, role, expected_role):
+        super().__init__("scenario_state_role_invalid")
+        self._detail = {
+            "reason": "scenario_state_role_invalid",
+            "kind": kind if kind in _STATE_ROLES else "other",
+            "message_role": role if role in self._ROLES else "other",
+            "expected_role": expected_role if expected_role in self._ROLES else "other",
+        }
+
+    def safe_detail(self):
+        return dict(self._detail)
 _STATE_LABELS = {"user_goal": "本会话用户请求", "user_correction": "本会话用户纠正",
                  "assistant_report": "助手报告（未独立核验）"}
 _CREDENTIAL = re.compile(r"\b(?:sk-[A-Za-z0-9_-]{20,}|ak-[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9_]{20,})\b|"
@@ -321,7 +339,7 @@ def validate_session_state(source: dict, result: dict, *, model: str) -> dict:
             raise ValueError("scenario_evidence_id_invalid")
         position, message = match
         if message["role"] != _STATE_ROLES[raw["kind"]]:
-            raise ValueError("scenario_state_role_invalid")
+            raise StateRoleError(raw["kind"], message["role"], _STATE_ROLES[raw["kind"]])
         if _is_structured_form_reply(message["text"]):
             raise ValueError("scenario_state_quote_invalid")
         quote = raw.get("quote")
@@ -692,13 +710,14 @@ def request_episode_bundle(source: dict, *, base_url: str, api_key: str, model: 
     decisions.sort(key=lambda row: source_positions[row["message_id"]])
     if ([row.get("message_id") for row in decisions] != expected_decision_ids):
         raise ValueError("scenario_episode_decision_coverage_invalid")
-    unresolved = [row["message_id"] for row in decisions if row["decision"] == "uncertain"]
-    if unresolved:
-        return {"schema": EPISODE_BUNDLE_SCHEMA, "status": "episode_boundary_unresolved",
-                "thread_id": source["thread_id"], "parent_source_revision": source["source_revision"],
-                "chunk_count": len(chunks), "boundary_decisions": decisions,
-                "unresolved_boundary_ids": unresolved, "episodes": [],
-                "evidence_role": "context_navigation_only"}
+    # An uncertain boundary used to leave the whole Session without any summary,
+    # permanently. Joining keeps every message and only yields a coarser episode,
+    # so resolve uncertainty conservatively and record that it was a default.
+    resolved_uncertain = [row["message_id"] for row in decisions if row["decision"] == "uncertain"]
+    for row in decisions:
+        if row["decision"] == "uncertain":
+            row["decision"] = "same_episode"
+            row["method"] = "uncertain_default_join"
 
     # Long Sessions get deterministic transport boundaries even when a model
     # says every topic belongs to one episode. This limits per-episode claim
@@ -737,7 +756,8 @@ def request_episode_bundle(source: dict, *, base_url: str, api_key: str, model: 
     bundle = {"schema": EPISODE_BUNDLE_SCHEMA, "status": "source_linked_episode_draft",
               "thread_id": source["thread_id"], "parent_source_revision": source["source_revision"],
               "chunk_count": len(chunks), "boundary_decisions": decisions,
-              "unresolved_boundary_ids": [], "episodes": episodes,
+              "unresolved_boundary_ids": [], "resolved_uncertain_boundary_ids": resolved_uncertain,
+              "episodes": episodes,
               "partition_status": "exact_contiguous_partition_pending_manual_review",
               "evidence_role": "context_navigation_only"}
     return validate_episode_bundle(source, bundle)

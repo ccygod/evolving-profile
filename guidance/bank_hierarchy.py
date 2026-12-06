@@ -142,7 +142,9 @@ def model_json(cfg, instruction, data, tokens=4200):
     payload={'model':cfg['EVOLVING_PROFILE_API_LLM_MODEL'],'messages':[{'role':'user','content':instruction+'\n'+json.dumps(data,ensure_ascii=False)}],
              'temperature':0,'max_tokens':tokens,'enable_thinking':False,'response_format':{'type':'json_object'}}
     request=urllib.request.Request(cfg['EVOLVING_PROFILE_API_LLM_BASE_URL'].rstrip('/')+'/chat/completions',
-        data=json.dumps(payload,ensure_ascii=False).encode(),headers={'Content-Type':'application/json','Authorization':'Bearer '+cfg['EVOLVING_PROFILE_API_LLM_API_KEY']})
+        data=json.dumps(payload,ensure_ascii=False).encode(),headers={'Content-Type':'application/json','Authorization':'Bearer '+cfg['EVOLVING_PROFILE_API_LLM_API_KEY'],
+                 # The provider sits behind Cloudflare, which rejects the default Python-urllib UA with 403/1010.
+                 'User-Agent':'evolving-profile/1.0'})
     with urllib.request.urlopen(request,timeout=120) as response:result=json.loads(response.read())
     raw=result['choices'][0]['message']['content'].strip()
     if raw.startswith('```'):raw=raw.split('\n',1)[1].rsplit('```',1)[0].strip()

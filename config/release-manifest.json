@@ -1,8 +1,8 @@
 {
   "product": "Evolving Profile",
-  "product_version": "6.2.4",
+  "product_version": "6.2.5",
   "release_channel": "stable",
-  "build_id": "ep624-token-budget-guard-and-eco-downgrade",
+  "build_id": "ep625-summary-pipeline-recovery",
   "schema_versions": {
     "runtime_settings": "1",
     "backup_settings": "1",

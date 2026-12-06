@@ -1,5 +1,16 @@
 # Evolving Profile Release Ledger
 
+### 2026-12-06：6.2.5 摘要流水线恢复（桌面记录、任务租约、审稿反馈）
+
+- 产品版本：`6.2.5`（[VERSION](../VERSION) 与 [release-manifest.json](../config/release-manifest.json)）。基线：`main`（`8e4441d`，`v6.2.4`）。
+- 本次更新：
+  - 桌面记录转换跳过携带 `tool_result` 的 `api-request-blob` 重放，不再把宿主文字（如 "Tool loaded."）当成用户发言；已核对本机 94 份桌面记录，真实用户原话都有独立记录，不丢内容。
+  - 后台任务不再被租约搞丢：worker 增加 `--time-budget`（默认 240 秒），守护进程超时调为 840 秒，低于 900 秒租约。
+  - 审稿被否时记录其点名的用户消息，允许一次有来源约束的重写且必须重新独立审稿通过；审稿方写错 episode 引用列表时按常规纠错轮次处理；未点名的否决仍然终止。边界不确定时按同一 episode 处理；显式 User-Agent；新增一次性重试授权工具 `context-retry-grant.py`；备份状态同时识别 `.cas-set.enc`；`release-parity.py` 增加语法检查；MCP 适配器默认路径可移植。
+- 本地验证：host-adapter 全量 2131 项通过（另有 1 项依赖在线服务的目录测试在本机超时，改动前同样超时；`test_governed_mcp_http.py` 需要 fastmcp，系统 Python 未装）；转换器新增 3 项测试通过，另有 6 项旧测试在本次改动之前就已失败，与本次无关。重跑结果：积压的失败任务由 9 个降到 6 个，其余为长对话漏写，质量门槛未放宽。
+- 已知限制：6 个长对话仍未通过独立审稿，保持失败，不降低门槛。
+- GitHub 状态：待推送 `main`、`release/6.2.5`、Tag `v6.2.5` 至 `ccygod/evolving-profile` 与 `gtkj/evolving-profile`，并创建 Release。
+
 ### 2026-12-03：6.2.4 Token 异常治理、三段式每日预算护栏与双模式降档
 
 - 产品版本：`6.2.4`（[VERSION](../VERSION) 与 [release-manifest.json](../config/release-manifest.json)）。基线：`main`（`24240ac`，`v6.2.3`）。

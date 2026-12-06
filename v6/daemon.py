@@ -308,7 +308,8 @@ def build_production_jobs(data_root: str | Path, *, bank_id: str | None = None) 
     tiering_env = {**storage_env, "EVOLVING_PROFILE_BANK_ID": resolved_bank}
     return [
         ScheduledJob("retention-worker", 30.0, lambda: _run_cmd([py, str(host_adapter / "retention_worker.py"), "--once"], timeout=120)),
-        ScheduledJob("context-worker", 60.0, lambda: _run_cmd(context_cmd, timeout=600)),
+        # Stay below the 900 s job lease: a kill after that strands a running job as failed.
+        ScheduledJob("context-worker", 60.0, lambda: _run_cmd(context_cmd, timeout=840)),
         ScheduledJob("guidance-worker", 300.0, lambda: _run_cmd([py, str(guidance_dir / "guidance_worker.py")], cwd=guidance_dir, env=guidance_env, timeout=600)),
         ScheduledJob("topic-catalog", 300.0, lambda: _run_cmd(topic_catalog_cmd, env=catalog_env, timeout=600)),
         ScheduledJob("topic-semantics", 600.0, lambda: _run_cmd(topic_semantics_cmd, env=catalog_env, timeout=900)),

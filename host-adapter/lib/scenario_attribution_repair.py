@@ -1,6 +1,7 @@
 """Opt-in semantic citation proposals; unchanged validation/review own acceptance."""
 from __future__ import annotations
 
+from . import http_identity  # noqa: F401  (default User-Agent for urllib)
 import copy
 import hashlib
 import json

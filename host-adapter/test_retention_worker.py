@@ -38,8 +38,8 @@ class RetentionWorkerTest(unittest.TestCase):
         (self.root/'config.json').write_text(json.dumps(self.config))
     def tearDown(self):
         self.server.shutdown();self.server.server_close();self.thread.join();self.temp.cleanup()
-    def capture(self,project,at):
-        self.queue.capture(session_id=project,message_count=1,bank_id="test-bank",project=project,content="真实用户原话",metadata={"source":"codex-hook-token-batch"},captured_at=at)
+    def capture(self,project,at,content="真实用户原话"):
+        self.queue.capture(session_id=project,message_count=1,bank_id="test-bank",project=project,content=content,metadata={"source":"codex-hook-token-batch"},captured_at=at)
     def run_worker(self):
         p=subprocess.run([sys.executable,str(Path(__file__).parent/'retention_worker.py'),'--once','--config',str(self.root/'config.json'),'--state-root',str(self.root)],capture_output=True,text=True,timeout=10)
         self.assertEqual(p.returncode,0,p.stderr)
@@ -91,7 +91,8 @@ class RetentionWorkerTest(unittest.TestCase):
 
     def test_retry_exhaustion_quarantines_bad_batch_and_allows_newer_batches(self):
         self.capture('bad','2020-01-01T00:00:00Z')
-        self.capture('newer','2020-01-01T00:00:00Z')
+        # Distinct text: the queue deduplicates identical content bank-wide.
+        self.capture('newer','2020-01-01T00:00:00Z',content='另一批真实用户原话')
         first=self.queue._select_batches(self.queue._read(),force_tail=True)[0]
         self.assertTrue(self.queue.mark_submitted(first['batch_id'],'op1',item_ids=first['item_ids']))
         state=self.root/'retention/worker-state.json'

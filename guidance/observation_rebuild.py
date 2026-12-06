@@ -12,6 +12,13 @@ import time
 import urllib.parse
 import urllib.request
 
+# CDN-fronted LLM gateways reject urllib's default User-Agent (403/1010). Every guidance
+# script that calls a model imports this module, so install an EP identity once here;
+# requests that set their own User-Agent keep it.
+_ep_opener = urllib.request.build_opener()
+_ep_opener.addheaders = [('User-Agent', 'evolving-profile/1.0')]
+urllib.request.install_opener(_ep_opener)
+
 from rebuild import validate_observation_classification
 
 

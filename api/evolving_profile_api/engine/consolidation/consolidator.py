@@ -3129,6 +3129,12 @@ async def _find_related_observations(
     # Resolve budget: consolidation doesn't need deep recall, default to LOW to reduce memory fan-out
     recall_budget = Budget(config.consolidation_recall_budget)
 
+    from ..daily_token_budget import is_eco_mode_active
+
+    src_facts_budget = config.consolidation_source_facts_max_tokens
+    if is_eco_mode_active():
+        src_facts_budget = max(1536, int(src_facts_budget) // 2)
+
     try:
         recall_result = await memory_engine.recall_async(
             bank_id=bank_id,
@@ -3140,11 +3146,6 @@ async def _find_related_observations(
             tags=tags,  # Filter by source memory's tags
             tags_match=tags_match,  # Use strict matching for security
             include_source_facts=True,  # Embed source facts so we avoid a separate DB fetch
-            from ..daily_token_budget import is_eco_mode_active
-
-            src_facts_budget = config.consolidation_source_facts_max_tokens
-            if is_eco_mode_active():
-                src_facts_budget = max(1536, int(src_facts_budget) // 2)
             max_source_facts_tokens=src_facts_budget,
             max_source_facts_tokens_per_observation=config.consolidation_source_facts_max_tokens_per_observation,
             # Round-robin interleave fusion (no cross-encoder): consolidation is looking

@@ -51,6 +51,17 @@ def _text(value):
     return ''
 
 
+def _is_tool_result_replay(entry, msg):
+    """An api-request-blob that carries a tool_result is the API replay of a tool exchange.
+
+    Text beside the tool_result there is host-injected ("Tool loaded.", reminders); any
+    human words in it are also recorded as their own user entry, so nothing is lost.
+    """
+    content = (msg or {}).get('content')
+    return (entry.get('type') == 'api-request-blob' and isinstance(content, list)
+            and any(isinstance(block, dict) and block.get('type') == 'tool_result' for block in content))
+
+
 def _iso(ts, fallback):
     try:
         if isinstance(ts, (int, float)):
@@ -80,6 +91,8 @@ def read_messages(transcript_path):
         msg = e.get('message') if isinstance(e.get('message'), dict) else None
         role = e.get('role') or (msg or {}).get('role') or e.get('type')
         if role not in ('user', 'assistant') or e.get('isSidechain') or e.get('isMeta'):
+            continue
+        if _is_tool_result_replay(e, msg):
             continue
         t = _text((msg or {}).get('content') if msg is not None else e.get('content'))
         if t and t.startswith(AUTOMATED_PREFIX):

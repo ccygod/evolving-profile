@@ -89,7 +89,7 @@ def test_maximum_one_repair_even_if_coverage_keeps_failing(tmp_path,monkeypatch,
 
 
 @pytest.mark.parametrize('reason,location',[
-    ('semantic_coverage_rejected',{'message_ref':'m1'}),('user_intent_omitted',{'message_ref':'m1'}),
+    ('semantic_coverage_rejected',{}),
     ('source_binding_mismatch',{'message_ref':'m1'}),('source_permission_or_eligibility_rejected',{'message_ref':'m1'}),
     ('model_response_invalid',{}),('user_intent_field_attribution_invalid',{}),
     ('user_intent_field_attribution_invalid',{'message_ref':'m99'}),
@@ -167,3 +167,35 @@ def test_foreign_episode_review_fingerprint_cannot_authorize_repair(tmp_path,mon
     with pytest.raises(CoverageError) as caught:process_summary(source,row,root,config)
     assert caught.value.reason=='user_intent_field_attribution_invalid'
     assert [kind for kind,_ in events]==['generate','review','coverage']
+
+
+def test_located_omission_gets_one_redraft_that_must_pass_fresh_review(tmp_path,monkeypatch):
+    source,row,root,config,events,seen,old=pipeline(tmp_path,monkeypatch,reason='user_intent_omitted',location={'message_ref':'m1','intent_index':0})
+    result=process_summary(source,row,root,config)
+    assert result['status']=='episode_directory_ready'
+    assert [kind for kind,_ in events]==['generate','review','coverage','repair','review','coverage','publish']
+    assert events[-1][1]!=old
+
+
+def test_unlocated_omission_remains_terminal(tmp_path,monkeypatch):
+    source,row,root,config,events,_,_=pipeline(tmp_path,monkeypatch,reason='user_intent_omitted',location={})
+    with pytest.raises(CoverageError) as caught:process_summary(source,row,root,config)
+    assert caught.value.reason=='user_intent_omitted'
+    assert [kind for kind,_ in events]==['generate','review','coverage']
+
+
+def test_semantic_veto_located_by_reviewer_gets_one_redraft_that_must_pass_fresh_review(tmp_path,monkeypatch):
+    source,row,root,config,events,_,old=pipeline(tmp_path,monkeypatch,reason='semantic_coverage_rejected',
+                                                 location={'message_ref':'m1'})
+    result=process_summary(source,row,root,config)
+    assert result['status']=='episode_directory_ready'
+    assert [kind for kind,_ in events]==['generate','review','coverage','repair','review','coverage','publish']
+    assert events[-1][1]!=old
+
+
+def test_semantic_veto_twice_stays_rejected_after_the_single_redraft(tmp_path,monkeypatch):
+    source,row,root,config,events,_,_=pipeline(tmp_path,monkeypatch,failures=2,reason='semantic_coverage_rejected',
+                                               location={'message_ref':'m1'})
+    with pytest.raises(CoverageError) as caught:process_summary(source,row,root,config)
+    assert caught.value.reason=='semantic_coverage_rejected'
+    assert [kind for kind,_ in events]==['generate','review','coverage','repair','review','coverage']

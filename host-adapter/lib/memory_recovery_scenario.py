@@ -7,6 +7,7 @@ conversation navigation, never external fact verification or human acceptance.
 """
 from __future__ import annotations
 
+from . import http_identity  # noqa: F401  (default User-Agent for urllib)
 import hashlib
 import json
 import re
@@ -34,7 +35,12 @@ RESELECTABLE_MAPPING_ERRORS=frozenset({
 })
 # Completed but unparsable JSON can use the same single correction allowance.
 # Keep this separate: an unlocated parse failure is not a draft-repair target.
-RESELECTABLE_REVIEW_ERRORS=RESELECTABLE_MAPPING_ERRORS|{'model_response_invalid','review_catalog_choice_invalid'}
+# Echoing the wrong episode ref list is a bookkeeping slip by the reviewer, not a
+# verdict on the draft: it gets the same bounded correction rounds. A wrong message
+# ref list stays terminal, because it may mean the wrong source was reviewed.
+RESELECTABLE_REVIEW_ERRORS=RESELECTABLE_MAPPING_ERRORS|{'model_response_invalid','review_catalog_choice_invalid',
+    'episode_reference_coverage_mismatch'}
+MAX_RELATED_REFS=7
 
 
 class CoverageError(ValueError):
@@ -59,6 +65,12 @@ class CoverageError(ValueError):
             for key,maximum in [('intent_index',31),('link_index',15)]:
                 value=self.location.get(key)
                 if type(value) is int and 0<=value<=maximum:location[key]=value
+            related=self.location.get('related_refs')
+            if 'message_ref' in location and isinstance(related,list):
+                kept=[r for r in related if isinstance(r,str) and re.fullmatch(r'm[1-9][0-9]{0,5}',r)
+                      and r!=location['message_ref']]
+                kept=list(dict.fromkeys(kept))[:MAX_RELATED_REFS]
+                if kept:location['related_refs']=kept
         if location:detail['location']=location
         return detail
 
@@ -505,7 +517,7 @@ def source_coverage_review_prompt(source,bundle,selection_catalog):
             '消息短引用message_ref与episode短引用episode_ref由调用方绑定精确原始来源，不能猜测或补写。'
             'episode的host_source_range和message_refs给出宿主实际分段范围；subject/goal的来源ID只是主张锚点，不能据此缩小episode起止。早期已答复主题可由对应assistant_reports保留，但后续用户纠正仍需用户原句主链接。'
             '只输出JSON；reviewed_message_refs按输入顺序列出你实际读完的全部message_ref，reviewed_episode_refs按顺序列出你实际核对完的全部episode_ref；'
-            'whole_source_topics_covered、corrections_preserved、assistant_claims_labeled、partition_exact、accept均为布尔，issues为问题列表，通过时空，拒绝时非空。\n'
+            'whole_source_topics_covered、corrections_preserved、assistant_claims_labeled、partition_exact、accept均为布尔，issues为问题列表，通过时空，拒绝时非空；拒绝时每项写成{"message_ref":"mN","problem":"..."}，message_ref指向未被如实保留的那条user消息（无法对应到具体user消息时可省略message_ref）。\n'
             '还必须输出user_intent_coverage：按所有user消息原顺序逐条列出，每条为{"message_ref":"mN","intents":[...]}。'
             '每条用户消息的所有实质目的、条件、禁令及修改要分别列出，不能遗漏或合并成泛目标；intents每项为'
             '{"kind":"request|constraint|correction|acknowledgment","source_quote":"原user消息中的精确连续原句",'
@@ -571,6 +583,28 @@ def user_intent_checklist(source):
     return ('宿主已生成的覆盖骨架（必须以它为起点）：' + json.dumps(skeleton, ensure_ascii=False)
             + '；只允许补全每一项的 intents，保持 reviewed_message_refs 与 user_intent_coverage 的顺序和 message_ref 不变，不得增删项。'
             + '本次需逐条覆盖的user消息共' + str(len(refs)) + '条（纯确认语如『好的』『谢谢』可省略）。')
+
+
+def _semantic_issue_location(source,issues):
+    """Locate a semantic veto at the user messages the reviewer itself named.
+
+    Only real user refs of this source count; the location only aims a fresh
+    draft. It never changes the verdict, and the new draft is reviewed afresh.
+    """
+    user_refs={f'm{i}' for i,m in enumerate(source['messages'],1) if m['role']=='user'}
+    named=[]
+    for issue in issues if isinstance(issues,list) else []:
+        if isinstance(issue,dict):
+            ref=issue.get('message_ref')
+            candidates=[ref] if isinstance(ref,str) else []
+        elif isinstance(issue,str):
+            candidates=re.findall(r'(?<![A-Za-z0-9_])m[1-9][0-9]{0,5}(?![0-9])',issue)
+        else:
+            candidates=[]
+        named.extend(ref for ref in candidates if ref in user_refs)
+    named=list(dict.fromkeys(named))
+    if not named:return None
+    return {'message_ref':named[0],'related_refs':named[1:1+MAX_RELATED_REFS]}
 
 
 def source_coverage_validation_feedback(source,bundle,validation_error):
@@ -732,7 +766,8 @@ def request_source_coverage_review(source,bundle,*,base_url,api_key,model,opener
             # can enter the structure-only correction branch.
             rejected=[key for key in COVERAGE_FIELDS if checked.get(key) is not True]
             if checked.get('issues')!=[]:rejected.append('issues')
-            if rejected:raise CoverageError('semantic_coverage_rejected',fields=rejected)
+            if rejected:raise CoverageError('semantic_coverage_rejected',fields=rejected,
+                                            location=_semantic_issue_location(source,checked.get('issues')))
             # An explicit per-intent omission is also a veto, even if an
             # earlier entry has a malformed mapping or its quote is invalid.
             # Do not let correction of that earlier error rewrite the veto.
@@ -788,6 +823,9 @@ def request_source_coverage_review(source,bundle,*,base_url,api_key,model,opener
             else:
                 repair_ref=None
                 feedback_text='Validation feedback\n'+json.dumps(feedback,ensure_ascii=False)
+                if detail.get('reason')=='episode_reference_coverage_mismatch':
+                    feedback_text+=('\nreviewed_episode_refs必须逐字等于'+json.dumps(erefs)
+                                    +'（顺序相同，不增不减）；其余判断照常独立重新给出。')
             messages=[{'role':'user','content':prompt},{'role':'assistant','content':raw},
                       {'role':'user','content':feedback_text}]
             continue

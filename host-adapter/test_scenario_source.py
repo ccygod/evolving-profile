@@ -200,8 +200,12 @@ class ScenarioSourceTest(unittest.TestCase):
             scenario_model.validate_session_state(source, fabricated, model="test-model")
         wrong_role = json.loads(json.dumps(base))
         wrong_role["events"][0]["kind"] = "assistant_report"
-        with self.assertRaisesRegex(ValueError, "scenario_state_role_invalid"):
+        with self.assertRaisesRegex(ValueError, "scenario_state_role_invalid") as caught:
             scenario_model.validate_session_state(source, wrong_role, model="test-model")
+        # The rejection must say which kind/role mismatched, without any message text.
+        self.assertEqual(caught.exception.safe_detail(), {
+            "reason": "scenario_state_role_invalid", "kind": "assistant_report",
+            "message_role": "user", "expected_role": "assistant"})
 
     def test_structured_state_keeps_local_correction_out_of_preference(self):
         with tempfile.TemporaryDirectory() as root:

@@ -139,11 +139,12 @@ def validate_episode_bundle(source: dict, bundle: dict) -> dict:
     for row in decisions:
         decision, method = row.get("decision"), row.get("method")
         if (not isinstance(decision, str) or decision not in {"new_episode", "same_episode", "uncertain"}
-                or not isinstance(method, str) or method not in {"model_boundary_review", "same_turn_join", "deterministic_size_boundary"}):
+                or not isinstance(method, str) or method not in {"model_boundary_review", "same_turn_join", "deterministic_size_boundary",
+                                                 "uncertain_default_join"}):
             raise ValueError("scenario_episode_decision_invalid")
         if decision == "uncertain":
             raise ValueError("scenario_episode_boundary_unresolved")
-        if method in {"same_turn_join"} and decision != "same_episode":
+        if method in {"same_turn_join", "uncertain_default_join"} and decision != "same_episode":
             raise ValueError("scenario_episode_decision_invalid")
         if method == "deterministic_size_boundary" and decision != "new_episode":
             raise ValueError("scenario_episode_decision_invalid")

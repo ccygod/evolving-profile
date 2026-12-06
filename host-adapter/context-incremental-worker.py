@@ -39,13 +39,23 @@ def main():
     parser.add_argument('--watch', action='store_true')
     parser.add_argument('--scan-limit', type=int, default=128)
     parser.add_argument('--max-jobs', type=int, default=4)
+    parser.add_argument('--time-budget', type=int, default=240,
+                        help='Seconds after which no further job is claimed in one run (0 = no limit). '
+                             'Keeps a multi-job run inside the scheduler timeout so a kill never strands a leased job.')
     parser.add_argument('--interval', type=int, default=30)
     parser.add_argument('--debounce', type=int, default=30)
     args = parser.parse_args()
-    roots = args.session_roots or [str(Path.home()/'.codex/sessions')]
+    roots = list(args.session_roots or [str(Path.home()/'.codex/sessions')])
+    # Every host's mirrored sessions share one job table. A processing worker that
+    # cannot see a host's mirror marks those jobs source_missing and burns their
+    # budget, so the installation's Claude mirror is always part of its roots.
+    mirror = Path(args.state_root).expanduser()/'claude-code'/'rollouts'
+    if args.process and mirror.is_dir() and all(Path(r).expanduser().resolve() != mirror.resolve() for r in roots):
+        roots.append(str(mirror))
     args.session_root = roots[0] if len(roots) == 1 else tuple(roots)
     if args.coverage_source and (not args.session_id or len(args.session_id)>32 or args.process or args.watch or args.reassess_source or args.status or args.discover_only):
         parser.error('coverage-source requires 1-32 exact sessions and cannot combine with other actions')
+    if not 0 <= args.time_budget <= 86400: parser.error('invalid time budget')
     if not 1 <= args.max_jobs <= 32 or not 1 <= args.interval <= 3600 or not 0 <= args.debounce <= 3600:
         parser.error('invalid worker bounds')
     if args.process and args.discover_only: parser.error('choose process or discover-only')
@@ -77,6 +87,22 @@ def main():
         print(json.dumps({'coverage_jobs':results,'model_calls':sum(r['model_calls'] for r in results)},ensure_ascii=False),flush=True)
         return 0
     provider_path = args.provider_env or str(Path(args.state_root)/'profiles/evolving-profile-api.env')
+    if args.process and not args.status:
+        # One processing worker per job table: concurrent workers with different
+        # roots or code versions race for the same jobs and corrupt their budgets.
+        try:
+            import fcntl
+        except ImportError:
+            fcntl = None
+        if fcntl is not None:
+            lock_path = Path(args.state_root).expanduser()/'context'/'context-worker.process.lock'
+            lock_path.parent.mkdir(parents=True, exist_ok=True)
+            process_lock = open(lock_path, 'a')
+            try:
+                fcntl.flock(process_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                print(json.dumps({'status': 'busy_other_worker', 'model_calls': 0}), flush=True)
+                return 0
     while True:
         if not args.status and not recording_enabled(args.state_root):
             print(json.dumps({'status':'disabled','model_calls':0}), flush=True)
@@ -91,7 +117,11 @@ def main():
                 print(json.dumps({'status':'waiting_provider_configuration', 'progress':worker.progress(), 'model_calls':0}))
                 if not args.watch: return 2
             else:
-                for _ in range(args.max_jobs):
+                started = time.monotonic()
+                for index in range(args.max_jobs):
+                    if index and args.time_budget and time.monotonic() - started >= args.time_budget:
+                        results.append({'status': 'time_budget_reached', 'elapsed_seconds': round(time.monotonic() - started)})
+                        break
                     result = worker.run_once(config)
                     results.append(result)
                     if result['status'] == 'idle': break

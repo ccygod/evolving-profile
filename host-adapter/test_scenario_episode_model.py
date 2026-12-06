@@ -7,6 +7,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from lib import scenario_model
+from lib.scenario_episodes import validate_episode_bundle
 from lib.scenario_model import (fingerprint_episode_bundle, request_episode_bundle,
                                 request_episode_bundle_review, safe_validation_error_code,
                                 validate_latest_episode_attempt)
@@ -141,17 +142,23 @@ class EpisodeModelTests(unittest.TestCase):
                             or row["draft"].get("summary_model") == "test-model"
                             for row in bundle["episodes"]))
 
-    def test_uncertain_boundary_blocks_episode_summaries(self):
+    def test_uncertain_boundary_joins_conservatively_with_provenance(self):
+        # An uncertain boundary must not leave the Session without any summary:
+        # it is joined (no message is dropped) and the default is recorded.
         original = source([("t1", "项目甲方案", "已完成"), ("t2", "这件事再细化", "已细化")])
         opener, sent = self.fake_opener({"id3": "uncertain"})
 
         bundle = request_episode_bundle(original, base_url="https://example.invalid", api_key="test",
                                         model="test-model", opener=opener)
 
-        self.assertEqual(bundle["status"], "episode_boundary_unresolved")
-        self.assertEqual(bundle["unresolved_boundary_ids"], ["id3"])
-        self.assertEqual(bundle["episodes"], [])
-        self.assertEqual(len(sent), 1)
+        self.assertEqual(bundle["status"], "source_linked_episode_draft")
+        self.assertEqual(bundle["unresolved_boundary_ids"], [])
+        self.assertEqual(bundle["resolved_uncertain_boundary_ids"], ["id3"])
+        decision = next(row for row in bundle["boundary_decisions"] if row["message_id"] == "id3")
+        self.assertEqual((decision["decision"], decision["method"]), ("same_episode", "uncertain_default_join"))
+        self.assertEqual(len(bundle["episodes"]), 1)
+        self.assertEqual(bundle["episodes"][0]["source_message_count"], len(original["messages"]))
+        validate_episode_bundle(original, bundle)
 
     def test_chunk_boundary_receives_a_separate_decision(self):
         original = source([("t1", "项目甲问题", "项目甲答复"),

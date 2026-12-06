@@ -85,7 +85,7 @@ def model_proposals(base_url, key, model, topics, sources):
     payload={'model':model,'messages':[{'role':'user','content':message}], 'temperature':0,
              'max_tokens':6500,'enable_thinking':False,'response_format':{'type':'json_object'}}
     request=urllib.request.Request(base_url.rstrip('/')+'/chat/completions',data=json.dumps(payload,ensure_ascii=False).encode(),
-        headers={'Authorization':'Bearer '+key,'Content-Type':'application/json'},method='POST')
+        headers={'Authorization':'Bearer '+key,'Content-Type':'application/json','User-Agent':'evolving-profile/1.0'},method='POST')
     with urllib.request.urlopen(request,timeout=75) as response:answer=json.loads(response.read())
     content=str(answer['choices'][0]['message']['content']).strip()
     if content.startswith('```'):content=content.split('\n',1)[1].rsplit('```',1)[0].strip()
@@ -108,7 +108,7 @@ def review_proposals(base_url, key, model, candidates, sources):
     payload={'model':model,'messages':[{'role':'user','content':prompt}], 'temperature':0,
              'max_tokens':2500,'enable_thinking':False,'response_format':{'type':'json_object'}}
     request=urllib.request.Request(base_url.rstrip('/')+'/chat/completions',data=json.dumps(payload,ensure_ascii=False).encode(),
-        headers={'Authorization':'Bearer '+key,'Content-Type':'application/json'},method='POST')
+        headers={'Authorization':'Bearer '+key,'Content-Type':'application/json','User-Agent':'evolving-profile/1.0'},method='POST')
     with urllib.request.urlopen(request,timeout=75) as response:answer=json.loads(response.read())
     raw=str(answer['choices'][0]['message']['content']).strip()
     if raw.startswith('```'):raw=raw.split('\n',1)[1].rsplit('```',1)[0].strip()

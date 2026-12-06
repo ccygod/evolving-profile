@@ -5,6 +5,7 @@ source watermarks and the index lock protect concurrent session updates.
 """
 from __future__ import annotations
 
+from . import http_identity  # noqa: F401  (default User-Agent for urllib)
 import hashlib
 import json
 import sqlite3
@@ -136,13 +137,16 @@ def _ensure_qualification_schema(db):
         id INTEGER PRIMARY KEY, session_id TEXT NOT NULL, evidence TEXT NOT NULL)''')
 
 
-def _record_job_evidence(db, current, kind, qualification=None):
+def _record_job_evidence(db, current, kind, qualification=None, failure_detail=None):
     # Retain the prior per-source budget and diagnostic codes before transitions.
     prior = {key: current[key] for key in ('session_id', 'status', 'error_code', 'attempts',
              'revision', 'input_revision', 'completed_revision', 'prior_status', 'source_check_pending')
              if key in current.keys()}
     value = {'kind': kind, 'prior': prior, 'qualification': qualification,
              'recorded_at': _utc(time.time())}
+    # Which validator rejected the summary (reason, fields, location). Only set on failures.
+    if failure_detail is not None:
+        value['failure_detail'] = failure_detail
     db.execute('INSERT INTO job_evidence(session_id,evidence) VALUES(?,?)',
                (current['session_id'], json.dumps(value, sort_keys=True)))
 
@@ -494,10 +498,19 @@ def _probe_provider_models(config):
             config['EVOLVING_PROFILE_API_LLM_BASE_URL'].rstrip('/') + '/chat/completions', data=body,
             headers={'content-type': 'application/json',
                      'authorization': 'Bearer ' + config['EVOLVING_PROFILE_API_LLM_API_KEY']})
-        with urllib.request.urlopen(request, timeout=20) as response:
-            return 200 <= response.status < 300
     except Exception:
         return False
+    # A single slow or dropped probe must not keep the primary out of service for a
+    # whole PROBE_INTERVAL (every job in that window would run on fallback models),
+    # so allow one retry before declaring the primary unhealthy.
+    for _ in range(2):
+        try:
+            with urllib.request.urlopen(request, timeout=30) as response:
+                if 200 <= response.status < 300:
+                    return True
+        except Exception:
+            continue
+    return False
 
 
 def process_summary(source, row, session_root, config):
@@ -518,6 +531,11 @@ def process_summary(source, row, session_root, config):
         bundle, checkpoint = load_or_generate(source, params, checkpoint_root, request_episode_bundle)
     else:
         bundle = request_episode_bundle(source, **params)
+    # Validator-guided reselection: on a reselectable review error the model gets the
+    # exact validation feedback and corrects that one choice. Validation itself is
+    # unchanged; one round was often too few, so use the designed maximum.
+    configured_reselections = config.get('_scenario_review_reselections', 3)
+    review_reselections = configured_reselections if configured_reselections in {0, 1, 2, 3} else 3
     configured_passes = config.get('_scenario_draft_repair_passes', 1)
     repair_passes = min(1, max(0, configured_passes)) if type(configured_passes) is int else 0
     active_params = params
@@ -531,12 +549,17 @@ def process_summary(source, row, session_root, config):
             bundle_sha = fingerprint_episode_bundle(bundle)
             review = request_episode_bundle_review(source, bundle, **active_params)
             try:
-                audit = request_source_coverage_review(source, bundle, **active_params)
+                audit = request_source_coverage_review(source, bundle, **active_params,
+                                                       max_validation_reselections=review_reselections)
             except CoverageError as error:
                 detail = error.safe_detail()
                 ref = (detail.get('location') or {}).get('message_ref')
                 user_refs = {f'm{i}' for i, message in enumerate(source['messages'], 1) if message['role'] == 'user'}
-                if (repair_index >= repair_passes or detail['reason'] not in RESELECTABLE_MAPPING_ERRORS
+                # A located explicit omission gets the same single, source-bound redraft as a
+                # mapping error; the new draft still needs fresh independent review to publish.
+                from .scenario_draft_repair import DRAFT_ONLY_REPAIR_ERRORS
+                if (repair_index >= repair_passes
+                        or detail['reason'] not in (RESELECTABLE_MAPPING_ERRORS | DRAFT_ONLY_REPAIR_ERRORS)
                         or ref not in user_refs or review.get('status') != 'model_review_passed'
                         or review.get('issues') != [] or review.get('bundle_sha256') != bundle_sha
                         or review.get('parent_source_revision') != source['source_revision']
@@ -875,7 +898,7 @@ class ContextIncremental:
             current = db.execute('SELECT * FROM jobs WHERE session_id=? AND revision=? AND token=?',
                 (job['session_id'], job['revision'], job['token'])).fetchone()
             if current:
-                _record_job_evidence(db, current, 'summary_job_' + status, qualification)
+                _record_job_evidence(db, current, 'summary_job_' + status, qualification, failure_detail=failure_detail)
             changed = db.execute('UPDATE jobs SET status=?,due=?,lease_until=0,token=NULL,error_code=? WHERE session_id=? AND revision=? AND token=?',
                 (status, now + min(300, 30 * 2 ** job['attempts']), code, job['session_id'], job['revision'], job['token'])).rowcount
             if changed and qualification is not None and qualification.get('status')=='waiting_source':
@@ -1114,7 +1137,8 @@ class ContextIncremental:
                 'automated_source_coverage_incomplete'}
             from .memory_recovery_scenario import CoverageError,MandatorySourceBudgetError
             from .scenario_state_v3 import StateValidationError
-            detail=error.safe_detail() if isinstance(error,(CoverageError,StateValidationError)) else None
+            from .scenario_model import StateRoleError
+            detail=error.safe_detail() if isinstance(error,(CoverageError,StateValidationError,StateRoleError)) else None
             return {'status':self.fail(job,code,now=now,terminal=not retryable,failure_detail=detail),
                     'error_code':code,'session_id':job['session_id'],**({'failure_detail':detail} if detail is not None else {}),
                     **({'provider_calls':0,'raw_fallback_available':error.raw_available} if isinstance(error,MandatorySourceBudgetError) else {})}

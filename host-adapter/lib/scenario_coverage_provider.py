@@ -3,6 +3,7 @@
 No hidden HTTP retry/fallback: a fallback is another reserved invocation, never
 a free nested request. This adapter never persists credentials or HTTP errors.
 """
+from . import http_identity  # noqa: F401  (default User-Agent for urllib)
 import json
 import urllib.request
 import hashlib

@@ -64,15 +64,29 @@ def _sanitised_only(live: Path, repo: Path, personal: re.Pattern | None) -> bool
     return bool(changed) and all(personal.search(line) for line in changed)
 
 
+def _syntax_error(path: Path) -> str | None:
+    # A release once shipped a module that did not parse, and every task importing it
+    # failed for hours. Parsing both sides is cheap and catches that class outright.
+    try:
+        compile(path.read_bytes(), str(path), "exec", dont_inherit=True)
+    except SyntaxError as exc:
+        return f"line {exc.lineno}: {exc.msg}"
+    return None
+
+
 def compare(config: dict) -> dict:
     patterns = config.get("personal_patterns") or []
     personal = re.compile("|".join(patterns)) if patterns else None
     exclude = tuple(config.get("exclude") or ())
     accepted = config.get("accepted") or {}
-    report = {"modules": {}, "unaccepted": []}
+    report = {"modules": {}, "unaccepted": [], "syntax_errors": []}
     for module, live_root in (config.get("pairs") or {}).items():
         live, repo = _files(Path(live_root)), _files(ROOT / module)
         counts = {"identical": 0, "sanitised": 0, "code": [], "live_only": [], "repo_only": []}
+        for side, files in (("live", live), ("repo", repo)):
+            for rel, file in files.items():
+                if rel.endswith(".py") and (error := _syntax_error(file)):
+                    report["syntax_errors"].append({"file": f"{module}/{rel}", "side": side, "error": error})
         for rel in sorted(set(live) | set(repo)):
             key = f"{module}/{rel}"
             if key.startswith(exclude):
@@ -113,8 +127,15 @@ def main() -> int:
                   f"code={len(c['code']):3d} live_only={len(c['live_only']):3d} repo_only={len(c['repo_only']):3d}")
         for item in report["unaccepted"]:
             print(f"  UNACCEPTED {item['kind']:9s} {item['file']}")
-        print("release parity:", "passed" if not report["unaccepted"] else f"{len(report['unaccepted'])} unaccepted difference(s)")
-    return 0 if not report["unaccepted"] else 1
+        for item in report["syntax_errors"]:
+            print(f"  SYNTAX     {item['side']:9s} {item['file']} ({item['error']})")
+        problems = []
+        if report["unaccepted"]:
+            problems.append(f"{len(report['unaccepted'])} unaccepted difference(s)")
+        if report["syntax_errors"]:
+            problems.append(f"{len(report['syntax_errors'])} file(s) that do not parse")
+        print("release parity:", "passed" if not problems else "; ".join(problems))
+    return 0 if not report["unaccepted"] and not report["syntax_errors"] else 1
 
 
 if __name__ == "__main__":

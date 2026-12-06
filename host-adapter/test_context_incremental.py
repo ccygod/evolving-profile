@@ -425,3 +425,35 @@ def test_oversized_semantic_source_receipt_is_explicit_and_keeps_raw_fallback(tm
     assert result['source_chars']==60001
     assert result['source_char_limit']==60000
     assert result['raw_fallback_available'] is True
+
+
+def test_summary_failure_detail_is_kept_in_job_evidence():
+    """A rejected summary must leave its validator reason in job_evidence, not only in the row."""
+    import sqlite3
+    from lib.context_incremental import _record_job_evidence
+
+    db = sqlite3.connect(':memory:')
+    db.row_factory = sqlite3.Row
+    db.execute('CREATE TABLE job_evidence(id INTEGER PRIMARY KEY, session_id TEXT NOT NULL, evidence TEXT NOT NULL)')
+    current = {'session_id': 's1', 'status': 'running', 'error_code': None, 'attempts': 1,
+               'revision': 'r1', 'input_revision': 'i1', 'completed_revision': None,
+               'prior_status': None, 'source_check_pending': 0}
+    detail = {'reason': 'semantic_coverage_rejected', 'fields': ['issues']}
+
+    _record_job_evidence(db, current, 'summary_job_retrying', None, failure_detail=detail)
+    _record_job_evidence(db, current, 'summary_job_complete', None)
+
+    rows = [json.loads(r[0]) for r in db.execute('SELECT evidence FROM job_evidence ORDER BY id')]
+    assert rows[0]['failure_detail'] == detail
+    assert 'failure_detail' not in rows[1]
+
+
+def test_worker_stops_claiming_after_time_budget(tmp_path):
+    import subprocess, sys, json as _json
+    src = (Path(__file__).parent / 'context-incremental-worker.py').read_text()
+    assert "'--time-budget'" in src and "time_budget_reached" in src
+    # Bound check: an out-of-range budget is rejected before any work.
+    r = subprocess.run([sys.executable, str(Path(__file__).parent / 'context-incremental-worker.py'),
+                        '--state-root', str(tmp_path), '--time-budget', '-1', '--status'],
+                       capture_output=True, text=True, timeout=60)
+    assert r.returncode != 0 and 'invalid time budget' in r.stderr

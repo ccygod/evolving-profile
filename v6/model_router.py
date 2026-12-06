@@ -121,6 +121,8 @@ class ModelRouter:
             headers={
                 "Authorization": f"Bearer {ep.api_key}",
                 "Content-Type": "application/json",
+                # CDN-fronted gateways reject urllib's default User-Agent (403/1010).
+                "User-Agent": "evolving-profile/1.0",
             },
             method="POST",
         )

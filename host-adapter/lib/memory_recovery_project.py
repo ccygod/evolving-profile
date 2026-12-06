@@ -1,6 +1,7 @@
 """Automated Project navigation compilation from verified identity + exact sources."""
 from __future__ import annotations
 
+from . import http_identity  # noqa: F401  (default User-Agent for urllib)
 import hashlib
 import json
 import urllib.request

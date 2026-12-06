@@ -23,7 +23,9 @@ export function summarizeLocalBackups(files: BackupFile[]) {
     verified: items.some((item) => item.name.startsWith("SHA256SUMS-")),
     artifacts: {
       database: items.some((item) => item.name.startsWith("evolving-profile-db-")),
-      config: items.some((item) => item.name.startsWith("evolving-profile-config-") && item.name.endsWith(".tar.gz.enc")),
+      // Any encrypted config payload counts: the legacy tarball (.tar.gz.enc) and the
+      // content-addressed set (.cas-set.enc) are both complete config artifacts.
+      config: items.some((item) => item.name.startsWith("evolving-profile-config-") && item.name.endsWith(".enc")),
       capture: items.some((item) => item.name.startsWith("evolving-profile-capture-")),
     },
   })).sort((a, b) => b.modifiedMs - a.modifiedMs);

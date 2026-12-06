@@ -1,4 +1,21 @@
-# Evolving Profile 6.2.4
+# Evolving Profile 6.2.5
+
+## 6.2.5 — 2026-12-06
+
+Summary-pipeline recovery: a batch of background context summaries was failing or being cut off. Root causes fixed, quality gates unchanged.
+
+- **Desktop records no longer invent user turns**: `claude-code/desktop_rollout.py` skips `api-request-blob` replays that carry a `tool_result`. Host text beside them (for example "Tool loaded.") was read as a user message that no summary could cover, so review rejected the session every time. All 94 local desktop transcripts were checked; every real human phrase inside those blobs also exists as its own user entry, so nothing is lost.
+- **Job lease can no longer strand work**: `context-incremental-worker.py` stops claiming new jobs after `--time-budget` seconds (default 240) and `v6/daemon.py` runs the worker with an 840 s timeout, under the 900 s job lease. Before, a killed multi-job run left jobs `worker_lease_expired`.
+- **Reviewer feedback is now actionable**: a semantic veto records the user messages the reviewer named (`semantic_coverage_rejected` with `location.message_ref` and bounded `related_refs`), which allows one source-bound redraft that must pass a fresh independent review. An unlocated veto stays terminal. A located `user_intent_omitted` gets the same single redraft. A wrong episode-reference list from the reviewer gets the normal correction rounds; a wrong message-reference list stays terminal.
+- **Uncertain episode boundaries join instead of failing**: `scenario_model.py` / `scenario_episodes.py` resolve an uncertain boundary as the same episode (`uncertain_default_join`).
+- **Provider access**: `v6/model_router.py` and `host-adapter/lib/http_identity.py` send an explicit User-Agent, because CDN-fronted gateways rejected urllib's default (HTTP 403 / 1010).
+- **Operator tool**: `host-adapter/context-retry-grant.py` grants exactly one more attempt to failed jobs after an infrastructure repair (read-only dry run, plan hash, audit evidence, 64-job bound).
+- **Console**: the backup status counts both the legacy `.tar.gz.enc` and the content-addressed `.cas-set.enc` config artifacts, which removes a false "backup needs attention".
+- **Release gate**: `scripts/release-parity.py` also fails on any file that does not parse, on both sides.
+- **Portable defaults**: the MCP host adapter derives its guidance paths from its own location and the home directory instead of installer-rendered absolute paths.
+- Tests: stale fixtures in `test_retention_worker.py` and `test_scenario_episode_model.py` / `test_scenario_source*.py` updated; new tests for each behavior above.
+
+## 6.2.4 — 2026-12-03
 
 ## 6.2.4 — 2026-12-03
 

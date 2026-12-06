@@ -138,3 +138,45 @@ def test_bound_initial_feedback_can_make_exactly_one_new_review_request(tmp_path
     with pytest.raises(CoverageError):
         recovery.request_source_coverage_review(source,bundle,base_url='https://fixture.invalid',api_key='test',
             model='fixture',opener=forbidden,initial_validation_feedback=bad,max_validation_reselections=0)
+
+
+def test_semantic_veto_is_located_only_at_user_refs_the_reviewer_named(tmp_path):
+    _,_,source,bundle,_=fixture(tmp_path)
+    users=[f'm{i}' for i,m in enumerate(source['messages'],1) if m['role']=='user']
+    others=[f'm{i}' for i,m in enumerate(source['messages'],1) if m['role']!='user']
+    for issues,expected in [
+            ([{'message_ref':users[-1],'problem':'scope missing'}],users[-1]),
+            ([f'{users[0]} 的限制条件没有保留'],users[0]),
+            ([{'message_ref':others[0],'problem':'x'},'m999 missing'],None),
+            ([{'code':'missing_scope'}],None)]:
+        result=response_with_intents(source,bundle);result.update(accept=False,issues=issues);calls=[]
+        def opener(request,**_):calls.append(1);return io.BytesIO(encoded(result))
+        with pytest.raises(CoverageError) as caught:
+            request_source_coverage_review(source,bundle,base_url='https://fixture.invalid',api_key='test',model='fixture',opener=opener)
+        assert caught.value.reason=='semantic_coverage_rejected' and len(calls)==1
+        assert (caught.value.safe_detail().get('location') or {}).get('message_ref')==expected
+
+
+def test_wrong_episode_ref_echo_gets_a_correction_round_and_still_must_pass(tmp_path):
+    _,_,source,bundle,_=fixture(tmp_path)
+    good=response_with_intents(source,bundle);bad=copy.deepcopy(good)
+    bad['reviewed_episode_refs']=list(reversed(good['reviewed_episode_refs']))+['e99']
+    replies=[bad,good];calls=[]
+    def opener(request,**_):
+        calls.append(json.loads(request.data));return io.BytesIO(encoded(replies[len(calls)-1]))
+    audit=request_source_coverage_review(source,bundle,base_url='https://fixture.invalid',api_key='test',model='fixture',opener=opener)
+    assert audit['accept'] is True and len(calls)==2
+    assert json.dumps(good['reviewed_episode_refs']) in calls[1]['messages'][-1]['content']
+    calls.clear();replies=[bad,bad,bad,bad]
+    with pytest.raises(CoverageError) as caught:
+        request_source_coverage_review(source,bundle,base_url='https://fixture.invalid',api_key='test',model='fixture',
+                                       opener=opener,max_validation_reselections=1)
+    assert caught.value.reason=='episode_reference_coverage_mismatch' and len(calls)==2
+
+
+def test_related_refs_are_bounded_controlled_and_need_a_primary_ref():
+    detail=CoverageError('semantic_coverage_rejected',location={'message_ref':'m3',
+        'related_refs':['m3','m5','m5','secret text','m0',7]+[f'm{i}' for i in range(10,30)]}).safe_detail()
+    assert detail['location']['message_ref']=='m3'
+    assert detail['location']['related_refs']==['m5']+[f'm{i}' for i in range(10,16)]
+    assert 'location' not in CoverageError('semantic_coverage_rejected',location={'related_refs':['m5']}).safe_detail()

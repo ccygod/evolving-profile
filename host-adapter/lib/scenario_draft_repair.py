@@ -8,7 +8,9 @@ FOCUS_SCHEMA = 'evolving-profile.scenario-draft-repair-focus.v1'
 MAX_FOCUS_MESSAGES = 8
 # An explicit omission stays terminal for reviewer reselection. A caller may
 # instead request a new source-bound draft, which still requires fresh review.
-DRAFT_ONLY_REPAIR_ERRORS = frozenset({'user_intent_omitted'})
+# A semantic veto qualifies only once the reviewer named the user messages it
+# found missing (see _semantic_issue_location); an unlocated veto stays terminal.
+DRAFT_ONLY_REPAIR_ERRORS = frozenset({'user_intent_omitted', 'semantic_coverage_rejected'})
 
 def _substantive_draft_content(draft):
     def normalized(value):
@@ -95,7 +97,12 @@ def request_episode_bundle_draft_repair(source, bundle, diagnostic, *, base_url,
     parts = partition_source(source, [row['start_message_id'] for row in bundle['episodes'][1:]])
     part = parts[index]
     episode_source = state_partition_source(source, part['_messages'], part['source_revision'])
-    focused=[mid]
+    # Other user messages the reviewer named in the same episode join the focus;
+    # those in other episodes are left to the fresh review.
+    local_ids = {row['evidence_id'] for row in part['_messages']}
+    related = [by_ref[r]['evidence_id'] for r in detail['location'].get('related_refs', [])
+               if r in by_ref and by_ref[r]['role'] == 'user' and by_ref[r]['evidence_id'] in local_ids]
+    focused=list(dict.fromkeys([mid, *related]))[:MAX_FOCUS_MESSAGES]
     prior=bundle.get('draft_repair')
     if (isinstance(prior,dict) and prior.get('status')=='fresh_unreviewed'
             and prior.get('source_revision')==source['source_revision']
@@ -104,7 +111,7 @@ def request_episode_bundle_draft_repair(source, bundle, diagnostic, *, base_url,
         local_users={m['evidence_id'] for m in episode_source['messages'] if m['role']=='user'}
         if (not isinstance(old_ids,list) or any(not isinstance(value,str) or value not in local_users for value in old_ids)):
             raise ValueError('scenario_draft_repair_context_invalid')
-        keep=set(old_ids)|{mid}
+        keep=set(old_ids)|set(focused)
         if len(keep)>MAX_FOCUS_MESSAGES:raise ValueError('scenario_draft_repair_context_invalid')
         focused=[m['evidence_id'] for m in episode_source['messages'] if m['evidence_id'] in keep]
     focus = {'schema': FOCUS_SCHEMA, 'source_revision': episode_source['source_revision'],
