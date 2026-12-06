@@ -9,7 +9,7 @@
   - 审稿被否时记录其点名的用户消息，允许一次有来源约束的重写且必须重新独立审稿通过；审稿方写错 episode 引用列表时按常规纠错轮次处理；未点名的否决仍然终止。边界不确定时按同一 episode 处理；显式 User-Agent；新增一次性重试授权工具 `context-retry-grant.py`；备份状态同时识别 `.cas-set.enc`；`release-parity.py` 增加语法检查；MCP 适配器默认路径可移植。
 - 本地验证：host-adapter 全量 2131 项通过（另有 1 项依赖在线服务的目录测试在本机超时，改动前同样超时；`test_governed_mcp_http.py` 需要 fastmcp，系统 Python 未装）；转换器新增 3 项测试通过，另有 6 项旧测试在本次改动之前就已失败，与本次无关。重跑结果：积压的失败任务由 9 个降到 6 个，其余为长对话漏写，质量门槛未放宽。
 - 已知限制：6 个长对话仍未通过独立审稿，保持失败，不降低门槛。
-- GitHub 状态：待推送 `main`、`release/6.2.5`、Tag `v6.2.5` 至 `ccygod/evolving-profile` 与 `gtkj/evolving-profile`，并创建 Release。
+- GitHub 状态：已推送 `main`、`release/6.2.5`、Tag `v6.2.5`（提交 `2fd1b85`）至 `ccygod/evolving-profile` 与 `gtkj/evolving-profile`，并在双仓创建 `v6.2.5` Release；一致性检查通过（控制台 13 处与旧快照的差异已逐项登记并附证据）。
 
 ### 2026-12-03：6.2.4 Token 异常治理、三段式每日预算护栏与双模式降档
 
