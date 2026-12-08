@@ -379,3 +379,22 @@ def test_project_membership_change_during_review_is_held_without_overwriting_lat
     assert latest['projects'][0]['session_ids']==[source['thread_id'],'new-verified-member']
     assert len(latest['sessions'])==2
     assert latest['projects'][0].get('reviewer_kind')!='automated_project_source_coverage'
+
+
+def test_each_publication_gate_names_itself_and_keeps_the_public_code(tmp_path):
+    from lib.memory_recovery_scenario import CoverageError
+    root,path,source,bundle,review=fixture(tmp_path)
+    def reason(rv):
+        with pytest.raises(CoverageError,match='automated_source_coverage_incomplete') as caught:
+            publish_automated_session({},source,bundle,rv,coverage(source,bundle),root)
+        return caught.value.safe_detail()['reason']
+    failed=copy.deepcopy(review); failed['status']='model_review_failed'
+    assert reason(failed)=='publish_bundle_review_not_passed'
+    stale=copy.deepcopy(review); stale['bundle_sha256']='0'*64
+    assert reason(stale)=='publish_bundle_review_binding_mismatch'
+    issues=copy.deepcopy(review); issues['issues']=['missing']
+    assert reason(issues)=='publish_bundle_review_incomplete'
+    episode=copy.deepcopy(review); episode['episode_reviews'][0]['issues']=['x']
+    assert reason(episode)=='publish_episode_review_not_passed'
+    chunks=copy.deepcopy(review); chunks['episode_reviews'][0]['review_coverage']={'source_chunk_count':2,'reviewed_chunk_count':1,'all_chunks_accepted':True}
+    assert reason(chunks)=='publish_cross_chunk_claims_unreviewed'

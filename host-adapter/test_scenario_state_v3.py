@@ -61,7 +61,8 @@ class ScenarioStateV3Tests(unittest.TestCase):
         self.assertEqual(prior['role'],'assistant')
         self.assertEqual(prior['supported_message_refs'],['id2'])
         self.assertEqual(prior['field_text'],'旧报告尚待核验')
-        self.assertEqual(prior['summary_paths'],['full'])
+        # Earlier reports now also reach the standard tier (2026-12-08).
+        self.assertEqual(prior['summary_paths'],['standard','full'])
 
     def test_model_receives_claim_cardinality_limits_without_weakening_source_guard(self):
         original=source([('user',f'第{i}项项目条件') for i in range(1,6)]+[('assistant','已答复，结果未独立核验')])
@@ -864,11 +865,32 @@ class ScenarioStateV3Tests(unittest.TestCase):
                'phase':'assistant_reported','constraints':[],'corrections':[],
                'assistant_reports':[claim(report,'id2')],'unresolved':[]}
         draft=validate_state_draft(original,state,model='test')
-        self.assertIn('最近进展（助手报告，未独立核验）：助手自述已生成报告',draft['summaries']['compact'])
-        self.assertIn('…',draft['summaries']['compact'])
+        # Fits the compact budget: the whole latest report, not an 80-char cut (2026-12-08).
+        self.assertIn('最近进展（助手报告，未独立核验）：'+report,draft['summaries']['compact'])
         self.assertIn(report,draft['summaries']['standard'])
         for tier,text in draft['summaries'].items():
             self.assertLessEqual(len(text),BUDGETS['session'][tier]['max_chars'])
+
+    def test_compact_falls_back_to_the_excerpt_when_the_whole_report_would_exceed_its_budget(self):
+        report='助手自述已生成报告；'+'尚需外部核验。'*24
+        original=source([('user','编制报告'),('assistant',report)])
+        long='对象说明'*44
+        state={'subject':claim(long,'id1'),'goal':claim(long,'id1'),
+               'phase':'assistant_reported','constraints':[],'corrections':[],
+               'assistant_reports':[claim(report,'id2')],'unresolved':[]}
+        draft=validate_state_draft(original,state,model='test')
+        self.assertIn('最近进展（助手报告，未独立核验）：助手自述已生成报告',draft['summaries']['compact'])
+        self.assertIn('…',draft['summaries']['compact'])
+        self.assertLessEqual(len(draft['summaries']['compact']),BUDGETS['session']['compact']['max_chars'])
+
+    def test_latest_report_is_kept_even_when_a_later_user_request_is_pending(self):
+        original=source([('user','做视频'),('assistant','最终视频已交付，含中文旁白和字幕'),('user','再改一下音量')])
+        state={'subject':claim('视频','id1'),'goal':claim('再改一下音量','id3'),
+               'phase':'requested','constraints':[],'corrections':[],
+               'assistant_reports':[claim('最终视频已交付，含中文旁白和字幕','id2')],
+               'unresolved':[claim('再改一下音量','id3')]}
+        draft=validate_state_draft(original,state,model='test')
+        self.assertIn('最终视频已交付',draft['summaries']['compact'])
 
     def test_recent_report_follows_source_order_even_when_model_array_is_reversed(self):
         original=source([('user','EP里的线索是否有作用'),('assistant','尚未核对EP记录，不能断言无效'),

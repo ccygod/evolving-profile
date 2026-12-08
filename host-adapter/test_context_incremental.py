@@ -95,6 +95,26 @@ def test_leases_resume_after_crash_and_retry_limit_keeps_raw_available(tmp_path)
     assert read_context_index(p.index)['sessions'][0]['status'] == 'raw_available_summary_failed'
 
 
+def test_reviewer_words_are_kept_locally_but_never_in_the_index(tmp_path):
+    import stat
+    from lib.context_incremental import ContextIncremental
+    from lib.memory_recovery_scenario import CoverageError
+    sid=str(uuid.uuid4());rollout(tmp_path/'sessions',sid)
+    p=ContextIncremental(tmp_path/'state',tmp_path/'sessions');p.discover(now=100)
+    said='m3 贴的配置没有写进摘要：缺少 TODO_SERVER_URL'
+    def reject(*_args,**_kwargs):
+        raise CoverageError('semantic_coverage_rejected',fields=('accept','issues'),location={'message_ref':'m3'},review_issues=[said])
+    result=p.run_once({},now=200,processor=reject)
+    assert result['failure_detail']['reason']=='semantic_coverage_rejected'
+    path=tmp_path/'state'/'context'/'review-diagnostics'/f'{sid}.jsonl'
+    row=json.loads(path.read_text(encoding='utf-8').splitlines()[-1])
+    assert row['issues']==[said] and row['failure_detail']['location']=={'message_ref':'m3'}
+    assert stat.S_IMODE(path.stat().st_mode)==0o600
+    assert said not in json.dumps(read_context_index(p.index))      # the index and console never see it
+    with p.db() as db:
+        assert said not in json.dumps([r[0] for r in db.execute('SELECT evidence FROM job_evidence')])
+
+
 def test_coverage_rejection_persists_safe_reason_without_changing_retry_budget(tmp_path):
     from lib.context_incremental import ContextIncremental
     from lib.memory_recovery_scenario import CoverageError

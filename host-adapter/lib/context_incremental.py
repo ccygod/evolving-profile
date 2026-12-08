@@ -8,6 +8,7 @@ from __future__ import annotations
 from . import http_identity  # noqa: F401  (default User-Agent for urllib)
 import hashlib
 import json
+import os
 import sqlite3
 import shutil
 import tempfile
@@ -513,7 +514,42 @@ def _probe_provider_models(config):
     return False
 
 
+def episode_review_allows_repair(review, bundle, source, ref, bundle_sha):
+    """May a source-bound redraft of ref's episode proceed despite this episode review?
+
+    A clean review always may. A rejected one may too when every rejected episode is
+    the one the redraft regenerates: the new draft gets fresh reviews at both gates,
+    so nothing is published on the old verdict. Before 2026-12-08 any episode-review
+    issue skipped the redraft silently (25994ebd failed on a veto it never got to fix).
+    Returns (allowed, notes): notes carry that episode's review issues to the redraft.
+    """
+    if (review.get('bundle_sha256') != bundle_sha
+            or review.get('parent_source_revision') != source['source_revision']):
+        return False, []
+    if review.get('status') == 'model_review_passed' and review.get('issues') == []:
+        return True, []
+    by_ref = {f'm{i}': m for i, m in enumerate(source['messages'], 1)}
+    message = by_ref.get(ref)
+    target = next((e.get('episode_id') for e in bundle['episodes']
+                   if message and message['evidence_id'] in (e.get('message_ids') or [])), None)
+    rows = review.get('episode_reviews') if isinstance(review.get('episode_reviews'), list) else []
+    bad = [r for r in rows if isinstance(r, dict) and (r.get('status') != 'model_review_passed' or r.get('issues'))]
+    if target is None or not bad or any(r.get('episode_id') != target for r in bad):
+        return False, []
+    notes = []
+    for issue in bad[0].get('issues') or []:
+        if isinstance(issue, dict) and isinstance(issue.get('detail'), str) and issue['detail'].strip():
+            notes.append({'message_ref': ref, 'problem': f"片段审查意见（{issue.get('code')}）：{issue['detail']}"})
+    return True, notes[:4]
+
+
 def process_summary(source, row, session_root, config):
+    # Turn cards (2026-12-08): per-turn records instead of whole-Session drafts, behind a
+    # switch file so the old flow stays available and can be restored at any time.
+    if config.get('_turn_card_root') is not None:
+        from .scenario_turn_cards import turn_cards_enabled, process_turn_card_summary
+        if turn_cards_enabled(config['_turn_card_root'], source.get('thread_id')):
+            return process_turn_card_summary(source, row, session_root, config)
     from .scenario_model import request_episode_bundle, request_episode_bundle_review, fingerprint_episode_bundle
     from .memory_recovery_scenario import (request_source_coverage_review, publish_automated_session,
         CoverageError,RESELECTABLE_MAPPING_ERRORS,MandatorySourceBudgetError,MAX_COVERAGE_INPUT_CHARS,MAX_SOURCE_CHARS)
@@ -540,11 +576,26 @@ def process_summary(source, row, session_root, config):
     repair_passes = min(1, max(0, configured_passes)) if type(configured_passes) is int else 0
     active_params = params
     repair_guard = None
+    review = None
+    repairs_done = []
+    asked_message_ids = set()
+    fill_receipts = []
     try:
         for repair_index in range(repair_passes + 1):
             # A reusable draft is not acceptance: both independent review stages
             # and the exact publication/source gates run again on every attempt.
             if repair_guard is not None: repair_guard()
+            # Off by default since 2026-12-08: the pilot did not reach its bar (2 of 7 at most)
+            # and turn cards make coverage structural. Kept for an explicit opt-in only.
+            if config.get('_scenario_coverage_fill') is True:
+                # Count in code what no field cites, and fill each gap from that one message,
+                # before any review sees the draft (2026-12-08 pilot). A filled bundle has a
+                # new fingerprint, so both reviews run on it as on any new draft.
+                from .scenario_coverage_ledger import fill_coverage_gaps
+                bundle, fill_receipt = fill_coverage_gaps(source, bundle, **active_params,
+                                                          skip_message_ids=asked_message_ids)
+                asked_message_ids.update(g['message_id'] for g in fill_receipt['gaps'])
+                fill_receipts.append({k: v for k, v in fill_receipt.items() if k != 'source_revision'})
             source_snapshot = json.dumps(source, sort_keys=True, ensure_ascii=False)
             bundle_sha = fingerprint_episode_bundle(bundle)
             review = request_episode_bundle_review(source, bundle, **active_params)
@@ -558,13 +609,17 @@ def process_summary(source, row, session_root, config):
                 # A located explicit omission gets the same single, source-bound redraft as a
                 # mapping error; the new draft still needs fresh independent review to publish.
                 from .scenario_draft_repair import DRAFT_ONLY_REPAIR_ERRORS
-                if (repair_index >= repair_passes
-                        or detail['reason'] not in (RESELECTABLE_MAPPING_ERRORS | DRAFT_ONLY_REPAIR_ERRORS)
-                        or ref not in user_refs or review.get('status') != 'model_review_passed'
-                        or review.get('issues') != [] or review.get('bundle_sha256') != bundle_sha
-                        or review.get('parent_source_revision') != source['source_revision']
-                        or fingerprint_episode_bundle(bundle) != bundle_sha
-                        or json.dumps(source, sort_keys=True, ensure_ascii=False) != source_snapshot):
+                gate_ok, gate_notes = episode_review_allows_repair(review, bundle, source, ref, bundle_sha)
+                skipped = ('repair_passes_used' if repair_index >= repair_passes
+                           else 'reason_not_repairable' if detail['reason'] not in (RESELECTABLE_MAPPING_ERRORS | DRAFT_ONLY_REPAIR_ERRORS)
+                           else 'location_not_a_user_message' if ref not in user_refs
+                           else 'episode_review_rejected_elsewhere' if not gate_ok
+                           else 'draft_or_source_changed' if (fingerprint_episode_bundle(bundle) != bundle_sha
+                                or json.dumps(source, sort_keys=True, ensure_ascii=False) != source_snapshot)
+                           else None)
+                if skipped:
+                    # Say why no redraft ran; the final error used to hide it (2026-12-08).
+                    error.repair_skipped = skipped
                     raise
                 # A new paid sweep needs current original source and permission,
                 # not only a stale in-memory draft. Keep the original failure
@@ -582,6 +637,7 @@ def process_summary(source, row, session_root, config):
                     paths = [Path(path) for path in source['source_files']]
                     raw_revision = _revision(paths)
                 except (OSError, ValueError, KeyError):
+                    error.repair_skipped = 'live_source_or_permission_check_failed'
                     raise error
                 def check_repair_source():
                     try:
@@ -607,14 +663,27 @@ def process_summary(source, row, session_root, config):
                 active_params = {**params, 'opener':guarded_opener}
                 repair_guard()
                 try:
-                    bundle = request_episode_bundle_draft_repair(source, bundle, diagnostic, **active_params)
+                    bundle = request_episode_bundle_draft_repair(source, bundle, diagnostic, **active_params,
+                                                                 reviewer_findings=(error.review_issues or []) + gate_notes)
                 except ValueError as repair_error:
-                    if str(repair_error)=='scenario_draft_repair_no_content_change':raise error
+                    if str(repair_error)=='scenario_draft_repair_no_content_change':
+                        error.repair_skipped = 'redraft_returned_unchanged_content'
+                        raise error
                     raise
+                repairs_done.append(detail['reason'])
                 continue
             if repair_guard is not None: repair_guard()
             return publish_automated_session(row, source, bundle, review, audit, session_root)
     except ValueError as error:
+        # Local diagnostics only (run_once writes them to a 0600 file): what the episode
+        # review said, and whether a redraft already ran in this attempt.
+        if review is not None and (review.get('status') != 'model_review_passed' or review.get('issues')):
+            try: error.episode_review_issues = list(review.get('issues') or [])
+            except (AttributeError, TypeError): pass
+        try:
+            error.repairs_done = list(repairs_done)
+            error.coverage_fill = list(fill_receipts)
+        except (AttributeError, TypeError): pass
         if checkpoint is not None:
             try: checkpoint.invalidate(str(error))
             except (OSError, ValueError): pass  # Preserve the original rejection.
@@ -889,7 +958,30 @@ class ContextIncremental:
         return True
 
     @_serialized
-    def fail(self, job, code, *, now=None, terminal=False, protected=False, failure_detail=None, qualification=None):
+    def _keep_review_issues(self, job, detail, issues, now=None, *, stage='source_coverage', extra=None):
+        """Keep what the reviewer said when it vetoed a summary, for the operator only.
+
+        failure_detail stays a closed set of codes (it reaches the index and the console);
+        the reviewer's words can quote the source, so they go to a local 0600 file instead.
+        Without them a rejection only says where it failed, not why (2026-12-08).
+        """
+        try:
+            path = self.root / 'review-diagnostics' / f"{''.join(c for c in str(job['session_id']) if c.isalnum() or c in '-_')[:80]}.jsonl"
+            path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            kept = [(i if isinstance(i, str) else json.dumps(i, ensure_ascii=False))[:4000] for i in issues[:20]]
+            row = {'recorded_at': datetime.fromtimestamp(now or time.time(), timezone.utc).isoformat(),
+                   'session_id': job['session_id'], 'attempt': job.get('attempts'), 'revision': job.get('revision'),
+                   'failure_detail': detail, 'stage': stage, 'issues': kept,
+                   **({key: value for key, value in extra.items() if key in {'repair_skipped', 'repairs_done', 'coverage_fill'}}
+                      if isinstance(extra, dict) else {})}
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+            with os.fdopen(fd, 'a', encoding='utf-8') as handle:
+                handle.write(json.dumps(row, ensure_ascii=False) + '\n')
+        except Exception:
+            pass   # diagnostics must never change the job's outcome
+
+    def fail(self, job, code, *, now=None, terminal=False, protected=False, failure_detail=None, qualification=None,
+             fallback_refund=False):
         now = time.time() if now is None else now
         status = 'protected' if protected else 'failed' if terminal or job['attempts'] >= 3 else 'retrying'
         if not protected and code == 'scenario_source_no_user_messages': status = 'source_not_applicable'
@@ -897,10 +989,23 @@ class ContextIncremental:
         with self.db() as db:
             current = db.execute('SELECT * FROM jobs WHERE session_id=? AND revision=? AND token=?',
                 (job['session_id'], job['revision'], job['token'])).fetchone()
+            due = now + min(300, 30 * 2 ** job['attempts'])
+            attempts = job['attempts']
+            if current and fallback_refund and status in {'failed', 'retrying'} and not protected:
+                # A fallback model rejected this while the primary was down. Once per source
+                # revision, give the attempt back and retry after the primary's next probe,
+                # instead of spending the job's budget on the weaker model.
+                used = db.execute("SELECT count(*) FROM job_evidence WHERE session_id=? AND evidence LIKE ? AND evidence LIKE ?",
+                    (job['session_id'], '%"kind": "summary_job_fallback_deferred"%',
+                     '%"revision": ' + json.dumps(job['revision']) + '%')).fetchone()[0]
+                if not used:
+                    from .provider_breaker import PROBE_INTERVAL_SECONDS
+                    status, attempts, due = 'retrying', max(0, job['attempts'] - 1), now + PROBE_INTERVAL_SECONDS
+                    _record_job_evidence(db, current, 'summary_job_fallback_deferred', qualification, failure_detail=failure_detail)
             if current:
                 _record_job_evidence(db, current, 'summary_job_' + status, qualification, failure_detail=failure_detail)
-            changed = db.execute('UPDATE jobs SET status=?,due=?,lease_until=0,token=NULL,error_code=? WHERE session_id=? AND revision=? AND token=?',
-                (status, now + min(300, 30 * 2 ** job['attempts']), code, job['session_id'], job['revision'], job['token'])).rowcount
+            changed = db.execute('UPDATE jobs SET status=?,due=?,lease_until=0,token=NULL,error_code=?,attempts=? WHERE session_id=? AND revision=? AND token=?',
+                (status, due, code, attempts, job['session_id'], job['revision'], job['token'])).rowcount
             if changed and qualification is not None and qualification.get('status')=='waiting_source':
                 # An unavailable/ambiguous source is not a new semantic input.
                 # Preserve the last comparable baseline and its spent budget.
@@ -1027,6 +1132,15 @@ class ContextIncremental:
             is_primary = candidate is primary
             try:
                 result = processor(source, row, self.session_root, candidate)
+            except (ValueError, KeyError, StopIteration) as error:
+                # Validation failures stay on this model (never retried elsewhere), but record
+                # which model produced them: a fallback's rejection is not the primary's verdict.
+                try:
+                    error.served_model = str(candidate.get('EVOLVING_PROFILE_API_LLM_MODEL') or '')[:80]
+                    error.served_by_fallback = not is_primary
+                except (AttributeError, TypeError):
+                    pass
+                raise
             except (urllib.error.URLError, TimeoutError, ConnectionError) as error:
                 last = error
                 if is_primary:
@@ -1115,7 +1229,7 @@ class ContextIncremental:
             processor_config = config
             if processor is process_summary:
                 processor_config = {**config, '_scenario_checkpoint_root': self.root / 'summary-checkpoints',
-                                    '_scenario_state_root': self.root.parent}
+                                    '_scenario_state_root': self.root.parent, '_turn_card_root': self.root / 'turn-cards'}
             published = self._process_with_fallbacks(processor, source, row, processor_config)
             if published.get('status') not in {'model_reviewed', 'episode_directory_ready'}:
                 raise ValueError('scenario_model_review_not_accepted')
@@ -1139,7 +1253,24 @@ class ContextIncremental:
             from .scenario_state_v3 import StateValidationError
             from .scenario_model import StateRoleError
             detail=error.safe_detail() if isinstance(error,(CoverageError,StateValidationError,StateRoleError)) else None
-            return {'status':self.fail(job,code,now=now,terminal=not retryable,failure_detail=detail),
+            repair_info={k:v for k,v in (('repair_skipped',getattr(error,'repair_skipped',None)),
+                                         ('repairs_done',getattr(error,'repairs_done',None)),
+                                         ('coverage_fill',getattr(error,'coverage_fill',None))) if v not in (None,[])}
+            if isinstance(error,CoverageError) and error.review_issues:
+                self._keep_review_issues(job,detail,error.review_issues,now,stage='source_coverage',extra=repair_info)
+            if getattr(error,'episode_review_issues',None):
+                self._keep_review_issues(job,detail,error.episode_review_issues,now,stage='episode_review',extra=repair_info)
+            elif repair_info and not (isinstance(error,CoverageError) and error.review_issues):
+                self._keep_review_issues(job,detail,[],now,stage='repair_decision',extra=repair_info)
+            served=getattr(error,'served_model',None)
+            fallback=getattr(error,'served_by_fallback',None) is True
+            if served or getattr(error,'repeated_answer',False):
+                # Which model answered, and whether it only repeated an earlier answer. Model
+                # names are configuration, not secrets; the provider route is a plain flag.
+                detail={**(detail or {}),**({'model':served,'provider_route':'fallback' if fallback else 'primary'} if served else {}),
+                        **({'repeated_model_answer':True} if getattr(error,'repeated_answer',False) else {})}
+            return {'status':self.fail(job,code,now=now,terminal=not retryable,failure_detail=detail,
+                                       fallback_refund=fallback and code not in SOURCE_WAIT_ERRORS),
                     'error_code':code,'session_id':job['session_id'],**({'failure_detail':detail} if detail is not None else {}),
                     **({'provider_calls':0,'raw_fallback_available':error.raw_available} if isinstance(error,MandatorySourceBudgetError) else {})}
         except Exception as error:

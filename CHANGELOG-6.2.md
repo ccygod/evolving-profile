@@ -1,4 +1,17 @@
-# Evolving Profile 6.2.5
+# Evolving Profile 6.2.6
+
+## 6.2.6 — 2026-12-08
+
+Scenario summaries are now recorded one turn at a time ("turn cards") instead of re-drafting and re-reviewing a whole Session on every change. Background: 107 of 205 published Sessions had been redone whole more than once (one 57 times), and a batch of Sessions kept failing review after six rounds of fixes because a draft had to be short and complete for many turns at once while two reviewers and a redraft disagreed (for example the redraft flipped an answered phase to "requested").
+
+- **Turn cards** (`host-adapter/lib/scenario_turn_cards.py`): one small model call writes a card for one turn (a user message plus the answers that follow it) and one small call reviews it against that turn alone. User wording enters only as whole clauses chosen by index and restored verbatim by the host; the assistant part is 1-2 labelled self-reports of the turn's last real answer. Cards are stored by the turn's fingerprint (0600), so an unchanged turn is never redone.
+- **Code decides what code can count**: phase and open requests come from whether a turn has a real answer (host errors such as timeouts and rate-limit notices are not answers); coverage is structural (every turn must have a reviewed card). Only subject/goal is one small call over the episode's cards, and it is reviewed too.
+- **Same publication gates**: the assembled state passes the unchanged state validator and renderer, the unchanged episode-bundle validator, and the same live re-read and byte-level source check. The publish function was split into `verify_live_source`, `episode_publication` and `session_publication` with identical behaviour for the existing flow; `accepted_session_source` recognises turn-card rows.
+- **Format retries the way small models follow**: a format problem goes back as a separate message after the model's own previous answer, naming the exact count ("369 characters", "3 items"); text is never truncated by the host.
+- **Switch**: `~/.evolving-profile/context/turn-cards/settings.json` (`{"all": true}` or `{"session_ids": [...]}`); without it the previous flow runs unchanged.
+- **Earlier fixes in the same line of work**: reviewer notes are passed to the one allowed redraft; each publication gate names itself in the local diagnostics; clause splitting keeps runs of closing marks; host error and interrupt markers are not treated as answers; latest-report rendering shows the full latest report(s); state rules are versioned so stored drafts rebuild under the rules they were written with. The coverage-fill pilot (`scenario_coverage_ledger.py`) did not reach its bar and is off by default.
+- Results on this machine: of 30 Sessions that had failed review, 28 published after the switch; 4 of 5 previously published Sessions re-built with turn cards passed review unchanged (the fifth passed after the two-report change). A 24-turn Session took about 100 s instead of 5-10 minutes.
+- Tests: host-adapter 2193 passed (17 new turn-card tests).
 
 ## 6.2.5 — 2026-12-06
 

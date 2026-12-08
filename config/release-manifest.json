@@ -1,8 +1,8 @@
 {
   "product": "Evolving Profile",
-  "product_version": "6.2.5",
+  "product_version": "6.2.6",
   "release_channel": "stable",
-  "build_id": "ep625-summary-pipeline-recovery",
+  "build_id": "ep626-turn-card-summaries",
   "schema_versions": {
     "runtime_settings": "1",
     "backup_settings": "1",

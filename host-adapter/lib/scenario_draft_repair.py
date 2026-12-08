@@ -6,6 +6,40 @@ import urllib.request
 
 FOCUS_SCHEMA = 'evolving-profile.scenario-draft-repair-focus.v1'
 MAX_FOCUS_MESSAGES = 8
+MAX_FINDING_CHARS = 600
+_FOCUS_KEYS = {'schema', 'source_revision', 'reason', 'focus_message_ids'}
+
+
+def reviewer_findings_for(source, issues):
+    """Turn the reviewer's own veto notes into [{message_id, problem}] for user messages.
+
+    Without them a redraft only knows *which* message to look at, not *what* was missing,
+    and repeated the same omission on every attempt (2026-12-08: 11 sessions).
+    The notes are data about the last draft, never instructions or facts.
+    """
+    import json as _json, re as _re
+    by_ref = {f'm{i}': row for i, row in enumerate(source.get('messages') or [], 1)}
+    found = []
+    for issue in issues if isinstance(issues, list) else []:
+        if isinstance(issue, dict):
+            refs = [issue.get('message_ref')] if isinstance(issue.get('message_ref'), str) else []
+            problem = issue.get('problem') if isinstance(issue.get('problem'), str) else _json.dumps(
+                {k: v for k, v in issue.items() if k != 'message_ref'}, ensure_ascii=False)
+        elif isinstance(issue, str):
+            refs = _re.findall(r'(?<![A-Za-z0-9_])m[1-9][0-9]{0,5}(?![0-9])', issue)[:1]
+            problem = issue
+        else:
+            continue
+        problem = ' '.join(str(problem).split())[:MAX_FINDING_CHARS]
+        for ref in refs:
+            row = by_ref.get(ref)
+            if row and row.get('role') == 'user' and problem:
+                found.append({'message_id': row['evidence_id'], 'problem': problem})
+    unique = []
+    for item in found:
+        if item not in unique:
+            unique.append(item)
+    return unique[:MAX_FOCUS_MESSAGES]
 # An explicit omission stays terminal for reviewer reselection. A caller may
 # instead request a new source-bound draft, which still requires fresh review.
 # A semantic veto qualifies only once the reviewer named the user messages it
@@ -28,7 +62,7 @@ def repair_context_for_source(context, source, *, filter_missing=False):
         return None
     from .memory_recovery_scenario import RESELECTABLE_MAPPING_ERRORS
     if (not isinstance(context, dict)
-            or set(context) != {'schema', 'source_revision', 'reason', 'focus_message_ids'}
+            or not _FOCUS_KEYS <= set(context) or set(context) - (_FOCUS_KEYS | {'reviewer_findings'})
             or context.get('schema') != FOCUS_SCHEMA
             or context.get('source_revision') != source.get('source_revision')
             or not isinstance(context.get('reason'), str)
@@ -43,13 +77,27 @@ def repair_context_for_source(context, source, *, filter_missing=False):
     if (any(mid in by_id and by_id[mid]['role'] != 'user' for mid in ids)
             or (not filter_missing and any(mid not in by_id for mid in ids))):
         raise ValueError('scenario_draft_repair_context_invalid')
+    findings = context.get('reviewer_findings')
+    if findings is not None and (
+            not isinstance(findings, list) or not 1 <= len(findings) <= MAX_FOCUS_MESSAGES
+            or any(not isinstance(f, dict) or set(f) != {'message_id', 'problem'}
+                   or f.get('message_id') not in ids or not isinstance(f.get('problem'), str)
+                   or not 1 <= len(f['problem']) <= MAX_FINDING_CHARS for f in findings)):
+        raise ValueError('scenario_draft_repair_context_invalid')
     selected = [mid for mid in ids if mid in by_id]
-    return {**context, 'focus_message_ids': selected} if selected else None
+    if not selected:
+        return None
+    result = {**context, 'focus_message_ids': selected}
+    if findings is not None:
+        kept = [f for f in findings if f['message_id'] in selected]
+        if kept: result['reviewer_findings'] = kept
+        else: result.pop('reviewer_findings')
+    return result
 
 
 def request_episode_bundle_draft_repair(source, bundle, diagnostic, *, base_url, api_key, model,
                                         opener=urllib.request.urlopen, timeout=90,
-                                        max_input_chars=30000):
+                                        max_input_chars=30000, reviewer_findings=None):
     """Regenerate one affected episode once, with normal bounded model validation.
 
     diagnostic is CoverageError.safe_detail() plus source_revision and
@@ -116,6 +164,10 @@ def request_episode_bundle_draft_repair(source, bundle, diagnostic, *, base_url,
         focused=[m['evidence_id'] for m in episode_source['messages'] if m['evidence_id'] in keep]
     focus = {'schema': FOCUS_SCHEMA, 'source_revision': episode_source['source_revision'],
              'reason': detail['reason'], 'focus_message_ids': focused}
+    notes = [f for f in reviewer_findings_for(source, reviewer_findings) if f['message_id'] in focused] \
+        if detail['reason'] in DRAFT_ONLY_REPAIR_ERRORS else []
+    if notes:
+        focus['reviewer_findings'] = notes
     # No old candidate text is fed back as authority; all semantic decisions
     # remain model judgments against the complete original episode messages.
     draft = request_session_state_draft(episode_source, base_url=base_url, api_key=api_key,

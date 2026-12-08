@@ -5,12 +5,19 @@ from __future__ import annotations
 import json
 import re
 import copy
+import contextvars
 from datetime import datetime, timezone
 
 from .context_summary import BUDGETS, bounded_summary
 
 
 FORM_TAG = "send_user_message_question_reply"
+# Drafts made under these rules carry state_rules=CURRENT_STATE_RULES. A stored draft
+# without it was made under the earlier rules and is rebuilt with them, so published
+# summaries keep validating byte for byte after a rule change (2026-12-08 pilot:
+# clause punctuation runs, host errors are not answers, fuller report rendering).
+CURRENT_STATE_RULES = "scenario-state-rules.2026-12-08b"
+_LEGACY_STATE_RULES = contextvars.ContextVar("scenario_legacy_state_rules", default=False)
 FORM_PATTERN = re.compile(rf"^\s*<{FORM_TAG}>\s*(.*?)\s*</{FORM_TAG}>\s*$", re.S)
 STATE_FIELDS = ("subject", "goal", "phase", "constraints", "corrections", "assistant_reports", "unresolved")
 STATE_LIMITS={'text_max_chars_per_claim':180,'message_ids_min_per_claim':1,
@@ -98,7 +105,11 @@ def whole_user_clauses(text):
         return [normalized] if normalized else []
     clauses=[normalized] if normalized else []
     segments=[];start=0
-    for delimiter in re.finditer(r'[。；;？！]|[!?](?=\s|$)',normalized):
+    # A run of closing marks ("吗！！", "?!") ends one sentence: splitting after the
+    # first mark dropped the rest from the verbatim clause (2026-12-08, 3ef0d53c m17).
+    pattern=(r'[。；;？！]|[!?](?=\s|$)' if _LEGACY_STATE_RULES.get()
+             else r'[。；;？！?!]*[。；;？！](?:[。；;？！?!])*|[!?]+(?=\s|$)')
+    for delimiter in re.finditer(pattern,normalized):
         segments.append(normalized[start:delimiter.end()]);start=delimiter.end()
     if start<len(normalized):segments.append(normalized[start:])
     for segment in segments:
@@ -230,6 +241,34 @@ def parse_form_reply(text: str) -> list[dict] | None:
     return result
 
 
+# Host/transport text that is not a turn of the conversation: an assistant "reply" that
+# is only a transport error, and the host's interrupt marker in a user row. They were
+# read as real answers, so a turn answered only by "Request timed out" or a 429 got
+# phase "assistant_reported" and every reviewer rejected it (2026-12-08: 15547278,
+# 9c2710c6). The text stays in the source; only answeredness/phase ignore it.
+_HOST_NON_ANSWER = re.compile(
+    r"(?:Request timed out\.?|No response requested\.?|API Error:.{0,3000}"
+    r"|You've hit your [^\n]{0,80}limit[^\n]{0,160}"
+    r"|\[Request interrupted by user[^\]]{0,80}\])", re.S)
+
+
+def is_host_non_turn(message) -> bool:
+    """True for transport errors and host interrupt markers; never for real wording."""
+    if not isinstance(message, dict):
+        return False
+    text = str(message.get("text") or "").strip()
+    # A long body is allowed only for "API Error:" (it carries the provider's JSON).
+    return bool(text) and len(text) <= 3200 and _HOST_NON_ANSWER.fullmatch(text) is not None
+
+
+def last_conversation_message(source: dict):
+    """The last message that is a real turn (host errors/interrupt markers skipped)."""
+    rows = source.get("messages") or []
+    if _LEGACY_STATE_RULES.get():
+        return rows[-1] if rows else None
+    return next((row for row in reversed(rows) if not is_host_non_turn(row)), rows[-1] if rows else None)
+
+
 def project_source_messages(source: dict) -> list[dict]:
     from source_safety import mask_text
 
@@ -246,6 +285,8 @@ def project_source_messages(source: dict) -> list[dict]:
                 kind = "structured_user_answer"
             else:
                 body, kind = "[结构化表单答复无法解析，需回读原文]", "opaque_structured_reply"
+        elif is_host_non_turn(row):
+            body, kind = raw, "host_error_not_an_answer"
         else:
             body = raw
             kind = "user_direct" if row.get("role") == "user" else "assistant_report_only"
@@ -423,7 +464,8 @@ def _ensure_explicit_corrections(state: dict, source: dict) -> None:
     state["corrections"] = corrections
 
 
-def _render_tiers(state: dict) -> dict:
+def _render_tiers_legacy(state: dict) -> dict:
+    """Rendering for drafts made before CURRENT_STATE_RULES; kept byte-identical."""
     compact_lines = [f"对象：{state['subject']['text']}", f"任务：{state['goal']['text']}",
                      f"当前阶段：{PHASE_LABELS[state['phase']]}"]
     standard_lines = list(compact_lines)
@@ -461,7 +503,82 @@ def _render_tiers(state: dict) -> dict:
     return {"compact": compact, "standard": standard, "full": "\n".join(full_lines)}
 
 
-def validate_state_draft(source: dict, state: dict, *, model: str, user_claim_protocol=None) -> dict:
+
+def _render_tiers(state: dict) -> dict:
+    if _LEGACY_STATE_RULES.get():
+        return _render_tiers_legacy(state)
+    compact_lines = [f"对象：{state['subject']['text']}", f"任务：{state['goal']['text']}",
+                     f"当前阶段：{PHASE_LABELS[state['phase']]}"]
+    standard_lines = list(compact_lines)
+    reports=state["assistant_reports"]
+    # Reports taken from the same answer as the latest one are one turn, not a history:
+    # labelling some of them "此前" implied answers that never happened (2026-12-08b).
+    latest_ids=set(reports[-1]["message_ids"]) if reports else set()
+    latest=[r for r in reports if latest_ids & set(r["message_ids"])]
+    earlier=[r for r in reports if not latest_ids & set(r["message_ids"])]
+    if reports:
+        # The latest answer in full when the compact budget allows it: an 80-char cut,
+        # or only one of several reports from that answer, hid the actual result
+        # ("最终视频已交付", "测试图生成成功") and reviewers rejected the compact tier.
+        # Shown whatever the phase: a later user request does not undo what was reported.
+        label="最近进展（助手报告，未独立核验）："
+        fitted=None
+        for count in range(len(latest),0,-1):
+            line=label+"；".join(r["text"] for r in latest[:count])
+            trial="\n".join([*compact_lines,line])
+            if len(trial)<=BUDGETS['session']['compact']['max_chars'] and not bounded_summary(trial,'session','compact')[1]['truncated']:
+                fitted=line;break
+        if fitted is not None:
+            compact_lines.append(fitted)
+        elif state["phase"] == "assistant_reported":
+            report=reports[-1]["text"]
+            compact_lines.append(label+(report if len(report)<=80 else report[:80]+"…"))
+    if state["unresolved"]:
+        compact_lines.append("待核：" + state["unresolved"][0]["text"])
+        standard_lines.append("待核：" + state["unresolved"][0]["text"])
+    compact = "\n".join(compact_lines)
+    for title, field in (("关键约束", "constraints"), ("后续纠正", "corrections")):
+        standard_lines.extend(f"{title}：{item['text']}" for item in state[field][:3])
+    if reports:
+        # The latest answer first, then up to two earlier answers; the budget loop keeps whole lines.
+        standard_lines.extend("最近助手报告（未独立核验）：" + item["text"] for item in latest)
+        standard_lines.extend("此前助手报告（未独立核验）：" + item["text"] for item in reversed(earlier[-2:]))
+    if len(state["unresolved"]) > 1:
+        standard_lines.extend("其他待核：" + item["text"] for item in state["unresolved"][1:3])
+    # Navigation may select fewer whole fields than full. Never truncate a
+    # condition or reject a valid full state merely because its first three
+    # long verbatim conditions cannot also fit the cheaper standard tier.
+    selected=[]
+    for line in standard_lines:
+        candidate='\n'.join([*selected,line])
+        _, receipt=bounded_summary(candidate,'session','standard')
+        if not receipt['truncated'] and len(candidate)<=BUDGETS['session']['standard']['max_chars']:
+            selected.append(line)
+    standard = "\n".join(selected)
+    full_lines = [f"对象：{state['subject']['text']} [来源:{','.join(state['subject']['message_ids'])}]",
+                  f"任务：{state['goal']['text']} [来源:{','.join(state['goal']['message_ids'])}]",
+                  f"当前阶段：{PHASE_LABELS[state['phase']]}"]
+    for title, field in (("约束", "constraints"), ("纠正", "corrections"),
+                         ("助手报告（未独立核验）", "assistant_reports"), ("未决", "unresolved")):
+        for item in state[field]:
+            full_lines.append(f"{title}：{item['text']} [来源:{','.join(item['message_ids'])}]")
+    return {"compact": compact, "standard": standard, "full": "\n".join(full_lines)}
+
+
+def validate_state_draft(source: dict, state: dict, *, model: str, user_claim_protocol=None,
+                         state_rules=CURRENT_STATE_RULES) -> dict:
+    """New drafts use CURRENT_STATE_RULES; pass state_rules=None to rebuild a stored older draft."""
+    if state_rules not in {None, CURRENT_STATE_RULES}:
+        raise ValueError("scenario_state_invalid")
+    token = _LEGACY_STATE_RULES.set(state_rules is None)
+    try:
+        draft = _validate_state_draft(source, state, model=model, user_claim_protocol=user_claim_protocol)
+    finally:
+        _LEGACY_STATE_RULES.reset(token)
+    return {**draft, "state_rules": state_rules} if state_rules is not None else draft
+
+
+def _validate_state_draft(source: dict, state: dict, *, model: str, user_claim_protocol=None) -> dict:
     if source.get("status") != "complete" or not source.get("messages") or not source.get("source_revision"):
         raise ValueError("scenario_source_incomplete")
     source_by_id = {row["evidence_id"]: row for row in source["messages"]}
@@ -469,6 +586,21 @@ def validate_state_draft(source: dict, state: dict, *, model: str, user_claim_pr
     # rejected provider evidence intact for diagnostics and bounded repairs.
     _check_state_contract(state)
     state = copy.deepcopy(state)
+    if not _LEGACY_STATE_RULES.get():
+        # A transport error or interrupt marker is not something the assistant said:
+        # never let a report cite it (2026-12-08b: a 524 body and a usage-limit notice
+        # were filed as assistant reports). Only citations are dropped; no text is made.
+        host = {row["evidence_id"] for row in source["messages"] if is_host_non_turn(row)}
+        if host and isinstance(state.get("assistant_reports"), list):
+            kept = []
+            for claim in state["assistant_reports"]:
+                if isinstance(claim, dict) and isinstance(claim.get("message_ids"), list):
+                    ids = [mid for mid in claim["message_ids"] if mid not in host]
+                    if not ids:
+                        continue
+                    claim = {**claim, "message_ids": ids}
+                kept.append(claim)
+            state["assistant_reports"] = kept
     # Normalize a narrow provider categorisation error before the structural
     # contract check; no text is generated, widened, or dropped.
     _normalize_correction_categories(state, source)
@@ -495,7 +627,7 @@ def validate_state_draft(source: dict, state: dict, *, model: str, user_claim_pr
                     raise ValueError('scenario_user_claim_not_verbatim')
     positions={row['evidence_id']:i for i,row in enumerate(source['messages'])}
     normalized['assistant_reports'].sort(key=lambda claim:max(positions[mid] for mid in claim['message_ids']))
-    last = source["messages"][-1]
+    last = last_conversation_message(source)
     if last["role"] == "user":
         if phase not in {"requested", "unknown"}:
             raise ValueError("scenario_state_phase_invalid")

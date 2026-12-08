@@ -199,3 +199,50 @@ def test_semantic_veto_twice_stays_rejected_after_the_single_redraft(tmp_path,mo
     with pytest.raises(CoverageError) as caught:process_summary(source,row,root,config)
     assert caught.value.reason=='semantic_coverage_rejected'
     assert [kind for kind,_ in events]==['generate','review','coverage','repair','review','coverage']
+
+
+def _episode_rejecting_review(monkeypatch, *, episode_index, reject_calls=1):
+    """Replace the fixture review: reject only one episode, on the first reject_calls calls."""
+    from lib import scenario_model
+    original = scenario_model.request_episode_bundle_review
+    calls = []
+    def review(src, current, **kwargs):
+        result = original(src, current, **kwargs)
+        calls.append(1)
+        if len(calls) <= reject_calls:
+            row = result['episode_reviews'][episode_index]
+            issue = {'tier': 'evidence', 'code': 'missing_condition', 'detail': '片段漏了用户给的具体条件',
+                     'episode_id': row['episode_id']}
+            row.update(status='model_review_rejected', issues=[issue])
+            result.update(status='model_review_rejected', issues=[issue])
+        return result
+    monkeypatch.setattr(scenario_model, 'request_episode_bundle_review', review)
+
+
+def test_a_veto_in_the_episode_the_review_also_rejected_still_gets_its_redraft(tmp_path, monkeypatch):
+    source, row, root, config, events, seen, initial_sha = pipeline(
+        tmp_path, monkeypatch, reason='semantic_coverage_rejected', location={'message_ref': 'm1'})
+    _episode_rejecting_review(monkeypatch, episode_index=0)
+    from lib import scenario_model
+    captured = []
+    drafted = scenario_model.request_session_state_draft
+    def state(local, **kwargs):
+        captured.append(kwargs['repair_context']); return drafted(local, **kwargs)
+    monkeypatch.setattr(scenario_model, 'request_session_state_draft', state)
+    result = process_summary(source, row, root, config)
+    assert [e[0] for e in events].count('repair') == 1
+    assert result['status'] in {'model_reviewed', 'episode_directory_ready'}
+    notes = [f['problem'] for f in captured[0].get('reviewer_findings') or []]
+    assert any('片段审查意见（missing_condition）' in n for n in notes)
+
+
+def test_a_rejection_in_another_episode_skips_the_redraft_and_says_why(tmp_path, monkeypatch):
+    source, row, root, config, events, seen, initial_sha = pipeline(
+        tmp_path, monkeypatch, reason='semantic_coverage_rejected', location={'message_ref': 'm1'})
+    _episode_rejecting_review(monkeypatch, episode_index=1, reject_calls=5)
+    with pytest.raises(CoverageError) as caught:
+        process_summary(source, row, root, config)
+    assert 'repair' not in [e[0] for e in events]
+    assert caught.value.repair_skipped == 'episode_review_rejected_elsewhere'
+    assert caught.value.episode_review_issues[0]['code'] == 'missing_condition'
+    assert caught.value.repairs_done == []

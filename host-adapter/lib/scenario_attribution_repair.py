@@ -124,7 +124,7 @@ def request_episode_bundle_attribution_repair(source,bundle,diagnostic,*,base_ur
         claim=updated[key][int(position)] if position else updated[key]
         claim['message_ids'].append(focus_id)
     rebuilt=validate_state_draft(episode_source,updated,model=original.get('summary_model') or model,
-        user_claim_protocol=original.get('state_claim_protocol'))
+        user_claim_protocol=original.get('state_claim_protocol'),state_rules=original.get('state_rules'))
     # Existing renderer may update citation markers; all claim wording and
     # fields must nevertheless remain exactly the host-approved input state.
     if rebuilt['state']!=updated:
