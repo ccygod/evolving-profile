@@ -27,9 +27,9 @@ def write_session(root, sid, turns):
 class Model:
     """Answers by request type, from the request itself; records every request."""
 
-    def __init__(self, reject_cards=0, bad_clause=False, too_long=0, two_reports=False, long_report=0):
+    def __init__(self, reject_cards=0, bad_clause=False, too_long=0, two_reports=False, long_report=0, three_reports=0):
         self.calls, self.reject_cards, self.bad_clause, self.too_long = [], reject_cards, bad_clause, too_long
-        self.two_reports, self.long_report = two_reports, long_report
+        self.two_reports, self.long_report, self.three_reports = two_reports, long_report, three_reports
 
     def __call__(self, request, **_):
         body = json.loads(request.data)
@@ -54,6 +54,9 @@ class Model:
             if self.too_long:
                 self.too_long -= 1
                 value['ask'] = '很长' * 200
+            if self.three_reports and answer:
+                self.three_reports -= 1
+                value['reports'] = ['助手称交付了A', '助手称验证了B', '助手称遗留问题C']
             if self.long_report and answer:
                 self.long_report -= 1
                 value['reports'] = ['助手称' + '结果' * 120]
@@ -235,4 +238,35 @@ def test_a_rich_answer_may_take_two_reports(tmp_path):
 def test_an_overlong_single_report_is_told_it_may_split(tmp_path):
     source, bundle, receipt, model, _ = build(tmp_path, TURNS[:2], model=Model(long_report=1))
     feedback = [p['format_feedback'] for kind, p in model.calls if kind.startswith('你是会话') and 'format_feedback' in p]
-    assert feedback and '拆成两条' in feedback[0]
+    assert feedback and '拆成最多2条' in feedback[0]
+
+
+LONG_ANSWER = '排查结论：' + '发现一，Prompt 数据陈旧。' * 200  # well over LONG_ANSWER_CHARS
+
+
+def test_a_long_answer_may_take_three_reports(tmp_path):
+    turns = [('user', '查一下记忆为什么没命中'), ('assistant', LONG_ANSWER)]
+    source, bundle, receipt, model, _ = build(tmp_path, turns, model=Model(three_reports=1))
+    drafts = [p for kind, p in model.calls if kind.startswith('你是会话')]
+    assert drafts[0]['max_reports'] == 3 and 'format_feedback' not in drafts[0]
+    assert len(bundle['episodes'][0]['draft']['state']['assistant_reports']) == 3
+    assert validate_episode_bundle(source, bundle)
+
+
+def test_a_short_answer_still_allows_only_two_reports(tmp_path):
+    source, bundle, receipt, model, _ = build(tmp_path, TURNS[:2], model=Model(three_reports=1))
+    drafts = [p for kind, p in model.calls if kind.startswith('你是会话')]
+    assert drafts[0]['max_reports'] == 2
+    assert '1到2条' in drafts[1]['format_feedback'] and '现在是3条' in drafts[1]['format_feedback']
+    assert len(bundle['episodes'][0]['draft']['state']['assistant_reports']) == 1
+
+
+def test_cards_made_under_the_previous_rules_are_reused(tmp_path):
+    sid = str(uuid.uuid4())
+    build(tmp_path, TURNS[:2], sid=sid)
+    path = tmp_path / 'cards' / (sid + '.json')
+    data = json.loads(path.read_text())
+    data['rules'] = 'turn-cards.2026-12-08c'
+    path.write_text(json.dumps(data))
+    *_, receipt, model, _ = build(tmp_path, TURNS[:2], sid=sid)
+    assert receipt['cards_made'] == 0 and receipt['cards_reused'] == 1

@@ -31,7 +31,10 @@ from pathlib import Path
 
 CARD_SCHEMA = "evolving-profile.turn-card.v1"
 STORE_SCHEMA = "evolving-profile.turn-card-store.v1"
-CARD_RULES = "turn-cards.2026-12-08c"  # b: 1-2 reports; c: short ask, specifics as verbatim clauses
+CARD_RULES = "turn-cards.2026-12-08d"  # b: 1-2 reports; c: short ask, specifics as verbatim clauses;
+# d: a long answer gets a third report. Cards made under c are still valid under d (d only widens
+# the report allowance), so a store written under c is kept instead of redrawing every card.
+COMPATIBLE_CARD_RULES = frozenset({"turn-cards.2026-12-08c", CARD_RULES})
 REVIEW_SCHEMA = "evolving-profile.turn-card-review.v1"
 MAX_USER_CHARS = 6000
 MAX_ANSWER_CHARS = 6000
@@ -41,6 +44,11 @@ MAX_CLAUSES_PER_CARD = 8
 # A long answer with many results did not fit one 180-char report (2 of 12 sessions on
 # 2026-12-08); a second report is a bigger container, not a looser limit.
 MAX_REPORTS_PER_CARD = 2
+# A diagnostic answer often states three or four separate findings; two 180-char reports
+# could not hold them and review rightly rejected the card (d0e4c644). The allowance grows
+# with the answer instead of rising for every turn, so short answers are not padded.
+LONG_ANSWER_CHARS = 2000
+MAX_REPORTS_LONG_ANSWER = 3
 CARD_RETRIES = 1
 # Wide enough that a card-built draft is never treated as chunk-built (it is not).
 CARD_DRAFT_CHUNK_LIMIT = 10_000_000
@@ -206,8 +214,8 @@ CARD_SYSTEM = (
     "clauses：从 user_clauses 里选出需要原样保留的用户原句，只给 message_id 和 clause_index，原文由宿主还原；"
     "kind 为 constraint（需要原样保留的具体要求、条件、数值、路径、名称、授权或禁止事项、必要背景）"
     "或 correction（明确纠正此前说法）；优先选含具体值的句子，没有就给空数组，最多8条。"
-    "reports：仅当 final_answer 不为 null 时，必须写1到2条助手自述，每条不超过160字，保留它说的具体结果——交付了什么、测试或验证结论、"
-    "承认的问题或未完成项、关键名称和数值；结果多时分成两条（例如一条写交付物，一条写验证结论和遗留问题），不要硬塞进一条；"
+    "reports：仅当 final_answer 不为 null 时，必须写1到 max_reports 条助手自述，每条不超过160字，保留它说的具体结果——交付了什么、测试或验证结论、"
+    "承认的问题或未完成项、关键名称和数值；结果多时分成多条（例如一条写交付物，一条写验证结论，一条写遗留问题），不要硬塞进一条；"
     "每条以“助手称”开头，只写助手说了什么，不判断真假，不加入用户的话；final_answer 为 null 时 reports 为空数组。"
     "previous_card 只是上一轮的背景，用来理解“继续”“按刚才那个”之类的指代；不要把上一轮的内容写进本轮。"
     '只输出JSON：{"ask":字符串,"clauses":[{"message_id":字符串,"clause_index":整数,"kind":"constraint|correction"}],"reports":[字符串]}'
@@ -220,10 +228,12 @@ def _card_payload(source, turn, previous_card, feedback):
     projected = {row["message_id"]: row for row in _projected(source, user_rows)}
     catalog = user_clause_catalog({"messages": user_rows})
     answer = final_answer(turn)
-    answer_payload = None
+    answer_payload, max_reports = None, 0
     if answer is not None:
-        text, cut = _answer_excerpt(_projected(source, [answer])[0]["text"])
+        full = _projected(source, [answer])[0]["text"]
+        text, cut = _answer_excerpt(full)
         answer_payload = {"message_id": answer["evidence_id"], "text": text, "excerpt_middle_omitted": cut}
+        max_reports = report_cap(full)
     payload = {
         "user_messages": [{"message_id": mid, "text": projected[mid]["text"][:MAX_USER_CHARS],
                            "provenance_kind": projected[mid]["provenance_kind"]} for mid in turn["user_ids"]],
@@ -232,12 +242,17 @@ def _card_payload(source, turn, previous_card, feedback):
                                       for c in row["clauses"] if c["eligible"]]} for row in catalog],
         "final_answer": answer_payload,
         "turn_outcome": turn_outcome(turn),
+        "max_reports": max_reports,
         "previous_card": ({"ask": previous_card["ask"]["text"],
                            "reports": report_texts(previous_card)} if previous_card else None),
     }
     if feedback:
         payload["review_feedback_on_previous_attempt"] = feedback
     return payload, catalog
+
+
+def report_cap(answer_text):
+    return MAX_REPORTS_LONG_ANSWER if len(answer_text or "") > LONG_ANSWER_CHARS else MAX_REPORTS_PER_CARD
 
 
 def program_card(turn):
@@ -270,21 +285,22 @@ def draft_card(source, turn, previous_card, params, feedback=None):
         return program_card(turn)
     payload, catalog = _card_payload(source, turn, previous_card, feedback)
     answered = final_answer(turn) is not None
+    cap = payload["max_reports"]
 
     def check(value):
         problem = _length_problem("ask", value.get("ask"), MAX_CLAIM_CHARS)
         if problem is None and answered:
             items = value.get("reports")
             items = [items] if isinstance(items, str) else items
-            if not isinstance(items, list) or not 1 <= len(items) <= MAX_REPORTS_PER_CARD:
+            if not isinstance(items, list) or not 1 <= len(items) <= cap:
                 got = f"现在是{len(items)}条" if isinstance(items, list) else "现在不是数组"
-                problem = f"reports 必须是1到{MAX_REPORTS_PER_CARD}条字符串的数组，{got}；内容多时合并到{MAX_REPORTS_PER_CARD}条以内。"
+                problem = f"reports 必须是1到{cap}条字符串的数组，{got}；内容多时合并到{cap}条以内。"
             else:
                 for index, item in enumerate(items):
                     problem = _length_problem(f"reports[{index}]", item, MAX_CLAIM_CHARS)
                     if problem:
-                        if len(items) < MAX_REPORTS_PER_CARD:
-                            problem += " 内容多时可以拆成两条。"
+                        if len(items) < cap:
+                            problem += f" 内容多时可以拆成最多{cap}条。"
                         break
             value = {**value, "reports": items}
         return value, problem
@@ -485,7 +501,7 @@ class CardStore:
             data = json.loads(self.path.read_text("utf-8"))
         except (OSError, ValueError):
             data = {}
-        if data.get("schema") != STORE_SCHEMA or data.get("rules") != CARD_RULES:
+        if data.get("schema") != STORE_SCHEMA or data.get("rules") not in COMPATIBLE_CARD_RULES:
             data = {"schema": STORE_SCHEMA, "rules": CARD_RULES, "cards": {}, "headers": {}}
         self.data = data
 
