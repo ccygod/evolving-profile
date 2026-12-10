@@ -504,6 +504,19 @@ def _render_tiers_legacy(state: dict) -> dict:
 
 
 
+def _compact_fits(lines):
+    text="\n".join(lines)
+    return len(text)<=BUDGETS['session']['compact']['max_chars'] and not bounded_summary(text,'session','compact')[1]['truncated']
+
+
+def _compact_open_line(lines,line):
+    """Compact is a navigation tier: cut the open request at a marked ellipsis; full keeps it verbatim."""
+    for end in range(len(line)-1,len("待核："),-1):
+        trial=line[:end]+"…"
+        if _compact_fits([*lines,trial]):return trial
+    return "待核：见完整层"
+
+
 def _render_tiers(state: dict) -> dict:
     if _LEGACY_STATE_RULES.get():
         return _render_tiers_legacy(state)
@@ -522,19 +535,23 @@ def _render_tiers(state: dict) -> dict:
         # ("最终视频已交付", "测试图生成成功") and reviewers rejected the compact tier.
         # Shown whatever the phase: a later user request does not undo what was reported.
         label="最近进展（助手报告，未独立核验）："
+        # The open-request line below is part of the same compact budget: fit the progress
+        # line against it, not before it (2026-12-09: 7 Sessions failed at 502-515 chars).
+        tail=["待核：" + state["unresolved"][0]["text"]] if state["unresolved"] else []
         fitted=None
-        for count in range(len(latest),0,-1):
-            line=label+"；".join(r["text"] for r in latest[:count])
-            trial="\n".join([*compact_lines,line])
-            if len(trial)<=BUDGETS['session']['compact']['max_chars'] and not bounded_summary(trial,'session','compact')[1]['truncated']:
+        candidates=[label+"；".join(r["text"] for r in latest[:count]) for count in range(len(latest),0,-1)]
+        if state["phase"] == "assistant_reported":
+            report=reports[-1]["text"]
+            candidates.append(label+(report if len(report)<=80 else report[:80]+"…"))
+        for line in candidates:
+            if _compact_fits([*compact_lines,line,*tail]):
                 fitted=line;break
         if fitted is not None:
             compact_lines.append(fitted)
-        elif state["phase"] == "assistant_reported":
-            report=reports[-1]["text"]
-            compact_lines.append(label+(report if len(report)<=80 else report[:80]+"…"))
     if state["unresolved"]:
-        compact_lines.append("待核：" + state["unresolved"][0]["text"])
+        open_line="待核：" + state["unresolved"][0]["text"]
+        compact_lines.append(open_line if _compact_fits([*compact_lines,open_line])
+                             else _compact_open_line(compact_lines,open_line))
         standard_lines.append("待核：" + state["unresolved"][0]["text"])
     compact = "\n".join(compact_lines)
     for title, field in (("关键约束", "constraints"), ("后续纠正", "corrections")):

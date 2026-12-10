@@ -1,5 +1,17 @@
 # Evolving Profile Release Ledger
 
+### 2026-12-10：6.2.7 全部宿主接入情景纪要与读写根因修复
+
+- 产品版本：`6.2.7`（[VERSION](../VERSION) 与 [release-manifest.json](../config/release-manifest.json)）。基线：`main`（`94e60ad`，`v6.2.6` 之后）。
+- 本次更新：
+  - Antigravity、WorkBuddy、Trae、豆包与豆包工作的会话都转换为统一格式并生成情景纪要；豆包消息同时写入 Bank。
+  - 读取侧：MCP 按与后台相同的 6 个来源目录查找原文，修复非 Codex 会话分段下钻读不出正文的问题。
+  - 写入侧：可读 Codex 压缩记录、压缩或归档视为搬迁、超长会话分片续跑与多线程调用、按内容大小分段、审查修补收敛、写入与复用共用同一清单规则、精简层预留待核行、搜索收录分段。
+  - 守护进程：长任务独立通道，状态库连接用完即关。
+- 本地验证：在只含本次文件的干净工作区中，host-adapter 全量 2253 项通过、16 项跳过（`test_governed_mcp_http.py` 需要 fastmcp，未安装）；v6 测试 28 项通过；一致性检查、发版预检、密钥与个人信息扫描均通过。对照测试（24 题、盲评）：纪要优先 0.68，仅召回 0.41；来龙去脉题 0.73 对 0.35，单个事实 0.58 对 0.53。
+- 未纳入本次发版：`console/`、`guidance/topic_catalog_worker.py`、`claude-code/` 下的未提交改动与基准结果文件，属于其他任务；事件采集适配器位于本机运行目录，不在发布仓内。
+- 已知限制：用户已打开的客户端需重启 EP MCP 才会加载读取修复；对照测试样本只取自已有纪要的会话。
+
 ### 2026-12-08：6.2.6 纪要改为逐轮记录（轮卡片）
 
 - 产品版本：`6.2.6`（[VERSION](../VERSION) 与 [release-manifest.json](../config/release-manifest.json)）。基线：`main`（`5c30265`，`v6.2.5`）。

@@ -84,11 +84,19 @@ class ScenarioEpisodePartitionTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "scenario_episode_turn_split"):
             partition_source(same_turn, ["id3"])
 
-    def test_first_episode_cannot_silently_begin_with_an_assistant_message(self):
+    def test_a_leading_assistant_message_is_kept_as_the_first_episodes_preamble(self):
         original = source([("assistant", "没有可归属的前置回答", "turn-1"),
                            ("user", "新任务", "turn-2")])
 
-        with self.assertRaisesRegex(ValueError, "scenario_episode_first_message_not_user"):
+        episodes = partition_source(original, [])
+        self.assertEqual(len(episodes), 1)
+        self.assertEqual(episodes[0]["message_ids"], [m["evidence_id"] for m in original["messages"]])
+        self.assertTrue(episodes[0]["episode_id"].endswith(original["messages"][1]["evidence_id"]))
+
+    def test_a_source_without_any_user_message_is_still_refused(self):
+        original = source([("assistant", "没有可归属的前置回答", "turn-1")])
+
+        with self.assertRaisesRegex(ValueError, "scenario_episode_without_user_message"):
             partition_source(original, [])
 
     def test_consecutive_user_boundary_without_turn_ids_is_unverifiable(self):

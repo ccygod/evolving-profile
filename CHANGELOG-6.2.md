@@ -1,4 +1,18 @@
-# Evolving Profile 6.2.6
+# Evolving Profile 6.2.7
+
+## 6.2.7 — 2026-12-10
+
+Scenario summaries are now written and read for every host, and a read/write health check of the summary pipeline found and fixed its remaining root causes. Quality gates are unchanged.
+
+- **All hosts get summaries**: Antigravity (`host-adapter/lib/antigravity_rollout.py`, job `antigravity-rollout`) and WorkBuddy, Trae and Doubao / Doubao Work (`host-adapter/lib/ledger_rollout.py`, job `ledger-rollout`, reading the event ledger) are converted into Codex-format rollouts under `~/.evolving-profile/{antigravity/rollouts,host-rollouts/<host>}` after a 20-minute settle, with tool output, thinking, system injections and sub-agent runs dropped. `v6/ledger_bank_bridge.py` also retains Doubao messages into the Bank.
+- **Reads find every host's source**: the MCP adapter looked for summary sources only under the Codex sessions root, so episode drill-down returned `episode_source_unavailable` for every non-Codex multi-episode session. `session_paths.scenario_source_roots()` now lists the same six roots the daemon writes from, and a test keeps the two in step.
+- **Compressed Codex records are readable**: `session_paths.open_source_file` decompresses `.jsonl.zst` into a bounded private cache; discovery scans `.zst`; compression or archiving of an already-summarised file is treated as a move (re-verified line by line), not a change. A plain copy beside its `.zst` is accepted only when the bytes match or are a prefix.
+- **Long sessions**: turn cards read up to 2 M characters; sessions with an assistant message first are accepted; very large sessions advance in resumable slices (`TurnCardSlicePaused`) and the worker can run model calls on several threads (`--parallel`, default 1; daemon uses 3) with claims still serialised. Episodes that cannot be split by message count are split by rendered size.
+- **Review converges**: reviewers supply checked remedies; an accepted remedy that changes nothing counts as resolved; an accusation without evidence is asked once and then voided. Long answers may take a third report.
+- **Search and consistency**: session search includes episode titles and short summaries (`matched_episodes`); write and reuse use the same intent-manifest rule; the compact layer reserves room for the pending line; legacy `ai_report` jobs are re-evaluated.
+- **Daemon**: long jobs run on their own lane so short periodic jobs are not delayed; state connections are always closed (a resident daemon had run out of file descriptors).
+- **Blind A/B check** (24 questions, sampled from sessions with summaries, judged blind): answering via summaries first scored 0.68 vs 0.41 for recall only; on context/timeline questions 0.73 vs 0.35, on single facts 0.58 vs 0.53. Summary-first answers had no fabrications or superseded-plan traps (recall only: 4 and 2).
+- Tests (clean worktree with only this release's files): host-adapter 2253 passed, 16 skipped (`test_governed_mcp_http.py` needs fastmcp, not installed); v6 28 passed.
 
 ## 6.2.6 — 2026-12-08
 

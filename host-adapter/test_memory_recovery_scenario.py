@@ -245,6 +245,24 @@ def test_accepted_source_reuse_requires_unchanged_host_receipt_binding(tmp_path)
     assert accepted_session_source(published,source) is False
 
 
+def test_reuse_accepts_the_same_optional_user_omission_the_writer_accepted(tmp_path,monkeypatch):
+    # The writer lets a manifest omit host-injected wrappers and bare acks; reuse must apply the
+    # same rule, or a relocated (compressed/archived) unchanged source loses its accepted summary.
+    import lib.memory_recovery_scenario as mrs
+    root,path,source,bundle,review=fixture(tmp_path)
+    injected=source['messages'][2]['text']
+    monkeypatch.setattr(mrs,'_injected_user_wrapper',lambda text:text==injected)
+    manifest=[e for e in intent_manifest(source,bundle) if e['message_ref']!='m3']
+    audit=request_source_coverage_review(source,bundle,base_url='https://fake.invalid',api_key='test-private',model='fake',
+                                       opener=response_opener(reference_response(user_intent_coverage=manifest)))
+    published=publish_automated_session({},source,bundle,review,audit,root)
+    assert [r['message_ref'] for r in published['automated_source_coverage']['user_intent_coverage']]==['m1']
+    assert mrs.accepted_session_source(published,source) is True
+    # A required user message still cannot be dropped from the accepted manifest.
+    monkeypatch.setattr(mrs,'_injected_user_wrapper',lambda text:False)
+    assert mrs.accepted_session_source(published,source) is False
+
+
 def test_serialized_coverage_budget_includes_all_draft_layers_before_provider_call(tmp_path,monkeypatch):
     root,path,source,bundle,review=fixture(tmp_path)
     # Raw source fits. The complete serialized state/evidence/three layers do not.

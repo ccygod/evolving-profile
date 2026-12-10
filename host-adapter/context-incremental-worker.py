@@ -39,6 +39,9 @@ def main():
     parser.add_argument('--watch', action='store_true')
     parser.add_argument('--scan-limit', type=int, default=128)
     parser.add_argument('--max-jobs', type=int, default=4)
+    parser.add_argument('--parallel', type=int, default=1,
+                        help='Sessions processed at once in this one worker process (1-8). State changes stay '
+                             'serialized by the job lock and claim tokens; only model calls overlap.')
     parser.add_argument('--time-budget', type=int, default=240,
                         help='Seconds after which no further job is claimed in one run (0 = no limit). '
                              'Keeps a multi-job run inside the scheduler timeout so a kill never strands a leased job.')
@@ -56,6 +59,7 @@ def main():
     if args.coverage_source and (not args.session_id or len(args.session_id)>32 or args.process or args.watch or args.reassess_source or args.status or args.discover_only):
         parser.error('coverage-source requires 1-32 exact sessions and cannot combine with other actions')
     if not 0 <= args.time_budget <= 86400: parser.error('invalid time budget')
+    if not 1 <= args.parallel <= 8: parser.error('invalid parallel lanes')
     if not 1 <= args.max_jobs <= 32 or not 1 <= args.interval <= 3600 or not 0 <= args.debounce <= 3600:
         parser.error('invalid worker bounds')
     if args.process and args.discover_only: parser.error('choose process or discover-only')
@@ -118,13 +122,27 @@ def main():
                 if not args.watch: return 2
             else:
                 started = time.monotonic()
-                for index in range(args.max_jobs):
-                    if index and args.time_budget and time.monotonic() - started >= args.time_budget:
-                        results.append({'status': 'time_budget_reached', 'elapsed_seconds': round(time.monotonic() - started)})
-                        break
-                    result = worker.run_once(config)
-                    results.append(result)
-                    if result['status'] == 'idle': break
+                # Long Sessions yield at the budget and resume from stored reviews next run.
+                if args.time_budget: config = {**config, '_turn_card_deadline': started + args.time_budget}
+                def lane(lane_config):
+                    out = []
+                    for index in range(args.max_jobs):
+                        if index and args.time_budget and time.monotonic() - started >= args.time_budget:
+                            out.append({'status': 'time_budget_reached', 'elapsed_seconds': round(time.monotonic() - started)})
+                            break
+                        result = worker.run_once(lane_config)
+                        out.append(result)
+                        if result['status'] == 'idle': break
+                    return out
+                if args.parallel == 1:
+                    results = lane(config)
+                else:
+                    # Serial model calls left a one-time backlog of ~11k calls needing a day
+                    # (2026-12-09). Threads in one process keep one code version and root.
+                    from concurrent.futures import ThreadPoolExecutor
+                    with ThreadPoolExecutor(args.parallel) as pool:
+                        lanes = [pool.submit(lane, config) for _ in range(args.parallel)]
+                        results = [r for f in lanes for r in f.result()]
         print(json.dumps({'discovery':discovery, 'jobs':results, 'progress':worker.progress(),
                           'model_calls':0 if not args.process else 'background_processor_calls_not_counted'}, ensure_ascii=False), flush=True)
         if not args.watch: return 0

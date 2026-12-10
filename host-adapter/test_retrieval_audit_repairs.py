@@ -196,3 +196,50 @@ def test_ambient_envelope_does_not_hide_following_real_request(tmp_path):
     text = '<environment_context>host data</environment_context>\n## My request:\nFix the popup'
     (root / f"rollout-test-{sid}.jsonl").write_text(json.dumps({"type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"text": text}]}}) + "\n")
     assert 'Fix the popup' in read_evidence(sid, root, cache_root=tmp_path / "cache")["source"]["text"]
+
+
+def _multi_episode_index(tmp_path, sid):
+    path = tmp_path / "context.json"
+    path.write_text(json.dumps({"schema": "evolving-profile.context-index.v1", "sessions": [{
+        "context_id": "session:" + sid, "context_type": "session", "session_id": sid,
+        "title": "Try again",
+        "summary": {"compact": "自动来源覆盖复核的多主题 Session，包含 2 个 episode；按 episode_id 选择读取。"},
+        "episodes": [
+            {"episode_id": f"episode:{sid}:a", "title": "开场寒暄", "summary": {"compact": "对象：寒暄"}},
+            {"episode_id": f"episode:{sid}:b", "title": "实验台桌面设计及PPT制作",
+             "summary": {"compact": "对象：实验台桌面设计\n任务：桌面按第一张图样式重画"}}],
+    }], "projects": []}))
+    return path
+
+
+def test_multi_episode_session_is_found_by_its_episode_words(tmp_path, monkeypatch):
+    import evolving_profile_controller_mcp as mcp
+    sid = "00000000-0000-4000-8000-000000000011"
+    monkeypatch.setattr(mcp, "CONTEXT_INDEX_PATH", _multi_episode_index(tmp_path, sid))
+    monkeypatch.setattr(mcp, "runtime_disabled", lambda *a: None)
+    monkeypatch.setattr(mcp, "process_runtime_disabled", lambda *a: {"disabled": True})
+    result = json.loads(mcp.search_scenario_summary({"query": "实验台桌面设计"})["content"][0]["text"])
+    row = next(row for row in result["items"] if row.get("session_id") == sid)
+    assert [e["episode_id"] for e in row["matched_episodes"]] == [f"episode:{sid}:b"]
+    assert "第一张图" not in json.dumps(result, ensure_ascii=False)  # bodies stay internal
+
+
+def test_dangling_process_locators_do_not_crowd_out_reviewed_summaries(tmp_path, monkeypatch):
+    import evolving_profile_controller_mcp as mcp
+    sid = "00000000-0000-4000-8000-000000000012"
+    monkeypatch.setattr(mcp, "CONTEXT_INDEX_PATH", _multi_episode_index(tmp_path, sid))
+    monkeypatch.setattr(mcp, "runtime_disabled", lambda *a: None)
+    monkeypatch.setattr(mcp, "process_runtime_disabled", lambda *a: None)
+    records = [{"process_memory_id": f"pm_{i}", "text": "自动捕获失败-修复过程：实验台桌面设计",
+                "primary_context": {"session_id": f"00000000-0000-4000-8000-0000000001{i:02d}"},
+                "source_integrity": {"status": "dangling" if i < 9 else "resolved"},
+                "relevance_level": "weak", "relevance_score": 0.9} for i in range(10)]
+
+    class Store:
+        def _ranked_search_with_audit(self, query, include_unverified=False):
+            return records, {}
+    monkeypatch.setattr(mcp, "_process_store", lambda: Store())
+    result = json.loads(mcp.search_scenario_summary({"query": "实验台桌面设计", "limit": 8})["content"][0]["text"])
+    ids = [row.get("process_memory_id") for row in result["items"] if row.get("process_memory_id")]
+    assert ids == ["pm_9"]
+    assert any(row.get("session_id") == sid for row in result["items"])

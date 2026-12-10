@@ -883,6 +883,24 @@ class ScenarioStateV3Tests(unittest.TestCase):
         self.assertIn('…',draft['summaries']['compact'])
         self.assertLessEqual(len(draft['summaries']['compact']),BUDGETS['session']['compact']['max_chars'])
 
+    def test_compact_budget_reserves_the_open_request_line(self):
+        # 2026-12-09: progress was fitted to 500 chars before the "待核" line was appended,
+        # so compact came out at 502-515 chars and seven reviewed Sessions failed.
+        reports=['第%d项已完成并写入报告目录，'%i+'细节较长需外部核验'*3 for i in range(1,15)]
+        pending='请再把第三部分按新的格式整理一遍，并补齐所有表格的单位和来源说明'*3
+        rows=[('user','整理全部材料')]+[('assistant',r) for r in reports]+[('user',pending)]
+        original=source(rows)
+        ids=['id%d'%i for i in range(1,len(rows)+1)]
+        state={'subject':claim('材料整理','id1'),'goal':claim('整理全部材料','id1'),
+               'phase':'requested','constraints':[],'corrections':[],
+               'assistant_reports':[{'text':r,'message_ids':['id2']} for r in reports],
+               'unresolved':[claim(pending,ids[-1])]}
+        draft=validate_state_draft(original,state,model='test')
+        compact=draft['summaries']['compact']
+        self.assertLessEqual(len(compact),BUDGETS['session']['compact']['max_chars'])
+        self.assertIn('待核：'+pending,compact)
+        self.assertIn('最近进展（助手报告，未独立核验）：第1项已完成',compact)
+
     def test_latest_report_is_kept_even_when_a_later_user_request_is_pending(self):
         original=source([('user','做视频'),('assistant','最终视频已交付，含中文旁白和字幕'),('user','再改一下音量')])
         state={'subject':claim('视频','id1'),'goal':claim('再改一下音量','id3'),

@@ -52,8 +52,12 @@ def partition_source(source: dict, episode_starts: list[str]) -> list[dict]:
         raise ValueError("scenario_episode_boundary_invalid")
 
     messages = source["messages"]
-    if not isinstance(messages[0], dict) or messages[0].get("role") != "user":
-        raise ValueError("scenario_episode_first_message_not_user")
+    # Assistant rows before the first user row answer something outside this source (a
+    # filtered host prompt, an earlier Session). They stay in the first episode as its
+    # preamble; every episode must still contain a user row (checked below). Refusing them
+    # left 111 Sessions without any summary (2026-12-09).
+    if not isinstance(messages[0], dict):
+        raise ValueError("scenario_source_message_ids_invalid")
     message_ids = [row.get("evidence_id") if isinstance(row, dict) else None for row in messages]
     if (any(not isinstance(value, str) or not value for value in message_ids)
             or len(set(message_ids)) != len(message_ids)):

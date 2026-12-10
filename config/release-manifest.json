@@ -1,8 +1,8 @@
 {
   "product": "Evolving Profile",
-  "product_version": "6.2.6",
+  "product_version": "6.2.7",
   "release_channel": "stable",
-  "build_id": "ep626-turn-card-summaries",
+  "build_id": "ep627-all-host-scenario-summaries",
   "schema_versions": {
     "runtime_settings": "1",
     "backup_settings": "1",

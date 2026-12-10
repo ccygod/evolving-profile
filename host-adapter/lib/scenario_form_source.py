@@ -51,7 +51,8 @@ def native_form_reply(path, source_record, text, thread_id):
         if len(set(identities))!=len(identities):return None
         offset=source_record.get('byte_offset');turn=source_record.get('turn_id');mid=source_record.get('message_id')
         if type(offset) is not int or offset<0 or not turn or not mid or source_record.get('session_id')!=thread_id:return None
-        with Path(path).open('rb') as stream:
+        from .session_paths import open_source_file
+        with open_source_file(path) as stream:
             stream.seek(offset);raw=stream.readline(MAX_LINE+1);receipt_offset=stream.tell();receipt_raw=stream.readline(MAX_LINE+1)
             if len(raw)>MAX_LINE or len(receipt_raw)>MAX_LINE or hashlib.sha256(raw).hexdigest()!=source_record.get('raw_line_sha256'):return None
             original=_json(raw);receipt=_json(receipt_raw);payload=original['payload'];meta=original.get('metadata',{})

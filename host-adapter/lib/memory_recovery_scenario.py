@@ -13,6 +13,7 @@ import json
 import re
 import urllib.request
 from pathlib import Path
+from .session_paths import open_source_file
 import copy
 
 from .context_summary import bounded_summary, estimate_tokens
@@ -21,7 +22,12 @@ from .scenario_episodes import validate_episode_bundle
 from .scenario_model import fingerprint_draft, fingerprint_episode_bundle, review_chunk_limit_for_draft
 from .scenario_source import read_session_source, revision_for_messages
 
+# Model-input budget of the whole-source flows (episode drafting, coverage review and project
+# summaries send the whole Session to one model call).
 MAX_SOURCE_CHARS=60000
+# Read ceiling when the model only ever sees one turn (turn cards). It guards memory and time,
+# not a model budget; the 60k budget above had kept 14 long Sessions unsummarized (2026-12-09).
+TURN_CARD_SOURCE_READ_CHARS=2_000_000
 MAX_COVERAGE_INPUT_CHARS=120000
 MAX_COVERAGE_OUTPUT_TOKENS=8192
 COVERAGE_FIELDS=('whole_source_topics_covered','corrections_preserved','assistant_claims_labeled','partition_exact','accept')
@@ -170,6 +176,25 @@ def draft_missing_primary_field(source,bundle,message_ref,kind,disposition):
     return list(required)
 
 
+def _manifest_expectation(source,manifest):
+    """The one rule for which user messages an intent manifest must list, in order.
+
+    Bare acknowledgements ("好的", "谢谢"...) and host-injected wrappers carry no task,
+    so the manifest may omit them; every other user message must be listed. The
+    writer and the reuse check both call this, so a summary accepted when written is
+    still accepted when its unchanged source is re-observed (2026-12-09: 7 reviewed
+    Sessions with an omitted injected snapshot failed reuse after Codex compression).
+    """
+    by_ref={f'm{i}':m for i,m in enumerate(source['messages'],1)}
+    users=[ref for ref,m in by_ref.items() if m['role']=='user']
+    ack_words={'好','好的','可以','同意','收到','谢谢','嗯','ok','yes','thank you'}
+    optional={ref for ref in users if by_ref[ref]['text'].strip().lower().strip('。！？!,.，? ') in ack_words
+              or _injected_user_wrapper(by_ref[ref]['text'])}
+    refs=[r.get('message_ref') if isinstance(r,dict) else None for r in manifest] if isinstance(manifest,list) else None
+    expected=[ref for ref in users if ref not in optional or (refs is not None and ref in refs)]
+    return users,optional,expected
+
+
 def validate_user_intent_coverage(source,bundle,manifest,*,with_witness=False):
     """Check model intent judgments against actual roles, fields and quotations.
 
@@ -178,15 +203,9 @@ def validate_user_intent_coverage(source,bundle,manifest,*,with_witness=False):
     """
     from .scenario_state_v3 import INTENT_FIELD_RULES,whole_user_clauses
     by_ref={f'm{i}':m for i,m in enumerate(source['messages'],1)}
-    users=[ref for ref,m in by_ref.items() if m['role']=='user']
-    # Bare acknowledgements ("好的", "谢谢"...) carry no task, so the manifest may omit them.
-    # Every other user message must still be listed, in order. Same ack set as non_substantive.
-    ack_words={'好','好的','可以','同意','收到','谢谢','嗯','ok','yes','thank you'}
-    optional_acks={ref for ref in users if by_ref[ref]['text'].strip().lower().strip('。！？!,.，? ') in ack_words
-                   or _injected_user_wrapper(by_ref[ref]['text'])}
+    users,optional_acks,expected_order=_manifest_expectation(source,manifest)
     required_users=[ref for ref in users if ref not in optional_acks]
     manifest_refs=[r.get('message_ref') if isinstance(r,dict) else None for r in manifest] if isinstance(manifest,list) else None
-    expected_order=[ref for ref in users if ref not in optional_acks or (manifest_refs is not None and ref in manifest_refs)]
     if (manifest_refs is None or manifest_refs != expected_order):
         # Only identify a genuinely absent required entry; reordering/extra
         # entries without an absent user do not prove one local focus.
@@ -339,12 +358,16 @@ def _reviewed_location_source(row,source):
         a,b=Path(old[0]),Path(new[0])
         def partners(active,archive):
             return any(parent.name=='sessions' and archive.parent==parent.parent/'archived_sessions' for parent in active.parents)
-        if a.name!=b.name or not (partners(a,b) or partners(b,a)):return None
+        # Codex later compresses a rollout in place (x.jsonl -> x.jsonl.zst). That is the same
+        # relocation as archiving: the logical bytes, offsets and raw hashes are unchanged, which
+        # the per-line re-read below proves (2026-12-09: 140 reviewed Sessions were re-summarized).
+        def logical(path):return path.name[:-len('.zst')] if path.name.endswith('.zst') else path.name
+        if logical(a)!=logical(b) or not (a.parent==b.parent or partners(a,b) or partners(b,a)):return None
         if revision_for_messages(source['messages'],source.get('context_metadata_exclusions'))!=source.get('source_revision'):return None
         messages=[]
         for m in source['messages']:
             if m.get('source_path')!=str(b):return None
-            with b.open('rb') as stream:
+            with open_source_file(b) as stream:
                 stream.seek(m['byte_offset']);raw=stream.readline()
             if hashlib.sha256(raw).hexdigest()!=m['raw_line_sha256'] or (json.loads(raw).get('payload') or {}).get('role')!=m['role']:
                 return None
@@ -352,7 +375,7 @@ def _reviewed_location_source(row,source):
         exclusions=[]
         for item in source.get('context_metadata_exclusions') or []:
             if item.get('source_path')!=str(b):return None
-            with b.open('rb') as stream:
+            with open_source_file(b) as stream:
                 stream.seek(item['byte_offset']);raw=stream.readline()
             if hashlib.sha256(raw).hexdigest()!=item['raw_line_sha256']:return None
             exclusions.append({**item,'source_path':str(a)})
@@ -382,8 +405,8 @@ def accepted_session_source(row,source):
                                             automated.get('bundle_sha256'),mrefs,erefs): return False
             if automated['model_review_receipt']['schema'] in {'evolving-profile.source-coverage-receipt.v2','evolving-profile.native-source-coverage-receipt.v1'}:
                 manifest=automated.get('user_intent_coverage')
-                users=[f'm{i}' for i,m in enumerate(source['messages'],1) if m['role']=='user']
-                if (not isinstance(manifest,list) or [r.get('message_ref') if isinstance(r,dict) else None for r in manifest]!=users
+                expected=_manifest_expectation(source,manifest)[2]
+                if (not isinstance(manifest,list) or [r.get('message_ref') if isinstance(r,dict) else None for r in manifest]!=expected
                         or _manifest_hash(manifest)!=automated['model_review_receipt'].get('manifest_sha256')):return False
         return (automated.get('reviewed_message_ids')==[m['evidence_id'] for m in source['messages']]
                 and automated.get('accept') is True and automated.get('issues')==[])
@@ -421,7 +444,7 @@ def complete_same_source_metadata(row, source):
         for message in source['messages']:
             if message['source_path'] not in source['source_files']:
                 return None
-            with open(message['source_path'], 'rb') as stream:
+            with open_source_file(message['source_path']) as stream:
                 stream.seek(message['byte_offset'])
                 raw = stream.readline()
             payload = json.loads(raw).get('payload') or {}
@@ -958,11 +981,11 @@ def request_source_coverage_review(source,bundle,*,base_url,api_key,model,opener
         return audit
 
 
-def verify_live_source(source,session_root):
+def verify_live_source(source,session_root,max_chars=MAX_SOURCE_CHARS):
     """Re-read the Session and every raw line; any difference means the source changed."""
     source_chars=sum(len(m['text']) for m in source.get('messages') or [])
-    if source_chars>MAX_SOURCE_CHARS: raise ValueError('automated_source_coverage_budget_exceeded')
-    reread=read_session_source(source['thread_id'],session_root,max_chars=MAX_SOURCE_CHARS)
+    if source_chars>max_chars: raise ValueError('automated_source_coverage_budget_exceeded')
+    reread=read_session_source(source['thread_id'],session_root,max_chars=max_chars)
     if source.get('source_byte_limits'):
         limits=source['source_byte_limits']
         selected=[m for m in reread.get('messages') or [] if m.get('source_path') in limits and m.get('byte_offset',0)<limits[m['source_path']]]
@@ -974,7 +997,7 @@ def verify_live_source(source,session_root):
     # Actual byte-level evidence check; summaries and a model boolean cannot
     # substitute for a source locator whose hash/role was independently read.
     for message in source['messages']:
-        with open(message['source_path'],'rb') as stream:
+        with open_source_file(message['source_path']) as stream:
             stream.seek(message['byte_offset']); raw=stream.readline()
         payload=json.loads(raw).get('payload') or {}
         if hashlib.sha256(raw).hexdigest()!=message['raw_line_sha256'] or payload.get('role')!=message['role']:

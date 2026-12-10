@@ -382,3 +382,43 @@ def test_empty_change_plan_still_rejects_permission_generation_changed_in_lock(t
     with pytest.raises(ValueError, match='reassessment_runtime_permission_changed'):
         reassess(p, session_ids=[sid], apply=True, expected_plan_sha256=plan['plan_sha256'])
     assert inspect(p)['status'] == 'protected'
+
+
+def test_legacy_ai_report_without_source_moves_to_a_current_waiting_status(tmp_path):
+    p, sid, path = legacy_job(tmp_path, code='scenario_source_compressed_unavailable', assistant=False)
+    path.unlink()
+    with p.db() as db:
+        db.execute("UPDATE jobs SET status='ai_report'")
+    plan = reassess(p, session_ids=[sid])
+    assert [(c['session_id'], c['to_status']) for c in plan['changes']] == [(sid, 'waiting_source')]
+    reassess(p, session_ids=[sid], apply=True, expected_plan_sha256=plan['plan_sha256'])
+    assert inspect(p)['status'] == 'waiting_source' and inspect(p)['attempts'] == 1
+    assert read_context_index(p.index)['sessions'][0]['status'] == 'raw_available_summary_waiting_source'
+
+
+def test_legacy_ai_report_with_usable_source_becomes_failed_not_requeued(tmp_path):
+    p, sid, _ = legacy_job(tmp_path, code='scenario_episode_boundary_invalid', assistant=False)
+    with p.db() as db:
+        db.execute("UPDATE jobs SET status='ai_report'")
+    plan = reassess(p, session_ids=[sid])
+    assert [(c['session_id'], c['to_status']) for c in plan['changes']] == [(sid, 'failed')]
+    reassess(p, session_ids=[sid], apply=True, expected_plan_sha256=plan['plan_sha256'])
+    row = inspect(p)
+    assert (row['status'], row['attempts'], row['error_code']) == ('failed', 1, 'scenario_episode_boundary_invalid')
+    assert p.claim(now=10**10) is None
+
+
+def test_legacy_ai_report_with_compressed_source_is_parked_but_ordinary_jobs_are_not(tmp_path):
+    p, sid, path = legacy_job(tmp_path, code='scenario_source_compressed_unavailable', assistant=False)
+    path.with_name(path.name + '.zst').write_bytes(b'\x28\xb5\x2f\xfd' + bytes(64))  # zstd frame: unreadable here
+    path.unlink()
+    with p.db() as db:
+        db.execute("UPDATE jobs SET status='failed'")
+    assert reassess(p, session_ids=[sid])['changes'] == []  # ordinary jobs still need the identity proof
+    with p.db() as db:
+        db.execute("UPDATE jobs SET status='ai_report'")
+    plan = reassess(p, session_ids=[sid])
+    assert plan['observations'][0]['source_identity_verified'] is False
+    assert [(c['session_id'], c['to_status']) for c in plan['changes']] == [(sid, 'waiting_source')]
+    reassess(p, session_ids=[sid], apply=True, expected_plan_sha256=plan['plan_sha256'])
+    assert inspect(p)['status'] == 'waiting_source'

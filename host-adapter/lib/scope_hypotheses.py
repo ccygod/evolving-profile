@@ -60,11 +60,46 @@ def _is_numeric_or_amount_term(term: str) -> bool:
     return bool(re.fullmatch(r'\d+(?:\.\d+)?', value)) or value in {'万元', '万', '元', '亿元', '亿'}
 
 
-def _row_text(row: dict) -> str:
+# A multi-episode Session's own compact is only a directory line ("…包含 N 个
+# episode…"); its subject lives in the episode titles and compact bodies. Without
+# them every turn-card Session was unfindable by its own words (2026-12-09).
+EPISODE_SEARCH_CHARS = 600
+
+
+def row_search_text(row: dict) -> str:
+    """Bounded searchable body of an index row: its compact plus its episodes'."""
     summary = row.get('summary') or {}
+    parts = [str(summary.get('compact') or '') if isinstance(summary, dict) else str(summary)]
+    for episode in row.get('episodes') or []:
+        if isinstance(episode, dict):
+            parts.append(_episode_text(episode))
+    return '\n'.join(part for part in parts if part)
+
+
+def _episode_text(episode: dict) -> str:
+    summary = episode.get('summary') or {}
+    compact = str(summary.get('compact') or '') if isinstance(summary, dict) else ''
+    return str(episode.get('title') or '') + '\n' + compact[:EPISODE_SEARCH_CHARS]
+
+
+def _row_text(row: dict) -> str:
     # Search only navigation labels and bounded compact text internally. Never
     # return this body to the Agent from this route.
-    return ' '.join(str(row.get(key) or '') for key in ('title', 'project_key', 'session_id')) + ' ' + str(summary.get('compact') or '')
+    return ' '.join(str(row.get(key) or '') for key in ('title', 'project_key', 'session_id')) + ' ' + row_search_text(row)
+
+
+def _matched_episodes(row: dict, terms: list[str]) -> list[dict]:
+    """Episodes whose own title/compact carries the match, so the reader can drill in directly."""
+    found = []
+    for episode in row.get('episodes') or []:
+        if not isinstance(episode, dict) or not episode.get('episode_id'):
+            continue
+        text = _episode_text(episode).casefold()
+        hits = sum(1 for term in terms if term in text)
+        if hits:
+            found.append((hits, {'episode_id': episode['episode_id'], 'title': str(episode.get('title') or '')[:120]}))
+    found.sort(key=lambda item: -item[0])
+    return [item for _, item in found[:3]]
 
 
 def _navigation_title(row: dict) -> str:
@@ -147,6 +182,7 @@ def search_contexts(index: dict, query: str, *, context_type: str = 'both', limi
             'source_ids': list(row.get('source_ids') or []),
             'source_revision': row.get('source_revision'),
             'match_signals': {'terms': hits[:20], 'strong_terms': strong_hits[:20], 'score': score, 'title_hits': title_hits},
+            **({'matched_episodes': episodes} if (episodes := _matched_episodes(row, strong_hits or hits)) else {}),
             'navigation_role': role,
             'navigation_only': True,
             'next_tool': 'read_scenario_summary',

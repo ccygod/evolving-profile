@@ -2,13 +2,18 @@
 from __future__ import annotations
 
 import json
+import queue
 import sqlite3
 import threading
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Callable
+
+
+MAIN_LANE = "main"
 
 
 @dataclass
@@ -17,6 +22,10 @@ class ScheduledJob:
     interval_seconds: float
     handler: Callable[[], dict[str, Any]]
     max_backoff_seconds: float = 1800.0
+    # "main" runs inline on the scheduler loop. Any other lane name gets its own worker
+    # thread that runs that lane's due jobs one after another, so a long job only delays
+    # jobs that share its lane, never the short periodic ones on "main".
+    lane: str = MAIN_LANE
 
 
 class SchedulerDaemon:
@@ -29,14 +38,24 @@ class SchedulerDaemon:
         self._jobs: dict[str, ScheduledJob] = {}
         self._locks: dict[str, threading.Lock] = {}
         self._stop_event = threading.Event()
+        self._lane_threads: dict[str, threading.Thread] = {}
+        self._lane_results: "queue.Queue[dict[str, Any]]" = queue.Queue()
         self._init_db()
 
-    def _connect(self) -> sqlite3.Connection:
+    @contextmanager
+    def _connect(self):
+        """Open, commit and always close. sqlite3's own context manager only commits; the
+        connection then waits for the cycle collector, and a resident daemon that opens
+        several per tick ran out of its 256 file descriptors within hours."""
         self.state_db.parent.mkdir(parents=True, exist_ok=True)
         conn = sqlite3.connect(str(self.state_db), timeout=10.0)
-        conn.execute("PRAGMA journal_mode=WAL")
-        conn.execute("PRAGMA busy_timeout=10000")
-        return conn
+        try:
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("PRAGMA busy_timeout=10000")
+            with conn:
+                yield conn
+        finally:
+            conn.close()
 
     def _init_db(self) -> None:
         with self._connect() as conn:
@@ -79,6 +98,7 @@ class SchedulerDaemon:
                 next_due, failures = (row[0], row[1]) if row else (0.0, 0)
             if not force and now < next_due:
                 return {"job": name, "status": "not_due", "next_due_at": next_due}
+            started = time.monotonic()
             try:
                 summary = job.handler() or {}
                 status = str(summary.get("status") or "ok")
@@ -92,7 +112,8 @@ class SchedulerDaemon:
                         (now, now + job.interval_seconds, status, json.dumps(summary, ensure_ascii=False), name),
                     )
                     conn.commit()
-                return {"job": name, "status": status, "summary": summary}
+                return {"job": name, "status": status, "lane": job.lane,
+                        "elapsed_seconds": round(time.monotonic() - started, 1), "summary": summary}
             except Exception as exc:
                 failures += 1
                 backoff = min(job.max_backoff_seconds, job.interval_seconds * (2 ** min(failures, 6)))
@@ -107,17 +128,63 @@ class SchedulerDaemon:
                         (now, now + backoff, failures, json.dumps(err, ensure_ascii=False), name),
                     )
                     conn.commit()
-                return {"job": name, "status": "error", "backoff_seconds": backoff, **err}
+                return {"job": name, "status": "error", "lane": job.lane, "backoff_seconds": backoff,
+                        "elapsed_seconds": round(time.monotonic() - started, 1), **err}
         finally:
             lock.release()
 
+    def _is_due(self, name: str) -> bool:
+        with self._connect() as conn:
+            row = conn.execute("SELECT next_due_at FROM job_state WHERE name=?", (name,)).fetchone()
+        return self._clock() >= (row[0] if row else 0.0)
+
+    def _run_lane(self, lane: str) -> None:
+        # Keep going while a sibling became due during another job's run, but run each job
+        # at most once per thread: a job whose interval is shorter than its own run time
+        # would otherwise keep the thread alive forever. The next tick starts a new one.
+        done: set[str] = set()
+        while not self._stop_event.is_set():
+            ran = False
+            for name in sorted(n for n, j in self._jobs.items() if j.lane == lane and n not in done):
+                if self._stop_event.is_set():
+                    return
+                res = self.run_job(name, force=False)
+                if res.get("status") not in ("not_due", "already_running"):
+                    ran = True
+                    done.add(name)
+                    self._lane_results.put(res)
+            if not ran:
+                return
+
+    def lane_status(self) -> dict[str, bool]:
+        return {lane: thread.is_alive() for lane, thread in self._lane_threads.items()}
+
     def tick(self) -> list[dict[str, Any]]:
+        lanes = sorted({job.lane for job in self._jobs.values()} - {MAIN_LANE})
+        for lane in lanes:
+            thread = self._lane_threads.get(lane)
+            if thread is not None and thread.is_alive():
+                continue
+            if any(self._is_due(n) for n, j in self._jobs.items() if j.lane == lane):
+                thread = threading.Thread(target=self._run_lane, args=(lane,), name=f"lane-{lane}", daemon=True)
+                self._lane_threads[lane] = thread
+                thread.start()
         results = []
-        for name in sorted(self._jobs):
+        for name in sorted(n for n, j in self._jobs.items() if j.lane == MAIN_LANE):
             res = self.run_job(name, force=False)
             if res.get("status") != "not_due":
                 results.append(res)
+        while True:
+            try:
+                results.append(self._lane_results.get_nowait())
+            except queue.Empty:
+                break
         return results
+
+    def join_lanes(self, timeout: float | None = None) -> None:
+        deadline = None if timeout is None else time.monotonic() + timeout
+        for thread in list(self._lane_threads.values()):
+            thread.join(None if deadline is None else max(0.0, deadline - time.monotonic()))
 
     def status_snapshot(self) -> dict[str, Any]:
         with self._connect() as conn:
@@ -133,6 +200,8 @@ class SchedulerDaemon:
                     "last_status": r[3],
                     "consecutive_failures": r[4],
                     "last_summary": json.loads(r[5]),
+                    "lane": self._jobs[r[0]].lane if r[0] in self._jobs else None,
+                    "running": self._locks[r[0]].locked() if r[0] in self._locks else False,
                 }
                 for r in rows
             ]
@@ -219,7 +288,7 @@ def _run_events_sync_py(py: str, root: Path) -> dict[str, Any]:
     since = (datetime.now(timezone.utc) - timedelta(days=3)).strftime("%Y-%m-%d")
     batch = "auto-" + datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
     errors: list[str] = []
-    for adapter in ("codex", "claude_native", "trae", "antigravity", "workbuddy"):
+    for adapter in ("codex", "claude_native", "trae", "antigravity", "workbuddy", "doubao"):
         try:
             _run_cmd([py, str(ev_dir / "replay.py"), "--adapter", adapter, "--since", since, "--batch-id", f"{batch}-{adapter}"], timeout=300)
         except Exception as exc:
@@ -259,7 +328,11 @@ def build_production_jobs(data_root: str | Path, *, bank_id: str | None = None) 
         "--state-root", str(root),
         "--session-root", str(Path.home() / ".codex" / "sessions"),
         "--session-root", str(root / "claude-code" / "rollouts"),
-        "--process", "--max-jobs", "4", "--scan-limit", "256",
+        "--session-root", str(root / "antigravity" / "rollouts"),
+        "--session-root", str(root / "host-rollouts" / "workbuddy"),
+        "--session-root", str(root / "host-rollouts" / "trae"),
+        "--session-root", str(root / "host-rollouts" / "doubao"),
+        "--process", "--max-jobs", "4", "--scan-limit", "256", "--parallel", "3",
         "--new-after", "2026-10-08T00:00:00Z",
     ]
     if resolved_bank:
@@ -305,32 +378,50 @@ def build_production_jobs(data_root: str | Path, *, bank_id: str | None = None) 
         topic_semantics_cmd.extend(["--bank-id", resolved_bank])
 
     storage_env = {**os.environ, "EVOLVING_PROFILE_STATE_ROOT": str(root)}
+    # Lanes: only the 30 s retention dispatcher stays on the main loop. Long or bursty
+    # jobs each sit in a lane of their own kind, so topic-semantics (~5 min), a context
+    # batch (up to 840 s) or the hourly events sync (up to 40 min) cannot starve it, the
+    # catalog freshness check, or the Bank write bridge.
+    MAINTENANCE = "maintenance"
     tiering_env = {**storage_env, "EVOLVING_PROFILE_BANK_ID": resolved_bank}
     return [
         ScheduledJob("retention-worker", 30.0, lambda: _run_cmd([py, str(host_adapter / "retention_worker.py"), "--once"], timeout=120)),
         # Stay below the 900 s job lease: a kill after that strands a running job as failed.
-        ScheduledJob("context-worker", 60.0, lambda: _run_cmd(context_cmd, timeout=840)),
-        ScheduledJob("guidance-worker", 300.0, lambda: _run_cmd([py, str(guidance_dir / "guidance_worker.py")], cwd=guidance_dir, env=guidance_env, timeout=600)),
-        ScheduledJob("topic-catalog", 300.0, lambda: _run_cmd(topic_catalog_cmd, env=catalog_env, timeout=600)),
-        ScheduledJob("topic-semantics", 600.0, lambda: _run_cmd(topic_semantics_cmd, env=catalog_env, timeout=900)),
-        ScheduledJob("context-links", 3600.0, lambda: _run_cmd([py, str(host_adapter / "context-bank-associations.py")], cwd=host_adapter, timeout=600)),
-        ScheduledJob("events-sync", 3600.0, lambda: _run_events_sync_py(py, root)),
+        ScheduledJob("context-worker", 60.0, lambda: _run_cmd(context_cmd, timeout=840), lane="context"),
+        # Antigravity keeps a plain transcript per conversation; this writes settled ones as rollouts the
+        # context worker reads (host-adapter/lib/antigravity_rollout.py). Same lane: never mid-scan.
+        ScheduledJob("antigravity-rollout", 300.0, lambda: _run_cmd(
+            [py, str(host_adapter / "antigravity-rollout-sync.py")], timeout=300), lane="context"),
+        # WorkBuddy, Trae and Doubao reach Scenario Summaries from the event ledger the events-sync job
+        # fills (host-adapter/lib/ledger_rollout.py); read-only on the ledger.
+        ScheduledJob("ledger-rollout", 600.0, lambda: _run_cmd(
+            [py, str(host_adapter / "ledger-rollout-sync.py")], env=catalog_env, timeout=300), lane="context"),
+        ScheduledJob("guidance-worker", 300.0, lambda: _run_cmd([py, str(guidance_dir / "guidance_worker.py")], cwd=guidance_dir, env=guidance_env, timeout=600), lane="catalog"),
+        ScheduledJob("topic-catalog", 300.0, lambda: _run_cmd(topic_catalog_cmd, env=catalog_env, timeout=600), lane="catalog"),
+        ScheduledJob("topic-semantics", 600.0, lambda: _run_cmd(topic_semantics_cmd, env=catalog_env, timeout=900), lane="semantics"),
+        ScheduledJob("context-links", 3600.0, lambda: _run_cmd([py, str(host_adapter / "context-bank-associations.py")], cwd=host_adapter, timeout=600), lane=MAINTENANCE),
+        ScheduledJob("events-sync", 3600.0, lambda: _run_events_sync_py(py, root), lane=MAINTENANCE),
+        # Every desktop transcript is checked against the shared parser: unknown host formats
+        # that hide the person's words are reported, and rollouts written by an older parser
+        # are rewritten (backed up, never losing stored words). See claude-code/transcript_fidelity_audit.py.
+        ScheduledJob("transcript-fidelity", 21600.0, lambda: _run_cmd(
+            [py, str(root / "claude-code" / "transcript_fidelity_audit.py")], timeout=900), lane=MAINTENANCE),
         # Hosts without a native retain hook (Antigravity) reach the Bank through the ledger.
-        ScheduledJob("ledger-bank-bridge", 900.0, lambda: _run_cmd([py, "-m", "v6.ledger_bank_bridge"], timeout=600)),
-        ScheduledJob("incremental-sync", 3600.0, lambda: _run_cmd([py, "-m", "v6.incremental_sync"], timeout=300)),
-        ScheduledJob("entity-graph", 3600.0, lambda: _run_cmd([py, "-m", "v6.entity_graph"], timeout=600)),
-        ScheduledJob("entity-state", 3600.0, lambda: _run_cmd([py, "-m", "v6.entity_state"], timeout=300)),
-        ScheduledJob("artifact-index", 3600.0, lambda: _run_cmd([py, "-m", "v6.artifact_index"], timeout=300)),
-        ScheduledJob("ontology-hygiene", 86400.0, lambda: _run_cmd([py, "-m", "v6.ontology_hygiene", "--apply"], timeout=600)),
-        ScheduledJob("sqlite-hygiene", 86400.0, lambda: _run_cmd([py, "-m", "v6.sqlite_hygiene", "--apply"], timeout=600)),
-        ScheduledJob("pg-analyze", 86400.0, lambda: _run_cmd([py, "-m", "v6.pg_autotune", "--analyze-only"], timeout=300)),
+        ScheduledJob("ledger-bank-bridge", 900.0, lambda: _run_cmd([py, "-m", "v6.ledger_bank_bridge"], timeout=600), lane="bank-write"),
+        ScheduledJob("incremental-sync", 3600.0, lambda: _run_cmd([py, "-m", "v6.incremental_sync"], timeout=300), lane=MAINTENANCE),
+        ScheduledJob("entity-graph", 3600.0, lambda: _run_cmd([py, "-m", "v6.entity_graph"], timeout=600), lane=MAINTENANCE),
+        ScheduledJob("entity-state", 3600.0, lambda: _run_cmd([py, "-m", "v6.entity_state"], timeout=300), lane=MAINTENANCE),
+        ScheduledJob("artifact-index", 3600.0, lambda: _run_cmd([py, "-m", "v6.artifact_index"], timeout=300), lane=MAINTENANCE),
+        ScheduledJob("ontology-hygiene", 86400.0, lambda: _run_cmd([py, "-m", "v6.ontology_hygiene", "--apply"], timeout=600), lane=MAINTENANCE),
+        ScheduledJob("sqlite-hygiene", 86400.0, lambda: _run_cmd([py, "-m", "v6.sqlite_hygiene", "--apply"], timeout=600), lane=MAINTENANCE),
+        ScheduledJob("pg-analyze", 86400.0, lambda: _run_cmd([py, "-m", "v6.pg_autotune", "--analyze-only"], timeout=300), lane=MAINTENANCE),
         # Storage governance (6.2): archive tool rows of sessions idle > 30 days
         # (self-skips unless the installed ledger carries the archived-session guard).
-        ScheduledJob("events-retention", 86400.0, lambda: _run_cmd([py, "-m", "v6.events_retention"], env=storage_env, timeout=900)),
+        ScheduledJob("events-retention", 86400.0, lambda: _run_cmd([py, "-m", "v6.events_retention"], env=storage_env, timeout=900), lane=MAINTENANCE),
     ] + ([
         # Admission tiering (6.2): new low-value units and near-duplicates go warm.
         ScheduledJob("memory-tiering", 600.0, lambda: _run_cmd([py, "-m", "v6.memory_tiering", "admit"],
-                                                               env=tiering_env, timeout=600)),
+                                                               env=tiering_env, timeout=600), lane="bank-write"),
     ] if resolved_bank else [])
 
 
@@ -373,6 +464,8 @@ def main() -> int:
     watch_dirs = [
         Path.home() / ".codex" / "sessions",
         root / "claude-code" / "rollouts",
+        root / "antigravity" / "rollouts",
+        root / "host-rollouts",
         Path.home() / ".gemini" / "antigravity" / "brain",
     ]
     last_watch_mtime = _scan_watch_signature(watch_dirs)
@@ -407,6 +500,8 @@ def main() -> int:
                 last_states[name] = st
             daemon._stop_event.wait(args.tick_seconds)
     finally:
+        # Lane threads are daemon threads; give a finishing job a moment to record its state.
+        daemon.join_lanes(timeout=5.0)
         server.shutdown()
         server.server_close()
     return 0

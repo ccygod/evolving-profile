@@ -477,3 +477,60 @@ def test_worker_stops_claiming_after_time_budget(tmp_path):
                         '--state-root', str(tmp_path), '--time-budget', '-1', '--status'],
                        capture_output=True, text=True, timeout=60)
     assert r.returncode != 0 and 'invalid time budget' in r.stderr
+
+
+def test_discovery_sees_compressed_rollouts_and_rebinds_a_job_whose_file_was_compressed(tmp_path):
+    import shutil, subprocess
+    if not shutil.which('zstd'):
+        pytest.skip('zstd not installed')
+    from lib.context_incremental import ContextIncremental
+    root = tmp_path / 'sessions'
+    sid = str(uuid.uuid4())
+    plain = rollout(root, sid)
+    p = ContextIncremental(tmp_path / 'state', root)
+    p.discover(now=100)
+    with p.db() as db:
+        db.execute("UPDATE jobs SET status='waiting_source'")
+    subprocess.run(['zstd', '-q', '--rm', str(plain)], check=True)  # what Codex does to older rollouts
+    packed = str(plain) + '.zst'
+    assert p.discover(now=200)['discovered'] == 1
+    with p.db() as db:
+        row = db.execute('SELECT source_paths,status FROM jobs WHERE session_id=?', (sid,)).fetchone()
+    assert json.loads(row[0]) == [packed] and row[1] == 'pending'
+    indexed = [r for r in read_context_index(p.index)['sessions'] if r['session_id'] == sid][0]
+    assert indexed['raw_source_files'] == [packed]
+    other = str(uuid.uuid4())
+    rollout(root, other)
+    subprocess.run(['zstd', '-q', '-k', str(root / f'rollout-2026-10-08-{other}.jsonl')], check=True)
+    p.discover(now=300)
+    with p.db() as db:
+        assert json.loads(db.execute('SELECT source_paths FROM jobs WHERE session_id=?', (other,)).fetchone()[0]) \
+            == [str(root / f'rollout-2026-10-08-{other}.jsonl')]  # a plain copy wins
+
+
+def test_parallel_lanes_process_every_job_exactly_once(tmp_path):
+    import threading, time as _t
+    from concurrent.futures import ThreadPoolExecutor
+    from lib.context_incremental import ContextIncremental
+    root = tmp_path / 'sessions'
+    ids = [str(uuid.uuid4()) for _ in range(12)]
+    for sid in ids:
+        rollout(root, sid)
+    p = ContextIncremental(tmp_path / 'state', root, debounce=0)
+    p.discover(now=100, limit=64)
+    seen, guard = [], threading.Lock()
+    def slow(source, *_):
+        with guard: seen.append(source['thread_id'])
+        _t.sleep(0.05)
+        raise ValueError('scenario_model_review_not_accepted')
+    def lane():
+        out = []
+        while True:
+            r = p.run_once({}, now=200, processor=slow)
+            if r['status'] == 'idle': return out
+            out.append(r)
+    with ThreadPoolExecutor(4) as pool:
+        results = [r for f in [pool.submit(lane) for _ in range(4)] for r in f.result()]
+    assert sorted(seen) == sorted(ids) and len(results) == 12
+    with p.db() as db:
+        assert db.execute("SELECT count(*) FROM jobs WHERE status='retrying' AND attempts=1").fetchone()[0] == 12

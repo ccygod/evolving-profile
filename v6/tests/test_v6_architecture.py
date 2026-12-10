@@ -199,10 +199,10 @@ def test_load_router_from_data_root_and_production_jobs(tmp_path):
 
     jobs = build_production_jobs(tmp_path, bank_id="test-bank")
     assert {j.name for j in jobs} == {
-        "retention-worker", "context-worker", "guidance-worker",
+        "retention-worker", "context-worker", "antigravity-rollout", "ledger-rollout", "guidance-worker",
         "topic-catalog", "topic-semantics", "context-links", "events-sync", "incremental-sync", "entity-graph",
         "entity-state", "artifact-index", "ontology-hygiene", "sqlite-hygiene", "pg-analyze", "ledger-bank-bridge",
-        "events-retention", "memory-tiering",
+        "events-retention", "memory-tiering", "transcript-fidelity",
     }
     # Without a bank there is nothing to tier, so the job is not scheduled.
     import os as _os

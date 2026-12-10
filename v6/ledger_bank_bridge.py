@@ -1,6 +1,6 @@
 """Ledger -> Bank bridge for hosts that have no native retain hook.
 
-Some hosts (Antigravity today) are captured into ``ep_events.events`` by the
+Some hosts (Antigravity, Doubao) are captured into ``ep_events.events`` by the
 event adapters, so the work ledger and scenario summaries see them, but nothing
 ever retains their dialogue into the Bank.  ``user_recall`` / ``user_research``
 therefore cannot find that work.  This bridge closes the gap generically: it
@@ -30,11 +30,12 @@ from pathlib import Path
 from typing import Any
 
 
-DEFAULT_HOSTS = ("antigravity",)
+# Hosts with no native retain hook. Doubao (agent mode) joined 2026-12-10 with events/adapters/doubao.py.
+DEFAULT_HOSTS = ("antigravity", "doubao")
 MAX_MSG_CHARS = 4000
 MAX_BATCH_CHARS = 12000
 MIN_MSG_CHARS = 8
-HOST_LABEL = {"antigravity": "Antigravity"}
+HOST_LABEL = {"antigravity": "Antigravity", "doubao": "豆包"}
 
 
 def _connect(dsn: str | None):

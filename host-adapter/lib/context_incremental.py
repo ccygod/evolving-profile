@@ -5,6 +5,7 @@ source watermarks and the index lock protect concurrent session updates.
 """
 from __future__ import annotations
 
+from .scenario_turn_cards import TurnCardSlicePaused
 from . import http_identity  # noqa: F401  (default User-Agent for urllib)
 import hashlib
 import json
@@ -40,7 +41,8 @@ def _read_session_header(path, *, max_bytes=MAX_HEADER_BYTES):
     never persisted in the index or diagnostic receipt.
     """
     try:
-        with Path(path).open('rb') as stream:
+        from .session_paths import open_source_file
+        with open_source_file(path) as stream:
             raw = stream.readline(max_bytes + 1)
     except OSError:
         return {'status':'unreadable_headers'}
@@ -116,8 +118,6 @@ def qualify_summary_input(source):
         target, reason = 'waiting_source', 'scenario_' + str(status or 'source_incomplete')
     elif not any(m.get('role') == 'user' for m in messages):
         target, reason = 'source_not_applicable', 'scenario_source_no_user_messages'
-    elif messages[0].get('role') != 'user':
-        target, reason = 'waiting_source', 'scenario_episode_first_message_not_user'
     else:
         target, reason = 'eligible', None
     return {'status': target, 'reason': reason, 'source_status': status,
@@ -196,7 +196,14 @@ def _require_summary_runtime_permission(state_root, expected=None):
     return current
 
 
-def _reassessment_plan(db, index, session_root, session_ids, runtime_permission, resume_remaining_budget=False):
+# Written by October 2026 code and never set since; the index projected it as
+# raw_available_summary_ai_report, which the console counted as reviewed although
+# no summary existed (2026-12-09). Reassessment moves such jobs to a current status.
+LEGACY_JOB_STATUSES = frozenset({'ai_report'})
+
+
+def _reassessment_plan(db, index, session_root, session_ids, runtime_permission, resume_remaining_budget=False,
+                       card_root=None):
     observations, changes = [], []
     has_coverage_leases=db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='coverage_parent_leases'").fetchone() is not None
     indexed = {r.get('session_id'): r for r in index['sessions']}
@@ -205,7 +212,9 @@ def _reassessment_plan(db, index, session_root, session_ids, runtime_permission,
         job = dict(raw)
         row = indexed.get(job['session_id']) or {}
         from .memory_recovery_scenario import MAX_SOURCE_CHARS
-        source = read_session_source(job['session_id'], session_root, max_chars=MAX_SOURCE_CHARS)
+        from .scenario_turn_cards import source_read_limit
+        limit = source_read_limit(card_root, job['session_id']) if card_root else MAX_SOURCE_CHARS
+        source = read_session_source(job['session_id'], session_root, max_chars=limit)
         qualification = qualify_summary_input(source)
         try:
             current_stat = _revision([Path(p) for p in source['source_files']])
@@ -245,11 +254,14 @@ def _reassessment_plan(db, index, session_root, session_ids, runtime_permission,
                 and job_paths == paths == row.get('raw_source_files')
                 and row.get('source_stat_revision') == current_stat
                 and bool(source.get('source_revision')))
+            # The mandatory whole-source review bound belongs to the flow that sends the whole
+            # Session to one call; a turn-card Session never does, so that bound does not apply.
+            per_turn = bool(card_root) and limit != MAX_SOURCE_CHARS
             available = (target == 'eligible' and type(job['attempts']) is int
                 and 0 <= job['attempts'] < 3 and lower_bound is not None
-                and lower_bound <= MAX_COVERAGE_INPUT_CHARS)
+                and (per_turn or lower_bound <= MAX_COVERAGE_INPUT_CHARS))
             observation['remaining_budget_resume'] = {'scope_verified':scope_verified,
-                'source_char_limit':MAX_SOURCE_CHARS, 'mandatory_review_chars':lower_bound,
+                'source_char_limit':limit, 'mandatory_review_chars':lower_bound,
                 'mandatory_review_char_limit':MAX_COVERAGE_INPUT_CHARS,
                 'available':bool(available and scope_verified and runtime_permission['allowed']
                     and job['status'] == 'waiting_source')}
@@ -267,10 +279,21 @@ def _reassessment_plan(db, index, session_root, session_ids, runtime_permission,
         # Complete, protected and active work are never touched by a classifier.
         # Default classification never requeues paid work, including legacy
         # unknown input baselines; explicit remaining-budget recovery is above.
-        if (job['status'] in {'failed', 'waiting_source', 'source_not_applicable'}
+        # A legacy job whose source can no longer be read (compressed, missing) fails the
+        # header identity check by construction; parking it in waiting_source spends and
+        # publishes nothing, so that one move does not need the identity proof.
+        legacy_park = job['status'] in LEGACY_JOB_STATUSES and target == 'waiting_source'
+        if (job['status'] in {'failed', 'waiting_source', 'source_not_applicable'} | LEGACY_JOB_STATUSES
                 and target in {'waiting_source', 'source_not_applicable', 'protected'}
-                and identity_ok and job['status'] != target and row):
+                and (identity_ok or legacy_park) and job['status'] != target and row):
             changes.append({'session_id': job['session_id'], 'to_status': target,
+                'prior_error_code': job['error_code'], 'qualification': qualification,
+                'current_source_stat_revision': current_stat, 'input_revision': signature,
+                'expected_job': job, 'expected_index_row': row})
+        elif job['status'] in LEGACY_JOB_STATUSES and target == 'eligible' and identity_ok and row:
+            # Still no paid requeue: 'failed' keeps attempts and error code, so only
+            # an explicit retry grant can spend another attempt.
+            changes.append({'session_id': job['session_id'], 'to_status': 'failed',
                 'prior_error_code': job['error_code'], 'qualification': qualification,
                 'current_source_stat_revision': current_stat, 'input_revision': signature,
                 'expected_job': job, 'expected_index_row': row})
@@ -340,7 +363,8 @@ def reassess_source_jobs(state_root, session_root, *, session_ids=None, apply=Fa
                 db.row_factory = sqlite3.Row
                 try:
                     plan = _reassessment_plan(db, read_context_index(index_path), session_root, ids,
-                                              summary_runtime_permission(state_root), resume_remaining_budget)
+                                              summary_runtime_permission(state_root), resume_remaining_budget,
+                                              root / 'turn-cards')
                     if pending_reassessment(root):
                         raise ValueError('reassessment_recovery_required')
                     return plan
@@ -357,7 +381,7 @@ def reassess_source_jobs(state_root, session_root, *, session_ids=None, apply=Fa
             db.execute('BEGIN IMMEDIATE')
             recover_reassessment(db, root)
             plan = _reassessment_plan(db, read_context_index(index_path), session_root, ids, permission,
-                                     resume_remaining_budget)
+                                     resume_remaining_budget, root / 'turn-cards')
             if plan['plan_sha256'] != expected_plan_sha256:
                 raise ValueError('reassessment_stale_plan')
             _require_summary_runtime_permission(state_root, plan['runtime_permission'])
@@ -397,14 +421,18 @@ def reassess_source_jobs(state_root, session_root, *, session_ids=None, apply=Fa
                     if c:
                         if row != c['expected_index_row']:
                             raise ValueError('reassessment_index_changed')
-                        from .memory_recovery_scenario import MAX_SOURCE_CHARS
-                        live = read_session_source(c['session_id'], session_root, max_chars=MAX_SOURCE_CHARS)
+                        from .scenario_turn_cards import source_read_limit
+                        live = read_session_source(c['session_id'], session_root,
+                                                   max_chars=source_read_limit(root / 'turn-cards', c['session_id']))
                         headers = [_read_session_header(p) for p in live['source_files']]
                         identity_ok = all(h.get('status') == 'ok' and h['header']['type'] == 'session_meta'
                             and str(h['header']['payload'].get('id')) == c['session_id']
                             and str(h['header']['payload'].get('cwd') or '') == c['expected_job']['project']
                             for h in headers)
-                        if (not identity_ok or _revision([Path(p) for p in live['source_files']]) != c['current_source_stat_revision']
+                        legacy_park = (c['expected_job']['status'] in LEGACY_JOB_STATUSES
+                                       and c['to_status'] == 'waiting_source')
+                        if (not (identity_ok or legacy_park)
+                                or _revision([Path(p) for p in live['source_files']]) != c['current_source_stat_revision']
                                 or _input_revision(live, c['expected_job']['project'], row.get('bank_id')) != c['input_revision']):
                             raise ValueError('reassessment_source_changed')
                         if c.get('action') == 'resume_remaining_budget':
@@ -460,7 +488,8 @@ def reassess_source_jobs(state_root, session_root, *, session_ids=None, apply=Fa
 def _navigation_title(paths):
     for path in paths:
         try:
-            with Path(path).open('rb') as stream:
+            from .session_paths import open_source_file
+            with open_source_file(path) as stream:
                 for raw in stream.read(MAX_NAVIGATION_BYTES).splitlines():
                     try: row = json.loads(raw)
                     except (ValueError, UnicodeError): continue
@@ -742,11 +771,19 @@ class ContextIncremental:
     def discover(self, *, now=None, limit=128):
         now = time.time() if now is None else now
         if not 1 <= limit <= 4096: raise ValueError('invalid_discovery_limit')
-        sources = {}
-        for path in (path for root in session_roots(self.session_root) for path in root.rglob('rollout-*.jsonl')):
-            try: sid = str(uuid.UUID(path.stem[-36:]))
-            except ValueError: continue
-            sources.setdefault(sid, []).append(path)
+        sources, packed = {}, {}
+        # Codex compresses its rollouts (rollout-*.jsonl.zst); scanning only *.jsonl kept every
+        # compressed Session bound to a stale path forever (2026-12-09). A plain copy wins, as in
+        # session_paths; a compressed-only Session is discovered through its .zst file.
+        for root in session_roots(self.session_root):
+            for pattern, target in (('rollout-*.jsonl', sources), ('rollout-*.jsonl.zst', packed)):
+                for path in root.rglob(pattern):
+                    name = path.name[:-len('.zst')] if path.name.endswith('.zst') else path.name
+                    try: sid = str(uuid.UUID(name[:-len('.jsonl')][-36:]))
+                    except ValueError: continue
+                    target.setdefault(sid, []).append(path)
+        for sid, paths in packed.items():
+            sources.setdefault(sid, paths)
         changed, overflow = [], 0
         errors = {name:0 for name in ('oversized_headers','unparseable_headers','incomplete_headers',
                                      'unreadable_headers','identity_mismatch_headers','invalid_header_type')}
@@ -930,8 +967,10 @@ class ContextIncremental:
                 return False
             def upsert(index):
                 if revalidate_reuse:
-                    from .memory_recovery_scenario import accepted_session_source,MAX_SOURCE_CHARS
-                    live=read_session_source(job['session_id'],self.session_root,max_chars=MAX_SOURCE_CHARS)
+                    from .memory_recovery_scenario import accepted_session_source
+                    from .scenario_turn_cards import source_read_limit
+                    live=read_session_source(job['session_id'],self.session_root,
+                                             max_chars=source_read_limit(self.root/'turn-cards',job['session_id']))
                     header=_read_session_header(json.loads(job['source_paths'])[0])
                     current_row=next((r for r in index['sessions'] if r.get('session_id')==job['session_id']),{})
                     if (header.get('status')!='ok' or str(header['header']['payload'].get('cwd') or '')!=job['project']
@@ -979,6 +1018,22 @@ class ContextIncremental:
                 handle.write(json.dumps(row, ensure_ascii=False) + '\n')
         except Exception:
             pass   # diagnostics must never change the job's outcome
+
+    def pause(self, job, made, *, now=None):
+        """Give the lane back after a slice of stored progress, refunding this claim's attempt."""
+        now = time.time() if now is None else now
+        with self.db() as db:
+            current = db.execute('SELECT * FROM jobs WHERE session_id=? AND revision=? AND token=?',
+                (job['session_id'], job['revision'], job['token'])).fetchone()
+            if not current:
+                return 'superseded'
+            _record_job_evidence(db, current, 'turn_card_slice_paused', failure_detail={'reviews_stored': made})
+            refund = 0 if current['source_check_pending'] else 1
+            db.execute("UPDATE jobs SET status='pending',due=?,lease_until=0,token=NULL,attempts=max(0,attempts-?) "
+                       "WHERE session_id=? AND revision=? AND token=?",
+                       (now, refund, job['session_id'], job['revision'], job['token']))
+        self.progress()
+        return 'paused'
 
     def fail(self, job, code, *, now=None, terminal=False, protected=False, failure_detail=None, qualification=None,
              fallback_refund=False):
@@ -1158,8 +1213,9 @@ class ContextIncremental:
         if not job: return {'status': 'idle'}
         self.progress()
         try:
-            from .memory_recovery_scenario import MAX_SOURCE_CHARS
-            source = read_session_source(job['session_id'], self.session_root, max_chars=MAX_SOURCE_CHARS)
+            from .scenario_turn_cards import source_read_limit
+            source_limit = source_read_limit(self.root / 'turn-cards', job['session_id'])
+            source = read_session_source(job['session_id'], self.session_root, max_chars=source_limit)
             row = next(row for row in read_context_index(self.index)['sessions'] if row.get('session_id') == job['session_id'])
             from .memory_recovery_scenario import accepted_session_source, complete_same_source_metadata
             cached=row.get('previous_reviewed_summary') or row
@@ -1171,7 +1227,7 @@ class ContextIncremental:
                     protected=qualification['status']=='protected', qualification=qualification)
                 return {'status': status, 'error_code': code, 'session_id': job['session_id'],
                     'source_status': source.get('status'), 'source_chars': source.get('total_chars'),
-                    'source_char_limit': MAX_SOURCE_CHARS, 'source_message_count': len(source.get('messages') or []),
+                    'source_char_limit': source_limit, 'source_message_count': len(source.get('messages') or []),
                     'raw_fallback_available': bool(source.get('source_files')), 'provider_calls': 0,
                     'unchanged_source': job.get('input_revision') == qualification['input_revision'],
                     'input_qualification': qualification}
@@ -1202,7 +1258,7 @@ class ContextIncremental:
                 code='scenario_'+source['status']
                 return {'status':self.fail(job,code,now=now,terminal=True),'error_code':code,
                     'session_id':job['session_id'],'source_status':source['status'],
-                    'source_chars':source.get('total_chars'),'source_char_limit':MAX_SOURCE_CHARS,
+                    'source_chars':source.get('total_chars'),'source_char_limit':source_limit,
                     'raw_fallback_available':bool(source.get('source_files'))}
             if not any(message.get('role')=='user' for message in source['messages']):
                 code='scenario_source_no_user_messages'
@@ -1238,6 +1294,9 @@ class ContextIncremental:
             if source.get('context_metadata_exclusions'):
                 published['review_scope']='semantic_source_coverage_with_explicit_host_context_exclusions; '+str(published.get('review_scope') or 'not_external_fact_verification')
             return {'status': 'complete' if self.finish(job, published, now=now) else 'superseded', 'session_id': job['session_id']}
+        except TurnCardSlicePaused as paused:
+            return {'status': self.pause(job, paused.made, now=now), 'session_id': job['session_id'],
+                    'cards_made': paused.made}
         except (ValueError, KeyError, StopIteration) as error:
             from .scenario_model import safe_validation_error_code
             code=safe_validation_error_code(error)

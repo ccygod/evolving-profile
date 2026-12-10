@@ -184,3 +184,51 @@ def test_public_summary_and_episode_stay_readable_after_validated_archive_move(t
     assert episode['status']=='current'
     assert episode['items'][0]['raw_source_files']==[str(moved)]
     assert episode['items'][0]['summary']==(row['episodes'][0]['summary']['compact'] if metadata else row['summary']['compact'])
+
+
+def _compress(path):
+    import subprocess
+    if not shutil.which('zstd'):
+        pytest.skip('zstd not installed')
+    subprocess.run(['zstd','-q','--rm',str(path)],check=True)
+    return path.with_name(path.name+'.zst')
+
+
+def test_codex_compressing_a_reviewed_rollout_reuses_the_summary_without_new_model(tmp_path,monkeypatch):
+    p,path,row=accepted(tmp_path,monkeypatch);p.discover(now=100)
+    def forbidden(*_):raise AssertionError('Compression is a location change, not a new source')
+    assert p.run_once({},now=200,processor=forbidden)['status']=='complete'
+    packed=_compress(path)
+    assert p.discover(now=300)['discovered']==1
+    result=p.run_once({},now=400,processor=forbidden)
+    assert result['status']=='complete' and result['summary_reused'] is True
+    current=read_context_index(p.index)['sessions'][0]
+    assert current['summary']==row['summary'] and current['source_revision']==row['source_revision']
+    assert current['source_location_projection']['current_source_files']==[str(packed)]
+
+
+def test_compression_with_context_metadata_keeps_the_review_binding(tmp_path):
+    root,path,source,row=accepted_with_missing_metadata(tmp_path)
+    p=ContextIncremental(tmp_path/'state',root,bank_id='bank-a');write_context_index(p.index,[row],[])
+    def forbidden(*_):raise AssertionError('Unchanged original bytes cannot reach provider')
+    p.discover(now=300);assert p.run_once({},now=400,processor=forbidden)['status']=='complete'
+    _compress(path)
+    p.discover(now=500);result=p.run_once({},now=600,processor=forbidden)
+    assert result['status']=='complete' and result['summary_reused'] is True
+    current=read_context_index(p.index)['sessions'][0]
+    assert current['source_revision']==row['source_revision']
+    assert current['context_metadata_exclusions']==source['context_metadata_exclusions']
+
+
+@pytest.mark.parametrize('mutation',['text','elsewhere'])
+def test_compression_alias_does_not_mask_a_changed_or_unrelated_source(tmp_path,mutation):
+    from lib.memory_recovery_scenario import complete_same_source_metadata
+    root,path,source,row=accepted_with_missing_metadata(tmp_path)
+    if mutation=='text':
+        path.write_text(path.read_text().replace('historical-page','changed-page'))
+    target=path
+    if mutation=='elsewhere':
+        other=root.parent/'unrelated-folder';other.mkdir();target=other/path.name;path.rename(target)
+    _compress(target)
+    live=read_session_source(row['session_id'],root if mutation=='text' else target.parent)
+    assert complete_same_source_metadata(row,live) is None

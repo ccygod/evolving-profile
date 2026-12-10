@@ -2,7 +2,7 @@
 
 <div align="center">
 
-[![Version](https://img.shields.io/badge/version-6.2.6-0ea5e9?style=flat-square)](VERSION)
+[![Version](https://img.shields.io/badge/version-6.2.7-0ea5e9?style=flat-square)](VERSION)
 [![License: MIT](https://img.shields.io/badge/license-MIT-22c55e?style=flat-square)](LICENSE)
 [![PersonaMem-32K](https://img.shields.io/badge/PersonaMem--32K-94.6%25-10b981?style=flat-square)](benchmarks/README.md)
 [![LongMemEval-S](https://img.shields.io/badge/LongMemEval--S-91.7%25-06b6d4?style=flat-square)](benchmarks/README.md)
@@ -84,7 +84,7 @@ EP never mixes unverified guesses with confirmed facts or agent debugging logs:
 Candidates are **navigated first** via a lightweight topic catalog and **expanded on demand** via `read_source`—cutting prompt token waste while keeping every claim traceable.
 
 ### 3. One Local Brain Across 6+ AI Hosts
-One local Bank can be fed and queried simultaneously by **Codex**, **Claude Code CLI**, **Claude Desktop (Cowork/local sessions)**, **Antigravity**, **Trae**, **WorkBuddy**, and **Doubao Work** (plus **Hermes** and any standard MCP client). Host-adaptive bridges automatically tag `origin_agent`, strip noisy tool/thinking dumps, and keep only human-visible signal.
+One local Bank can be fed and queried simultaneously by **Codex**, **Claude Code CLI**, **Claude Desktop (Cowork/local sessions)**, **Antigravity**, **Trae**, **WorkBuddy**, **Doubao** and **Doubao Work** (plus **Hermes** and any standard MCP client). Since 6.2.7 every one of these hosts also gets turn-by-turn scenario summaries, not just Codex and Claude. Host-adaptive bridges automatically tag `origin_agent`, strip noisy tool/thinking dumps, and keep only human-visible signal.
 
 ### 4. Production-Proven Storage & Retrieval Governance (`v6.2`)
 <a id="production-proven-at-75k-units"></a>

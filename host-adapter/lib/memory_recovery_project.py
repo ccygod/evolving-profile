@@ -128,7 +128,8 @@ def publish_automated_project(project,members,sources,draft,review,session_root)
         if reread.get('source_revision')!=source['source_revision'] or reread.get('messages')!=source['messages']:
             raise ValueError('project_source_revision_changed')
         for message in source['messages']:
-            with open(message['source_path'],'rb') as stream:
+            from .session_paths import open_source_file
+            with open_source_file(message['source_path']) as stream:
                 stream.seek(message['byte_offset']); raw=stream.readline()
             if hashlib.sha256(raw).hexdigest()!=message['raw_line_sha256'] or (json.loads(raw).get('payload') or {}).get('role')!=message['role']:
                 raise ValueError('project_source_revision_changed')

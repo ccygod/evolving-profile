@@ -36,7 +36,7 @@ from lib.scenario_episodes import revalidate_persisted_episode_source
 from lib.scenario_source import read_session_source
 from lib.scenario_gate import decide_scenario_summary
 from lib.context_associations import project_key
-from lib.scope_hypotheses import search_contexts, build_hypotheses
+from lib.scope_hypotheses import search_contexts, build_hypotheses, row_search_text
 from lib.external_rag import search_external_rag
 from lib.jev_judge import project_tool_review, review as jev_review, caller_view as jev_caller_view, audit_external_review
 from lib.process_memory import ProcessMemoryStore, compute_intervention, OUTCOMES, INDEPENDENT_VERIFIERS
@@ -490,7 +490,7 @@ def read_agent_process_memory(args: dict) -> dict:
     if context.get('session_id') and context.get('turn_id'):
         from lib.raw_session_evidence import read_evidence
         try:
-            raw = read_evidence(context['session_id'], THREAD_SESSION_ROOT, turn_id=context['turn_id'])
+            raw = read_evidence(context['session_id'], _session_root(context['session_id']), turn_id=context['turn_id'])
         except (ValueError, OSError) as error:
             raw = {'status': 'source_unavailable', 'error_type': type(error).__name__, 'source': {}}
     return _process_reply({'schema': 'evolving-profile.agent-process-read.v1', 'status': 'observed' if record else 'not_found', 'record': record, 'source': 'agent_process_memory', 'automatic_injection': False,
@@ -529,7 +529,7 @@ def capture_tool_trajectory(tool_name: str, arguments: dict, *, outcome: str = '
         bound = dict(binding or {})
         if bound.get('state') == 'prompt_bound':
             from lib.process_context import resolve_source_metadata
-            native = resolve_source_metadata(bound, THREAD_SESSION_ROOT)
+            native = resolve_source_metadata(bound, _session_root(bound.get('session_id') if isinstance(bound, dict) else ''))
             bound.update({key: value for key, value in native.items() if not bound.get(key)})
         if bound.get('state') == 'prompt_bound':
             context.update({key: bound[key] for key in ('session_id', 'turn_id', 'project_id', 'project_key', 'cwd') if bound.get(key)})
@@ -575,6 +575,16 @@ CONTEXT_INDEX_PATH = Path(os.environ.get("EVOLVING_PROFILE_CONTEXT_INDEX", str(P
 PROCESS_MEMORY_PATH = Path(os.environ.get("EVOLVING_PROFILE_PROCESS_MEMORY_PATH", str(Path.home()/'.evolving-profile/process-memory/records.json')))
 PROCESS_MEMORY_WORKSPACE_ROOT = Path(os.environ.get("EVOLVING_PROFILE_PROCESS_WORKSPACE_ROOT", str(Path.home()/'.evolving-profile/process-memory/workspaces')))
 THREAD_SESSION_ROOT = Path(os.environ.get("EVOLVING_PROFILE_THREAD_SESSION_ROOT", str(Path.home()/'.codex/sessions')))
+
+
+def _session_root(session_id):
+    """The rollout root of this Session: Codex's own, or one of EP's converted-host roots."""
+    from lib.session_paths import root_for_session, scenario_source_roots
+    roots = [THREAD_SESSION_ROOT] + [r for r in scenario_source_roots() if r != THREAD_SESSION_ROOT]
+    try:
+        return root_for_session(roots, str(session_id)) or THREAD_SESSION_ROOT
+    except OSError:
+        return THREAD_SESSION_ROOT
 CHECK_TOOL = {
     'name':'memory_check',
     'description':'低成本目录导航。确定性禁用/自足/复杂/已知来源边界可返回skip/research/read_source，其余返回agent_decides并提供主题线索和建议工具；弱规则不替当前Agent裁决。不注入事实。',
@@ -867,7 +877,7 @@ def audit_thread_history(args):
     max_turns=max(1,min(200,int(args.get('max_turns',100))))
     max_user_messages=max(1,min(200,int(args.get('max_user_messages',100))))
     max_chars=max(200,min(6000,int(args.get('max_chars',2500))))
-    matches=sorted(THREAD_SESSION_ROOT.rglob(f'rollout-*-{thread_id}.jsonl'))
+    matches=sorted(_session_root(thread_id).rglob(f'rollout-*-{thread_id}.jsonl'))
     user_messages=[];turn_ids=set();tool_calls=[];timestamps=[];files=[]
     for path in matches[:8]:
         files.append(str(path));
@@ -1974,7 +1984,7 @@ def read_context_summary(args):
             from lib.memory_recovery_scenario import accepted_session_source
             from lib.scenario_episodes import partition_source
             try:
-                live_source = read_session_source(str(parent.get('session_id') or ''),THREAD_SESSION_ROOT,max_chars=500000)
+                live_source = read_session_source(str(parent.get('session_id') or ''),_session_root(parent.get('session_id') or ''),max_chars=500000)
                 if not accepted_session_source(parent,live_source):
                     single_projection_status = 'stale_source_changed' if live_source.get('status') == 'complete' else 'episode_source_unavailable'
                 else:
@@ -1996,7 +2006,7 @@ def read_context_summary(args):
         else:
             episode_live_paths=[]
             try:
-                live_source = read_session_source(str(parent.get('session_id') or ''), THREAD_SESSION_ROOT,
+                live_source = read_session_source(str(parent.get('session_id') or ''), _session_root(parent.get('session_id') or ''),
                                                   max_chars=500000)
                 freshness = revalidate_persisted_episode_source(live_source, parent, episode_id)
                 if freshness.get('status') in {'current','span_current_parent_revision_changed'}:
@@ -2042,7 +2052,7 @@ def read_context_summary(args):
             paths=row.get('raw_source_files') or []
             if row.get('source_location_projection'):
                 from lib.memory_recovery_scenario import accepted_session_source
-                live=read_session_source(str(row.get('session_id') or ''),THREAD_SESSION_ROOT,max_chars=500000)
+                live=read_session_source(str(row.get('session_id') or ''),_session_root(row.get('session_id') or ''),max_chars=500000)
                 if accepted_session_source(row,live):
                     paths=live['source_files'];verified_live_paths[row.get('context_id')]=paths
                 else:paths=[]
@@ -2100,7 +2110,7 @@ def read_context_summary(args):
             from lib.raw_session_evidence import read_evidence
             from lib.context_summary import bounded_summary
             try:
-                raw = read_evidence(session, THREAD_SESSION_ROOT, turn_id=anchor_turn, max_chars=BUDGETS['session']['full']['max_chars'],coverage_root=Path(CONTEXT_INDEX_PATH).parent/'coverage')
+                raw = read_evidence(session, _session_root(session), turn_id=anchor_turn, max_chars=BUDGETS['session']['full']['max_chars'],coverage_root=Path(CONTEXT_INDEX_PATH).parent/'coverage')
             except (ValueError, OSError) as error:
                 raw = {'status': 'source_unavailable', 'error_type': type(error).__name__}
             value['raw_source_status'] = raw.get('status')
@@ -2172,8 +2182,7 @@ def search_scenario_summary(args):
     originals = {row.get('context_id'): row for row in (index.get('sessions') or []) + (index.get('projects') or []) if isinstance(row, dict)}
     for row in value['items']:
         original = originals.get(row.get('scenario_id') or row.get('context_id')) or {}
-        summary = original.get('summary') or {}
-        body = (summary.get('compact') or '') if isinstance(summary, dict) else str(summary)
+        body = row_search_text(original)
         match = classify_candidate(query, {'title': row.get('navigation_title') or original.get('title'), 'text': body})
         if match['level'] not in {'none', 'unknown'}:
             filtered.append({**row, 'relevance_level': match['level'], 'relevance_score': match['score']})
@@ -2184,6 +2193,10 @@ def search_scenario_summary(args):
             context = record.get('primary_context') or {}
             sid = context.get('session_id')
             if not sid or sid in seen:
+                continue
+            # A locator whose source trace is gone cannot be read back; it only
+            # crowded reviewed summaries out of the limit (2026-12-09).
+            if (record.get('source_integrity') or {}).get('status') == 'dangling':
                 continue
             try: uuid.UUID(str(sid))
             except (ValueError, TypeError): continue

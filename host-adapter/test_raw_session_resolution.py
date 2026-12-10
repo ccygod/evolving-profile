@@ -12,7 +12,7 @@ SID = '00000000-0000-4000-8000-000000000071'
 
 
 def test_compressed_native_source_is_not_reported_missing(tmp_path):
-    # The resolver must recognize the format without decoding any compressed bytes.
+    # The resolver recognizes the format; bytes that do not decode are never "missing".
     root = tmp_path / 'sessions'
     root.mkdir()
     path = root / f'rollout-test-{SID}.jsonl.zst'
@@ -20,7 +20,10 @@ def test_compressed_native_source_is_not_reported_missing(tmp_path):
 
     result = session_paths(root, SID)
 
-    assert result['status'] == 'source_compressed_unavailable'
+    # With a decoder present the resolver tries it: unreadable bytes are a decode failure,
+    # never "missing"; without one the file is still reported as present but unavailable.
+    import shutil
+    assert result['status'] == ('source_decode_failed' if shutil.which('zstd') else 'source_compressed_unavailable')
     assert result['paths'] == [path]
     assert result['coverage']['partial'] is True
     assert result['coverage']['source_presence'] == 'compressed_file_present_unverified'
@@ -50,7 +53,8 @@ def test_archive_compressed_source_is_also_unknown_not_missing(tmp_path):
 
     result = session_paths(root, SID)
 
-    assert result['status'] == 'source_compressed_unavailable'
+    import shutil
+    assert result['status'] == ('source_decode_failed' if shutil.which('zstd') else 'source_compressed_unavailable')
     assert result['paths'] == [path]
 
 
@@ -259,3 +263,93 @@ def test_unknown_record_type_remains_ignorable(tmp_path):
 
     assert result['status'] == 'source_empty'
     assert result['coverage']['scan_complete'] is True
+
+
+
+def test_a_real_compressed_rollout_reads_like_its_plain_text(tmp_path):
+    import json, shutil, subprocess
+    import pytest
+    if not shutil.which('zstd'):
+        pytest.skip('zstd not installed')
+    from lib.scenario_source import read_session_source
+    root = tmp_path / 'sessions'
+    root.mkdir()
+    rows = [{'type': 'session_meta', 'payload': {'id': SID, 'cwd': '/tmp/p'}}]
+    for role, text in (('user', '把端口改到 8443。'), ('assistant', '已改成 8443，测试通过。')):
+        rows.append({'type': 'response_item', 'payload': {'type': 'message', 'role': role, 'phase': 'final_answer',
+                     'content': [{'type': 'input_text' if role == 'user' else 'output_text', 'text': text}]}})
+    plain = root / f'rollout-test-{SID}.jsonl'
+    plain.write_text('\n'.join(json.dumps(r, ensure_ascii=False) for r in rows) + '\n')
+    expected = read_session_source(SID, root, max_chars=60000)
+    subprocess.run(['zstd', '-q', '--rm', str(plain)], check=True)
+    assert not plain.exists()
+    got = read_session_source(SID, root, max_chars=60000)
+    assert got['status'] == 'complete'
+    assert [(m['role'], m['text'], m['byte_offset'], m['raw_line_sha256']) for m in got['messages']] == \
+        [(m['role'], m['text'], m['byte_offset'], m['raw_line_sha256']) for m in expected['messages']]
+    assert got['source_revision'] == expected['source_revision']
+
+
+def test_a_compressed_rollout_is_decoded_once_into_a_private_bounded_cache(tmp_path, monkeypatch):
+    import json, os, shutil, stat, subprocess
+    import pytest
+    if not shutil.which('zstd'):
+        pytest.skip('zstd not installed')
+    import lib.session_paths as sp
+    cache = tmp_path / 'cache'
+    monkeypatch.setenv('EVOLVING_PROFILE_SOURCE_CACHE', str(cache))
+    root = tmp_path / 'sessions'
+    root.mkdir()
+    plain = root / f'rollout-test-{SID}.jsonl'
+    plain.write_text(json.dumps({'type': 'session_meta', 'payload': {'id': SID}}) + '\n')
+    subprocess.run(['zstd', '-q', '--rm', str(plain)], check=True)
+    packed = root / f'rollout-test-{SID}.jsonl.zst'
+    first = sp.materialized_source(packed)
+    calls = []
+    monkeypatch.setattr(sp.subprocess, 'run', lambda *a, **k: calls.append(a) or pytest.fail('decoded twice'))
+    assert sp.materialized_source(packed) == first and not calls
+    assert stat.S_IMODE(os.stat(cache).st_mode) == 0o700 and stat.S_IMODE(os.stat(first).st_mode) == 0o600
+    assert not list(cache.glob('*.part'))
+    monkeypatch.setattr(sp, 'SOURCE_CACHE_MAX_BYTES', 0)
+    other = cache / 'old.jsonl'
+    other.write_text('x')
+    os.utime(other, (1, 1))
+    sp._evict(cache, first)
+    assert first.exists() and not other.exists()
+
+
+def test_a_failed_decode_leaves_no_partial_file(tmp_path, monkeypatch):
+    import shutil
+    import pytest
+    if not shutil.which('zstd'):
+        pytest.skip('zstd not installed')
+    import lib.session_paths as sp
+    cache = tmp_path / 'cache'
+    monkeypatch.setenv('EVOLVING_PROFILE_SOURCE_CACHE', str(cache))
+    bad = tmp_path / f'rollout-test-{SID}.jsonl.zst'
+    bad.write_bytes(b'\x28\xb5\x2f\xfd' + bytes(64))
+    with pytest.raises(OSError):
+        sp.materialized_source(bad)
+    assert list(cache.iterdir()) == []
+
+
+@pytest.mark.parametrize('relation,expected', [('same', 'ready'), ('continued', 'ready'), ('diverged', 'source_compressed_unavailable')])
+def test_a_plain_copy_beside_its_compressed_rollout_is_used_only_when_it_holds_the_same_bytes(tmp_path, relation, expected):
+    import json, shutil, subprocess
+    if not shutil.which('zstd'):
+        pytest.skip('zstd not installed')
+    from lib.session_paths import session_paths
+    root = tmp_path / 'sessions'
+    root.mkdir()
+    plain = root / f'rollout-test-{SID}.jsonl'
+    first = json.dumps({'type': 'session_meta', 'payload': {'id': SID}}) + '\n'
+    plain.write_text(first + json.dumps({'type': 'x', 'n': 1}) + '\n')
+    subprocess.run(['zstd', '-q', '-k', str(plain)], check=True)  # Codex reopened it: both copies exist
+    if relation == 'continued':
+        plain.write_text(plain.read_text() + json.dumps({'type': 'x', 'n': 2}) + '\n')
+    if relation == 'diverged':
+        plain.write_text(first + json.dumps({'type': 'x', 'n': 9}) + '\n')
+    result = session_paths(root, SID)
+    assert result['status'] == expected
+    if expected == 'ready':
+        assert [str(p) for p in result['paths']] == [str(plain)]

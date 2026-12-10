@@ -60,7 +60,8 @@ def _native_stop_hook_context(path, source_record, text, previous, thread_id):
         return None
     hook_run_id, body = match.groups()
     try:
-        with Path(path).open("rb") as stream:
+        from .session_paths import open_source_file
+        with open_source_file(path) as stream:
             stream.seek(offset)
             raw = stream.readline(1024 * 1024)
             event_offset = stream.tell()

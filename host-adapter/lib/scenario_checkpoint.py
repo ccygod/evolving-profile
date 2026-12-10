@@ -45,8 +45,13 @@ def _qualify_source(source):
             if (str(path) not in source["source_files"] or type(offset) is not int
                     or offset < 0 or path.is_symlink()):
                 raise ValueError("scenario_checkpoint_source_changed")
-            fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
-            with os.fdopen(fd, "rb") as stream:
+            from .session_paths import is_compressed, open_source_file
+            if is_compressed(path):
+                opened = open_source_file(path)
+            else:
+                fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+                opened = os.fdopen(fd, "rb")
+            with opened as stream:
                 stream.seek(offset)
                 raw = stream.readline(MAX_CHECKPOINT_BYTES + 1)
             if len(raw) > MAX_CHECKPOINT_BYTES:

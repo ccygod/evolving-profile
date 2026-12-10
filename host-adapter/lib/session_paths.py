@@ -3,8 +3,122 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import shutil
+import subprocess
+import tempfile
 import uuid
 from pathlib import Path
+
+# ---------------------------------------------------------------- compressed rollouts
+#
+# Codex keeps its rollouts as rollout-*.jsonl.zst (986 of 992 on 2026-12-09). Refusing them made
+# every older Codex Session unreadable, so it could be neither summarized nor re-verified. A
+# compressed rollout is read as its decompressed bytes: byte offsets, raw-line hashes and
+# revisions everywhere refer to that logical text, and every reader opens a rollout through
+# open_source_file so they all agree.
+#
+# The decompressed text is materialized once into a private on-disk cache (0700/0600, inside the
+# EP state directory, never next to the source) keyed by the compressed file's identity, so a
+# fresh worker process reuses it and a 3 GB rollout never has to sit in memory. The cache is
+# bounded; least recently used entries are removed first.
+
+ZSTD_CANDIDATES = ('/opt/homebrew/bin/zstd', '/usr/local/bin/zstd', '/usr/bin/zstd')
+SOURCE_CACHE_MAX_BYTES = 12 * 1024 ** 3
+DECODE_TIMEOUT_SECONDS = 900
+
+
+def zstd_decoder():
+    return shutil.which('zstd') or next((c for c in ZSTD_CANDIDATES if Path(c).is_file()), None)
+
+
+def is_compressed(path) -> bool:
+    return str(path).endswith('.zst')
+
+
+def source_cache_dir() -> Path:
+    explicit = os.environ.get('EVOLVING_PROFILE_SOURCE_CACHE')
+    if explicit:
+        return Path(explicit).expanduser()
+    state = os.environ.get('EVOLVING_PROFILE_STATE_ROOT') or '~/.evolving-profile'
+    return Path(state).expanduser() / 'context' / 'source-cache'
+
+
+def _evict(cache: Path, keep: Path):
+    entries = []
+    for item in cache.glob('*.jsonl'):
+        try:
+            stat = item.stat()
+        except OSError:
+            continue
+        entries.append((stat.st_mtime, stat.st_size, item))
+    total = sum(size for _, size, _ in entries)
+    for _, size, item in sorted(entries):
+        if total <= SOURCE_CACHE_MAX_BYTES:
+            break
+        if item == keep:
+            continue
+        try:
+            item.unlink()
+            total -= size
+        except OSError:
+            pass
+
+
+def materialized_source(path) -> Path:
+    """The decompressed text of a .zst rollout, decoded at most once per file identity."""
+    path = Path(path)
+    stat = path.stat()
+    key = hashlib.sha256(f'{path}|{stat.st_size}|{stat.st_mtime_ns}|{stat.st_ino}'.encode()).hexdigest()[:40]
+    cache = source_cache_dir()
+    target = cache / f'{key}.jsonl'
+    if target.is_file():
+        os.utime(target)  # recency for eviction
+        return target
+    decoder = zstd_decoder()
+    if decoder is None:
+        raise OSError('zstd_decoder_unavailable')
+    cache.mkdir(parents=True, exist_ok=True)
+    os.chmod(cache, 0o700)
+    fd, tmp = tempfile.mkstemp(dir=cache, prefix='.decode-', suffix='.part')
+    os.close(fd)
+    try:
+        done = subprocess.run([decoder, '-d', '-q', '-f', '-o', tmp, '--', str(path)],
+                              capture_output=True, timeout=DECODE_TIMEOUT_SECONDS)
+        if done.returncode != 0:
+            raise OSError('zstd_decode_failed')
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, target)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+    _evict(cache, target)
+    return target
+
+
+def _plain_continues(plain, packed, chunk=1024*1024):
+    """True when the plain file starts with every decoded byte of the compressed copy."""
+    try:
+        with materialized_source(packed).open('rb') as left, Path(plain).open('rb') as right:
+            while True:
+                block = left.read(chunk)
+                if not block:
+                    return True
+                if right.read(len(block)) != block:
+                    return False
+    except OSError:
+        return False
+
+
+def open_source_file(path):
+    """A seekable binary stream of a rollout's logical (decompressed) bytes."""
+    path = Path(path)
+    if is_compressed(path):
+        return materialized_source(path).open('rb')
+    return path.open('rb')
 
 
 def _normalize_base_roots(root):
@@ -37,6 +151,30 @@ def session_paths(root,session_id,*,max_compare_bytes=16*1024*1024):
             paths.extend(sorted(location.rglob(f'rollout-*-{sid}.jsonl')))
             compressed.extend(sorted(location.rglob(f'rollout-*-{sid}.jsonl.zst')))
     paths=list(dict.fromkeys(paths))
+    if compressed and paths and zstd_decoder() is not None:
+        # Codex decompresses an old rollout while it is reopened and compresses it again later,
+        # so a plain and a compressed copy can sit side by side (019fa17f, 2026-12-09). Drop the
+        # compressed copy when the plain copy holds exactly its bytes or continues them; any
+        # other pair stays unresolved below.
+        kept=[]
+        for path in compressed:
+            plain=Path(str(path)[:-len('.zst')])
+            if str(plain) in map(str,paths) and _plain_continues(plain,path):continue
+            kept.append(path)
+        compressed=kept
+    if compressed and not paths and zstd_decoder() is not None:
+        # Only a compressed copy: read it through the decoder. A plain and a compressed
+        # copy side by side still stop below; which one is authoritative is not known.
+        compressed=list(dict.fromkeys(compressed))
+        try:
+            for path in compressed:
+                materialized_source(path)
+        except OSError:
+            return {'status':'source_decode_failed','paths':compressed,
+                    'coverage':{'partial':True,'source_presence':'compressed_file_present_unverified',
+                                'source_identity':'unknown','scan_complete':False,
+                                'reason':'compressed_source_decode_failed'}}
+        paths,compressed=compressed,[]
     if compressed:
         # A filename is a presence clue, not an authenticated native identity.
         # Do not claim absence or choose a conflicting plain copy without
@@ -51,7 +189,7 @@ def session_paths(root,session_id,*,max_compare_bytes=16*1024*1024):
     def _in_archive(p): return any(p.is_relative_to(a) for a in archive_roots)
     for path in paths:
         try:
-            with path.open('rb') as stream:
+            with open_source_file(path) as stream:
                 first=stream.readline(1024*1024+1)
             header=json.loads(first)
         except OSError:
@@ -75,10 +213,11 @@ def session_paths(root,session_id,*,max_compare_bytes=16*1024*1024):
         try:
             for path in paths:
                 digest=hashlib.sha256()
-                with path.open('rb') as stream:
+                with open_source_file(path) as stream:
+                    size=stream.seek(0,2);stream.seek(0)
                     while True:
                         if remaining<=0:
-                            if stream.tell()<path.stat().st_size:
+                            if stream.tell()<size:
                                 return {'status':'source_comparison_incomplete','paths':paths,
                                         'coverage':{'partial':True,'scan_complete':False,
                                                     'reason':'duplicate_comparison_budget_exhausted'}}
@@ -91,3 +230,24 @@ def session_paths(root,session_id,*,max_compare_bytes=16*1024*1024):
             return {'status':'source_incomplete','paths':paths}
         if len(set(digests))!=1:return {'status':'source_ambiguous','paths':paths}
     return {'status':'ready','paths':paths[:1],'duplicate_copy_count':len(paths)-1}
+
+
+def scenario_source_roots(state_root=None):
+    """Every directory the Scenario Summary worker reads rollouts from (v6/daemon.py --session-root).
+
+    Summaries are written from all of them, so every reader of a summary's source must search all of
+    them too: the MCP once searched ~/.codex/sessions only, and every episode of a Claude, Antigravity,
+    WorkBuddy, Trae or Doubao Session read back as episode_source_unavailable (2026-12-10).
+    test_scenario_source_roots_match_daemon keeps this list equal to the daemon's."""
+    state = Path(state_root).expanduser() if state_root else Path.home() / '.evolving-profile'
+    return [Path.home() / '.codex' / 'sessions', state / 'claude-code' / 'rollouts',
+            state / 'antigravity' / 'rollouts', state / 'host-rollouts' / 'workbuddy',
+            state / 'host-rollouts' / 'trae', state / 'host-rollouts' / 'doubao']
+
+
+def root_for_session(roots, session_id):
+    """The one root (archives included) holding this Session's rollout; None when none does."""
+    for root in session_roots(roots):
+        if root.is_dir() and any(root.rglob(f'rollout-*-{session_id}.jsonl*')):
+            return root
+    return None

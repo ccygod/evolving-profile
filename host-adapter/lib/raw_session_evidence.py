@@ -13,7 +13,7 @@ import sqlite3
 import uuid
 from pathlib import Path
 from .content import extract_user_request, is_synthetic_codex_user_message
-from .session_paths import session_paths
+from .session_paths import open_source_file, session_paths
 
 
 def _decode_record(raw):
@@ -97,9 +97,11 @@ def read_evidence(session_id, root, *, turn_id=None, max_chars=12000, cache_root
                 st = path.stat()
                 prior = db.execute("SELECT offset,turn_id,inode FROM checkpoint WHERE path=?", (str(path),)).fetchone()
                 start, turn = (prior[0], prior[1]) if prior else (0, "")
-                if prior and (st.st_ino != prior[2] or st.st_size < start):
-                    db.execute("DELETE FROM message WHERE path=?", (str(path),)); start, turn = 0, ""
-                with path.open("rb") as stream:
+                with open_source_file(path) as stream:
+                    # Offsets are logical (decompressed) bytes, so compare with the logical size.
+                    logical_size = stream.seek(0, 2)
+                    if prior and (st.st_ino != prior[2] or logical_size < start):
+                        db.execute("DELETE FROM message WHERE path=?", (str(path),)); start, turn = 0, ""
                     stream.seek(start)
                     while True:
                         offset = stream.tell()
@@ -150,7 +152,7 @@ def read_evidence(session_id, root, *, turn_id=None, max_chars=12000, cache_root
             selected = db.execute("SELECT path,offset,hash,role,turn_id FROM message WHERE " + clause + " ORDER BY at DESC,path,offset DESC LIMIT 24", args).fetchall()
             text, locators, used, clipped = [], [], 0, False
             for path, offset, digest, role, turn in reversed(selected):
-                with Path(path).open("rb") as stream:
+                with open_source_file(path) as stream:
                     stream.seek(offset); raw = stream.readline(max_line_bytes+1)
                 if len(raw)>max_line_bytes:
                     return {**base,"status":"source_scan_incomplete","source":{},

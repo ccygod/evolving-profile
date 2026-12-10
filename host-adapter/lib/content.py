@@ -353,7 +353,8 @@ def _read_transcript_text(transcript_path: str, max_tail_bytes=None) -> list:
     session_id = None
     turn_id = None
     try:
-        with open(transcript_path, "rb") as raw:
+        from .session_paths import open_source_file
+        with open_source_file(transcript_path) as raw:
             if max_tail_bytes:
                 file_size = raw.seek(0, os.SEEK_END)
                 if file_size > int(max_tail_bytes):
@@ -438,7 +439,9 @@ def _read_transcript_rich(transcript_path: str) -> list:
             assistant_blocks = []
 
     try:
-        with open(transcript_path, encoding="utf-8") as f:
+        import io
+        from .session_paths import open_source_file
+        with io.TextIOWrapper(open_source_file(transcript_path), encoding="utf-8") as f:
             for line in f:
                 line = line.strip()
                 if not line:
