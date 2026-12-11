@@ -9,6 +9,12 @@ SETTINGS="$STATE_ROOT/config/backup-settings.json"
 
 install -d -m 700 "$STATE_ROOT/bin" "$STATE_ROOT/config" "$STATE_ROOT/backups/managed"
 install -m 700 "$ROOT/scripts/evolving-profile-backup.zsh" "$SCRIPT"
+# Helpers the backup script runs from $STATE_ROOT/bin: data sidecars and the PostgreSQL
+# snapshot, retention, content-addressed store, and the health check that reports a
+# failed or missed backup.
+for helper in backup-data-sidecars.py backup-retention.py ep_cas.py ep-health-watch.py; do
+  install -m 700 "$ROOT/scripts/$helper" "$STATE_ROOT/bin/$helper"
+done
 if [[ ! -e "$SETTINGS" ]]; then
   sed "s|REPLACE_WITH_A_DEDICATED_BACKUP_DIRECTORY|$STATE_ROOT/backups/managed|" \
     "$ROOT/config/backup-settings.example.json" > "$SETTINGS"

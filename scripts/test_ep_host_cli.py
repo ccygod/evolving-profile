@@ -14,7 +14,7 @@ def run(*args):
 def test_list_is_registry_projection_without_host_certification():
     p=run('list','--json');assert p.returncode==0,p.stderr
     data=json.loads(p.stdout)
-    assert len(data['profiles'])==8 and data['schema']=='ep.host-registry.v1'
+    assert len(data['profiles'])==10 and data['schema']=='ep.host-registry.v1'
     assert 'host_verified' not in p.stdout
 
 

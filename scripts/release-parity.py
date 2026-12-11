@@ -105,6 +105,29 @@ def compare(config: dict) -> dict:
             if key not in accepted:
                 report["unaccepted"].append({"file": key, "kind": kind})
         report["modules"][module] = counts
+    # Single files whose live copy sits in a directory that also holds unrelated local
+    # scripts (for example ~/.evolving-profile/bin), compared one by one.
+    files = {"identical": 0, "sanitised": 0, "code": [], "live_only": [], "repo_only": []}
+    for rel, live_path in (config.get("file_pairs") or {}).items():
+        live, repo = Path(live_path).expanduser(), ROOT / rel
+        for side, file in (("live", live), ("repo", repo)):
+            if file.suffix == ".py" and file.is_file() and (error := _syntax_error(file)):
+                report["syntax_errors"].append({"file": rel, "side": side, "error": error})
+        if not repo.is_file():
+            kind = "live_only"
+        elif not live.is_file():
+            kind = "repo_only"
+        elif live.read_bytes() == repo.read_bytes():
+            files["identical"] += 1; continue
+        elif _sanitised_only(live, repo, personal):
+            files["sanitised"] += 1; continue
+        else:
+            kind = "code"
+        files[kind].append(rel)
+        if rel not in accepted:
+            report["unaccepted"].append({"file": rel, "kind": kind})
+    if config.get("file_pairs"):
+        report["modules"]["(files)"] = files
     return report
 
 

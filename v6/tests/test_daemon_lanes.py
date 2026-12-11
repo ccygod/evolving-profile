@@ -102,3 +102,20 @@ def test_production_jobs_keep_only_the_retention_dispatcher_inline(tmp_path):
     assert jobs["context-worker"].lane not in {jobs["topic-semantics"].lane, jobs["events-sync"].lane}
     assert jobs["ledger-bank-bridge"].lane != jobs["events-sync"].lane
     assert jobs["transcript-fidelity"].lane not in (MAIN_LANE, jobs["context-worker"].lane)
+
+
+def test_code_trees_fall_back_to_the_code_root_when_the_data_root_has_no_copy(tmp_path, monkeypatch):
+    from v6 import daemon as d
+    code = tmp_path / "code"
+    for name in ("host-adapter", "guidance", "events"):
+        (code / name).mkdir(parents=True)
+    data = tmp_path / "data"
+    data.mkdir()
+    monkeypatch.setenv("EP_CODE_ROOT", str(code))
+    assert d._code_dir(data, "host-adapter", data / "runtime" / "host-adapter") == code / "host-adapter"
+    assert d._code_dir(data, "events", data / "events") == code / "events"
+    # an existing legacy copy under the data root keeps being used
+    (data / "runtime" / "host-adapter").mkdir(parents=True)
+    assert d._code_dir(data, "host-adapter", data / "runtime" / "host-adapter") == data / "runtime" / "host-adapter"
+    jobs = {j.name for j in d.build_production_jobs(data)}
+    assert "context-worker" in jobs

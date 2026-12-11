@@ -1,0 +1,629 @@
+#!/usr/bin/env python3
+"""EP health watch: look for the failures that otherwise go unnoticed and raise an alert.
+
+Checks (each yields ok/warn/critical plus details):
+  mcp_tools        per-tool failure rate over 24 h from audit/mcp-tool-activity.jsonl
+                   (argument-validation rejections are counted separately as caller-contract errors)
+  mental_models    models set to refresh (after consolidation / cron) but not refreshed for 7+ days
+  async_ops        failed async_operations in 24 h; pending ops whose next_retry_at is 7+ days out
+  stale_adapters   running evolving_profile_controller_mcp.py older than the newest adapter/guidance .py
+  audit_disk       size of ~/.evolving-profile/audit and of any single live audit/*.jsonl
+  storage_budget   per top-level area (Postgres via pg_database_size, backups, audit, ...) vs the max_bytes budget in
+                   config/retention-registry.json, plus 7-day growth from control-plane/storage-history.jsonl
+
+Output: control-plane/health-alerts.json, one JSON line appended to logs/health-watch.log, and a
+macOS notification when the alert set changes or (while still failing) once per 6 h.
+Runs read-only against Postgres via psql; the database URL is read from the profile env file,
+handed to psql through PG* environment variables and never logged.
+
+    ep-health-watch.py [--no-notify] [--print]
+"""
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+import urllib.parse
+from pathlib import Path
+
+HOME = Path.home()
+EP = HOME / ".evolving-profile"
+AUDIT = EP / "audit"
+OUT = EP / "control-plane" / "health-alerts.json"
+LOG = EP / "logs" / "health-watch.log"
+ENV_FILE = EP / "profiles" / "evolving-profile-api.env"
+PSQL = os.environ.get("EVOLVING_PROFILE_PSQL") or shutil.which("psql") or "psql"
+ADAPTER_DIRS = [EP / "runtime" / "host-adapter", EP / "runtime" / "guidance"]
+ADAPTER_SCRIPT = "evolving_profile_controller_mcp.py"
+
+# thresholds
+TOOL_WINDOW_H = 24
+TOOL_MIN_CALLS, TOOL_FAIL_RATE = 3, 0.5
+TOOL_ALLFAIL_WINDOW_H, TOOL_ALLFAIL_MIN_CALLS = 6, 2
+MM_STALE_DAYS = 7
+OP_RETRY_FAR_DAYS = 7
+OP_FAILED_CRITICAL = 20
+AUDIT_WARN_GB, AUDIT_CRIT_GB = 3.0, 6.0
+AUDIT_FILE_WARN_MB = 500           # a live jsonl this big means rotation is not running
+RENOTIFY_SECONDS = 6 * 3600
+# fixture banks created by tests; reported but never raise status
+TEST_BANK_RE = re.compile(r"^(mm[a-z]+-[0-9a-f]{6,}|template_test_)")
+CONTRACT_RE = re.compile(r"^(invalid_arguments|[a-z_]+_required\b)|\bmust be\b", re.I)
+
+LEVEL = {"ok": 0, "warn": 1, "critical": 2}
+
+
+def now_utc() -> dt.datetime:
+    return dt.datetime.now(dt.timezone.utc)
+
+
+def parse_ts(value):
+    try:
+        t = dt.datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        return t if t.tzinfo else t.replace(tzinfo=dt.timezone.utc)
+    except Exception:
+        return None
+
+
+def result(status="ok", alerts=None, **details):
+    return {"status": status, "alerts": alerts or [], "details": details}
+
+
+def alert(aid, level, message):
+    return {"id": aid, "level": level, "message": message}
+
+
+def worst(alerts, default="ok"):
+    return max((a["level"] for a in alerts), key=LEVEL.get, default=default)
+
+
+# ---------------------------------------------------------------- MCP tools
+def tail_rows_since(path: Path, since: dt.datetime, max_bytes=64 * 1024 * 1024):
+    """Read rows newer than `since` by scanning backwards in chunks (file is time ordered)."""
+    rows = []
+    if not path.exists():
+        return rows
+    with path.open("rb") as fh:
+        fh.seek(0, os.SEEK_END)
+        pos = fh.tell()
+        floor = max(0, pos - max_bytes)
+        carry = b""
+        done = False
+        while pos > floor and not done:
+            step = min(4 * 1024 * 1024, pos - floor)
+            pos -= step
+            fh.seek(pos)
+            block = fh.read(step) + carry
+            parts = block.split(b"\n")
+            carry = parts[0] if pos > 0 else b""
+            lines = parts[1:] if pos > 0 else parts
+            for raw in reversed(lines):
+                if not raw.strip():
+                    continue
+                try:
+                    row = json.loads(raw)
+                except ValueError:
+                    continue
+                t = parse_ts(row.get("at"))
+                if t is None:
+                    continue
+                if t < since:
+                    done = True
+                    break
+                row["_t"] = t
+                rows.append(row)
+    return rows
+
+
+def check_mcp_tools():
+    now = now_utc()
+    since = now - dt.timedelta(hours=TOOL_WINDOW_H)
+    rows = tail_rows_since(AUDIT / "mcp-tool-activity.jsonl", since)
+    per = {}
+    for r in rows:
+        tool = r.get("tool") or "?"
+        s = per.setdefault(tool, {"calls": 0, "real_failures": 0, "contract_errors": 0, "recent_calls": 0,
+                                  "recent_real_failures": 0, "last_error": None, "last_failure_at": None})
+        failed = bool(r.get("failed")) or r.get("status") == "failed"
+        err = str(r.get("error") or "")
+        # The adapter now classifies each failure itself (error_kind); fall back to
+        # text heuristics only for records written before 2026-11-24.
+        kind = r.get("error_kind")
+        contract = failed and (kind == "caller_contract" if kind else
+                               (r.get("binding_state") == "unbound_invalid_arguments" or CONTRACT_RE.search(err)))
+        recent = r["_t"] >= now - dt.timedelta(hours=TOOL_ALLFAIL_WINDOW_H)
+        if contract:
+            s["contract_errors"] += 1
+            continue
+        s["calls"] += 1
+        s["recent_calls"] += recent
+        if failed:
+            s["real_failures"] += 1
+            s["recent_real_failures"] += recent
+            if not s["last_failure_at"] or r["_t"].isoformat() > s["last_failure_at"]:
+                s["last_failure_at"], s["last_error"] = r["_t"].isoformat(), err[:160]
+    alerts, contract_report = [], {}
+    for tool, s in sorted(per.items()):
+        s["failure_rate"] = round(s["real_failures"] / s["calls"], 3) if s["calls"] else 0.0
+        if s["contract_errors"]:
+            contract_report[tool] = s["contract_errors"]
+        all_fail = s["recent_calls"] >= TOOL_ALLFAIL_MIN_CALLS and s["recent_real_failures"] == s["recent_calls"]
+        if all_fail:
+            alerts.append(alert(f"mcp:{tool}:all_failing_{TOOL_ALLFAIL_WINDOW_H}h", "critical",
+                                f"{tool}: all {s['recent_calls']} calls failed in last {TOOL_ALLFAIL_WINDOW_H}h "
+                                f"(last error: {s['last_error']})"))
+        elif s["calls"] >= TOOL_MIN_CALLS and s["failure_rate"] >= TOOL_FAIL_RATE:
+            alerts.append(alert(f"mcp:{tool}:failure_rate", "warn",
+                                f"{tool}: {s['real_failures']}/{s['calls']} calls failed in {TOOL_WINDOW_H}h "
+                                f"({s['failure_rate']:.0%}; last error: {s['last_error']})"))
+    return result(worst(alerts), alerts, window_hours=TOOL_WINDOW_H, rows_in_window=len(rows), tools=per,
+                  caller_contract_errors=contract_report,
+                  note="caller_contract_errors = argument-validation rejections; excluded from failure rates")
+
+
+# ---------------------------------------------------------------- Postgres
+def db_env():
+    url = None
+    for line in ENV_FILE.read_text(errors="replace").splitlines():
+        m = re.match(r"\s*(?:export\s+)?EVOLVING_PROFILE_API_DATABASE_URL\s*=\s*(.*)$", line)
+        if m:
+            url = m.group(1).strip().strip("'\"")
+    if not url:
+        raise RuntimeError("EVOLVING_PROFILE_API_DATABASE_URL not found in profile env")
+    u = urllib.parse.urlparse(url.replace("postgresql+asyncpg", "postgresql", 1))
+    env = dict(os.environ, PGCONNECT_TIMEOUT="10", PGOPTIONS="-c statement_timeout=20000 -c default_transaction_read_only=on")
+    env.update(PGHOST=u.hostname or "127.0.0.1", PGPORT=str(u.port or 5432),
+               PGDATABASE=(u.path or "/postgres").lstrip("/"))
+    if u.username:
+        env["PGUSER"] = urllib.parse.unquote(u.username)
+    if u.password:
+        env["PGPASSWORD"] = urllib.parse.unquote(u.password)
+    return env
+
+
+def sql_json(env, query):
+    wrapped = f"select coalesce(json_agg(t), '[]'::json) from ({query}) t"
+    p = subprocess.run([PSQL, "-X", "-At", "-v", "ON_ERROR_STOP=1", "-c", wrapped], env=env,
+                       capture_output=True, text=True, timeout=40)
+    if p.returncode != 0:
+        # stderr can echo connection details; keep only the first line without the URL
+        raise RuntimeError("psql failed: " + (p.stderr.strip().splitlines() or ["?"])[0][:160])
+    return json.loads(p.stdout.strip() or "[]")
+
+
+def check_mental_models(env):
+    rows = sql_json(env, f"""
+        select bank_id, name, last_refreshed_at,
+               extract(epoch from (now()-last_refreshed_at))/86400 as age_days,
+               (trigger->>'refresh_after_consolidation')='true' as after_consolidation,
+               nullif(trigger->>'refresh_cron','') as cron
+        from mental_models
+        where (trigger->>'refresh_after_consolidation')='true' or coalesce(trigger->>'refresh_cron','')<>''""")
+    banks, ignored, stale_names = {}, {}, []
+    for r in rows:
+        tgt = ignored if TEST_BANK_RE.search(r["bank_id"]) else banks
+        b = tgt.setdefault(r["bank_id"], {"should_refresh": 0, "stale": 0, "oldest_days": 0.0})
+        b["should_refresh"] += 1
+        if r["age_days"] > MM_STALE_DAYS:
+            b["stale"] += 1
+            b["oldest_days"] = round(max(b["oldest_days"], r["age_days"]), 1)
+            if tgt is banks:
+                stale_names.append((r["age_days"], r["name"]))
+    alerts = []
+    for bank, b in banks.items():
+        if b["stale"]:
+            level = "critical" if b["stale"] / b["should_refresh"] >= 0.5 else "warn"
+            worst_names = [n for _, n in sorted(stale_names, reverse=True)[:5]]
+            alerts.append(alert(f"mental_models:{bank}:stale", level,
+                                f"{b['stale']}/{b['should_refresh']} refreshable mental models in {bank} not refreshed "
+                                f"for >{MM_STALE_DAYS}d (oldest {b['oldest_days']}d): " + "; ".join(worst_names)))
+    return result(worst(alerts), alerts, stale_threshold_days=MM_STALE_DAYS, banks=banks,
+                  ignored_test_banks={"count": len(ignored), "stale": sum(b["stale"] for b in ignored.values())})
+
+
+def check_async_ops(env):
+    failed = sql_json(env, "select operation_type, count(*) n, max(updated_at) last_at, "
+                           "(array_agg(left(error_message,120) order by updated_at desc))[1] last_error "
+                           "from async_operations where status='failed' and updated_at > now()-interval '24 hours' "
+                           "group by 1")
+    far = sql_json(env, f"select operation_type, count(*) n, max(next_retry_at) latest_retry, "
+                        f"min(next_retry_at) earliest_retry from async_operations where status='pending' "
+                        f"and next_retry_at > now()+interval '{OP_RETRY_FAR_DAYS} days' group by 1")
+    alerts = []
+    for r in failed:
+        alerts.append(alert(f"async_ops:failed:{r['operation_type']}", "critical" if r["n"] >= OP_FAILED_CRITICAL else "warn",
+                            f"{r['n']} failed {r['operation_type']} async ops in 24h (last error: {r['last_error']})"))
+    for r in far:
+        alerts.append(alert(f"async_ops:retry_far:{r['operation_type']}", "warn",
+                            f"{r['n']} pending {r['operation_type']} ops retry only after >{OP_RETRY_FAR_DAYS}d "
+                            f"(latest {r['latest_retry']})"))
+    return result(worst(alerts), alerts, failed_24h=failed, pending_far_retry=far)
+
+
+# ---------------------------------------------------------------- adapters
+def newest_source_mtime():
+    best, best_path = 0.0, None
+    for base in ADAPTER_DIRS:
+        for p in base.rglob("*.py"):
+            if "__pycache__" in p.parts or p.name.startswith("test_"):
+                continue
+            try:
+                m = p.stat().st_mtime
+            except OSError:
+                continue
+            if m > best:
+                best, best_path = m, p
+    return best, best_path
+
+
+def ps_table():
+    out = subprocess.run(["ps", "-axo", "pid=,ppid=,lstart=,command="], capture_output=True, text=True, timeout=20).stdout
+    table = {}
+    for line in out.splitlines():
+        m = re.match(r"\s*(\d+)\s+(\d+)\s+(\w{3} \w{3}\s+\d+ \d\d:\d\d:\d\d \d{4})\s+(.*)$", line)
+        if m:
+            started = time.mktime(time.strptime(re.sub(r"\s+", " ", m.group(3)), "%a %b %d %H:%M:%S %Y"))
+            table[int(m.group(1))] = {"ppid": int(m.group(2)), "start": started, "cmd": m.group(4)}
+    return table
+
+
+def parent_app(table, pid):
+    seen, cur = set(), table.get(pid, {}).get("ppid")
+    first = None
+    while cur and cur not in seen and cur in table:
+        seen.add(cur)
+        cmd = table[cur]["cmd"]
+        m = re.search(r"/([^/]+)\.app/", cmd)
+        if m:
+            return m.group(1)
+        first = first or cmd.split()[0].rsplit("/", 1)[-1]
+        cur = table[cur]["ppid"]
+        if cur <= 1:
+            break
+    return first or "unknown"
+
+
+# Adapters started after this moment carry the live-reload logic (re-exec on
+# source change before serving a request); only older processes need a restart.
+SELF_UPDATE_SINCE = dt.datetime(2026, 11, 24, 2, 12).timestamp()
+
+
+def check_retention_queue():
+    state_path = EP / "retention" / "worker-state.json"
+    alerts = []
+    if not state_path.exists():
+        return result("ok", [], present=False)
+    data = json.loads(state_path.read_text())
+    quarantined = int(data.get("quarantined_items") or 0)
+    held = int(data.get("held_items") or 0)
+    queue_items = int(data.get("queue_items") or 0)
+    if quarantined >= 50:
+        alerts.append(alert("retention:quarantined_items", "error",
+                            f"{quarantined} retain items quarantined in retention-queue.json (held={held}, queue={queue_items})"))
+    elif quarantined > 0:
+        alerts.append(alert("retention:quarantined_items", "warn",
+                            f"{quarantined} retain item(s) quarantined in retention-queue.json (held={held}, queue={queue_items})"))
+    return result(worst(alerts), alerts, quarantined_items=quarantined, held_items=held,
+                  queue_items=queue_items, worker_status=data.get("status"), updated_at=data.get("at"))
+
+
+def check_transcript_fidelity():
+    """The v6 daemon's transcript-fidelity job: no person's words lost between desktop
+    transcripts and EP rollouts (claude-code/transcript_fidelity_audit.py)."""
+    state_path = EP / "state" / "transcript-fidelity.json"
+    if not state_path.exists():
+        return result("warn", [alert("fidelity:never_ran", "warn", "transcript fidelity audit has not run yet")], present=False)
+    data = json.loads(state_path.read_text())
+    alerts = []
+    try:
+        age_h = (dt.datetime.now(dt.timezone.utc) - dt.datetime.fromisoformat(data["checked_at"])).total_seconds() / 3600
+    except Exception:
+        age_h = None
+    if age_h is None or age_h > 14:      # scheduled every 6 h
+        alerts.append(alert("fidelity:stale", "warn", f"transcript fidelity audit last ran {age_h and round(age_h, 1)} h ago"))
+    unknown = data.get("unclassified") or {}
+    if unknown:
+        alerts.append(alert("fidelity:unclassified_text", "warn",
+                            f"{len(unknown)} desktop session(s) contain text that is neither parsed nor known host text "
+                            f"(possible new loss path): {', '.join(sorted(unknown)[:3])}"))
+    blocked = data.get("blocked") or []
+    if blocked:
+        alerts.append(alert("fidelity:rewrite_blocked", "warn",
+                            f"{len(blocked)} stale rollout(s) not rewritten because stored words would be lost"))
+    return result(worst(alerts), alerts, sessions=data.get("sessions"), rewritten=data.get("rewritten"),
+                  created=data.get("created"), checked_at=data.get("checked_at"))
+
+
+def check_stale_adapters():
+    newest, newest_path = newest_source_mtime()
+    table = ps_table()
+    stale, fresh, self_updating = [], 0, 0
+    for pid, p in table.items():
+        if ADAPTER_SCRIPT in p["cmd"] and "ps -axo" not in p["cmd"] and "grep" not in p["cmd"].split()[0]:
+            if p["start"] < newest and p["start"] >= SELF_UPDATE_SINCE:
+                # Started after live reload shipped: it re-execs with the new code
+                # before serving its next request, so idle staleness is harmless.
+                self_updating += 1
+            elif p["start"] < newest:
+                stale.append({"pid": pid, "ppid": p["ppid"], "parent_app": parent_app(table, pid),
+                              "started": dt.datetime.fromtimestamp(p["start"]).isoformat(timespec="seconds")})
+            else:
+                fresh += 1
+    alerts = []
+    if stale:
+        desc = ", ".join(f"pid {s['pid']} ({s['parent_app']}, started {s['started']})" for s in stale)
+        alerts.append(alert("adapters:stale", "warn", f"{len(stale)} MCP adapter process(es) run code older than the newest "
+                            f"source ({newest_path.name if newest_path else '?'} @ "
+                            f"{dt.datetime.fromtimestamp(newest).isoformat(timespec='seconds')}): {desc}"))
+    return result(worst(alerts), alerts, up_to_date=fresh, self_updating_idle=self_updating, stale=stale,
+                  newest_source=str(newest_path) if newest_path else None,
+                  newest_source_mtime=dt.datetime.fromtimestamp(newest).isoformat(timespec="seconds") if newest else None)
+
+
+# ---------------------------------------------------------------- disk
+def dir_bytes(path: Path) -> int:
+    p = subprocess.run(["du", "-sk", str(path)], capture_output=True, text=True, timeout=120)
+    return int(p.stdout.split()[0]) * 1024
+
+
+def check_audit_disk():
+    total = dir_bytes(AUDIT)
+    gb = total / 1024 ** 3
+    alerts = []
+    if gb >= AUDIT_CRIT_GB:
+        alerts.append(alert("disk:audit_size", "critical", f"audit/ is {gb:.2f} GB (>= {AUDIT_CRIT_GB} GB)"))
+    elif gb >= AUDIT_WARN_GB:
+        alerts.append(alert("disk:audit_size", "warn", f"audit/ is {gb:.2f} GB (>= {AUDIT_WARN_GB} GB)"))
+    big = {p.name: round(p.stat().st_size / 1024 ** 2, 1) for p in AUDIT.glob("*.jsonl")
+           if p.stat().st_size > AUDIT_FILE_WARN_MB * 1024 ** 2}
+    for name, mb in big.items():
+        alerts.append(alert(f"disk:unrotated:{name}", "warn", f"audit/{name} is {mb} MB; rotation (ep-rotate-audit.py) is not keeping up"))
+    return result(worst(alerts), alerts, audit_gb=round(gb, 2), warn_gb=AUDIT_WARN_GB, critical_gb=AUDIT_CRIT_GB,
+                  oversized_live_files_mb=big)
+
+
+# ---------------------------------------------------------------- storage budgets
+REGISTRY = EP / "config" / "retention-registry.json"
+STORAGE_HISTORY = EP / "control-plane" / "storage-history.jsonl"
+
+
+def fmt_bytes(n):
+    return f"{n / 1024 ** 3:.2f} GB" if abs(n) >= 1024 ** 3 else f"{n / 1024 ** 2:.0f} MB"
+
+
+def _important_free_bytes(path):
+    """Free space including purgeable data, as Finder shows it; None when unavailable."""
+    swift = shutil.which("swift") or "/usr/bin/swift"
+    script = ("import Foundation; let v = try! URL(fileURLWithPath: CommandLine.arguments[1])"
+              ".resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]);"
+              " print(v.volumeAvailableCapacityForImportantUsage ?? 0)")
+    try:
+        p = subprocess.run([swift, "-e", script, str(path)], capture_output=True, text=True, timeout=30)
+        value = int(p.stdout.strip().splitlines()[-1])
+        return value if value > 0 else None
+    except Exception:
+        return None
+
+
+def check_storage_budget(env):
+    reg = json.loads(REGISTRY.read_text())
+    budgets = reg.get("budgets", [])
+    growth_cfg = reg.get("growth_alert", {})
+    window_days = growth_cfg.get("window_days", 7)
+    frac = growth_cfg.get("fraction_of_budget", 0.15)
+    keep_days = growth_cfg.get("history_keep_days", 60)
+    now = time.time()
+    sizes, errors = {}, {}
+    for b in budgets:
+        area = b["area"]
+        try:
+            if b.get("kind") == "pg_database_size":
+                if env is None:
+                    raise RuntimeError("database unavailable")
+                sizes[area] = int(sql_json(env, "select pg_database_size(current_database()) as b")[0]["b"])
+            else:
+                sizes[area] = dir_bytes(EP / area)
+        except Exception as exc:
+            errors[area] = f"{type(exc).__name__}: {str(exc)[:100]}"
+    # An area with its own budget inside another area (context/source-cache in context) is
+    # counted once, against its own budget, not again in the parent's.
+    for parent in list(sizes):
+        nested = [a for a in sizes if a != parent and a.startswith(parent + "/")
+                  and not any(o != a and a.startswith(o + "/") and o.startswith(parent + "/") for o in sizes)]
+        if nested and next((b for b in budgets if b["area"] == parent), {}).get("kind") != "pg_database_size":
+            sizes[parent] = max(0, sizes[parent] - sum(sizes[a] for a in nested))
+    history = []
+    try:
+        for line in STORAGE_HISTORY.read_text().splitlines():
+            try:
+                row = json.loads(line)
+                if now - row["ts"] <= keep_days * 86400:
+                    history.append(row)
+            except Exception:
+                continue
+    except FileNotFoundError:
+        pass
+    ref_rows = [r for r in history if now - r["ts"] <= window_days * 86400 + 3600]
+    ref = min(ref_rows, key=lambda r: r["ts"]) if ref_rows else None
+    history.append({"ts": round(now, 1), "at": now_utc().isoformat(timespec="seconds"), "sizes": sizes})
+    tmp = STORAGE_HISTORY.with_name(STORAGE_HISTORY.name + ".tmp")
+    tmp.write_text("".join(json.dumps(r, separators=(",", ":")) + "\n" for r in history))
+    os.chmod(tmp, 0o600)
+    tmp.replace(STORAGE_HISTORY)
+    alerts, rows = [], {}
+    for b in budgets:
+        area, cap = b["area"], b["max_bytes"]
+        if area not in sizes:
+            alerts.append(alert(f"storage:{area}:unmeasured", "warn", f"{area}: size not measurable ({errors.get(area)})"))
+            continue
+        cur = sizes[area]
+        row = {"bytes": cur, "budget_bytes": cap, "used_pct": round(100 * cur / cap, 1)}
+        if cur > cap:
+            alerts.append(alert(f"storage:{area}:over_budget", "warn", f"{area} is {fmt_bytes(cur)}, over budget {fmt_bytes(cap)}"))
+        if ref and area in ref["sizes"]:
+            span = (now - ref["ts"]) / 86400
+            if span >= 1:
+                growth7 = (cur - ref["sizes"][area]) / span * window_days
+                row.update(growth_7d_bytes=int(growth7), growth_basis_days=round(span, 1),
+                           growth_pct_of_budget=round(100 * growth7 / cap, 1))
+                if growth7 > frac * cap:
+                    alerts.append(alert(f"storage:{area}:fast_growth", "warn",
+                                        f"{area} grows ~{fmt_bytes(growth7)}/7d ({100 * growth7 / cap:.0f}% of its {fmt_bytes(cap)} budget, limit {frac:.0%})"))
+            else:
+                row["growth"] = "insufficient_history(<1d)"
+        else:
+            row["growth"] = "no_history"
+        rows[area] = row
+    # Budgets bound EP's own areas; the volume itself can still fill up from anything else.
+    disk = reg.get("disk_free", {})
+    try:
+        plain = shutil.disk_usage(EP).free
+        # macOS counts Time Machine local snapshots, iCloud-evictable files and caches as
+        # "purgeable": not free in statfs, but released automatically when space is needed.
+        # Finder reports free + purgeable; judge by that figure, as macOS itself does.
+        free = _important_free_bytes(EP) or plain
+        rows["disk_free"] = {"bytes": free, "immediately_free_bytes": plain,
+                             "basis": "available_for_important_usage" if free != plain else "statfs_free"}
+        crit, warn_at = disk.get("critical_bytes", 10 * 1024 ** 3), disk.get("warn_bytes", 25 * 1024 ** 3)
+        if free < crit:
+            alerts.append(alert("storage:disk_free:critical", "critical", f"only {fmt_bytes(free)} free on the EP volume"))
+        elif free < warn_at:
+            alerts.append(alert("storage:disk_free:low", "warn", f"only {fmt_bytes(free)} free on the EP volume"))
+    except OSError as exc:
+        errors["disk_free"] = type(exc).__name__
+    return result(worst(alerts), alerts, areas=rows, history_points=len(history), growth_window_days=window_days,
+                  growth_limit_pct_of_budget=int(frac * 100), measure_errors=errors or None)
+
+
+# ---------------------------------------------------------------- orchestration
+def run_check(name, fn, *args):
+    try:
+        return fn(*args)
+    except Exception as exc:
+        msg = f"{type(exc).__name__}: {str(exc)[:160]}"
+        return result("warn", [alert(f"{name}:check_error", "warn", f"health check '{name}' itself failed: {msg}")], error=msg)
+
+
+def notify(title, message):
+    esc = lambda s: s.replace("\\", " ").replace('"', "'")[:230]
+    subprocess.run(["osascript", "-e", f'display notification "{esc(message)}" with title "{esc(title)}"'],
+                   capture_output=True, timeout=15)
+
+
+def check_backup():
+    """The daily local backup (evolving-profile-backup.zsh): its last run must have
+    succeeded and a success must be recent. A failed run used to stay silent."""
+    receipts = EP / "logs" / "backup-run-receipts.jsonl"
+    if not receipts.exists():
+        return result("warn", [alert("backup:never_ran", "warn", "no backup run has been recorded")], present=False)
+    rows = []
+    for line in receipts.read_text(errors="replace").splitlines()[-60:]:
+        try:
+            rows.append(json.loads(line))
+        except ValueError:
+            continue
+    if not rows:
+        return result("warn", [alert("backup:no_receipts", "warn", "backup receipts are unreadable")])
+    try:
+        interval_days = float(json.loads((EP / "config" / "backup-settings.json").read_text())
+                              .get("schedule", {}).get("interval_days") or 1)
+    except Exception:
+        interval_days = 1.0
+    last = rows[-1]
+    ok = [r for r in rows if r.get("status") == "completed"]
+    alerts = []
+    if last.get("status") != "completed":
+        alerts.append(alert("backup:last_failed", "critical",
+                            f"last backup at {last.get('at')} failed: {last.get('code')} (see logs/backup.error.log)"))
+    age_h = None
+    if ok:
+        ts = parse_ts(ok[-1].get("at"))
+        age_h = ts and (now_utc() - ts).total_seconds() / 3600
+    limit_h = interval_days * 24
+    if age_h is None:
+        alerts.append(alert("backup:no_success", "critical", "no successful backup in the recorded runs"))
+    elif age_h > limit_h * 2.5:
+        alerts.append(alert("backup:stale", "critical", f"last successful backup was {round(age_h)} h ago"))
+    elif age_h > limit_h * 1.5:
+        alerts.append(alert("backup:stale", "warn", f"last successful backup was {round(age_h)} h ago (a run was missed)"))
+    return result(worst(alerts), alerts, last_status=last.get("status"), last_at=last.get("at"),
+                  last_success_age_hours=age_h and round(age_h, 1))
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--no-notify", action="store_true")
+    ap.add_argument("--print", action="store_true")
+    args = ap.parse_args()
+
+    checks = {"mcp_tools": run_check("mcp_tools", check_mcp_tools)}
+    env = None
+    try:
+        env = db_env()
+        checks["mental_models"] = run_check("mental_models", check_mental_models, env)
+        checks["async_ops"] = run_check("async_ops", check_async_ops, env)
+    except Exception as exc:
+        err = f"{type(exc).__name__}: {str(exc)[:160]}"
+        for n in ("mental_models", "async_ops"):
+            checks[n] = result("warn", [alert(f"{n}:db_unavailable", "warn", f"database check skipped: {err}")], error=err)
+    checks["stale_adapters"] = run_check("stale_adapters", check_stale_adapters)
+    checks["retention_queue"] = run_check("retention_queue", check_retention_queue)
+    checks["transcript_fidelity"] = run_check("transcript_fidelity", check_transcript_fidelity)
+    checks["audit_disk"] = run_check("audit_disk", check_audit_disk)
+    checks["backup"] = run_check("backup", check_backup)
+    checks["storage_budget"] = run_check("storage_budget", check_storage_budget, env)
+
+    alerts = [a for c in checks.values() for a in c["alerts"]]
+    status = worst(alerts)
+    for c in checks.values():
+        c["status"] = worst(c["alerts"])
+    fingerprint = hashlib.sha1("|".join(sorted(f"{a['id']}:{a['level']}" for a in alerts)).encode()).hexdigest()[:12]
+
+    prev = {}
+    try:
+        prev = json.loads(OUT.read_text()).get("notification", {})
+    except Exception:
+        pass
+    now = time.time()
+    changed = prev.get("fingerprint") != fingerprint
+    due = status != "ok" and now - prev.get("last_notified_ts", 0) >= RENOTIFY_SECONDS
+    notified = False
+    if (changed and (status != "ok" or prev.get("status", "ok") != "ok")) or due:
+        if not args.no_notify:
+            if status == "ok":
+                notify("EP health: recovered", "All EP health checks are ok again.")
+            else:
+                top = sorted(alerts, key=lambda a: -LEVEL[a["level"]])[:3]
+                notify(f"EP health: {status} ({len(alerts)} alerts)", " | ".join(a["message"] for a in top))
+            notified = True
+    notification = {"status": status, "fingerprint": fingerprint,
+                    "last_notified_ts": now if notified else prev.get("last_notified_ts", 0),
+                    "last_notified_at": dt.datetime.fromtimestamp(now if notified else prev.get("last_notified_ts", 0), dt.timezone.utc).isoformat() if (notified or prev.get("last_notified_ts")) else None,
+                    "notified_this_run": notified, "renotify_after_hours": RENOTIFY_SECONDS // 3600}
+
+    doc = {"schema": "ep.health-alerts.v1", "generated_at": now_utc().isoformat(timespec="seconds"), "status": status,
+           "alert_count": len(alerts), "alerts": alerts, "checks": checks, "notification": notification}
+    OUT.parent.mkdir(parents=True, exist_ok=True)
+    tmp = OUT.with_name(OUT.name + ".tmp")
+    tmp.write_text(json.dumps(doc, ensure_ascii=False, indent=2) + "\n")
+    os.chmod(tmp, 0o600)
+    tmp.replace(OUT)
+    LOG.parent.mkdir(parents=True, exist_ok=True)
+    with LOG.open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps({"at": doc["generated_at"], "status": status, "alerts": [a["id"] for a in alerts],
+                             "per_check": {k: v["status"] for k, v in checks.items()}, "notified": notified},
+                            ensure_ascii=False) + "\n")
+    if args.print:
+        print(json.dumps(doc, ensure_ascii=False, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

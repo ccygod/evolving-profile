@@ -250,7 +250,7 @@ def test_bi_temporal_reranker():
     items = [
         {"id": "1", "score": 0.9, "text": "Assistant statement (not user-confirmed): old report",
          "project_key": "p1", "occurred_at": "2026-08-01T00:00:00Z"},
-        {"id": "2", "score": 0.85, "text": "用户明确决定：默认使用 EP 6.1", "trust_level": "user_explicit",
+        {"id": "2", "score": 0.85, "text": "用户明确决定：默认使用 EP 6.1", "metadata": {"source_role": "user"},
          "project_key": "p1", "occurred_at": "2026-11-18T00:00:00Z"},
         {"id": "3", "score": 0.95, "text": "旧配置", "superseded_by": "2",
          "project_key": "p2", "occurred_at": "2026-11-18T00:00:00Z"},
@@ -258,6 +258,9 @@ def test_bi_temporal_reranker():
     ranked = rerank_memories(items, project_states={"p1": {"status": "active"}, "p2": {"status": "archived"}})
     assert ranked[0]["id"] == "2"
     assert ranked[-1]["id"] in {"1", "3"}
+    reasons = {r["id"]: r["rerank_reasons"] for r in ranked}
+    assert "source_role_user" in reasons["2"]
+    assert "source_role_assistant" in reasons["1"]  # legacy prefix still marks an assistant claim
 
 
 def test_pg_autotune_adapts_across_hardware_tiers():

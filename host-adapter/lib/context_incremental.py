@@ -114,6 +114,11 @@ def qualify_summary_input(source):
     messages = source.get('messages') or []
     if any(not policy['knowledge_allowed'] for policy in _source_policy(source)):
         target, reason = 'protected', 'scenario_knowledge_write_prohibited'
+    elif status == 'source_empty':
+        # The whole source was read and holds no conversation at all (a thread opened and never
+        # used, a subagent with only injected context). Nothing is missing, so there is nothing
+        # to wait for; if the host writes to it later, its new revision is queued again.
+        target, reason = 'source_not_applicable', 'scenario_source_no_user_messages'
     elif status != 'complete':
         target, reason = 'waiting_source', 'scenario_' + str(status or 'source_incomplete')
     elif not any(m.get('role') == 'user' for m in messages):

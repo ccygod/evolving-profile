@@ -353,3 +353,23 @@ def test_a_plain_copy_beside_its_compressed_rollout_is_used_only_when_it_holds_t
     assert result['status'] == expected
     if expected == 'ready':
         assert [str(p) for p in result['paths']] == [str(plain)]
+
+
+def test_the_source_cache_never_eats_into_the_free_disk_floor(tmp_path, monkeypatch):
+    import collections, os
+    import lib.session_paths as sp
+    cache = tmp_path / 'cache'
+    cache.mkdir()
+    monkeypatch.setenv('EVOLVING_PROFILE_SOURCE_CACHE', str(cache))
+    for i, name in enumerate(['a', 'b', 'c']):
+        item = cache / f'{name}.jsonl'
+        item.write_bytes(b'x' * 100)
+        os.utime(item, (i + 1, i + 1))
+    usage = collections.namedtuple('usage', 'total used free')
+    monkeypatch.setattr(sp.shutil, 'disk_usage', lambda _p: usage(10_000, 9_900, 50))
+    monkeypatch.setattr(sp, 'SOURCE_CACHE_MAX_BYTES', 10_000)
+    monkeypatch.setattr(sp, 'SOURCE_CACHE_MIN_FREE_BYTES', 200)
+    # 300 cached + 50 free - 200 floor = 150 bytes may stay: the oldest two go.
+    report = sp.trim_source_cache()
+    assert report == {'kept_bytes': 100, 'removed_bytes': 200, 'limit_bytes': 150}
+    assert sorted(p.name for p in cache.iterdir()) == ['c.jsonl']

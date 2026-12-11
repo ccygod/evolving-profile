@@ -1496,7 +1496,7 @@ def reply(message_id, result=None, error=None):
                     if isinstance(value, dict) and CURRENT_TOOL_CALL and tool in {'user_recall', 'user_research', 'agent_recall', 'agent_research', 'read_research', 'read_source', 'read_agent_process_memory'} and not result.get('isError'):
                         try:
                             review_receipt = project_tool_review(tool, args, value, binding)
-                            if review_receipt.get('status') != 'disabled':
+                            if review_receipt.get('status') not in {'disabled', 'shadow_async'}:
                                 value['jev_review'] = review_receipt
                         except Exception as judge_error:
                             value['jev_review'] = {'status': 'unavailable', 'fallback': 'rules', 'memory_mutated': False, 'error_type': type(judge_error).__name__, 'failure_stage': 'review_adapter'}

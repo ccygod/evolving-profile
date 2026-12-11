@@ -278,11 +278,27 @@ def _resolve_python(root: Path) -> str:
     return sys.executable
 
 
+CODE_ROOT = Path(__file__).resolve().parents[1]
+
+
+def _code_dir(root: Path, name: str, legacy: Path) -> Path:
+    """Where a code tree lives: the legacy copy under the data root when it exists
+    (installs that copied code into ~/.evolving-profile), else the installed code root
+    (EP_CODE_ROOT, or the checkout this module runs from). The bootstrap layout keeps
+    code out of the data root, so a fresh install has only the code-root tree."""
+    import os
+
+    if (legacy / ".").is_dir():
+        return legacy
+    code_root = Path(os.environ.get("EP_CODE_ROOT") or CODE_ROOT).expanduser()
+    return code_root / name
+
+
 def _run_events_sync_py(py: str, root: Path) -> dict[str, Any]:
     """Cross-platform pure-Python events sync (no zsh / BSD date dependency)."""
     from datetime import datetime, timedelta, timezone
 
-    ev_dir = root / "events"
+    ev_dir = _code_dir(root, "events", root / "events")
     if not (ev_dir / "replay.py").exists():
         return {"status": "skipped", "reason": "events_dir_missing"}
     since = (datetime.now(timezone.utc) - timedelta(days=3)).strftime("%Y-%m-%d")
@@ -317,8 +333,8 @@ def build_production_jobs(data_root: str | Path, *, bank_id: str | None = None) 
 
     root = Path(data_root).expanduser()
     py = _resolve_python(root)
-    host_adapter = root / "runtime" / "host-adapter"
-    guidance_dir = root / "runtime" / "guidance"
+    host_adapter = _code_dir(root, "host-adapter", root / "runtime" / "host-adapter")
+    guidance_dir = _code_dir(root, "guidance", root / "runtime" / "guidance")
     resolved_bank = bank_id or os.environ.get("EVOLVING_PROFILE_BANK_ID") or ""
     path_sep = os.pathsep
 

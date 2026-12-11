@@ -59,3 +59,16 @@ class BankHierarchyTest(unittest.TestCase):
 
 
 if __name__=='__main__': unittest.main()
+
+
+def test_samples_prefer_live_memories_over_warm_ones():
+    import numpy as np
+    from bank_hierarchy import select_samples
+    rows = [{'id': f'm{i}', 'document_id': f'd{i}', 'created_at': f'2026-01-{i+1:02d}', 'updated_at': f'2026-01-{i+1:02d}',
+             'source': 'x', 'warm': i % 2 == 1} for i in range(30)]
+    vectors = np.eye(30, dtype='float32')
+    picked = select_samples(rows, vectors, list(range(30)), 12)
+    assert picked and all(not rows[i]['warm'] for i in picked)
+    # with too few live ones the warm memories still fill the sample
+    few = select_samples(rows, vectors, [0, 1, 3, 5, 7, 9, 11, 13, 15, 17, 19, 21, 23], 12)
+    assert any(rows[i]['warm'] for i in few)

@@ -1,0 +1,8 @@
+Write create
+Edit edit
+MultiEdit edit
+NotebookEdit edit
+apply_patch edit
+write_file create
+edit_file edit
+delete_file delete

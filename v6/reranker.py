@@ -3,7 +3,21 @@ from __future__ import annotations
 
 import math
 from datetime import datetime, timezone
+import importlib.util
+from pathlib import Path
 from typing import Any
+
+
+def _load_source_role_rank():
+    """Load the online role weights by file path (host-adapter is not a package here)."""
+    path = Path(__file__).resolve().parents[1] / "host-adapter" / "lib" / "source_role_rank.py"
+    spec = importlib.util.spec_from_file_location("ep_source_role_rank", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+_ROLE = _load_source_role_rank()
 
 
 def _parse_iso(ts: str | None) -> datetime | None:
@@ -22,30 +36,26 @@ def rerank_memories(
     now: datetime | None = None,
     half_life_days: float = 90.0,
 ) -> list[dict[str, Any]]:
-    """Re-score memory candidates using bi-temporal decay, supersession, project status, and trust level."""
+    """Re-score memory candidates using bi-temporal decay, supersession, project status, and speaker role."""
     ref_now = now or datetime.now(timezone.utc)
     states = project_states or {}
     scored = []
 
     for item in items:
         base = float(item.get("score") if item.get("score") is not None else 1.0)
-        text = str(item.get("text") or "").lstrip()
         multiplier = 1.0
         reasons: list[str] = []
 
-        # 1. Trust-level adjustment: down-rank unconfirmed assistant statements & demoted fragments
+        # 1. Speaker role: metadata.source_role (user / assistant / inferred_projection),
+        #    weighted exactly as online recall does (host-adapter/lib/source_role_rank.py).
         meta = item.get("metadata") if isinstance(item.get("metadata"), dict) else {}
-        trust = item.get("trust_level") or meta.get("trust_level")
-        if (
-            trust == "assistant_unconfirmed"
-            or meta.get("recall_demoted") is True
-            or text.startswith(("Assistant statement (not user-confirmed)", "【助手·未确认", "Source repetition"))
-        ):
+        role = _ROLE.source_role(item)
+        if role is not None:
+            multiplier *= _ROLE.ROLE_MULTIPLIERS[role]
+            reasons.append(f"source_role_{role}")
+        if meta.get("recall_demoted") is True:
             multiplier *= 0.45
-            reasons.append("unconfirmed_assistant_downrank")
-        elif trust == "user_explicit":
-            multiplier *= 1.15
-            reasons.append("user_explicit_boost")
+            reasons.append("recall_demoted_downrank")
 
         if meta.get("fragment_noise") is True:
             multiplier *= 0.50

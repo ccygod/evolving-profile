@@ -93,3 +93,20 @@ class JevJudgeTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_shadow_review_runs_off_the_request_path(monkeypatch):
+    import threading
+    import lib.jev_judge as jj
+    settings = {"retrieval_models": {"judge": {"enabled": True, "mode_policy": "shadow", "api_key": "k"}}}
+    monkeypatch.setattr(jj, "load_runtime_settings", lambda: settings)
+    started = threading.Event()
+    release = threading.Event()
+    def slow_review(purposes, state):
+        started.set(); release.wait(5)
+        return {"status": "ok"}
+    monkeypatch.setattr(jj, "review", slow_review)
+    out = jj.project_tool_review("user_recall", {"query": "q"}, {"memories": []}, {})
+    assert out["status"] == "shadow_async" and out["calls"] == 0
+    assert started.wait(5)  # the review still runs, in the background
+    release.set()

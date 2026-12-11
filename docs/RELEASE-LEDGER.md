@@ -1,5 +1,22 @@
 # Evolving Profile Release Ledger
 
+### 2026-12-11：6.2.8 运维加固与召回评测
+
+- 产品版本：`6.2.8`（[VERSION](../VERSION) 与 [release-manifest.json](../config/release-manifest.json)）。基线：`main`（`fcdf4b7`，`v6.2.7`）。
+- 本次更新：
+  - 备份：快照连接在自己的事务内关闭空闲超时，避免 pg_dump 运行期间快照被服务器断开（此前连续两晚因此失败）；失败时记录 pg_dump 的报错并清掉写了一半的文件；健康检查在备份失败或过期时告警。备份辅助脚本和健康检查脚本纳入 `scripts/`，并改为可移植路径。
+  - 事件采集适配器（`events/`）纳入发布仓：WorkBuddy 的压缩摘要和任务通知不再记成用户消息；Claude Code 不含 message 的元数据行不再算"未识别"，同步不再一直显示部分成功。
+  - 解压缓存默认上限 4 GiB，并始终为所在磁盘保留 20 GiB 空间；健康检查按 macOS 的口径判断剩余空间（含可清除空间），子区域单独计预算，不再重复计入父区域。
+  - 摘要判定：已完整读取、但没有任何对话的会话判为"不适用"，不再一直等待。
+  - 使用说明：问来龙去脉先读情景纪要，问具体数值、日期或原话时回读原文。目录分层读取温层向量，修复 2.2 万条记忆未归入目录的问题。
+  - 守护进程：没有旧运行副本时，从自身代码目录找 `events/`、`host-adapter/`、`guidance/`。
+  - JEV 在 shadow 模式下改为后台运行，召回不再等它（此前每次约 1.4 秒）。
+  - 新增召回质量评测脚本 `scripts/recall-quality-eval.py`（盲评；题库不进仓库）。用它测试了按来源角色重排、bge-reranker 神经重排两项改动，均未上线：前者分数下降；后者整体提升在正常波动范围内，耗时却翻倍。代码保留，默认关闭。
+  - 一致性检查支持单文件对照（`file_pairs`）。
+- 本地验证：在只含本次文件的干净工作区中，host-adapter 2259 项通过、16 项跳过、1 项失败。失败的是 `test_mcp_tool_catalog` 的端到端测试，它用本机真实数据调用 `search_scenario_summary`，耗时约 12 秒（6.2.7 代码实测相同），整体卡在 20 秒上限，与本次改动无关。v6 29 项、events 139 项、scripts 65 项、guidance 163 项通过；一致性检查、发版预检、密钥与个人信息扫描均通过。
+- 未纳入本次发版：`console/`、`claude-code/`、`guidance/topic_catalog_worker.py` 的未提交改动与 benchmark 结果文件，属于其他任务。
+- 已知限制：已打开的客户端需重启 EP MCP，才会用上 JEV 后台化和读取侧的修改；`search_scenario_summary` 在大数据量下偏慢，待优化。
+
 ### 2026-12-10：6.2.7 全部宿主接入情景纪要与读写根因修复
 
 - 产品版本：`6.2.7`（[VERSION](../VERSION) 与 [release-manifest.json](../config/release-manifest.json)）。基线：`main`（`94e60ad`，`v6.2.6` 之后）。

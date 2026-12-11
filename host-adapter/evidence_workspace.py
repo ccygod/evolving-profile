@@ -14,6 +14,7 @@ from pathlib import Path
 from lib.candidate_audit import snapshot, mark_delivery
 from lib.recall_relevance import apply_relevance_policy
 from lib.recall_source_context import enrich_source_context
+from lib.source_role_rank import rerank_by_source_role
 from lib.history_discovery import discover_history_sources, temporal_relation, hard_scope_denied
 import time
 import urllib.parse
@@ -266,6 +267,11 @@ def search(bank,query,api,root=DEFAULT_ROOT,facets=None,budget='high',max_tokens
             response=api('/v1/default/banks/'+urllib.parse.quote(bank,safe='')+'/memories/recall',body,timeout=40)
             rows=response.get('results')
             if not isinstance(rows,list):raise ValueError('malformed official recall response')
+            # Opt-in only: the 2026-12-10 blind evaluation (24 questions) scored recall-only
+            # answers lower with role ordering on (0.53 vs 0.56/0.61), mostly on context questions.
+            # See lib/source_role_rank and scripts/recall-quality-eval.py before enabling.
+            role_ranked=os.environ.get('EVOLVING_PROFILE_SOURCE_ROLE_RANK','0')=='1'
+            if role_ranked:rows=rerank_by_source_role(rows)
             ids=[];bad=[];snapshots=[]
             classification_rows=[]
             for row in rows:
@@ -278,6 +284,7 @@ def search(bank,query,api,root=DEFAULT_ROOT,facets=None,budget='high',max_tokens
             return {'query':q,'upstream_query':upstream_query,'full_query_preserved':True,'status':'returned','record_ids':ids,'invalid_reference_ids':bad,
                 'candidate_audit':snapshots,
                 'classification_rows':classification_rows,
+                'source_role_rank':role_ranked,
                 'seconds':time.monotonic()-started,'budget':budget,'max_tokens':max_tokens}
         except Exception as error:
             return {'query':q,'upstream_query':upstream_query,'full_query_preserved':True,'status':'failed','record_ids':[],'error_type':type(error).__name__,

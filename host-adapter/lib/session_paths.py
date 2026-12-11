@@ -24,7 +24,11 @@ from pathlib import Path
 # bounded; least recently used entries are removed first.
 
 ZSTD_CANDIDATES = ('/opt/homebrew/bin/zstd', '/usr/local/bin/zstd', '/usr/bin/zstd')
-SOURCE_CACHE_MAX_BYTES = 12 * 1024 ** 3
+# Upper bound for the cache. The effective bound also shrinks with free disk space: the cache
+# never grows into the last SOURCE_CACHE_MIN_FREE_BYTES of the volume, since a full disk breaks
+# Postgres and every writer long before a slower re-decode would matter.
+SOURCE_CACHE_MAX_BYTES = int(os.environ.get('EVOLVING_PROFILE_SOURCE_CACHE_MAX_BYTES') or 4 * 1024 ** 3)
+SOURCE_CACHE_MIN_FREE_BYTES = int(os.environ.get('EVOLVING_PROFILE_SOURCE_CACHE_MIN_FREE_BYTES') or 20 * 1024 ** 3)
 DECODE_TIMEOUT_SECONDS = 900
 
 
@@ -44,7 +48,15 @@ def source_cache_dir() -> Path:
     return Path(state).expanduser() / 'context' / 'source-cache'
 
 
-def _evict(cache: Path, keep: Path):
+def _cache_limit(cache: Path, total: int) -> int:
+    try:
+        free = shutil.disk_usage(cache).free
+    except OSError:
+        return SOURCE_CACHE_MAX_BYTES
+    return max(0, min(SOURCE_CACHE_MAX_BYTES, total + free - SOURCE_CACHE_MIN_FREE_BYTES))
+
+
+def _evict(cache: Path, keep: Path | None):
     entries = []
     for item in cache.glob('*.jsonl'):
         try:
@@ -53,16 +65,28 @@ def _evict(cache: Path, keep: Path):
             continue
         entries.append((stat.st_mtime, stat.st_size, item))
     total = sum(size for _, size, _ in entries)
+    limit = _cache_limit(cache, total)
+    removed = 0
     for _, size, item in sorted(entries):
-        if total <= SOURCE_CACHE_MAX_BYTES:
+        if total <= limit:
             break
         if item == keep:
             continue
         try:
             item.unlink()
             total -= size
+            removed += size
         except OSError:
             pass
+    return {'kept_bytes': total, 'removed_bytes': removed, 'limit_bytes': limit}
+
+
+def trim_source_cache() -> dict:
+    """Apply the cache bound without decoding anything (run from the daily maintenance job)."""
+    cache = source_cache_dir()
+    if not cache.is_dir():
+        return {'kept_bytes': 0, 'removed_bytes': 0, 'limit_bytes': SOURCE_CACHE_MAX_BYTES}
+    return _evict(cache, None)
 
 
 def materialized_source(path) -> Path:

@@ -2,7 +2,7 @@
 
 <div align="center">
 
-[![Version](https://img.shields.io/badge/version-6.2.6-0ea5e9?style=flat-square)](VERSION)
+[![Version](https://img.shields.io/badge/version-6.2.8-0ea5e9?style=flat-square)](VERSION)
 [![License: MIT](https://img.shields.io/badge/license-MIT-22c55e?style=flat-square)](LICENSE)
 [![PersonaMem-32K](https://img.shields.io/badge/PersonaMem--32K-94.6%25-10b981?style=flat-square)](benchmarks/README.md)
 [![LongMemEval-S](https://img.shields.io/badge/LongMemEval--S-91.7%25-06b6d4?style=flat-square)](benchmarks/README.md)
@@ -84,7 +84,7 @@ EP 严格区分不同责任的数据，绝不把助手瞎猜的结论混成既�
 检索采用 **「先导航、按需回读」** 策略：轻量目录先行定位，关键结论才调 `read_source` 回读原文，既大幅省 Token，又杜绝“无中生有”。
 
 ### 3. 一套本地大脑，打通 6+ 主流 AI 宿主
-同一个本地 Bank 可同时被 **Codex**、**Claude Code CLI**、**Claude Desktop（Cowork/本地会话）**、**Antigravity**、**Trae**、**WorkBuddy** 和 **豆包协作（Doubao Work）** 读写（同时兼容 **Hermes** 及任意标准 MCP 客户端）。自适应桥接器自动标记 `origin_agent`，自动过滤工具大段输出与思维链噪音，只沉淀真正有价值的人机信号。
+同一个本地 Bank 可同时被 **Codex**、**Claude Code CLI**、**Claude Desktop（Cowork/本地会话）**、**Antigravity**、**Trae**、**WorkBuddy**、**豆包** 和 **豆包协作（Doubao Work）** 读写（同时兼容 **Hermes** 及任意标准 MCP 客户端）。6.2.7 起，这些宿主的会话都能生成逐轮情景纪要，不再只限 Codex 和 Claude。自适应桥接器自动标记 `origin_agent`，自动过滤工具大段输出与思维链噪音，只沉淀真正有价值的人机信号。
 
 ### 4. 7.5 万条真实生产库压测数据（`v6.2` 存储与检索治理）
 <a id="production-proven-at-75k-units"></a>

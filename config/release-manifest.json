@@ -1,8 +1,8 @@
 {
   "product": "Evolving Profile",
-  "product_version": "6.2.7",
+  "product_version": "6.2.8",
   "release_channel": "stable",
-  "build_id": "ep627-all-host-scenario-summaries",
+  "build_id": "ep628-ops-hardening-recall-eval",
   "schema_versions": {
     "runtime_settings": "1",
     "backup_settings": "1",

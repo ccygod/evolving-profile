@@ -215,6 +215,15 @@ def test_unknown_source_shape_is_waiting_not_paid_failure():
     assert result['provider_calls'] == 0
 
 
+def test_a_fully_read_empty_source_is_not_applicable_not_waiting():
+    from lib.context_incremental import qualify_summary_input
+    result = qualify_summary_input({'status':'source_empty', 'messages':[], 'source_revision':None})
+    assert result['status'] == 'source_not_applicable'
+    assert result['reason'] == 'scenario_source_no_user_messages'
+    # A source that could not be read completely still waits.
+    assert qualify_summary_input({'status':'source_scan_incomplete', 'messages':[]})['status'] == 'waiting_source'
+
+
 def test_legacy_schema_dry_run_and_classification_preserve_unknown_input_budget(tmp_path):
     p, sid, _ = legacy_job(tmp_path)
     with p.db() as db:

@@ -6,6 +6,7 @@ import hashlib
 import json
 import re
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -159,6 +160,15 @@ def project_tool_review(tool, args, value, binding):
                  "scope": r.get("primary_context") or r.get("metadata"), "source_locator": r.get("source_locator"), "maturity": r.get("maturity"),
                  "source_integrity": r.get("source_integrity")} for r in rows[:8] if isinstance(r, dict)],
              "source_excerpt": str(source.get("text") or "")[:1800]}
+    settings = load_runtime_settings()
+    judge = (settings.get("retrieval_models") or {}).get("judge") or {}
+    if judge.get("enabled") and str(judge.get("mode_policy") or "off") == "shadow":
+        # Shadow answers never reach the caller, so the caller must not wait for them either:
+        # the review is still made and written to the audit log, off the request path.
+        threading.Thread(target=review, args=(["internal_memory", "quality_diagnosis"], state),
+                         daemon=True, name="jev-shadow-review").start()
+        return {"schema": "evolving-profile.jev-review.v1", "mode": "shadow", "status": "shadow_async",
+                "calls": 0, "effect": "audit_only", "memory_mutated": False}
     return caller_view(review(["internal_memory", "quality_diagnosis"], state))
 
 

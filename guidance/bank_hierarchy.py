@@ -63,6 +63,9 @@ def select_samples(rows, vectors, indices, limit=12):
     """Cover old/new sources, origins and semantic edges, not just popularity."""
     import numpy as np
     if len(indices)<=limit:return list(indices)
+    # Describe a topic by its live memories; warm ones only fill in when too few remain.
+    hot=[i for i in indices if not rows[i].get('warm')]
+    if len(hot)>=limit:indices=hot
     center=vectors[indices].mean(axis=0);center/=max(float(np.linalg.norm(center)),1e-12)
     selected=[];documents=set()
     def add(index):
@@ -166,10 +169,15 @@ def fetch_records(cfg, bank_id):
     with psycopg2.connect(cfg['EVOLVING_PROFILE_API_DATABASE_URL'],connect_timeout=3,options='-c statement_timeout=60000') as db:
         db.set_session(readonly=True,isolation_level='REPEATABLE READ')
         with db.cursor(cursor_factory=RealDictCursor) as cur:
-            cur.execute('''SELECT id::text,document_id,fact_type,left(text,600) AS text,
-                created_at::text,updated_at::text,coalesce(metadata->>'source','unknown') AS source,
-                md5(text||coalesce(updated_at::text,'')) AS revision,embedding::text AS vector
-                FROM memory_units WHERE bank_id=%s ORDER BY id''',(bank_id,))
+            # Warm-tier units (memory_tiering) keep their vector in memory_unit_warm so they
+            # stay out of vector search; navigation still places them by that vector.
+            cur.execute('''SELECT u.id::text,u.document_id,u.fact_type,left(u.text,600) AS text,
+                u.created_at::text,u.updated_at::text,coalesce(u.metadata->>'source','unknown') AS source,
+                md5(u.text||coalesce(u.updated_at::text,'')) AS revision,
+                coalesce(u.embedding,w.embedding)::text AS vector,
+                (u.embedding IS NULL AND w.embedding IS NOT NULL) AS warm
+                FROM memory_units u LEFT JOIN memory_unit_warm w ON w.unit_id=u.id
+                WHERE u.bank_id=%s ORDER BY u.id''',(bank_id,))
             records=[dict(row) for row in cur.fetchall()]
     dimensions=next((len(json.loads(r['vector'])) for r in records if r['vector']),384)
     vectors=np.zeros((len(records),dimensions),dtype='float32')

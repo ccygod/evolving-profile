@@ -8,7 +8,7 @@ from pathlib import Path
 import uuid
 
 
-VERSION = "memory-use.v2.0.0-20261110"
+VERSION = "memory-use.v2.1.0-20261210"
 DETAIL_RULES = (
     "Evolving Profile（简称EP，当前5.1开发态）在每轮UserPromptSubmit先提供本说明、权限允许的轻量偏好索引和Bank主题地图，再附当前任务工作投影。地图先于Agent的深读判断，不按Prompt关键词决定是否提供；加载失败须标记未知。"
     "地图包含使用场景、主题范围、来源样本覆盖和同步状态；过期、更新中、失败或未覆盖均不能作为无需检索的依据，必要时直接调用user_recall/user_research。源版本已核对只表示目录同步，不证明历史事实仍有效。"
@@ -55,6 +55,7 @@ CORE_TEXT = (
     "- 目录（catalog_list、catalog_search、catalog_read）只用于导航，目录未命中不等于Bank里没有。\n"
     "- 关键结论、条件或冲突用 read_source 回读原文（读 source.text，memory.text 只是提取摘要）；找字面原话用 find_sources。\n"
     "- 项目或会话归属不清、同机构有多个相近任务时，先 search_scenario_summary 看候选；最多读两个竞争摘要、每个假设最多三个直接来源，仍无法裁决就报告 unresolved。\n"
+    "- 来龙去脉、阶段演变、最终状态这类问题，先读相关会话的情景纪要（read_scenario_summary，必要时按分段下钻）；纪要只是概括，具体数值、配置、日期或要引用的原话不在纪要里时，再用 user_recall 或 find_sources 找到来源并 read_source 回读，不用纪要的概括代替原文。\n"
     "怎么用证据：\n"
     "- 候选不等于已核实事实，未读不等于不存在；失效内容可作历史证据，但不自动作为现行指导。\n"
     "- 目录标题是定位线索，Recall/Research候选是待核实记忆，同一对象与版本上的原文回读才支持具体事实。\n"
