@@ -8,6 +8,7 @@ Checks (each yields ok/warn/critical plus details):
   async_ops        failed async_operations in 24 h; pending ops whose next_retry_at is 7+ days out
   stale_adapters   running evolving_profile_controller_mcp.py older than the newest adapter/guidance .py
   audit_disk       size of ~/.evolving-profile/audit and of any single live audit/*.jsonl
+  console_assets   every /_next/static file the console home page references must be served (200)
   storage_budget   per top-level area (Postgres via pg_database_size, backups, audit, ...) vs the max_bytes budget in
                    config/retention-registry.json, plus 7-day growth from control-plane/storage-history.jsonl
 
@@ -502,6 +503,51 @@ def check_storage_budget(env):
                   growth_limit_pct_of_budget=int(frac * 100), measure_errors=errors or None)
 
 
+def check_console_assets(base=None, opener=None):
+    """The web console must be able to serve the files its own pages ask the browser for.
+
+    A console whose process is up and whose pages return 200 can still be an empty shell when
+    `.next/static` is missing: every script and stylesheet 404s and the page never starts (seen
+    2026-12-11, stuck on "verifying the memory bank"). Port and API checks cannot see that, so this
+    fetches the home page like a browser would and requests each `/_next/static/...` file it names."""
+    base = (base or os.environ.get("EVOLVING_PROFILE_CONSOLE_URL") or "http://127.0.0.1:9999").rstrip("/")
+    import urllib.request
+    open_url = opener or (lambda url: urllib.request.urlopen(url, timeout=8))
+
+    def status(url):
+        try:
+            with open_url(url) as resp:
+                resp.read(1)
+                return getattr(resp, "status", 200), resp
+        except urllib.error.HTTPError as exc:
+            return exc.code, None
+
+    try:
+        with open_url(base + "/") as resp:
+            html = resp.read(2 * 1024 * 1024).decode("utf-8", "replace")
+    except Exception as exc:
+        return result("warn", [alert("console:unreachable", "warn", f"console home page unavailable: {type(exc).__name__}")],
+                      base=base)
+    assets = sorted(set(re.findall(r"/_next/static/[^\"'\s\\)<>]+", html)))
+    if not assets:
+        return result("warn", [alert("console:no_assets", "warn", "console home page names no static files to check")],
+                      base=base, assets=0)
+    missing = []
+    for path in assets[:60]:
+        try:
+            code, _ = status(base + path)
+        except Exception:
+            code = None
+        if code != 200:
+            missing.append(path)
+    alerts = []
+    if missing:
+        alerts.append(alert("console:static_missing", "critical",
+                            f"console cannot serve {len(missing)} of {min(len(assets), 60)} static files its pages use "
+                            f"(e.g. {missing[0]}); pages will not load. Check .next/static in the deployed console and restart it"))
+    return result(worst(alerts), alerts, base=base, assets=len(assets), checked=min(len(assets), 60), missing=missing[:5])
+
+
 # ---------------------------------------------------------------- orchestration
 def run_check(name, fn, *args):
     try:
@@ -579,6 +625,7 @@ def main() -> int:
     checks["audit_disk"] = run_check("audit_disk", check_audit_disk)
     checks["backup"] = run_check("backup", check_backup)
     checks["storage_budget"] = run_check("storage_budget", check_storage_budget, env)
+    checks["console_assets"] = run_check("console_assets", check_console_assets)
 
     alerts = [a for c in checks.values() for a in c["alerts"]]
     status = worst(alerts)

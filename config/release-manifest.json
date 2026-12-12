@@ -1,8 +1,8 @@
 {
   "product": "Evolving Profile",
-  "product_version": "6.2.8",
+  "product_version": "6.2.9",
   "release_channel": "stable",
-  "build_id": "ep628-ops-hardening-recall-eval",
+  "build_id": "ep629-fallback-guard-patient-primary",
   "schema_versions": {
     "runtime_settings": "1",
     "backup_settings": "1",

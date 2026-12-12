@@ -54,7 +54,7 @@ def resolve_window(text: str, now: dt.datetime | None = None) -> dict[str, Any] 
     t = text or ""
 
     # Explicit ranges: 2026-11-15 到 2026-11-21 / 11-15到11-21 / 11月15日到21日
-    m = re.search(r"(?:(\d{4})[-/.年])?(\d{1,2})[-/.月](\d{1,2})日?\s*(?:到|至|~|～|—|-|–)\s*(?:(\d{4})[-/.年])?(?:(\d{1,2})[-/.月])?(\d{1,2})日?", t)
+    m = re.search(r"(?:(\d{4})[-/.年])?(\d{1,2})[-/.月](\d{1,2})[日号]?\s*(?:到|至|~|～|—|-|–)\s*(?:(\d{4})[-/.年])?(?:(\d{1,2})[-/.月])?(\d{1,2})[日号]?", t)
     if m:
         y1 = int(m.group(1) or today.year); mo1 = int(m.group(2)); d1 = int(m.group(3))
         y2 = int(m.group(4) or y1); mo2 = int(m.group(5) or mo1); d2 = int(m.group(6))
@@ -80,6 +80,10 @@ def resolve_window(text: str, now: dt.datetime | None = None) -> dict[str, Any] 
                 d = dt.date(int(m.group(4)), int(m.group(5)), int(m.group(6)))
             else:
                 d = dt.date(int(m.group(1) or today.year), int(m.group(2)), int(m.group(3)))
+            # "11月1号到现在 / 11月1日至今 / 11月1号以来 / 从11月1号开始": open-ended, runs to today.
+            open_end = re.match(r"\s*(?:(?:一直)?(?:到|至|截至|截止)(?:现在|目前|今天|今日|此刻|当前|如今|今)|至今|迄今|以来|以后|之后|开始|起)", t[m.end():])
+            if d <= today and open_end:
+                return {"start": d.isoformat(), "end": today.isoformat(), "expression": t[m.start():m.end() + open_end.end()]}
             return {"start": d.isoformat(), "end": d.isoformat(), "expression": m.group(0)}
         except ValueError:
             pass
@@ -154,12 +158,15 @@ def instruction(contract: dict[str, Any]) -> str:
     elif w:
         # A time-window inventory reads best as one titled row per session.
         args = {"group_by": "session", "start_date": w["start"], "end_date": w["end"], "group_limit": 60}
+    # Page size defaults to 10 server-side; without these, an inventory over a month
+    # takes hundreds of calls (a Doubao run made 411, ~36 min). Ask for big pages up front.
+    args.update({"limit": 200, "max_output_chars": 60000})
     import json
     window_text = (f"时间段“{w['expression']}”按北京时间解析为 {w['start']} 至 {w['end']}。" if w else "")
     return (
         "这是需要查全的时间段/盘点类问题：必须先调用 ep_exhaustive_search（建议参数 "
         + json.dumps(args, ensure_ascii=False)
-        + "，可再按 host、week 或 project 分组），以 total_matched 与 groups 作为覆盖范围；items 不够时按 next_offset 翻页，或用 sections 只取需要的分区。"
+        + "，可再按 host、week 或 project 分组），以 total_matched 与 groups 作为覆盖范围；items 不够时按 next_offset 翻页，或用 sections 只取需要的分区。注意 limit 默认只有 10 条/页，必须像上面这样传 limit=200 和 max_output_chars=60000，一页最多拿 200 条，不要按默认值逐页翻（上千条会变成几百次调用）；盘点只需标题时用 group_by=session，不要拉全部 items。"
         + window_text
         + ("这是定位历史会话的问题：答案可能分布在多个宿主、多个会话里，把所有命中的会话按时间列出（宿主、日期、标题），不要只给语义最相近的一个；"
            if contract.get("locator") else "")

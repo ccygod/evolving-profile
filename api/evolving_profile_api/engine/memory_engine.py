@@ -3207,11 +3207,14 @@ class MemoryEngine(MemoryEngineInterface):
         bank_id = task_dict.get("bank_id")
         downgrade_token = None
         eco_token = None
+        background_token = None
         if task_type in ("batch_retain", "file_convert_retain", "consolidation", "refresh_mental_model"):
             from .daily_token_budget import (
                 get_daily_token_budget,
+                reset_background_work,
                 reset_downgrade_llm_override,
                 reset_eco_mode_active,
+                set_background_work,
                 set_downgrade_llm_override,
                 set_eco_mode_active,
             )
@@ -3260,6 +3263,11 @@ class MemoryEngine(MemoryEngineInterface):
                         budget.get("today_tokens"),
                         budget.get("downgrade_tokens"),
                     )
+        if task_type in ("batch_retain", "file_convert_retain", "consolidation", "refresh_mental_model"):
+            # Every LLM call of this task is covered by the daily token guard from here on, so the
+            # model router can stop a task that runs past the cap instead of only checking at start.
+            # Set after the early deferrals above so nothing can leave it set without the finally.
+            background_token = set_background_work(True)
         try:
           async with audit_context(
             self._audit_logger, task_type or "unknown", "system", bank_id, request=task_dict
@@ -3283,7 +3291,12 @@ class MemoryEngine(MemoryEngineInterface):
                 elif task_type == "vector_index_maintenance":
                     await self._handle_vector_index_maintenance(task_dict)
                 elif task_type == "refresh_mental_model":
-                    await self._handle_refresh_mental_model(task_dict)
+                    # Nobody waits on a scheduled refresh: if the primary model is unavailable,
+                    # wait and retry it later rather than spending weaker members' tokens at once.
+                    from .multi_llm import patient_background_work, patient_task_types
+
+                    with patient_background_work(task_type in patient_task_types()):
+                        await self._handle_refresh_mental_model(task_dict)
                 elif task_type == "webhook_delivery":
                     await self._handle_webhook_delivery(task_dict)
                 else:
@@ -3426,6 +3439,8 @@ class MemoryEngine(MemoryEngineInterface):
                         )
                     raise
         finally:
+          if background_token is not None:
+            reset_background_work(background_token)
           if downgrade_token is not None:
             reset_downgrade_llm_override(downgrade_token)
           if eco_token is not None:
@@ -14677,6 +14692,8 @@ class MemoryEngine(MemoryEngineInterface):
                             f"{len(retracted.facts)} retracted fact(s), applied "
                             f"{len(unsay_outcome.applied)} op(s), skipped {len(unsay_outcome.skipped)}"
                         )
+                    except ProviderRateLimitResetError:
+                        raise
                     except Exception as exc:
                         # Leave based_on alone so the next refresh sees the same
                         # retraction and tries again.
@@ -14825,6 +14842,10 @@ class MemoryEngine(MemoryEngineInterface):
                                 "were rejected and their content did not reach the document. See the skipped "
                                 "operations for the reason each was dropped."
                             )
+                except ProviderRateLimitResetError:
+                    # "Run this refresh again at <time>": the task runner reschedules it; do not
+                    # degrade to a fallback mode here.
+                    raise
                 except Exception as exc:
                     logger.warning(
                         f"[MENTAL_MODELS] Structured delta failed for {mental_model_id} "

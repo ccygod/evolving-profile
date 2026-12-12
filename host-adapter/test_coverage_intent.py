@@ -25,6 +25,33 @@ class CoverageIntentTest(unittest.TestCase):
         self.assertEqual(self.window("梳理 1 个月的工作"), ("2026-10-23", "2026-11-21"))
         self.assertEqual(self.window("昨天"), ("2026-11-20", "2026-11-20"))
 
+    def test_open_ended_range_runs_to_today(self):
+        # Regression: "从11月1号到现在" used to resolve to 11-01..11-01 (single day).
+        for text in ("从11月1号到现在所有做的事情", "11月1日至今做了哪些", "11月1号以来的工作",
+                     "从11月1号开始梳理", "2026-11-01到现在的工作", "11月1号截至目前做了什么"):
+            self.assertEqual(self.window(text), ("2026-11-01", "2026-11-21"), text)
+        self.assertEqual(resolve_window("从11月1号到现在所有做的事情", NOW)["expression"], "11月1号到现在")
+
+    def test_hao_suffix_range(self):
+        # Regression: 号 was not accepted as a day suffix in explicit ranges.
+        self.assertEqual(self.window("11月1号到11月5号做了什么"), ("2026-11-01", "2026-11-05"))
+        self.assertEqual(self.window("11月15号到21号"), ("2026-11-15", "2026-11-21"))
+
+    def test_single_day_and_future_date_stay_single(self):
+        self.assertEqual(self.window("11月1号做了什么"), ("2026-11-01", "2026-11-01"))
+        # A future start date must not become a reversed (start > end) window.
+        self.assertEqual(self.window("12月1号到现在"), ("2026-12-01", "2026-12-01"))
+
+    def test_instruction_requests_large_pages(self):
+        # Regression: page size defaulted to 10, so a month inventory took 400+ calls.
+        for text in ("从11月1号到现在所有做的事情，梳理一下", "之前涉及教师培训大纲是哪个对话来着"):
+            out = instruction(detect(text, NOW))
+            self.assertIn('"limit": 200', out, text)
+            self.assertIn('"max_output_chars": 60000', out, text)
+        out = instruction(detect("从11月1号到现在所有做的事情，梳理一下", NOW))
+        self.assertIn('"start_date": "2026-11-01"', out)
+        self.assertIn('"end_date": "2026-11-21"', out)
+
     def test_detect_routes_inventory_and_windows(self):
         self.assertIsNotNone(detect("最新给我梳理 1 个月的工作情况", NOW))
         self.assertIsNotNone(detect("具身智能做过哪些工作，全部列出", NOW))

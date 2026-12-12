@@ -15,7 +15,7 @@ import time
 from typing import TYPE_CHECKING, Any, Awaitable, Callable
 
 from ...config import get_config
-from ..llm_interface import LLM_TOOL_CHOICE_AUTO, LLMToolChoice
+from ..llm_interface import LLM_TOOL_CHOICE_AUTO, LLMToolChoice, ProviderRateLimitResetError
 from .models import DirectiveInfo, LLMCall, ReflectAgentResult, StructuredOutputResult, TokenUsageSummary, ToolCall
 from .prompts import (
     _SPLIT_SYNTHESIS_WARN_CHUNKS,
@@ -886,6 +886,8 @@ async def _run_reflect_agent_inner(
                 repaired = await llm_config.call_with_tools(
                     messages=messages, tools=tools, scope="reflect_done_repair", tool_choice=LLMToolChoice.named("done"),
                 )
+            except ProviderRateLimitResetError:
+                raise
             except Exception as error:
                 fingerprint = hashlib.sha256(str(error).encode()).hexdigest()[:16]
                 logger.warning("Reflect done repair failed: type=%s hash=%s", type(error).__name__, fingerprint)
@@ -994,6 +996,11 @@ async def _run_reflect_agent_inner(
                 }
             )
 
+        except ProviderRateLimitResetError:
+            # "Run this again at <time>" (provider quota window, or the primary model being
+            # waited on for background work) is an instruction to the task runner, not an
+            # LLM failure to work around with a forced synthesis.
+            raise
         except Exception as e:
             err_duration = int((time.time() - llm_start) * 1000)
             consecutive_errors += 1

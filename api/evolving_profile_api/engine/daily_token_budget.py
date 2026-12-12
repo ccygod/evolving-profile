@@ -23,6 +23,12 @@ _TZ_SHANGHAI = ZoneInfo("Asia/Shanghai")
 _downgrade_llm_ctx: ContextVar[Any | None] = ContextVar("ep_daily_budget_downgrade_llm", default=None)
 _eco_mode_ctx: ContextVar[bool] = ContextVar("ep_daily_budget_eco_mode", default=False)
 _cache: dict[str, Any] = {"ts": 0.0, "mtime": None, "result": None}
+# The backend of the last evaluation, so code that only sees an LLM call (the model router) can
+# consult the same budget without being handed a database handle.
+_backend_ref: dict[str, Any] = {"backend": None}
+_background_ctx: ContextVar[bool] = ContextVar("ep_daily_budget_background", default=False)
+# Share of the *downgrade* line that models acting as fallbacks may spend per day (see multi_llm).
+FALLBACK_SHARE_OF_DOWNGRADE = 1 / 3
 VALID_DOWNGRADE_MODES = ("eco_same_model", "local_4b")
 
 
@@ -48,6 +54,39 @@ def set_eco_mode_active(enabled: bool):
 
 def reset_eco_mode_active(token: Any) -> None:
     _eco_mode_ctx.reset(token)
+
+
+def is_background_work() -> bool:
+    """Whether the current LLM calls belong to a queued background task (covered by this guard)."""
+    return bool(_background_ctx.get())
+
+
+def set_background_work(enabled: bool):
+    return _background_ctx.set(bool(enabled))
+
+
+def reset_background_work(token: Any) -> None:
+    _background_ctx.reset(token)
+
+
+def fallback_daily_limit() -> int:
+    """Most tokens a model may have spent today before it stops serving as a *fallback*.
+
+    Derived from the same settings as the rest of this guard so there is one place to change
+    numbers: a share of the downgrade line (a third by default). ``0`` means no cap — when the
+    guard is disabled, or when no explicit override and no settings are available. An explicit
+    ``EVOLVING_PROFILE_API_LLM_FALLBACK_DAILY_TOKENS`` still wins (``0`` there turns it off).
+    """
+    raw = os.environ.get("EVOLVING_PROFILE_API_LLM_FALLBACK_DAILY_TOKENS")
+    if raw not in (None, ""):
+        try:
+            return max(0, int(raw))
+        except ValueError:
+            return 0
+    settings, _ = load_daily_budget_settings()
+    if not settings.get("enabled", True):
+        return 0
+    return int(settings["downgrade_tokens"] * FALLBACK_SHARE_OF_DOWNGRADE)
 
 
 def _runtime_settings_path() -> Path:
@@ -155,6 +194,8 @@ def evaluate_budget_state(
 async def get_daily_token_budget(backend: Any, *, force_refresh: bool = False) -> dict[str, Any]:
     """Query today's token usage from llm_requests and evaluate the 3-tier budget."""
     settings, mtime = load_daily_budget_settings()
+    if backend is not None:
+        _backend_ref["backend"] = backend
     now_mono = time.monotonic()
     if (
         not force_refresh
@@ -202,3 +243,18 @@ async def get_daily_token_budget(backend: Any, *, force_refresh: bool = False) -
     _cache["mtime"] = mtime
     _cache["result"] = result
     return result
+
+
+async def current_budget_state() -> dict[str, Any] | None:
+    """Today's budget state for code that has no backend handle; ``None`` when not yet known.
+
+    Served from the 30 s cache, so consulting it before every LLM call costs at most one query
+    per half minute. It never raises: an unreadable budget must not stop a call by itself.
+    """
+    backend = _backend_ref["backend"]
+    if backend is None:
+        return None
+    try:
+        return await get_daily_token_budget(backend)
+    except Exception:
+        return None
