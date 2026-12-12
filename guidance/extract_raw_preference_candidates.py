@@ -8,6 +8,7 @@ from pathlib import Path
 import sqlite3
 import time
 import urllib.request
+from llm_budget_guard import BudgetPaused, EX_TEMPFAIL, guarded_urlopen
 
 from observation_rebuild import atomic, load_env
 from raw_preference_pipeline import clean_user_text, validate_candidate
@@ -100,7 +101,7 @@ def call_qwen(cfg: dict, batch: list[dict]) -> list[dict]:
             "temperature": 0, "max_tokens": 12288, "enable_thinking": False, "response_format": {"type": "json_object"}}
     request = urllib.request.Request(cfg["HINDSIGHT_API_LLM_BASE_URL"].rstrip("/") + "/chat/completions",
         data=json.dumps(body, ensure_ascii=False).encode(), headers={"Authorization": "Bearer " + cfg["HINDSIGHT_API_LLM_API_KEY"], "Content-Type": "application/json"})
-    with urllib.request.urlopen(request, timeout=600) as response:
+    with guarded_urlopen(request, timeout=600, scope="guidance_extract_preferences") as response:
         value = json.loads(response.read())
     raw = value["choices"][0]["message"]["content"].strip()
     if raw.startswith("```"):

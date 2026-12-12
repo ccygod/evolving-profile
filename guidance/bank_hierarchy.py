@@ -19,6 +19,7 @@ import re
 import sys
 import time
 import urllib.request
+from llm_budget_guard import BudgetPaused, EX_TEMPFAIL, guarded_urlopen
 
 from observation_rebuild import atomic, load_env
 
@@ -148,7 +149,7 @@ def model_json(cfg, instruction, data, tokens=4200):
         data=json.dumps(payload,ensure_ascii=False).encode(),headers={'Content-Type':'application/json','Authorization':'Bearer '+cfg['EVOLVING_PROFILE_API_LLM_API_KEY'],
                  # The provider sits behind Cloudflare, which rejects the default Python-urllib UA with 403/1010.
                  'User-Agent':'evolving-profile/1.0'})
-    with urllib.request.urlopen(request,timeout=120) as response:result=json.loads(response.read())
+    with guarded_urlopen(request,timeout=120,scope='guidance_bank_hierarchy') as response:result=json.loads(response.read())
     raw=result['choices'][0]['message']['content'].strip()
     if raw.startswith('```'):raw=raw.split('\n',1)[1].rsplit('```',1)[0].strip()
     return json.loads(raw),result.get('usage',{})

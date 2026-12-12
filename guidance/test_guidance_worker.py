@@ -33,3 +33,21 @@ class GuidanceWorkerTests(unittest.TestCase):
         state = {"seen_observation_fingerprints": {"unchanged": "sha256:a", "changed": "sha256:old"}}
 
         self.assertEqual(changed_observation_ids(current, state), ["changed"])
+
+
+class AlreadyRunningKeepsStateTests(unittest.TestCase):
+    def test_a_second_instance_does_not_erase_what_earlier_runs_recorded(self):
+        import fcntl
+        with tempfile.TemporaryDirectory() as root:
+            base=Path(root)
+            state=base/'worker-state.json'
+            state.write_text(json.dumps({'status':'completed','seen_observation_fingerprints':{'a':'sha256:1'},'last_successful_run':'t'}))
+            lock=base/'worker.lock'
+            with lock.open('a+') as held:
+                fcntl.flock(held.fileno(), fcntl.LOCK_EX)
+                with patch.object(guidance_worker,'ROOT',base),patch.object(guidance_worker,'LOCK',lock),patch.object(guidance_worker,'STATE',state):
+                    guidance_worker.main()
+            after=json.loads(state.read_text())
+        self.assertEqual(after['status'],'already_running')
+        self.assertEqual(after['seen_observation_fingerprints'],{'a':'sha256:1'})
+        self.assertEqual(after['last_successful_run'],'t')

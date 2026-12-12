@@ -33,6 +33,30 @@ MAX_TEXT = 400_000          # chars per message; well under the 8 MiB line ceili
 SKIP_PREFIX = ('<system-reminder>', '<command-', '<local-command', '<ep_', '<evolving_profile',
                '<scheduled-task', '[SCHEDULED TASK - AUTOMATED FIRING')
 AUTOMATED_PREFIX = ('<scheduled-task', '[SCHEDULED TASK - AUTOMATED FIRING')
+# The desktop host puts its own context blocks in front of what the person typed, in the
+# same user entry ("<system-reminder>…</system-reminder>\n继续"). Skipping the entry by its
+# first characters dropped the person's words with them, so leading blocks are removed first.
+LEADING_HOST_BLOCK = re.compile(r'^\s*<(system-reminder|ep_[\w-]*|evolving_profile[\w-]*)\b[^>]*>[\s\S]*?</\1>\s*')
+HOST_EVENT_PREFIX = ('<side-sessions-event', '<ci-monitor-event', '<task-notification>')
+
+
+def _is_assistant_report(t):
+    """Claude's user-role task-delivery envelopes are assistant reports, not human requests."""
+    # Background-task results carry <status>; Monitor events carry <event> instead.
+    return ((t.startswith('<task-notification>') and '<task-id>' in t
+             and ('<status>' in t or '<event>' in t) and '</task-notification>' in t)
+            or (t.startswith('Another Claude session sent a message:')
+                and '<agent-message ' in t and '[Subagent hand-back]' in t)
+            # the same hand-back once its leading host reminder is removed
+            or (t.startswith('<agent-message ') and '[Subagent hand-back]' in t))
+
+
+def _strip_leading_host_blocks(t):
+    while True:
+        stripped = LEADING_HOST_BLOCK.sub('', t, count=1)
+        if stripped == t:
+            return t.strip()
+        t = stripped
 
 
 def _text(value):
@@ -88,17 +112,39 @@ def read_messages(transcript_path):
             e = json.loads(raw)
         except Exception:
             continue
+        attachment = e.get('attachment') if isinstance(e.get('attachment'), dict) else {}
+        if e.get('type') == 'attachment' and attachment.get('type') == 'queued_command' and not e.get('isSidechain'):
+            # A message the person typed while the assistant was working. Its only other copy
+            # sits in a tool_result replay, which is skipped below, so this is where it lives.
+            t = _strip_leading_host_blocks(_text(attachment.get('prompt')))
+            if t and _is_assistant_report(t):
+                out.append(('assistant', t, _iso(e.get('timestamp'), now)))
+            elif t and not t.startswith(SKIP_PREFIX + HOST_EVENT_PREFIX):
+                out.append(('user', t, _iso(e.get('timestamp'), now)))
+            continue
         msg = e.get('message') if isinstance(e.get('message'), dict) else None
         role = e.get('role') or (msg or {}).get('role') or e.get('type')
         if role not in ('user', 'assistant') or e.get('isSidechain') or e.get('isMeta'):
             continue
-        if _is_tool_result_replay(e, msg):
+        if e.get('type') == 'api-request-blob':
+            # A replay of the conversation sent to the API before each call: every
+            # message in it already has its own entry (or a queued_command attachment),
+            # so reading it again duplicated earlier turns (2026-12-07: 2102 repeats).
             continue
         t = _text((msg or {}).get('content') if msg is not None else e.get('content'))
         if t and t.startswith(AUTOMATED_PREFIX):
             automated_seen = True
+        # Only the session's own user entries: api-request-blob replays repeat them.
+        if t and e.get('type') == 'user' and role == 'user' and t.startswith(('<system-reminder', '<ep_', '<evolving_profile')):
+            t = _strip_leading_host_blocks(t)
+            if t.startswith(HOST_EVENT_PREFIX):
+                t = ''
         if not t or t.startswith(SKIP_PREFIX):
             continue
+        # Match Bank capture: Claude's user-role task-delivery envelopes are
+        # assistant reports, not human requests or confirmations.
+        if role == 'user' and _is_assistant_report(t):
+            role = 'assistant'
         out.append((role, t, _iso(e.get('timestamp'), now)))
     read_messages.automated_seen = automated_seen
     return out
@@ -164,6 +210,48 @@ def _clear_pending(session_id):
         pass
 
 
+def _original_session_id(transcript_path, fallback):
+    """Recover the Claude local-agent session directory when available."""
+    parts = Path(transcript_path).parts if transcript_path else ()
+    for index, part in enumerate(parts):
+        if part == 'local-agent-mode-sessions':
+            for candidate in parts[index + 1: index + 5]:
+                if re.fullmatch(r'[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}', candidate):
+                    return candidate
+    return str(fallback)
+
+
+def _artifact_paths(transcript_path):
+    if not transcript_path:
+        return []
+    parent = Path(transcript_path).parent
+    output_dir = parent / 'outputs'
+    if not output_dir.is_dir():
+        return []
+    return [str(path) for path in sorted(output_dir.iterdir()) if path.is_file()][:50]
+
+
+def _write_lineage(session_id, transcript_path, cwd, host, source_revision):
+    try:
+        from cross_agent_lineage import build_lineage, write_lineage, write_pending_capture
+
+        value = build_lineage(
+            origin_agent=host or 'claude-desktop',
+            original_session_id=_original_session_id(transcript_path, session_id),
+            rollout_session_id=session_id,
+            codex_thread_id=None,
+            source_revision=source_revision,
+            source_path=str(transcript_path or ''),
+            project_hint=cwd,
+            artifact_paths=_artifact_paths(transcript_path),
+        )
+        lineage = write_lineage(BASE, value)
+        write_pending_capture(BASE, value)
+        return str(lineage)
+    except Exception:
+        return None
+
+
 def write_rollout(session_id, transcript_path, cwd, force=False, host=None):
     """Idempotent. A new session is written at once; an existing rollout only after SETTLE quiet seconds (unless force)."""
     try:
@@ -185,11 +273,12 @@ def write_rollout(session_id, transcript_path, cwd, force=False, host=None):
             msgs.pop(0)
         rows, nturns = build_rows(session_id, cwd or '', msgs, host=host)
         data = ''.join(json.dumps(r, ensure_ascii=False, separators=(',', ':')) + '\n' for r in rows).encode('utf-8')
+        source_revision = __import__('hashlib').sha256(data).hexdigest()
         path = _target(session_id, rows[0]['timestamp'])
         if path.exists():
             if path.read_bytes() == data:
                 _clear_pending(session_id)
-                return {'rollout': 'unchanged', 'turns': nturns}
+                return {'rollout': 'unchanged', 'turns': nturns, 'lineage': _write_lineage(session_id, transcript_path, cwd, host, source_revision)}
             age = time.time() - path.stat().st_mtime
             if not force and age < SETTLE:
                 _mark_pending(session_id, transcript_path, cwd, host=host)
@@ -199,7 +288,8 @@ def write_rollout(session_id, transcript_path, cwd, force=False, host=None):
         os.chmod(tmp, 0o600)
         os.replace(tmp, path)
         _clear_pending(session_id)
-        return {'rollout': 'written', 'turns': nturns, 'bytes': len(data), 'file': path.name}
+        return {'rollout': 'written', 'turns': nturns, 'bytes': len(data), 'file': path.name,
+                'lineage': _write_lineage(session_id, transcript_path, cwd, host, source_revision)}
     except Exception as exc:  # never break the hook
         return {'rollout': f'error:{type(exc).__name__}:{str(exc)[:80]}'}
 

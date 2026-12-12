@@ -7,6 +7,7 @@ import json
 import re
 import time
 import urllib.request
+from llm_budget_guard import BudgetPaused, EX_TEMPFAIL, guarded_urlopen
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
@@ -152,7 +153,7 @@ def call_qwen(cfg: dict, payloads: list[dict]) -> list[dict]:
             "Content-Type": "application/json",
         },
     )
-    with urllib.request.urlopen(request, timeout=600) as response:
+    with guarded_urlopen(request, timeout=600, scope="guidance_reaudit") as response:
         value = json.loads(response.read())
     raw = value["choices"][0]["message"]["content"].strip()
     if raw.startswith("```"):

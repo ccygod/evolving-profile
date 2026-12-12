@@ -1,4 +1,16 @@
-# Evolving Profile 6.2.9
+# Evolving Profile 6.2.10
+
+## 6.2.10 — 2026-12-12
+
+Brings the scripts that call the model endpoint on their own under the daily token budget, stops a guidance rebuild that redid the same work every half hour, makes the provider adapt to endpoints that are strict about request shape, and adds a check for the paths the services depend on.
+
+- **Direct model callers share the daily budget**: the guidance scripts (`guidance/*.py`, started by the v6 daemon) call `/chat/completions` themselves, so none of their calls were in `llm_requests` and the daily guard could neither see nor pause them. `guidance/llm_budget_guard.py::guarded_urlopen` replaces `urlopen` at 11 call sites in 9 scripts: it asks `/v1/default/daily-token-budget` first (unreachable means go ahead), pauses background work at the downgrade tier and above (`BudgetPaused`, exit status 75), and appends token usage to `state/offledger-llm-usage.jsonl`, which `engine/offledger_usage.py` adds to the day's total. Interactive callers are counted but never paused.
+- **Guidance rebuild resumes instead of repeating**: every worker run started in a fresh directory and was killed at 600 s after about 2,800 of 9,177 observations, so the same batch went to the model again each half hour (about 15,000 requests a day since 2026-11-14). Reviewed observations are now kept by content key in `guidance-v1/observation-result-cache.json` (prompt change invalidates it; observations that failed before go last and are retried at most three runs); what a directory already finished is remembered too. `guidance_worker` keeps the already-seen fingerprints when a run starts, is cut short, or finds the lock taken, and treats exit status 75 as a pause, not a failure.
+- **Request-shape adaptation**: `openai_compatible_llm.py` adjusts a request as an endpoint's HTTP 400 describes it (drops a refused `temperature`/`top_p`/..., folds a rejected leading `system` message into the first user message, falls back from a forced `tool_choice` to `auto`), retries, and remembers the adjustment per (endpoint, model) only after the retry worked. Context-size errors and `tool_choice="none"` are never adapted. No model-name table.
+- **Health watch `protected_paths`**: records every path the launchd plists and their scripts reference in `state/protected-paths.json` and goes `critical` when one that existed is gone while a service still names it.
+- **Desktop session lineage and transcript audit**: `claude-code/cross_agent_lineage.py` and the lineage write in `desktop_rollout.py` (already running locally), the desktop-hook leading-block handling, `transcript_fidelity_audit.py`, and their tests; `topic_catalog_worker.py` refresh interval 300 s with 420 s staleness.
+- **Tests**: 509 pass across the provider, multi-LLM and budget tests (489 before; 15 new for request-shape adaptation, 5 for off-process usage); 190 in `guidance/` (33 new); 76 in `scripts/` (6 new). `claude-code/compat`: 116 pass, 6 fail identically on the installed copy (they assume a different directory layout).
+- **Not covered**: the interactive model calls in `host-adapter/recall.py` and `controller/controller.py` are not metered; failed requests report no usage and count as calls only.
 
 ## 6.2.9 — 2026-12-12
 

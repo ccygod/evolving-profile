@@ -11,6 +11,7 @@ import sys
 
 from mcp_runtime import load_repository
 from observation_rebuild import atomic, fetch_inputs, observation_fingerprint
+from llm_budget_guard import EX_TEMPFAIL
 from consolidate_units import consolidate_if_changed
 
 
@@ -37,8 +38,16 @@ def changed_observation_ids(current: dict[str, str], state: dict) -> list[str]:
     return sorted(identifier for identifier in current if identifier not in seen)
 
 
+class PausedForBudget(RuntimeError):
+    """A step stopped because the daily token budget is spent; the next run resumes it."""
+
+
 def _run(script: str, *args: str, env: dict[str, str]) -> None:
-    subprocess.run([sys.executable, str(SOURCE_ROOT / script), *args], check=True, env=env)
+    done = subprocess.run([sys.executable, str(SOURCE_ROOT / script), *args], env=env)
+    if done.returncode == EX_TEMPFAIL:
+        raise PausedForBudget(script)
+    if done.returncode:
+        raise subprocess.CalledProcessError(done.returncode, done.args)
 
 
 def last_completed_summary(previous: dict) -> dict | None:
@@ -73,7 +82,10 @@ def main():
     with LOCK.open("a+") as lock:
         try: fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            atomic(STATE, {"status": "already_running", "at": dt.datetime.now(dt.timezone.utc).isoformat(), "llm_calls": 0}); return
+            # Another run holds the lock. Say so without erasing what earlier runs recorded: replacing the whole
+            # file here is how the fingerprints of already-reviewed observations were lost.
+            held = json.loads(STATE.read_text()) if STATE.exists() else {}
+            atomic(STATE, {**held, "status": "already_running", "at": dt.datetime.now(dt.timezone.utc).isoformat(), "llm_calls": 0}); return
         current_rows = fetch_inputs()
         current = {str(row["id"]): observation_fingerprint(row) for row in current_rows}
         previous = json.loads(STATE.read_text()) if STATE.exists() else {}
@@ -93,7 +105,9 @@ def main():
         run_dir.mkdir(parents=True, exist_ok=True)
         ids_path = run_dir / "observation-ids.json"; ids_path.write_text(json.dumps(changed), encoding="utf-8")
         env = dict(os.environ, PYTHONPATH=str(SOURCE_ROOT), EVOLVING_PROFILE_STATE_ROOT=str(STATE_ROOT))
-        atomic(STATE, {"status": "rebuilding", "at": now.isoformat(), "pending": len(changed), "source_total": len(current),
+        # Keep what earlier runs learned: a run that is cut short must not make every observation look new again.
+        carried = {key: previous[key] for key in ("seen_observation_fingerprints", "seen_observation_ids", "last_successful_run", "last_completed") if key in previous}
+        atomic(STATE, {**carried, "status": "rebuilding", "at": now.isoformat(), "pending": len(changed), "source_total": len(current),
                        "changed_observation_ids": changed, "run_dir": str(run_dir), "llm_calls": "bounded_to_changed_observations"})
         _run("observation_rebuild.py", str(observation_dir), "--ids-json", str(ids_path), env=env)
         _run("publish_observation_guidance.py", str(observation_dir / "observation-dispositions.json"), str(observation_dir / "source-map.json"), str(CONFIG), str(publication_dir), env=env)
@@ -116,4 +130,9 @@ def main():
                        "llm_calls": "recorded_in_run_reports"})
 
 
-if __name__ == "__main__": main()
+if __name__ == "__main__":
+    try:
+        main()
+    except PausedForBudget as paused:
+        previous = json.loads(STATE.read_text()) if STATE.exists() else {}
+        atomic(STATE, {**previous, "status": "paused_budget", "paused_step": str(paused), "at": dt.datetime.now(dt.timezone.utc).isoformat()})

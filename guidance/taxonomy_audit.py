@@ -10,6 +10,7 @@ import tempfile
 import time
 import urllib.parse
 import urllib.request
+from llm_budget_guard import BudgetPaused, EX_TEMPFAIL, guarded_urlopen
 from hashlib import sha256
 
 from rebuild import taxonomy_suspicion
@@ -46,7 +47,7 @@ def call_qwen(cfg: dict, batch: list[dict]) -> list[dict]:
             "max_tokens": 8192, "enable_thinking": False, "response_format": {"type": "json_object"}}
     request = urllib.request.Request(cfg["HINDSIGHT_API_LLM_BASE_URL"].rstrip("/") + "/chat/completions", data=json.dumps(body, ensure_ascii=False).encode(),
         headers={"Authorization": "Bearer " + cfg["HINDSIGHT_API_LLM_API_KEY"], "Content-Type": "application/json"})
-    with urllib.request.urlopen(request, timeout=600) as response: value = json.loads(response.read())
+    with guarded_urlopen(request, timeout=600, scope="guidance_taxonomy_audit") as response: value = json.loads(response.read())
     raw = value["choices"][0]["message"]["content"].strip()
     if raw.startswith("```"): raw = raw.split("\n", 1)[1].rsplit("```", 1)[0].strip()
     rows = json.loads(raw); rows = rows if isinstance(rows, list) else rows.get("results")

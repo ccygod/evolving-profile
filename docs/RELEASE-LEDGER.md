@@ -1,5 +1,19 @@
 # Evolving Profile Release Ledger
 
+### 2026-12-12：6.2.10 进程外模型调用并入每日护栏、重建可续跑、请求形状自适应
+
+- 产品版本：`6.2.10`（[VERSION](../VERSION) 与 [release-manifest.json](../config/release-manifest.json)）。基线：`main`（`a919409`，`v6.2.9`）；发版前已 `fetch` 双仓，`fork/main` 与 `gtkj/main` 都在 `a919409`，没有领先或落后。
+- 缘起：千问充值后复查发现，v6 daemon 里的 `guidance-worker` 连续超时失败。根因是每轮在新目录里从零开始，约 2800 条处理完就被 600 秒超时杀掉，下一轮重做同一批（自 11 月 14 日起 761 轮，约每天 1.5 万次请求）；这些调用由脚本直接发往模型接口，不经过 `llm_requests`，所以 6.2.9 的每日护栏看不到也停不了。
+- 本次更新：
+  - 进程外直连调用接入每日护栏：新增 `guidance/llm_budget_guard.py`，9 个脚本 11 个调用点；超过降档线暂停（退出码 75），用量写入本地日志并并入 API 的每日总量（`engine/offledger_usage.py`）。
+  - 重建可续跑：已审结果按内容键跨轮缓存，失败过的排队尾最多重试 3 轮；`guidance_worker` 不再丢已见指纹。
+  - 请求形状自适应：按端点的 400 报错去掉被拒的采样参数、并入 system 消息、强制工具选择降为 auto，重试成功才记住；不写模型名清单。
+  - 健康检查新增 `protected_paths`；补进线上早已运行的跨 Agent 谱系记录与转写保真审计。
+- 本机配置（不在仓库）：第三成员 haiku 改为原生 Anthropic 提供方；`ep-v6` 迁到 `~/Projects/ep-v6`。
+- 验证：provider/预算相关 509 项通过，guidance 190、scripts 76；compat 116 通过、6 项与线上副本相同的既有失败。线上实测新版 worker 两轮 388 次请求后在降档线自行暂停，缓存保留。
+- 没有覆盖：`recall.py` 与 `controller.py` 的交互式模型调用未计量。
+- 未随本版发布：控制台地图过期阈值（180→420 秒）两个文件已在本机部署，但一致性配置里的控制台源码快照过旧，登记接受差异需用户放行。
+
 ### 2026-12-12：6.2.9 备用模型止损、主模型优先与全局熔断
 
 - 产品版本：`6.2.9`（[VERSION](../VERSION) 与 [release-manifest.json](../config/release-manifest.json)）。基线：`main`（`ffe159f`，`v6.2.8`）；发版前已 `fetch` 双仓，`fork/main` 与 `gtkj/main` 都在 `ffe159f`，无领先或落后。

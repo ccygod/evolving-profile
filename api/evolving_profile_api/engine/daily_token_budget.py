@@ -232,6 +232,18 @@ async def get_daily_token_budget(backend: Any, *, force_refresh: bool = False) -
             if _cache["result"] is not None:
                 return _cache["result"]
 
+    # Scripts outside this process (guidance rebuilds and the like) report their own usage; they
+    # share the same daily budget instead of running beside it unmetered.
+    try:
+        from .offledger_usage import usage_since
+
+        outside = usage_since(day_start_utc)
+        today_tokens += outside["total_tokens"]
+        today_calls += outside["calls"]
+        today_error_tokens += outside["error_tokens"]
+    except Exception:
+        pass
+
     result = evaluate_budget_state(
         today_tokens,
         settings,

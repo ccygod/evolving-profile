@@ -9,6 +9,7 @@ import time
 import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from llm_budget_guard import BudgetPaused, EX_TEMPFAIL, guarded_urlopen
 from hashlib import sha256
 from pathlib import Path
 
@@ -176,7 +177,7 @@ def call_qwen(cfg: dict, batch: list[dict]) -> list[dict]:
             "Content-Type": "application/json",
         },
     )
-    with urllib.request.urlopen(request, timeout=600) as response:
+    with guarded_urlopen(request, timeout=600, scope="guidance_publish") as response:
         value = json.loads(response.read())
     raw = value["choices"][0]["message"]["content"].strip()
     if raw.startswith("```"):
@@ -246,12 +247,16 @@ def main(
         for attempt in range(3):
             try:
                 return batch, call_qwen(cfg, batch), None
+            except BudgetPaused:
+                raise
             except Exception:
                 if attempt == 2:
                     recovered = []
                     for item in batch:
                         try:
                             recovered.extend(call_qwen(cfg, [item]))
+                        except BudgetPaused:
+                            raise
                         except Exception as single_error:
                             recovered.append(
                                 {

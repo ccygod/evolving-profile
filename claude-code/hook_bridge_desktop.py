@@ -121,6 +121,26 @@ def normalize_transcript(source, session_id):
     except OSError as e:
         return str(target), 0, f'unreadable:{type(e).__name__}'
     records, seen = [], set()
+    # One parser for both consumers: the Bank capture and the rollout used by scenario
+    # summaries read the transcript through desktop_rollout.read_messages, so a fix to
+    # what counts as the person's words cannot reach one of them and miss the other.
+    try:
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import desktop_rollout
+        shared = desktop_rollout.read_messages(source)
+    except Exception:
+        shared = None
+    if shared is not None:
+        for role, content, _ in shared:
+            # Task results and Monitor events stay out of the Bank, as before.
+            if role == 'assistant' and content.startswith('<task-notification>'):
+                continue
+            key = (role, content)
+            if key in seen:
+                continue
+            seen.add(key)
+            records.append({'role': role, 'content': content})
+        lines = []
     for raw in lines:
         try:
             entry = json.loads(raw)

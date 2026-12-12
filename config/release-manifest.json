@@ -1,8 +1,8 @@
 {
   "product": "Evolving Profile",
-  "product_version": "6.2.9",
+  "product_version": "6.2.10",
   "release_channel": "stable",
-  "build_id": "ep629-fallback-guard-patient-primary",
+  "build_id": "ep6210-offledger-guard-resume-adapt",
   "schema_versions": {
     "runtime_settings": "1",
     "backup_settings": "1",

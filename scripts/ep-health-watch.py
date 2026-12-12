@@ -548,6 +548,78 @@ def check_console_assets(base=None, opener=None):
     return result(worst(alerts), alerts, base=base, assets=len(assets), checked=min(len(assets), 60), missing=missing[:5])
 
 
+_PATH_TOKEN = re.compile(r"""(?:~|/Users/[^/\s"'`$]+|/home/[^/\s"'`$]+)/[^\s"'`$(){}*;|&<>]+""")
+_RUNTIME_ONLY = (".log", ".pid", ".lock", ".sock", ".tmp", ".stamp")
+
+
+def _referenced_paths(plist_dir, home):
+    """Absolute paths that the service definitions (and the scripts they start) depend on.
+
+    Read from the launchd plists themselves, so the list follows whatever is installed instead of a
+    hand-kept one: program arguments, working directory, and the paths those scripts name."""
+    import plistlib
+    found = {}
+    for plist in sorted(plist_dir.glob("com.evolving-profile.*.plist")):
+        try:
+            data = plistlib.loads(plist.read_bytes())
+        except Exception:
+            continue
+        refs = [str(a) for a in data.get("ProgramArguments", [])] + [str(data.get("WorkingDirectory") or "")]
+        refs += [str(v) for v in (data.get("EnvironmentVariables") or {}).values()]
+        for arg in list(refs):
+            candidate = Path(arg).expanduser()
+            if candidate.is_file() and candidate.stat().st_size < 512 * 1024:
+                try:
+                    refs += _PATH_TOKEN.findall(candidate.read_text(encoding="utf-8", errors="replace"))
+                except OSError:
+                    pass
+        for ref in refs:
+            for token in _PATH_TOKEN.findall(ref) if not ref.startswith("/") else [ref]:
+                path = str(Path(token.rstrip(".,:)'\"")).expanduser())
+                if not path.startswith(str(home)) or path.endswith(_RUNTIME_ONLY) or "/logs/" in path:
+                    continue
+                found.setdefault(path, set()).add(plist.name)
+    return found
+
+
+def check_protected_paths(plist_dir=None, manifest=None, home=None):
+    """A path our own services depend on must not disappear.
+
+    On 2026-12-11 a disk clean-up removed the folder the API and worker were started from; the processes
+    kept running from memory, so nothing looked wrong until they were restarted. This remembers every
+    referenced path that existed once (state/protected-paths.json, which clean-up tools and agents can read
+    as a do-not-delete list) and goes critical when one of them is gone while the services still name it."""
+    home = Path(home or os.path.expanduser("~"))
+    plist_dir = Path(plist_dir or home / "Library" / "LaunchAgents")
+    manifest = Path(manifest or home / ".evolving-profile" / "state" / "protected-paths.json")
+    referenced = _referenced_paths(plist_dir, home)
+    try:
+        known = json.loads(manifest.read_text(encoding="utf-8")).get("paths", {})
+    except Exception:
+        known = {}
+    now = time.strftime("%Y-%m-%dT%H:%M:%S%z")
+    paths, missing = {}, []
+    for path, owners in sorted(referenced.items()):
+        exists = os.path.exists(path)
+        if exists:
+            paths[path] = {"first_seen": known.get(path, {}).get("first_seen", now), "last_seen": now,
+                           "referenced_by": sorted(owners)}
+        elif path in known:
+            paths[path] = {**known[path], "referenced_by": sorted(owners)}
+            missing.append((path, sorted(owners)))
+    manifest.parent.mkdir(parents=True, exist_ok=True)
+    tmp = manifest.with_suffix(".tmp")
+    tmp.write_text(json.dumps({"updated": now, "note": "Paths the Evolving Profile services depend on. Do not delete.",
+                               "paths": paths}, ensure_ascii=False, indent=2, sort_keys=True), encoding="utf-8")
+    os.replace(tmp, manifest)
+    alerts = []
+    for path, owners in missing[:10]:
+        alerts.append(alert("protected_paths:missing", "critical",
+                            f"{path} existed before and is gone, but {', '.join(owners)} still depends on it; "
+                            "restore it before those services restart"))
+    return result(worst(alerts), alerts, tracked=len(paths), missing=[p for p, _ in missing][:10])
+
+
 # ---------------------------------------------------------------- orchestration
 def run_check(name, fn, *args):
     try:
@@ -626,6 +698,7 @@ def main() -> int:
     checks["backup"] = run_check("backup", check_backup)
     checks["storage_budget"] = run_check("storage_budget", check_storage_budget, env)
     checks["console_assets"] = run_check("console_assets", check_console_assets)
+    checks["protected_paths"] = run_check("protected_paths", check_protected_paths)
 
     alerts = [a for c in checks.values() for a in c["alerts"]]
     status = worst(alerts)

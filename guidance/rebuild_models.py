@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 import urllib.parse
 import urllib.request
+from llm_budget_guard import BudgetPaused, EX_TEMPFAIL, guarded_urlopen
 from urllib.error import HTTPError
 
 from mcp_runtime import load_repository
@@ -113,7 +114,7 @@ def call_qwen(cfg: dict, units: list[dict], existing_models: list[dict]) -> list
             "max_tokens": 12288, "enable_thinking": False, "response_format": {"type": "json_object"}}
     request = urllib.request.Request(cfg["HINDSIGHT_API_LLM_BASE_URL"].rstrip("/") + "/chat/completions", data=json.dumps(body, ensure_ascii=False).encode(),
         headers={"Authorization": "Bearer " + cfg["HINDSIGHT_API_LLM_API_KEY"], "Content-Type": "application/json"})
-    with urllib.request.urlopen(request, timeout=900) as response: value = json.loads(response.read())
+    with guarded_urlopen(request, timeout=900, scope="guidance_rebuild_models") as response: value = json.loads(response.read())
     raw = value["choices"][0]["message"]["content"].strip()
     if raw.startswith("```"): raw = raw.split("\n", 1)[1].rsplit("```", 1)[0].strip()
     parsed = json.loads(raw); candidates = parsed if isinstance(parsed, list) else parsed.get("candidates")

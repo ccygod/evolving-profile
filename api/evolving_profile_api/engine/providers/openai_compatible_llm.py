@@ -123,6 +123,80 @@ class ProviderResponseError(RuntimeError):
         self.retryable = retryable
 
 
+# Endpoints that front other vendors' models are strict about the *shape* of a request in ways the
+# OpenAI schema does not predict: some answer HTTP 400 "<model> does not support non-default
+# temperature", some reject a leading ``system`` message, some call a forced ``tool_choice`` an
+# "invalid tool schema". None of these change what is being asked, so instead of a table of model names
+# the request is adjusted as the server describes, retried, and the adjustment is remembered per
+# (endpoint, model) only once the retry has worked. Anything else stays a real error.
+_ADAPTABLE_SAMPLING_PARAMS = ("temperature", "top_p", "presence_penalty", "frequency_penalty", "seed")
+_REFUSAL_WORDS = ("not support", "unsupported", "not allowed", "not permitted", "only the default", "does not accept")
+_ENDPOINT_ADAPTATIONS: dict[tuple[str, str], set[str]] = {}
+_MAX_ADAPTATIONS_PER_CALL = 3
+
+
+def _refused_sampling_param(exc: BaseException) -> str | None:
+    """Name the sampling parameter a 400 response says the model refuses, if any."""
+    if getattr(exc, "status_code", None) != 400:
+        return None
+    text = str(exc).lower()
+    if not any(word in text for word in _REFUSAL_WORDS):
+        return None
+    for name in _ADAPTABLE_SAMPLING_PARAMS:
+        if name in text:
+            return name
+    return None
+
+
+def _system_to_user(call_params: dict[str, Any]) -> None:
+    """Fold leading ``system`` messages into the first user message."""
+    messages = list(call_params.get("messages") or [])
+    lead = []
+    while messages and messages[0].get("role") == "system":
+        content = messages.pop(0).get("content")
+        lead.append(content if isinstance(content, str) else json.dumps(content, ensure_ascii=False))
+    if not lead:
+        return
+    prefix = "\n\n".join(part for part in lead if part)
+    if messages and messages[0].get("role") == "user" and isinstance(messages[0].get("content"), str):
+        messages[0] = {**messages[0], "content": f"{prefix}\n\n{messages[0]['content']}"}
+    elif messages and messages[0].get("role") == "user" and isinstance(messages[0].get("content"), list):
+        messages[0] = {**messages[0], "content": [{"type": "text", "text": prefix}, *messages[0]["content"]]}
+    else:
+        messages.insert(0, {"role": "user", "content": prefix})
+    call_params["messages"] = messages
+
+
+def _apply_adaptation(name: str, call_params: dict[str, Any]) -> None:
+    if name.startswith("drop:"):
+        call_params.pop(name[5:], None)
+    elif name == "system_to_user":
+        _system_to_user(call_params)
+    elif name == "auto_tool_choice":
+        call_params.pop("tool_choice", None)
+
+
+def _next_adaptation(exc: BaseException, call_params: dict[str, Any], applied: set[str]) -> str | None:
+    """The one adjustment this 400 points to, or None when it is a genuine error."""
+    if getattr(exc, "status_code", None) != 400:
+        return None
+    sampling = _refused_sampling_param(exc)
+    if sampling and sampling in call_params and f"drop:{sampling}" not in applied:
+        return f"drop:{sampling}"
+    messages = call_params.get("messages") or []
+    if ("system" in str(exc).lower() and messages and messages[0].get("role") == "system"
+            and "system_to_user" not in applied):
+        return "system_to_user"
+    # Last, and only when a tool selection was forced: this codebase already treats ``auto`` as an
+    # acceptable stand-in for ``required`` (the tool list is narrowed for forced calls), so a refusal
+    # the server cannot explain is retried once without it.
+    sizing = ("context length", "too long", "maximum context", "prompt exceeds", "max_tokens", "too many tokens")
+    forced = call_params.get("tool_choice") not in (None, "auto", "none")
+    if forced and "auto_tool_choice" not in applied and not any(word in str(exc).lower() for word in sizing):
+        return "auto_tool_choice"
+    return None
+
+
 def _is_json(text: str) -> bool:
     """True if ``text`` parses as a JSON value."""
     try:
@@ -773,6 +847,36 @@ class OpenAICompatibleLLM(LLMInterface):
         model_lower = self.model.lower()
         return any(x in model_lower for x in ["gpt-4o", "gpt-4.1", "gpt-4-", "gpt-3.5"])
 
+    async def _create_completion(self, call_params: dict[str, Any]) -> Any:
+        """Send a chat completion, adjusting the request shape to what the endpoint accepts.
+
+        Adjustments learned earlier for this (endpoint, model) are applied up front. A 400 that points to
+        another one is applied and the request retried; the adjustment is remembered only after a retry
+        has worked, so a genuinely bad request never teaches the process anything.
+        """
+        key = (str(getattr(self._client, "base_url", "")), self.model)
+        known = _ENDPOINT_ADAPTATIONS.get(key, set())
+        for name in sorted(known):
+            _apply_adaptation(name, call_params)
+        tried: list[str] = []
+        while True:
+            try:
+                response = await self._client.chat.completions.create(**call_params)
+            except APIStatusError as exc:
+                step = _next_adaptation(exc, call_params, known | set(tried))
+                if step is None or len(tried) >= _MAX_ADAPTATIONS_PER_CALL:
+                    raise
+                _apply_adaptation(step, call_params)
+                tried.append(step)
+                continue
+            if tried:
+                _ENDPOINT_ADAPTATIONS.setdefault(key, set()).update(tried)
+                logger.warning(
+                    f"{self.provider}/{self.model}: this endpoint needs the request adjusted ({', '.join(tried)}); "
+                    "retry worked, remembering"
+                )
+            return response
+
     def _supports_reasoning_model(self) -> bool:
         """Check if the current model is a reasoning model (o1, o3, GPT-5, DeepSeek).
 
@@ -1013,7 +1117,7 @@ class OpenAICompatibleLLM(LLMInterface):
                 if response_format is not None:
                     async with attempt_context() if attempt_context is not None else nullcontext():
                         set_stage(f"llm.{self.provider}.{scope}.attempt={attempt + 1}/{max_retries + 1}")
-                        response = await self._client.chat.completions.create(**call_params)
+                        response = await self._create_completion(call_params)
                     # Stash usage before parse/validate, which may raise locally
                     # even though the provider charged for these tokens (#2387).
                     stash_response_usage(_usage_from_openai_response(response))
@@ -1095,7 +1199,7 @@ class OpenAICompatibleLLM(LLMInterface):
                 else:
                     async with attempt_context() if attempt_context is not None else nullcontext():
                         set_stage(f"llm.{self.provider}.{scope}.attempt={attempt + 1}/{max_retries + 1}")
-                        response = await self._client.chat.completions.create(**call_params)
+                        response = await self._create_completion(call_params)
                     stash_response_usage(_usage_from_openai_response(response))
                     result, first_choice = _content_or_error(
                         response,
@@ -1422,7 +1526,7 @@ class OpenAICompatibleLLM(LLMInterface):
             try:
                 async with attempt_context() if attempt_context is not None else nullcontext():
                     set_stage(f"llm.{self.provider}.tools.attempt={attempt + 1}/{max_retries + 1}")
-                    response = await self._client.chat.completions.create(**call_params)
+                    response = await self._create_completion(call_params)
 
                 message = response.choices[0].message
                 finish_reason = response.choices[0].finish_reason

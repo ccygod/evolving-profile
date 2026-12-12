@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import re
 import urllib.request
+from llm_budget_guard import BudgetPaused, EX_TEMPFAIL, guarded_urlopen
 
 from observation_rebuild import atomic, load_env
 
@@ -86,7 +87,7 @@ def model_proposals(base_url, key, model, topics, sources):
              'max_tokens':6500,'enable_thinking':False,'response_format':{'type':'json_object'}}
     request=urllib.request.Request(base_url.rstrip('/')+'/chat/completions',data=json.dumps(payload,ensure_ascii=False).encode(),
         headers={'Authorization':'Bearer '+key,'Content-Type':'application/json','User-Agent':'evolving-profile/1.0'},method='POST')
-    with urllib.request.urlopen(request,timeout=75) as response:answer=json.loads(response.read())
+    with guarded_urlopen(request,timeout=75,scope='guidance_topic_semantics') as response:answer=json.loads(response.read())
     content=str(answer['choices'][0]['message']['content']).strip()
     if content.startswith('```'):content=content.split('\n',1)[1].rsplit('```',1)[0].strip()
     try:result=json.loads(content)
@@ -109,7 +110,7 @@ def review_proposals(base_url, key, model, candidates, sources):
              'max_tokens':2500,'enable_thinking':False,'response_format':{'type':'json_object'}}
     request=urllib.request.Request(base_url.rstrip('/')+'/chat/completions',data=json.dumps(payload,ensure_ascii=False).encode(),
         headers={'Authorization':'Bearer '+key,'Content-Type':'application/json','User-Agent':'evolving-profile/1.0'},method='POST')
-    with urllib.request.urlopen(request,timeout=75) as response:answer=json.loads(response.read())
+    with guarded_urlopen(request,timeout=75,scope='guidance_topic_semantics') as response:answer=json.loads(response.read())
     raw=str(answer['choices'][0]['message']['content']).strip()
     if raw.startswith('```'):raw=raw.split('\n',1)[1].rsplit('```',1)[0].strip()
     decisions=json.loads(raw)['decisions']
@@ -173,6 +174,8 @@ def main():
     parser.add_argument('--bank-id',required=True);parser.add_argument('--force',action='store_true')
     args=parser.parse_args();status_path=args.output.with_suffix('.status.json')
     try:result=refresh_semantics(args.catalog,args.output,args.bank_id,force=args.force)
+    except BudgetPaused as paused:
+        atomic(status_path,{'status':'paused_budget','tier':paused.tier,'at':datetime.now(timezone.utc).isoformat()});raise SystemExit(EX_TEMPFAIL)
     except Exception as error:
         result={'status':'failed','error_type':type(error).__name__,'at':datetime.now(timezone.utc).isoformat()}
         atomic(status_path,result);raise

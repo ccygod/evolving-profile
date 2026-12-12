@@ -19,8 +19,9 @@ from topic_catalog import TopicCatalog
 from topic_semantics import merge_semantic_snapshot
 
 MANIFESTS=Path(__file__).with_name('topic_manifests.json')
-REFRESH_SECONDS=60
-STALE_AFTER_SECONDS=180
+# v6 daemon schedules topic-catalog every 300 s (v6/daemon.py); freshness must outlast one interval.
+REFRESH_SECONDS=300
+STALE_AFTER_SECONDS=420
 RECONCILE_SECONDS=3600
 GENERATOR_VERSION='navigation-v2-20260920'
 
