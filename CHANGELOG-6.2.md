@@ -1,4 +1,12 @@
-# Evolving Profile 6.2.10
+# Evolving Profile 6.2.11
+
+## 6.2.11 — 2026-12-12
+
+Console only. The map-staleness default is 420 s (was 180 s), matching the 300 s topic-catalog interval, so a healthy map is no longer reported as "map update unconfirmed" between runs. This change was deployed locally with 6.2.10 but left out of that release because the release-parity source snapshot for the console was out of date; the two files are now recorded as accepted differences.
+
+- `console/src/lib/operational-overview.ts`: `MAP_STALE_AFTER_SECONDS = 420`, used when the map status gives no `stale_after_seconds`; the scenario "pending" lane counts queued plus waiting-source items.
+- `console/tests/lib/scenario-operational.test.ts`: covers both.
+- Tests: 376 pass in the console `lib` tests (53 files); production build and deployment checked with the `console_assets` health check (16 of 16 static files served).
 
 ## 6.2.10 — 2026-12-12
 

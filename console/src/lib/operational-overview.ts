@@ -195,6 +195,12 @@ function attemptGroups(input: Input): AttemptGroup[] {
 }
 
 const WINDOW_MS = 24 * 60 * 60 * 1000;
+const MAP_STALE_AFTER_SECONDS = 420;
+function latestCreatedAt(rows: Array<{ created_at?: string | null }>) {
+  let best: string | null = null;
+  for (const row of rows) if (row.created_at && (!best || Date.parse(row.created_at) > Date.parse(best))) best = row.created_at;
+  return best;
+}
 function recent(value: string | null | undefined, now: number) {
   const time = Date.parse(value ?? "");
   return Number.isFinite(time) && time <= now && now - time <= WINDOW_MS;
@@ -243,6 +249,7 @@ export function buildOperationalOverview(input: Input) {
   const incidents: OperationalIncident[] = [];
   const localRetention = input.localRetention ?? missingLocalRetention;
   const scenario = input.scenario;
+  const scenarioQueued = (scenario?.pending ?? 0) + (scenario?.waitingSource ?? 0);
   const scenarioState: HealthState = !scenario || scenario.status !== "observed" ? "unknown" : (scenario.failed ?? 0) > 0 ? "critical" : (scenario.pending ?? 0) > 0 || (scenario.waitingSource ?? 0) > 0 ? "warning" : "healthy";
   const failedBatches = failedOperationBatches(input.operations.items, now);
   const history = attemptGroups(input);
@@ -285,10 +292,12 @@ export function buildOperationalOverview(input: Input) {
   else if (scenario?.status === "observed" && ((scenario.pending ?? 0) > 0 || (scenario.waitingSource ?? 0) > 0)) add({ id: "scenario:pending", category: "scenario", severity: "warning", title: "情景摘要 AI 审查中", titleKey: "scenarioPending", count: (scenario.pending ?? 0) + (scenario.waitingSource ?? 0), detail: "原文保留；由 AI 按来源覆盖和版本一致性自动审查，未发布不代表失败。", detailKey: "scenarioHelp", at: scenario.at, source: "当前记忆库情景索引", sourceKey: "scenarioReceipt", action: "scenario", repair: { mode: "llm", label: "使用大模型修复" } });
   if (localRetention.status === "observed" && (localRetention.quarantinedRecords ?? 0) > 0 && (!failedBatches.size || unmatchedQuarantine.length))
     add({ id: "retention:quarantine", category: "retention", severity: "warning", title: "已隔离的保留记录仍待恢复", titleKey: "quarantineTitle", detail: "队列原始记录保留；隔离失败不会自动清除。", detailKey: "quarantineHelp", count: localRetention.quarantinedRecords!, at: localRetention.observedAt, source: "本机队列元数据", sourceKey: "queueMetadataReceipt", sourceIds: unmatchedQuarantine.map(batch => batch.operationId), action: "operations", repair: { mode: "llm", sourceId: unmatchedQuarantine[0]?.operationId, sourceFingerprint: null, label: "使用大模型修复" } });
+  // topic-catalog runs every 300 s; a default below that flags a healthy map as stale between runs.
+  const mapStaleAfterSeconds = input.map.stale_after_seconds ?? MAP_STALE_AFTER_SECONDS;
   const mapAge = now - Date.parse(input.map.checked_at ?? "");
-  const mapStale = Number.isFinite(mapAge) && mapAge > (input.map.stale_after_seconds ?? 180) * 1000;
+  const mapStale = Number.isFinite(mapAge) && mapAge > mapStaleAfterSeconds * 1000;
   const lastMapSuccessAge = now - Date.parse(input.map.last_success_at ?? "");
-  const mapUpdating = input.map.status === "refreshing" && !mapStale && Number.isFinite(lastMapSuccessAge) && lastMapSuccessAge >= 0 && lastMapSuccessAge <= (input.map.stale_after_seconds ?? 180) * 1000;
+  const mapUpdating = input.map.status === "refreshing" && !mapStale && Number.isFinite(lastMapSuccessAge) && lastMapSuccessAge >= 0 && lastMapSuccessAge <= mapStaleAfterSeconds * 1000;
   if ((input.map.status !== "ready" && !mapUpdating) || mapStale) {
     add({ id: "map:refresh", category: "map", severity: input.map.status === "failed" ? "warning" : "unknown", title: "记忆地图更新未确认", detail: `状态 ${mapStale ? "核对过期" : input.map.status}${input.map.error_type ? ` · ${input.map.error_type}` : ""}；旧地图不能用来排除新资料`, at: input.map.checked_at ?? null, source: "地图更新回执", action: "flow" });
   }
@@ -305,7 +314,7 @@ export function buildOperationalOverview(input: Input) {
   const specs: Array<{ id: OperationalLane["id"]; label: string; observed: boolean; at: string | null; ok: string; unknown: string }> = [
     { id: "backup", label: "备份与恢复", observed: Boolean(backup), at: backupAt, ok: "最近备份已核验", unknown: "备份状态未核验" },
     { id: "model", label: "模型与 API Key", observed: (input.llm.currentStatus ?? input.llm.status) === "observed" && latestLlm?.status === "success", at: latestLlm?.started_at ?? null, ok: "最近模型调用成功", unknown: runtime.model?.apiKey ? "已配置密钥，近期连通性未核验" : "密钥未配置或连通性未核验" },
-    { id: "retention", label: "记忆保留", observed: input.operations.status === "observed" && input.operations.items.some((row) => /retain/i.test(row.task_type) && row.status === "completed" && recent(row.created_at, now)), at: input.operations.items[0]?.created_at ?? null, ok: "最近保留已完成", unknown: "近期保留回执未核验" },
+    { id: "retention", label: "记忆保留", observed: input.operations.status === "observed" && input.operations.items.some((row) => /retain/i.test(row.task_type) && row.status === "completed" && recent(row.created_at, now)), at: latestCreatedAt(input.operations.items), ok: "最近保留已完成", unknown: "近期保留回执未核验" },
     { id: "map", label: "地图更新", observed: mapUpdating || input.map.status === "ready" && !mapStale && recent(input.map.checked_at, now), at: input.map.checked_at ?? null, ok: "源版本已核对", unknown: "目录同步状态未核验" },
     ...(scenario ? [{ id: "scenario" as const, label: "情景摘要", observed: scenario.status === "observed", at: scenario.at, ok: "已发布摘要可用", unknown: "摘要状态未核验" }] : []),
     { id: "service", label: "本机服务", observed: Boolean(runtime.services?.length), at: null, ok: "已探测服务在线", unknown: "服务状态未探测" },
@@ -333,12 +342,12 @@ export function buildOperationalOverview(input: Input) {
     ] : [])],
     map: [
       { label: "结构目录", state: mapUpdating || input.map.status === "ready" && !mapStale ? "healthy" : input.map.status === "failed" ? "warning" : "unknown", at: input.map.checked_at ?? null,
-        ...(mapUpdating ? { detailKey: "mapUpdating" } : {}), detail: mapUpdating ? "更新中；最近已发布目录仍可用" : input.map.status === "ready" && !mapStale ? `最近核对 ${compactTime(input.map.checked_at)}` : mapStale ? "核对超过 3 分钟" : `状态 ${input.map.status}` },
+        ...(mapUpdating ? { detailKey: "mapUpdating" } : {}), detail: mapUpdating ? "更新中；最近已发布目录仍可用" : input.map.status === "ready" && !mapStale ? `最近核对 ${compactTime(input.map.checked_at)}` : mapStale ? `核对超过 ${Math.round(mapStaleAfterSeconds / 60)} 分钟` : `状态 ${input.map.status}` },
       { label: "语义目录", state: input.map.semantic_worker_status === "failed" ? "warning" : ["ready", "fresh_with_pending_changes"].includes(input.map.semantic_status || "") ? "healthy" : "unknown", at: input.map.checked_at ?? null,
         detail: input.map.semantic_worker_status === "failed" ? `本轮未发布 · ${input.map.semantic_error_type || "质量检查未通过"}` : input.map.semantic_status === "fresh_with_pending_changes" ? "已发布版本可用 · 新增资料排队整理" : input.map.semantic_status === "ready" ? "已覆盖当前源版本" : "尚未发布有效摘要" },
     ],
-    scenario: [{ label: "情景摘要", labelKey: "scenarioReceipt", state: scenarioState, at: scenario?.at ?? null, detail: "", detailKey: scenario?.status === "observed" ? "scenarioReviewed" : "scenarioUnavailable", detailCount: scenario?.reviewed ?? undefined },
-      ...(scenario?.status === "observed" ? [{ label: "待处理", labelKey: "scenarioPendingLabel", state: scenarioState, at: scenario.at, detail: "", detailKey: "scenarioPending", detailCount: scenario.pending ?? undefined }] : [])],
+    scenario: [{ label: "情景摘要", labelKey: "scenarioReceipt", state: scenarioState, at: scenario?.at ?? null, detail: scenario?.status === "observed" ? `${scenario.reviewed ?? 0} 个会话摘要已发布` : "情景摘要回执不可用", detailKey: scenario?.status === "observed" ? "scenarioReviewed" : "scenarioUnavailable", detailCount: scenario?.reviewed ?? undefined },
+      ...(scenario?.status === "observed" ? [{ label: "待处理", labelKey: "scenarioPendingLabel", state: scenarioQueued > 0 ? "warning" as const : "healthy" as const, at: scenario.at, detail: `${scenarioQueued} 个会话进入 AI 审查队列`, detailKey: "scenarioPending", detailCount: scenarioQueued }] : [])],
     service: (runtime.services ?? []).map((service) => ({ label: service.name, state: service.status === "healthy" ? "healthy" : "critical", detail: service.detail || service.status, at: null })),
   };
   const lanes: OperationalLane[] = specs.map((spec) => {

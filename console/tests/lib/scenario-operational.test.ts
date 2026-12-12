@@ -49,4 +49,27 @@ describe("scenario operational evidence", () => {
     const changed = result.incidents.map(x => x.id === "scenario:failed" ? { ...x, sourceIds: ["session:new-failure"] } : x);
     expect(isOperationalLaneAcknowledged(lane, changed, [], restored)).toBe(false);
   });
+
+  it("colours the review-queue check by its own count, including sessions waiting for source", () => {
+    const base = { now: Date.now(), runtime: { services: [] }, backupEvents: [], llm: { status: "observed", items: [] },
+      operations: { status: "observed", items: [] }, map: { status: "ready" }, bankStats: { status: "observed", failed_consolidation: 0, pending_consolidation: 0 } };
+    const failing = buildOperationalOverview({ ...base, scenario: { status: "observed", at: null, total: 9, reviewed: 2, failed: 1, pending: 0, notApplicable: 0, protected: 0, waitingSource: 0, unknown: 0, failures: [] } } as any);
+    const queue = failing.lanes.find(x => x.id === "scenario")!.checks[1];
+    expect(queue).toMatchObject({ state: "healthy", detailCount: 0 });
+    const waiting = buildOperationalOverview({ ...base, scenario: { status: "observed", at: null, total: 9, reviewed: 2, failed: 0, pending: 1, notApplicable: 0, protected: 0, waitingSource: 4, unknown: 0, failures: [] } } as any);
+    expect(waiting.lanes.find(x => x.id === "scenario")!.checks[1]).toMatchObject({ state: "warning", detailCount: 5 });
+    expect(waiting.lanes.find(x => x.id === "scenario")!.detail).not.toMatch(/：；|：$/);
+  });
+
+  it("keeps the map fresh between 300 s catalog runs and dates retention by its newest receipt", () => {
+    const now = Date.parse("2026-12-07T14:10:00Z");
+    const result = buildOperationalOverview({ now, runtime: { services: [] }, backupEvents: [], llm: { status: "observed", items: [] },
+      operations: { status: "observed", items: [
+        { id: "old", task_type: "consolidation", status: "completed", created_at: "2026-12-05T05:43:21Z" },
+        { id: "new", task_type: "retain", status: "completed", created_at: "2026-12-07T13:54:10Z" }] },
+      map: { status: "ready", checked_at: new Date(now - 290_000).toISOString(), semantic_status: "ready" },
+      bankStats: { status: "observed", failed_consolidation: 0, pending_consolidation: 0 } } as any);
+    expect(result.lanes.find(x => x.id === "map")!.checks[0].state).toBe("healthy");
+    expect(result.lanes.find(x => x.id === "retention")!.lastObservedAt).toBe("2026-12-07T13:54:10Z");
+  });
 });

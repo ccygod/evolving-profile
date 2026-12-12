@@ -1,8 +1,8 @@
 {
   "product": "Evolving Profile",
-  "product_version": "6.2.10",
+  "product_version": "6.2.11",
   "release_channel": "stable",
-  "build_id": "ep6210-offledger-guard-resume-adapt",
+  "build_id": "ep6211-console-map-staleness",
   "schema_versions": {
     "runtime_settings": "1",
     "backup_settings": "1",
