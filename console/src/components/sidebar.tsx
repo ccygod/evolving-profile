@@ -13,14 +13,14 @@ import {
   Settings,
   GitBranch,
   Bot,
-  Activity,
   ShieldCheck,
+  BookOpen,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import Link from "next/link";
 
 import { inlineUiText } from "@/lib/inline-i18n";
-type NavItem = "recall" | "data" | "documents" | "agent-memory" | "flow" | "quality" | "profile";
+type NavItem = "recall" | "data" | "documents" | "agent-memory" | "flow" | "quality" | "knowledge" | "profile";
 
 interface SidebarProps {
   currentTab: NavItem;
@@ -61,7 +61,8 @@ export function Sidebar({ currentTab, onTabChange }: SidebarProps) {
       title: isZh ? inlineUiText("可观测与治理") : "Observability & Ops",
       items: [
         { id: "flow", label: isZh ? inlineUiText("链路") : "Flow", icon: GitBranch },
-        { id: "quality", label: isZh ? inlineUiText("质量引擎") : "Quality Engine", icon: Activity },
+        // 方案 A：知识库占原「质量引擎」的位置；质量引擎并入「链路」页的子标签。
+        { id: "knowledge", label: isZh ? inlineUiText("知识库") : "Knowledge", icon: BookOpen },
         { id: "profile", label: tBank("bankConfiguration"), icon: Settings },
       ],
     },

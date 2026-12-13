@@ -28,6 +28,7 @@ import { FlowView } from "@/components/flow-view";
 import { AuditLogsView } from "@/components/audit-logs-view";
 import { LLMRequestsView } from "@/components/llm-requests-view";
 import { MemoryQualityEngineView } from "@/components/memory-quality-engine-view";
+import { KnowledgePlaneView } from "@/components/knowledge-plane-view";
 import { FeatureNotEnabled } from "@/components/feature-not-enabled";
 import { useFeatures } from "@/lib/features-context";
 import { useBank } from "@/lib/bank-context";
@@ -67,7 +68,7 @@ import { LlmHealthDialog } from "@/components/llm-health-dialog";
 import { ExtractDialog } from "@/components/extract-dialog";
 
 import { inlineUiText, setInlineLocale } from "@/lib/inline-i18n";
-type NavItem = "recall" | "data" | "documents" | "agent-memory" | "flow" | "quality" | "profile";
+type NavItem = "recall" | "data" | "documents" | "agent-memory" | "flow" | "quality" | "knowledge" | "profile";
 type BankConfigTab =
   | "general"
   | "data"
@@ -101,7 +102,9 @@ export default function BankPage() {
   const rawView = searchParams?.get("view") || "profile";
   // The former Reflect screen issued foreground model calls. Keep old bookmarks
   // usable while routing them to the read-only observable chain instead.
-  const view = (rawView === "reflect" ? "flow" : rawView) as NavItem;
+  // 质量引擎已并入「链路」页（方案 A）：旧的 ?view=quality 书签继续可用，落到链路页的质量子标签。
+  const view = (rawView === "reflect" || rawView === "quality" ? "flow" : rawView) as NavItem;
+  const flowTab = rawView === "quality" || searchParams?.get("tab") === "quality" ? "quality" : "flow";
   const rawSubTab = searchParams?.get("subTab") ?? null;
   const subTab: DataSubTab = normalizeDataSubTab(rawSubTab);
   const bankConfigTab = (searchParams?.get("bankConfigTab") || "general") as BankConfigTab;
@@ -679,8 +682,21 @@ export default function BankPage() {
               </div>
             )}
 
-            {view === "flow" && <FlowView />}
-            {view === "quality" && <MemoryQualityEngineView />}
+            {view === "flow" && (
+              <div className="space-y-4">
+                <nav className="inline-flex gap-1 rounded-xl border bg-card p-1" aria-label={inlineUiText("链路分区")}>
+                  {(["flow", "quality"] as const).map((key) => (
+                    <button key={key} type="button" data-testid={`flow-tab-${key}`}
+                      onClick={() => bankId && router.replace(bankRoute(bankId, key === "quality" ? "?view=flow&tab=quality" : "?view=flow"))}
+                      className={`rounded-lg px-3 py-1.5 text-xs font-medium ${flowTab === key ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:bg-accent"}`}>
+                      {key === "flow" ? inlineUiText("链路") : inlineUiText("质量引擎")}
+                    </button>
+                  ))}
+                </nav>
+                {flowTab === "quality" ? <MemoryQualityEngineView /> : <FlowView />}
+              </div>
+            )}
+            {view === "knowledge" && <KnowledgePlaneView />}
           </div>
         </main>
       </div>
