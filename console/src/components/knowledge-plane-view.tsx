@@ -572,13 +572,16 @@ function ReviewTab({ onChanged }: { onChanged: () => void }) {
           {it.deferred_until && <Badge tone="warn">延后至 {it.deferred_until}</Badge>}
           {it.age_days > 7 && <Badge tone="warn">积压</Badge>}
         </div>
-        <div className="mt-1 text-xs text-muted-foreground">采纳后位置：{it.accept_target}{it.target_exists && <span className="text-red-600">（已存在同名文档，需先在 Obsidian 合并）</span>}</div>
+        {it.mode === "merge"
+          ? <div className="mt-1 text-xs"><Badge tone="info">融合修订</Badge> <span className="text-muted-foreground">采纳后用这份修订稿替换 <b>{it.merge_into}</b> 的正文（保留原 kb_id，来源取并集，24 小时内可撤销）。展开可看与原文的差异。</span></div>
+          : <div className="mt-1 text-xs text-muted-foreground"><Badge>新建</Badge> 采纳后位置：{it.accept_target}{it.target_exists && <span className="text-red-600">（已存在同名文档，需先在 Obsidian 合并）</span>}</div>}
+        {it.merge_error && <div className="mt-1 text-xs text-red-600">融合目标找不到：{it.merge_error}</div>}
         {it.similar_rejected.length > 0 && <div className="mt-2 rounded border border-amber-200 bg-amber-50 p-2 text-xs text-amber-800">⚠ 与已拒提案相似：{it.similar_rejected.map((s: Json) => `${s.path}（${Math.round(s.similarity * 100)}%）`).join("、")}</div>}
         {it.similar_wiki.length > 0 && <div className="mt-1 rounded border border-blue-200 bg-blue-50 p-2 text-xs text-blue-800">与已有正文相似：{it.similar_wiki.map((s: Json) => `${s.path}（${Math.round(s.similarity * 100)}%）`).join("、")}</div>}
         <button type="button" className="mt-2 text-xs text-primary hover:underline" onClick={() => setExpanded({ ...expanded, [it.path]: !expanded[it.path] })}>{expanded[it.path] ? "收起全文" : "展开预览"}</button>
         {expanded[it.path] && (it.diff ? <pre className="mt-2 max-h-80 overflow-auto rounded bg-muted p-2 text-xs">{it.diff}</pre> : <div className="mt-2 rounded border p-3"><Markdown text={it.preview} /></div>)}
         <div className="mt-3 flex flex-wrap gap-2">
-          <ActionButton size="sm" disabled={it.target_exists} successLabel="已采纳" onAction={() => act("review_accept", { path: it.path }, "已采纳并移入 wiki/")}>采纳</ActionButton>
+          <ActionButton size="sm" disabled={it.target_exists || Boolean(it.merge_error)} successLabel="已采纳" onAction={() => act("review_accept", { path: it.path }, it.mode === "merge" ? `已融合进 ${it.merge_into}` : "已采纳并移入 wiki/")}>{it.mode === "merge" ? "采纳并融合" : "采纳"}</ActionButton>
           <button type="button" className={btnCls} onClick={() => { setRejecting(it); setReason(""); }}>拒绝…</button>
           <ActionButton variant="outline" size="sm" successLabel="已延后" onAction={() => act("review_defer", { path: it.path, days: 7 }, "已延后 7 天")}>延后 7 天</ActionButton>
           {primary && <a className={btnCls} href={`obsidian://open?path=${encodeURIComponent(`${primary.path}/${it.path}`)}`}>在 Obsidian 编辑</a>}
