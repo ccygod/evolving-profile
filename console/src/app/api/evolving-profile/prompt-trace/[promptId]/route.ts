@@ -30,6 +30,68 @@ async function newestMatching(directory: string, ingress: Json, at: (row: Json) 
   return best;
 }
 
+const RUNTIME_SETTINGS_PATH = process.env.EVOLVING_PROFILE_RUNTIME_SETTINGS_PATH || epStatePath("config/runtime-settings.json");
+const UNBOUND_WINDOW_MAX_MS = 3 * 3600_000;
+
+function callShape(row: Json, binding?: string) {
+  const started = Date.parse(row.invocation_started_at || row.at);
+  const ended = Date.parse(row.at);
+  return {
+    id: row.tool_call_id || row.occurrence_id || `${row.tool}:${row.at}`,
+    tool: row.tool, plane: row.plane ?? null, stage: row.stage ?? null,
+    query: row.query || "", started_at: row.invocation_started_at || row.at, ended_at: row.at,
+    duration_ms: Number.isNaN(started) || Number.isNaN(ended) ? null : Math.max(0, ended - started),
+    candidate_count: row.candidate_count ?? null, returned_count: row.returned_count ?? null,
+    source_read_count: row.source_read_count ?? null, research_id: row.research_id ?? null,
+    memory_ids: Array.isArray(row.memory_ids) ? row.memory_ids.length : (row.memory_id ? 1 : 0),
+    binding_state: binding ?? row.binding_state ?? null,
+    jev: row.jev_review ? { status: row.jev_review.status ?? null, latency_ms: row.jev_review.latency_ms ?? null, model: row.jev_review.model ?? null, effect: row.jev_review.effect ?? null } : null,
+    relevance: row.relevance_audit ? { level: row.relevance_audit.effective_level ?? null, reasons: row.relevance_audit.reasons ?? [] } : null,
+  };
+}
+
+/** End of this prompt's turn: answer end, else the next prompt of the same session, capped. */
+async function turnEnd(ingress: Json, answer: Json | null | undefined): Promise<number> {
+  const at = Date.parse(ingress.at);
+  const cap = at + UNBOUND_WINDOW_MAX_MS;
+  if (answer?.started_at && typeof answer.duration_ms === "number" && answer.state === "done") return Math.min(cap, Date.parse(answer.started_at) + answer.duration_ms);
+  let next = cap;
+  try {
+    for (const line of (await readFile(PROMPT_INGRESS_PATH, "utf8")).split("\n")) {
+      if (!ingress.session_id || !line.includes(String(ingress.session_id))) continue;
+      try { const row = JSON.parse(line); const t = Date.parse(row.at); if (row.session_id === ingress.session_id && t > at && t < next) next = t; } catch { /* skip */ }
+    }
+  } catch { /* ingress unavailable */ }
+  return next;
+}
+
+/** Calls made without a check_id by the same host inside this prompt's turn: clues, never proof of attribution. */
+async function unboundCalls(ingress: Json, endMs: number) {
+  const host = String(ingress.host_id || "");
+  const start = Date.parse(ingress.at);
+  if (!host || Number.isNaN(start)) return [];
+  try {
+    const rows: Json[] = [];
+    for (const line of (await readFile(TOOL_ACTIVITY_PATH, "utf8")).split("\n")) {
+      if (!line.includes(host)) continue;
+      try {
+        const row = JSON.parse(line);
+        const t = Date.parse(row.at);
+        if (!row.check_id && (row.host_id === host || row.caller_host === host) && t >= start && t <= endMs) rows.push(row);
+      } catch { /* skip */ }
+    }
+    return rows.slice(-50).map((row) => callShape(row, "time_window_unattributed"));
+  } catch { return []; }
+}
+
+async function laneStatus() {
+  try {
+    const settings = JSON.parse(await readFile(RUNTIME_SETTINGS_PATH, "utf8"));
+    const rag = settings.external_rag ?? {};
+    return { external_rag: { enabled: Boolean(rag.enabled), configured: Boolean(rag.root_path) } };
+  } catch { return { external_rag: { enabled: null, configured: null } }; }
+}
+
 async function toolCalls(checkId: string) {
   if (!checkId) return [];
   try {
@@ -38,22 +100,7 @@ async function toolCalls(checkId: string) {
       if (!line.includes(checkId)) continue;
       try { const row = JSON.parse(line); if (row.check_id === checkId) rows.push(row); } catch { /* skip */ }
     }
-    return rows.map((row) => {
-      const started = Date.parse(row.invocation_started_at || row.at);
-      const ended = Date.parse(row.at);
-      return {
-        id: row.tool_call_id || row.occurrence_id || `${row.tool}:${row.at}`,
-        tool: row.tool, plane: row.plane ?? null, stage: row.stage ?? null,
-        query: row.query || "", started_at: row.invocation_started_at || row.at, ended_at: row.at,
-        duration_ms: Number.isNaN(started) || Number.isNaN(ended) ? null : Math.max(0, ended - started),
-        candidate_count: row.candidate_count ?? null, returned_count: row.returned_count ?? null,
-        source_read_count: row.source_read_count ?? null, research_id: row.research_id ?? null,
-        memory_ids: Array.isArray(row.memory_ids) ? row.memory_ids.length : (row.memory_id ? 1 : 0),
-        binding_state: row.binding_state ?? null,
-        jev: row.jev_review ? { status: row.jev_review.status ?? null, latency_ms: row.jev_review.latency_ms ?? null, model: row.jev_review.model ?? null, effect: row.jev_review.effect ?? null } : null,
-        relevance: row.relevance_audit ? { level: row.relevance_audit.effective_level ?? null, reasons: row.relevance_audit.reasons ?? [] } : null,
-      };
-    }).sort((a, b) => Date.parse(a.started_at) - Date.parse(b.started_at));
+    return rows.map((row) => callShape(row)).sort((a, b) => Date.parse(a.started_at) - Date.parse(b.started_at));
   } catch { return []; }
 }
 
@@ -129,6 +176,7 @@ export async function GET(_request: NextRequest, context: { params: Promise<{ pr
     isClaude ? hostTurn(ingress, String(ingress.hook_invocation_id || "")) : observeHost(ingress, String(ingress.hook_invocation_id || "")),
   ]);
 
+  const end = await turnEnd(ingress, (host as any)?.answer);
   const result = guidance?.result ?? guidance?.rendered_guidance ?? {};
   const stable = (result.stable_profile ?? guidance?.rendered_guidance?.stable_profile ?? []) as Json[];
   const included = (result.included ?? guidance?.rendered_guidance?.included ?? []) as Json[];
@@ -152,6 +200,9 @@ export async function GET(_request: NextRequest, context: { params: Promise<{ pr
       fallback_route: route.fallback_route ?? null,
     } : null,
     tool_calls: (host as any)?.tool_calls?.length ? (host as any).tool_calls : calls,
+    unbound_calls: await unboundCalls(ingress, end),
+    turn_window: { start: ingress.at, end: new Date(end).toISOString() },
+    lanes: await laneStatus(),
     delivery: host?.delivery ?? null, answer: host?.answer ?? null, retain: host?.retain ?? null,
   });
 }

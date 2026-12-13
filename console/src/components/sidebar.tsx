@@ -51,6 +51,14 @@ export function Sidebar({ currentTab, onTabChange }: SidebarProps) {
       ],
     },
     {
+      // 知识平面与记忆平面并列：人工维护、Git 版本化的知识内容，不是观测工具。
+      // 质量引擎已并入「链路」页的子标签。
+      title: isZh ? inlineUiText("知识平面") : "Knowledge Plane",
+      items: [
+        { id: "knowledge", label: isZh ? inlineUiText("知识库") : "Knowledge Base", icon: BookOpen },
+      ],
+    },
+    {
       title: isZh ? inlineUiText("检索与来源") : "Retrieval & Sources",
       items: [
         { id: "recall", label: t("recall"), icon: Search },
@@ -61,8 +69,6 @@ export function Sidebar({ currentTab, onTabChange }: SidebarProps) {
       title: isZh ? inlineUiText("可观测与治理") : "Observability & Ops",
       items: [
         { id: "flow", label: isZh ? inlineUiText("链路") : "Flow", icon: GitBranch },
-        // 方案 A：知识库占原「质量引擎」的位置；质量引擎并入「链路」页的子标签。
-        { id: "knowledge", label: isZh ? inlineUiText("知识库") : "Knowledge", icon: BookOpen },
         { id: "profile", label: tBank("bankConfiguration"), icon: Settings },
       ],
     },

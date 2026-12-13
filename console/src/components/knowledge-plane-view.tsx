@@ -5,7 +5,7 @@ import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { toast } from "sonner";
 import {
-  Activity, AlertTriangle, BookOpen, CheckCircle2, Clock, Database, FileText, FolderOpen, GitBranch, HeartPulse,
+  Activity, AlertTriangle, BookOpen, CheckCircle2, Clock, Flame, Database, FileText, FolderOpen, GitBranch, HeartPulse,
   Inbox, Link2, ListChecks, RefreshCw, Search, Settings, ShieldCheck, Trash2, XCircle,
 } from "lucide-react";
 import { CartesianGrid, Legend, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
@@ -133,9 +133,10 @@ function copyText(text: string, label = "已复制") {
 
 // ---------------------------------------------------------------- shell
 
-export type KbTab = "overview" | "browse" | "search" | "review" | "health" | "index" | "quality" | "links" | "logs" | "settings";
+export type KbTab = "overview" | "hot" | "browse" | "search" | "review" | "health" | "index" | "quality" | "links" | "logs" | "settings";
 const TABS: { key: KbTab; label: string; icon: typeof Activity }[] = [
   { key: "overview", label: "概况", icon: Activity },
+  { key: "hot", label: "热门文档", icon: Flame },
   { key: "browse", label: "浏览", icon: FolderOpen },
   { key: "search", label: "搜索", icon: Search },
   { key: "review", label: "审核", icon: Inbox },
@@ -188,6 +189,7 @@ export function KnowledgePlaneView() {
     </nav>
     {status.error && <ErrorBox error={`知识平面后端不可用：${status.error}`} retry={status.reload} />}
     {tab === "overview" && <OverviewTab goTab={setTab} goSearch={goSearch} openDoc={openDoc} />}
+    {tab === "hot" && <HotDocsTab goSearch={goSearch} openDoc={openDoc} />}
     {tab === "browse" && <BrowseTab seed={browseSeed} />}
     {tab === "search" && <SearchTab seed={searchSeed} openDoc={openDoc} />}
     {tab === "review" && <ReviewTab onChanged={status.reload} />}
@@ -255,12 +257,130 @@ function OverviewTab({ goTab, goSearch, openDoc }: { goTab: (t: KbTab) => void; 
           {c.files.length > 0 && <div className="mt-1 truncate text-xs text-muted-foreground">{c.files.slice(0, 4).join("、")}{c.files.length > 4 ? ` 等 ${c.files.length} 个` : ""}</div>}
         </li>)}</ul>
       </Section>
-      <Section title="热门文档" hint="按被检索命中与被读取次数加权">
-        {data.hot_docs.length ? <ul className="space-y-1.5 text-sm">{data.hot_docs.map((h: Json) => <li key={h.path} className="flex items-center justify-between gap-2">
-          <button type="button" className="truncate text-left text-primary hover:underline" onClick={() => openDoc(h.mount, h.path)}>{h.path}</button><span className="flex shrink-0 items-center gap-1"><Badge tone="info">{h.mount}</Badge><Badge>{h.score}</Badge></span></li>)}</ul>
-          : <Empty>还没有检索记录</Empty>}
+      <Section title="热门文档 · 近 30 天" hint={data.hot_formula} actions={<button type="button" className={btnCls} onClick={() => goTab("hot")}>查看全部与明细 →</button>}>
+        {data.hot_docs.length ? <ul className="space-y-2 text-sm">{data.hot_docs.slice(0, 6).map((h: Json, i: number) => <li key={`${h.mount}:${h.path}`}>
+          <div className="flex items-center justify-between gap-2">
+            <button type="button" className="min-w-0 truncate text-left text-primary hover:underline" onClick={() => openDoc(h.mount, h.path)}>{i + 1}. {h.title || h.path}</button>
+            <span className="flex shrink-0 items-center gap-1"><Badge tone="info">{h.mount}</Badge><span className="w-8 text-right font-semibold tabular-nums">{h.score}</span></span>
+          </div>
+          <ScoreBar parts={h.parts} max={data.hot_docs[0]?.score || 1} />
+        </li>)}</ul>
+          : <Empty>近 30 天 Agent 还没有检索或读取知识库</Empty>}
       </Section>
     </section>
+  </div>;
+}
+
+// ---------------------------------------------------------------- 1b 热门文档
+
+const PART_STYLE: Record<string, { label: string; cls: string }> = {
+  hit: { label: "检索命中", cls: "bg-sky-500" },
+  top1: { label: "排第一", cls: "bg-indigo-500" },
+  read: { label: "读取全文", cls: "bg-emerald-500" },
+};
+
+function ScoreBar({ parts, max }: { parts: Record<string, number>; max: number }) {
+  const total = Object.values(parts || {}).reduce((a, b) => a + b, 0);
+  return <div className="mt-1 flex h-1.5 overflow-hidden rounded bg-muted" style={{ width: `${Math.max(6, (100 * total) / (max || 1))}%` }}
+    title={Object.entries(parts || {}).map(([k, v]) => `${PART_STYLE[k]?.label ?? k} ${v}`).join(" · ")}>
+    {Object.entries(parts || {}).map(([k, v]) => v > 0 && <div key={k} className={PART_STYLE[k]?.cls ?? "bg-slate-400"} style={{ width: `${(100 * v) / (total || 1)}%` }} />)}
+  </div>;
+}
+
+function Sparkline({ values }: { values: number[] }) {
+  const max = Math.max(1, ...values);
+  const w = 72, h = 20, step = values.length > 1 ? w / (values.length - 1) : w;
+  const points = values.map((v, i) => `${(i * step).toFixed(1)},${(h - 2 - (v / max) * (h - 4)).toFixed(1)}`).join(" ");
+  return <svg width={w} height={h} viewBox={`0 0 ${w} ${h}`} className="shrink-0 text-primary" aria-label="近 8 周热度">
+    <polyline points={points} fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" />
+    {values.length > 0 && <circle cx={(values.length - 1) * step} cy={h - 2 - (values[values.length - 1] / max) * (h - 4)} r="2" fill="currentColor" />}
+  </svg>;
+}
+
+function HotDocsTab({ goSearch, openDoc }: { goSearch: (q: string) => void; openDoc: (m: string, p: string) => void }) {
+  const cfg = useKp("config_get");
+  const mounts: Json[] = cfg.data?.config?.mounts || [];
+  const [days, setDays] = useState<number | null>(30);
+  const [mount, setMount] = useState("");
+  const [includeConsole, setIncludeConsole] = useState(false);
+  const [expanded, setExpanded] = useState<string | null>(null);
+  const [coldMount, setColdMount] = useState<string | null>(null);
+  const args = { days, mount_id: mount || undefined, exclude_hosts: includeConsole ? ["test"] : undefined, limit: 200 };
+  const { data, error, loading, reload } = useKp("usage", args, [days, mount, includeConsole]);
+  if (error) return <ErrorBox error={error} retry={reload} />;
+  if (!data) return <Loading />;
+  const items: Json[] = data.items;
+  const max = items[0]?.score || 1;
+  const t = data.totals;
+  return <div className="space-y-4" data-testid="kb-hot">
+    <Section title="热门文档" hint={data.formula} actions={<>
+      <select className="rounded-lg border bg-background px-2 py-1.5 text-xs" value={days ?? "all"} onChange={(e) => setDays(e.target.value === "all" ? null : Number(e.target.value))}>
+        <option value={7}>近 7 天</option><option value={30}>近 30 天</option><option value={90}>近 90 天</option><option value="all">全部</option>
+      </select>
+      <select className="rounded-lg border bg-background px-2 py-1.5 text-xs" value={mount} onChange={(e) => setMount(e.target.value)}>
+        <option value="">全部挂载点</option>{mounts.map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
+      </select>
+      <label className="flex items-center gap-1 text-xs"><input type="checkbox" checked={includeConsole} onChange={(e) => setIncludeConsole(e.target.checked)} />包含网页调试</label>
+      <ActionButton variant="outline" size="sm" onAction={reload}>刷新</ActionButton>
+    </>}>
+      <div className="flex flex-wrap gap-3 text-[11px] text-muted-foreground">
+        {Object.entries(PART_STYLE).map(([k, v]) => <span key={k} className="flex items-center gap-1"><span className={`inline-block h-2 w-3 rounded-sm ${v.cls}`} />{v.label} ×{data.weights[k]}</span>)}
+        <span>· 统计来源：{Object.entries(data.hosts).map(([h, n]) => `${h} ${n}`).join("、") || "无"}（已排除 {data.excluded_hosts.join("、")}）</span>
+      </div>
+    </Section>
+    <section className="grid gap-3 md:grid-cols-5">
+      <Stat label="检索次数" value={t.searches} />
+      <Stat label="读取全文次数" value={t.reads} />
+      <Stat label="被用到的文档" value={`${t.used_docs} / ${t.indexed_docs}`} hint={t.coverage == null ? undefined : `覆盖率 ${Math.round(t.coverage * 100)}%`} />
+      <Stat label="冷门文档（窗口内零使用）" value={t.indexed_docs - t.used_docs} tone={t.indexed_docs && t.used_docs / t.indexed_docs < 0.2 ? "warn" : undefined} />
+      <Stat label="读取率" value={t.searches ? `${Math.round((100 * t.reads) / t.searches)}%` : "—"} hint="读取 ÷ 检索：检索结果是否值得点开" />
+    </section>
+    <section className="grid gap-3 md:grid-cols-3">
+      {data.by_mount.map((m: Json) => <div key={m.id} className="rounded-xl border bg-card p-4">
+        <div className="flex items-center justify-between text-sm font-semibold"><span>{m.name}</span><span className="tabular-nums">{m.score}</span></div>
+        <div className="mt-1 text-xs text-muted-foreground">用到 {m.used} / {m.indexed} 篇 · 冷门 {m.cold} 篇</div>
+        <div className="mt-2 h-1.5 overflow-hidden rounded bg-muted"><div className="h-full bg-primary" style={{ width: `${m.indexed ? (100 * m.used) / m.indexed : 0}%` }} /></div>
+        {m.cold > 0 && <button type="button" className="mt-2 text-xs text-primary hover:underline" onClick={() => setColdMount(m.id)}>查看冷门文档</button>}
+      </div>)}
+    </section>
+    <Section title={`排行（${data.total_items} 篇有使用记录）`} hint="点一行展开：触发它的查询、各宿主次数、首次 / 最近使用。">
+      {loading && <div className="mb-2 text-xs text-muted-foreground">更新中…</div>}
+      {items.length ? <div className="overflow-x-auto"><table className="w-full min-w-[860px] text-sm">
+        <thead><tr className="text-left text-xs text-muted-foreground"><th className="w-10 py-1">#</th><th>文档</th><th className="w-48">热度构成</th><th>命中</th><th>首位</th><th>平均名次</th><th>读取</th><th>近 8 周</th><th>最近使用</th></tr></thead>
+        <tbody>{items.map((it) => { const key = `${it.mount}:${it.path}`; const open = expanded === key; return [
+          <tr key={key} className={`cursor-pointer border-t align-top hover:bg-accent/40 ${open ? "bg-accent/30" : ""}`} onClick={() => setExpanded(open ? null : key)}>
+            <td className="py-2 font-semibold tabular-nums">{it.rank <= 3 ? ["🥇", "🥈", "🥉"][it.rank - 1] : it.rank}</td>
+            <td className="max-w-[22rem] py-2"><div className="truncate font-medium">{it.title}</div>
+              <div className="mt-0.5 flex flex-wrap items-center gap-1 text-[11px] text-muted-foreground"><Badge tone="info">{it.mount}</Badge>{it.type && <Badge>{it.type}</Badge>}{!it.indexed && <Badge tone="bad">已不在索引</Badge>}<span className="truncate">{it.path}</span></div></td>
+            <td className="py-2"><div className="flex items-center gap-2"><span className="w-8 text-right font-semibold tabular-nums">{it.score}</span><div className="flex-1"><ScoreBar parts={it.parts} max={max} /></div></div></td>
+            <td className="py-2 tabular-nums">{it.hits}</td><td className="py-2 tabular-nums">{it.top1}</td>
+            <td className="py-2 tabular-nums">{it.avg_rank ?? "—"}</td><td className="py-2 tabular-nums">{it.reads}</td>
+            <td className="py-2"><Sparkline values={it.weekly} /></td>
+            <td className="whitespace-nowrap py-2 text-xs text-muted-foreground">{fmtTime(it.last_at)}</td>
+          </tr>,
+          open && <tr key={`${key}-detail`} className="border-t bg-muted/30"><td /><td colSpan={8} className="py-3">
+            <div className="grid gap-4 md:grid-cols-3">
+              <div><div className="mb-1 text-xs font-semibold text-muted-foreground">触发它的查询（{it.distinct_queries} 种）</div>
+                {it.top_queries.length ? <ul className="space-y-1 text-xs">{it.top_queries.map((q: Json) => <li key={q.query} className="flex justify-between gap-2"><button type="button" className="truncate text-left text-primary hover:underline" onClick={(e) => { e.stopPropagation(); goSearch(q.query); }}>{q.query}</button><span>{q.count}</span></li>)}</ul> : <p className="text-xs text-muted-foreground">只有读取记录，或查询原文未记录</p>}</div>
+              <div><div className="mb-1 text-xs font-semibold text-muted-foreground">按宿主</div>
+                <div className="flex flex-wrap gap-1">{Object.entries(it.hosts).map(([h, n]) => <Badge key={h}>{h} {String(n)}</Badge>)}</div>
+                <div className="mt-2 text-xs text-muted-foreground">读取率 {it.read_rate == null ? "—" : `${Math.round(it.read_rate * 100)}%`}（命中后被点开读全文的比例）</div></div>
+              <div className="space-y-1 text-xs"><div className="font-semibold text-muted-foreground">时间</div>
+                <div>首次 {fmtTime(it.first_at)}</div><div>最近 {fmtTime(it.last_at)}</div>
+                <div className="flex flex-wrap gap-2 pt-1">
+                  <button type="button" className={btnCls} onClick={(e) => { e.stopPropagation(); openDoc(it.mount, it.path); }}>打开文档</button>
+                  {it.kb_id && <button type="button" className={btnCls} onClick={(e) => { e.stopPropagation(); copyText(it.kb_id, "已复制 kb_id"); }}>复制 kb_id</button>}
+                </div></div>
+            </div>
+          </td></tr>,
+        ]; })}</tbody></table></div> : <Empty>这个时间窗内还没有 Agent 检索或读取知识库。Agent 通过 kb_search / kb_read 使用后，这里会按热度排行。</Empty>}
+    </Section>
+    {coldMount && <Modal wide title={`冷门文档 · ${data.by_mount.find((m: Json) => m.id === coldMount)?.name}（${(data.cold[coldMount] || []).length} 篇）`} onClose={() => setColdMount(null)}>
+      <p className="mb-3 text-sm text-muted-foreground">冷门不等于没用：可能是新文档、Agent 还没遇到相关任务，或检索没把它排上来。可以拿它要回答的典型问题去搜索页试一试，排不上来就加进黄金题集。</p>
+      <ul className="max-h-[55vh] space-y-1 overflow-y-auto text-sm">{(data.cold[coldMount] || []).map((c: Json) => <li key={c.path} className="flex items-center justify-between gap-2">
+        <button type="button" className="min-w-0 truncate text-left text-primary hover:underline" onClick={() => { setColdMount(null); openDoc(coldMount, c.path); }}>{c.title}</button>
+        <span className="flex shrink-0 gap-1">{c.type && <Badge>{c.type}</Badge>}{c.status && <Badge>{c.status}</Badge>}</span></li>)}</ul>
+    </Modal>}
   </div>;
 }
 

@@ -2,10 +2,11 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
-import { ArrowDownToLine, Boxes, Braces, ChevronDown, Clock3, Eye, FileSearch, FileText, GitFork, Globe, Heart, History, Layers, Link2, MessageSquare, Package, Route as RouteIcon, Save, Scale, Send, ShieldCheck, ShieldQuestion, Sparkles, Telescope, Database, Bot } from "lucide-react";
+import { KnowledgeLaneDetail } from "@/components/knowledge-flow-lane";
+import { ArrowDownToLine, BookMarked, BookOpen, Boxes, Braces, ChevronDown, Clock3, Eye, FileSearch, FileText, GitFork, Globe, Heart, History, Layers, Link2, MessageSquare, Package, Route as RouteIcon, Save, Scale, Send, ShieldCheck, ShieldQuestion, Sparkles, Telescope, Database, Bot, Inbox, Quote, Search } from "lucide-react";
 
 type Json = Record<string, any>;
-type Lane = "trunk" | "user" | "agent" | "rag" | "out";
+type Lane = "trunk" | "user" | "agent" | "rag" | "kb" | "out";
 type NState = "done" | "partial" | "idle" | "none";
 type Kind = "ingress" | "hook" | "route" | "fork" | "pref" | "context" | "deliver" | "answer" | "retain" | "pack" | "tool" | "static";
 
@@ -13,7 +14,7 @@ type NodeDef = { id: string; lane: Lane; kind: Kind; x: number; y: number; w: nu
 
 const LANE: Record<Lane, { tone: string; zh: string; en: string }> = {
   trunk: { tone: "#6366f1", zh: "入口主干", en: "Trunk" }, user: { tone: "#14b8a6", zh: "用户记忆", en: "User memory" },
-  agent: { tone: "#f59e0b", zh: "智能体过程记忆", en: "Agent process memory" }, rag: { tone: "#38bdf8", zh: "外部 RAG", en: "External RAG" }, out: { tone: "#8b5cf6", zh: "使用与沉淀", en: "Use & retain" },
+  agent: { tone: "#f59e0b", zh: "智能体过程记忆", en: "Agent process memory" }, rag: { tone: "#38bdf8", zh: "外部 RAG", en: "External RAG" }, kb: { tone: "#84cc16", zh: "知识平面", en: "Knowledge plane" }, out: { tone: "#8b5cf6", zh: "使用与沉淀", en: "Use & retain" },
 };
 const DIMENSIONS = [["沟通与呈现", "Communication", "#6366f1"], ["学习与理解", "Learning", "#14b8a6"], ["分析与决策", "Analysis", "#f59e0b"], ["执行与协作", "Execution", "#ec4899"], ["质量与交付", "Delivery", "#38bdf8"]] as const;
 const HOSTS: Record<string, [string, string]> = { "claude-desktop": ["Claude 桌面端", "Claude desktop"], "claude-code": ["Claude Code 命令行", "Claude Code CLI"], codex: ["Codex", "Codex"], trae: ["Trae", "Trae"], hermes: ["Hermes", "Hermes"], antigravity: ["Antigravity", "Antigravity"], unknown: ["未知宿主", "Unknown host"] };
@@ -24,7 +25,7 @@ const NODES: NodeDef[] = [
   N("ingress", "trunk", "ingress", 20, 30, ArrowDownToLine, "Prompt 入口", "UserPromptSubmit", "宿主把用户这句话交给 EP 的第一站，记录时间、宿主、会话并核验是否真人输入。", "Prompt ingress", "UserPromptSubmit", "First stop: records time, host and session, and verifies the prompt is human.", { w: 150, h: 58 }),
   N("hook", "trunk", "hook", 20, 130, Link2, "Hook 绑定", "check_id 贯穿", "给这一轮生成唯一 check_id，之后所有调用都靠它对应回这条 Prompt。", "Hook binding", "check_id threads all", "Issues a check_id; every later call is tied back to this prompt through it.", { w: 150, h: 58 }),
   N("route", "trunk", "route", 20, 230, RouteIcon, "记忆路由", "memory_check", "判断这句话需不需要查历史、该走召回还是研究，只是建议，不是授权。", "Memory routing", "memory_check", "Decides whether history is needed and whether to recall or research. Advisory only.", { w: 150, h: 58, tools: ["memory_check"] }),
-  N("fork", "trunk", "fork", 62, 367, GitFork, "分叉", "", "按需分到三条记忆路线，也可以一条都不走。", "Fork", "", "Fans out to up to three memory routes, or none.", { w: 66, h: 66 }),
+  N("fork", "trunk", "fork", 62, 367, GitFork, "分叉", "", "按需分到三条记忆路线和知识平面，也可以一条都不走。", "Fork", "", "Fans out to the memory routes and the knowledge plane, or none.", { w: 66, h: 66 }),
 
   N("u-root", "user", "static", C[0], 130, Database, "用户记忆库", "事实·经历·偏好", "用户的事实、经历、实体、条件化偏好和情景摘要，可用 catalog 目录导航。", "User memory bank", "facts · experiences · prefs", "Facts, experiences, entities, conditional preferences and scenario summaries; navigable via catalog.", { h: 60, tools: ["catalog_list", "catalog_search", "catalog_read"] }),
   N("u-pref", "user", "pref", C[1], 52, Heart, "多维度偏好", "", "按五个维度提供协作偏好：沟通、理解、分析、协作、交付。注入的是参考，不扩张授权。", "Multi-dimension preferences", "", "Collaboration preferences along five dimensions. Injected as reference, never as authorization.", { tools: ["user_preference", "read_preference", "read_preference_unit"] }),
@@ -48,7 +49,15 @@ const NODES: NodeDef[] = [
   N("r-jev", "rag", "static", C[3], 590, Scale, "JEV 审查", "证据与范围", "审查证据是否站得住、范围是否匹配。", "JEV review", "evidence & scope", "Reviews whether evidence holds up and scope matches.", { h: 60, follow: "r-search" }),
   N("r-pack", "rag", "pack", C[4], 590, Package, "RAG 知识包", "外部证据", "这条路线最终交给上下文组装的内容。", "RAG knowledge pack", "external evidence", "What this route finally hands to context assembly.", { h: 60, children: ["r-search"] }),
 
-  N("context", "out", "context", 1070, 140, Boxes, "上下文组装", "三包合一", "把三条路线的记忆包按优先级和预算合并成一段上下文。", "Context assembly", "three packs → one", "Merges the three packs into one context by priority and budget.", { w: 160, h: 64 }),
+  N("kb-root", "kb", "static", C[0], 756, BookOpen, "知识库 · 挂载点", "方法论·长文·规则", "人工维护、Git 版本化的本地知识库（默认挂载 个人知识库 / AI培训资料 / comfyui 经验库）。与记忆平面隔离：不进入事实提取与偏好融合。", "Knowledge base", "methods · long-form · rules", "Hand-maintained, Git-versioned local knowledge. Isolated from the memory plane.", { h: 60 }),
+  N("kb-search", "kb", "tool", C[1], 722, Search, "知识检索", "kb_search", "中文整句直接检索，二字词 + 向量混合。", "Knowledge search", "kb_search", "Full Chinese sentences work: character bigrams + vectors.", { h: 52, tools: ["kb_search"] }),
+  N("kb-read", "kb", "tool", C[1], 790, FileText, "全文读取", "kb_read", "按 kb_id 或路径读全文 / 指定小节。", "Full read", "kb_read", "Reads a document or section by kb_id or path.", { h: 52, tools: ["kb_read"] }),
+  N("kb-fuse", "kb", "static", C[2], 722, Layers, "混合检索", "二字词 + 向量 · RRF", "词法与向量两路结果按名次融合。", "Hybrid retrieval", "bigrams + vectors · RRF", "Lexical and vector results fused by rank.", { h: 52, follow: "kb-search" }),
+  N("kb-propose", "kb", "tool", C[2], 790, Inbox, "提案入 inbox", "kb_propose · 人工审核", "Agent 只能把新知识写进 inbox，由你在「知识库 → 审核」采纳或拒绝；不会进上下文。", "Propose to inbox", "kb_propose · human review", "Agents can only write to inbox; you accept or reject it. Never enters context.", { h: 52, tools: ["kb_propose"] }),
+  N("kb-cite", "kb", "static", C[3], 756, Quote, "可回溯引用", "kb_id · path · commit", "每条结果带 kb_id、路径与 Git 提交号，可回到当时的版本核对。", "Traceable citation", "kb_id · path · commit", "Every hit carries kb_id, path and commit for verification.", { h: 60, follow: "kb-search" }),
+  N("kb-pack", "kb", "pack", C[4], 756, BookMarked, "知识包", "人工维护的知识", "这条路线最终交给上下文组装的内容。", "Knowledge pack", "curated knowledge", "What this route finally hands to context assembly.", { h: 60, children: ["kb-search", "kb-read"] }),
+
+  N("context", "out", "context", 1070, 140, Boxes, "上下文组装", "多包合一", "把各条路线的记忆包和知识包按优先级和预算合并成一段上下文。", "Context assembly", "packs → one", "Merges the memory and knowledge packs into one context by priority and budget.", { w: 160, h: 64 }),
   N("deliver", "out", "deliver", 1070, 270, Send, "送达智能体", "宿主确认", "上下文是否真的进入了智能体：在 Claude 自己的会话记录里找带本轮 check_id 的内容来确认。", "Delivered to agent", "host confirmation", "Whether the context reached the agent needs a host receipt.", { w: 160, h: 64 }),
   N("answer", "out", "answer", 1070, 400, MessageSquare, "回答 / 执行", "", "智能体据此回答或执行。数据来自 Claude 自己的会话记录：步数、工具调用、耗时、结束状态。", "Answer / action", "", "The agent answers or acts. Taken from Claude's own transcript: steps, tool calls, duration, finish state.", { w: 160, h: 64 }),
   N("retain", "out", "retain", 1070, 530, Save, "写回沉淀", "retain", "一轮结束后由 Stop Hook 把这一轮写回，形成闭环。依据是 Stop Hook 的写回事件。", "Retain", "write back", "Writes new facts and experience back to the bank, closing the loop.", { w: 160, h: 64 }),
@@ -57,13 +66,15 @@ const EDGES: [string, string][] = [["ingress", "hook"], ["hook", "route"], ["rou
   ["u-root", "u-pref"], ["u-root", "u-recall"], ["u-root", "u-research"], ["u-recall", "u-scenario"], ["u-research", "u-scenario"], ["u-scenario", "u-source"], ["u-pref", "u-pack"], ["u-source", "u-pack"],
   ["a-root", "a-recall"], ["a-root", "a-research"], ["a-root", "a-observe"], ["a-recall", "a-gate"], ["a-research", "a-gate"], ["a-observe", "a-gate"], ["a-gate", "a-strategy"], ["a-strategy", "a-pack"],
   ["r-root", "r-search"], ["r-search", "r-fuse"], ["r-fuse", "r-jev"], ["r-jev", "r-pack"],
-  ["u-pack", "context"], ["a-pack", "context"], ["r-pack", "context"], ["context", "deliver"], ["deliver", "answer"], ["answer", "retain"]];
+  ["fork", "kb-root"], ["kb-root", "kb-search"], ["kb-root", "kb-read"], ["kb-search", "kb-fuse"], ["kb-fuse", "kb-cite"], ["kb-read", "kb-cite"], ["kb-read", "kb-propose"], ["kb-cite", "kb-pack"],
+  ["u-pack", "context"], ["a-pack", "context"], ["r-pack", "context"], ["kb-pack", "context"], ["context", "deliver"], ["deliver", "answer"], ["answer", "retain"]];
 const LANES_BOX: { lane: Lane; x: number; y: number; w: number; h: number; zh: string; en: string; paths: number }[] = [
   { lane: "user", x: 196, y: 16, w: 824, h: 250, zh: "A · 用户记忆", en: "A · User memory", paths: 5 },
   { lane: "agent", x: 196, y: 278, w: 824, h: 232, zh: "B · 智能体过程记忆", en: "B · Agent process memory", paths: 3 },
   { lane: "rag", x: 196, y: 522, w: 824, h: 160, zh: "C · 外部 RAG", en: "C · External RAG", paths: 1 },
+  { lane: "kb", x: 196, y: 694, w: 824, h: 168, zh: "D · 知识平面", en: "D · Knowledge plane", paths: 2 },
 ];
-const W = 1250, H = 700;
+const W = 1250, H = 874;
 const BYID = Object.fromEntries(NODES.map((n) => [n.id, n]));
 const ALL_TOOLS = Array.from(new Set(NODES.flatMap((n) => n.tools ?? [])));
 
@@ -140,12 +151,14 @@ export function PromptJourney({ row, english }: { row: Json; english: boolean })
   }, [data]);
 
   const calls: Json[] = data?.tool_calls ?? [];
+  const unbound: Json[] = data?.unbound_calls ?? [];
   const states = useMemo(() => {
     const out: Record<string, { state: NState; calls: Json[]; badge?: string }> = {};
     if (!data) return out;
     const g = data.guidance, hasRoute = Boolean(data.route);
     const delivered = g && ["observed", "received", "delivered"].includes(String(g.host_state));
     const callsFor = (tools?: string[]) => (tools?.length ? calls.filter((c) => tools.includes(c.tool)) : []);
+    const unboundFor = (tools?: string[]) => (tools?.length ? unbound.filter((c) => tools.includes(c.tool)) : []);
     for (const n of NODES) {
       if (mode === "stats") {
         const used = (n.tools ?? []).map((x) => stats?.tools?.[x]).filter(Boolean);
@@ -161,7 +174,7 @@ export function PromptJourney({ row, english }: { row: Json; english: boolean })
       else if (n.kind === "route") state = hasRoute ? "done" : "none";
       else if (n.kind === "fork") state = hasRoute || calls.length ? "done" : "none";
       else if (n.kind === "pref") state = cs.length ? "done" : g ? (delivered ? "done" : "partial") : hasRoute ? "idle" : "none";
-      else if (n.kind === "tool") state = cs.length ? "done" : hasRoute ? "idle" : "none";
+      else if (n.kind === "tool") state = cs.length ? "done" : unboundFor(n.tools).length ? "partial" : hasRoute ? "idle" : "none";
       else if (n.kind === "static" && n.tools) state = cs.length ? "done" : hasRoute ? "idle" : "none";
       else if (n.kind === "context") state = g ? (g.context_chars ? "done" : "partial") : "none";
       else if (n.kind === "deliver") state = data.delivery ? (data.delivery.state === "confirmed" ? "done" : data.delivery.state === "prepared" ? "partial" : "none") : g ? (delivered ? "done" : "partial") : "none";
@@ -171,14 +184,21 @@ export function PromptJourney({ row, english }: { row: Json; english: boolean })
       if (n.kind === "deliver" && data.delivery?.injected_chars) hostBadge = `${data.delivery.injected_chars}${t(english, " 字", " ch")}`;
       if (n.kind === "answer" && data.answer?.steps) hostBadge = `${data.answer.steps}${t(english, " 步 · ", " steps · ")}${ms(data.answer.duration_ms)}`;
       if (n.kind === "retain" && data.retain?.state !== "none" && data.retain) hostBadge = data.retain.state === "written" ? t(english, "已写入", "written") : t(english, "排队中", "queued");
-      out[n.id] = { state, calls: cs, badge: hostBadge ?? (cs.length ? `${cs.length}${t(english, " 次", "×")} · ${ms(cs.reduce((s, c) => s + (c.duration_ms ?? 0), 0))}` : undefined) };
+      const us = cs.length ? [] : unboundFor(n.tools);
+      out[n.id] = { state, calls: cs.length ? cs : us, badge: hostBadge ?? (cs.length ? `${cs.length}${t(english, " 次", "×")} · ${ms(cs.reduce((s, c) => s + (c.duration_ms ?? 0), 0))}` : us.length ? t(english, `未归属 ${us.length}`, `${us.length} unattributed`) : undefined) };
     }
     for (const n of NODES) {
-      if (n.follow) { const p = out[n.follow]; out[n.id] = { state: p?.state === "done" ? "partial" : hasRoute ? "idle" : "none", calls: [] }; }
+      if (n.follow) { const p = out[n.follow]; out[n.id] = { state: p?.state === "done" || p?.state === "partial" ? "partial" : hasRoute ? "idle" : "none", calls: [] }; }
       if (n.kind === "pack") { const kids = (n.children ?? []).map((id) => out[id]?.state); out[n.id] = { state: kids.some((s) => s === "done") ? "done" : kids.some((s) => s === "partial") ? "partial" : hasRoute ? "idle" : "none", calls: [] }; }
     }
+    // A lane's source node (no tools of its own) reflects whether any route in that lane was used.
+    if (mode === "prompt") for (const n of NODES) {
+      if (n.kind !== "static" || n.tools?.length || !n.id.endsWith("-root")) continue;
+      const lane = NODES.filter((x) => x.lane === n.lane && x.tools?.length).map((x) => out[x.id]?.state);
+      out[n.id] = { state: lane.includes("done") ? "done" : lane.includes("partial") ? "partial" : hasRoute ? "idle" : "none", calls: [] };
+    }
     return out;
-  }, [data, calls, mode, stats, english]);
+  }, [data, calls, unbound, mode, stats, english]);
 
   if (error) return <div className="pj-root p-8 text-center text-sm text-muted-foreground">{t(english, "无法读取这条 Prompt 的链路记录。", "Could not read this prompt's trace.")} ({error})</div>;
   if (!data) return <div className="pj-root p-8"><div className="pj-skeleton h-6 w-2/3" /><div className="pj-skeleton mt-4 h-24 w-full" /><div className="pj-skeleton mt-4 h-64 w-full" /></div>;
@@ -204,7 +224,7 @@ export function PromptJourney({ row, english }: { row: Json; english: boolean })
           <Fact label={t(english, "候选 / 返回 / 回读", "Cand / ret / read")} value={`${c.candidate_count ?? "—"} / ${c.returned_count ?? "—"} / ${c.source_read_count ?? "—"}`} />
           <Fact label={t(english, "相关度档位", "Relevance")} value={c.relevance?.level ?? "—"} />
           <Fact label="JEV" value={c.jev ? `${c.jev.status} · ${ms(c.jev.latency_ms)}` : "—"} />
-          <Fact label={t(english, "绑定", "Binding")} value={c.binding_state ?? "—"} mono /></dl>
+          <Fact label={t(english, "绑定", "Binding")} value={c.binding_state === "time_window_unattributed" ? <Chip tone="warn">{t(english, "同时间窗 · 未带 check_id", "Same window · no check_id")}</Chip> : (c.binding_state ?? "—")} mono /></dl>
           {c.query ? <div className="pj-quote"><p>{c.query}</p><small>{t(english, "查询词", "Query")}</small></div> : null}</div> : null}
       </li>;
     })}</ol>);
@@ -237,7 +257,9 @@ export function PromptJourney({ row, english }: { row: Json; english: boolean })
         <Fact label={t(english, "宿主送达", "Host delivery")} value={String(g.host_state) === "hook_context_pending" ? <Chip tone="warn">{t(english, "已准备 · 送达未确认", "Prepared · unconfirmed")}</Chip> : <Chip tone="ok">{g.host_state}</Chip>} /></dl>
         {selected.kind === "pref" ? [...g.stable, ...g.included].slice(0, 5).map((it: Json, i: number) => <div key={`${it.id}-${i}`} className="pj-quote"><p>{it.text}</p>{it.applies_when?.length ? <small>{t(english, "适用：", "When: ")}{it.applies_when.join("；")}</small> : null}</div>) : null}
         {selected.kind === "pref" && sState.calls.length ? callRows(sState.calls) : null}</div>) : <p className="pj-empty">{t(english, "没有取得偏好注入回执。", "No guidance receipt.")}</p>;
-    if (sState.calls.length) return callRows(sState.calls);
+    if (selected.lane === "kb" && (selected.kind === "static" || selected.kind === "pack")) return <KnowledgeLaneDetail checkId={data.prompt.check_id ?? null} at={data.prompt.at} until={data.turn_window?.end} />;
+    if (selected.lane === "rag" && data.lanes?.external_rag?.enabled === false && !sState.calls.length) return <p className="pj-empty">{t(english, "外部 RAG 在运行设置里未启用（external_rag.enabled = false），这条路线目前不会被走到。本地知识库已改由 D · 知识平面提供。", "External RAG is disabled in runtime settings, so this route is never taken. Local knowledge is served by D · Knowledge plane.")}</p>;
+    if (sState.calls.length) return <div className="space-y-2">{sState.calls.some((c) => c.binding_state === "time_window_unattributed") ? <p className="text-xs leading-5 text-amber-700">{t(english, "这些调用没有带本轮 check_id，只是发生在本轮时间窗内的同一宿主上，不能证明属于这条 Prompt。", "These calls carry no check_id; they only happened on the same host inside this turn's window.")}</p> : null}{callRows(sState.calls)}</div>;
     return <p className="pj-empty">{mode === "stats" ? t(english, "这个节点在近 24 小时没有记录到工具调用，或它没有独立的工具。", "No tool calls in the last 24h, or this node has no tool of its own.") : sState.state === "idle" ? t(english, "本轮没有触发这条路径，这不是错误：路由判断不需要时就不会走。", "This path was not triggered this turn. Not an error: it is skipped when routing says it is not needed.") : t(english, "这个环节目前没有逐条 Prompt 的回执，所以不显示成功或失败。", "This step has no per-prompt receipt, so neither success nor failure is shown.")}</p>;
   })() : null;
 
@@ -252,7 +274,7 @@ export function PromptJourney({ row, english }: { row: Json; english: boolean })
       </header>
 
       <div className="pj2-kpis">
-        <div><b>3</b><span>{t(english, "条记忆路线", "memory routes")}</span></div>
+        <div><b>{LANES_BOX.length}</b><span>{t(english, "条检索路线（3 记忆 + 1 知识）", "retrieval routes (3 memory + 1 knowledge)")}</span></div>
         <div><b>5</b><span>{t(english, "个偏好维度", "preference dimensions")}</span></div>
         <div><b>{NODES.length}</b><span>{t(english, "个逻辑节点", "logic nodes")}</span></div>
         <div><b>{ALL_TOOLS.length}</b><span>{t(english, "个 MCP 工具", "MCP tools")}</span></div>
@@ -266,7 +288,7 @@ export function PromptJourney({ row, english }: { row: Json; english: boolean })
       <div ref={box} className="pj2-stage" style={{ height: H * scale }}>
         <div className="pj2-canvas" style={{ width: W, height: H, transform: `scale(${scale})` }}>
           {LANES_BOX.map((l) => <div key={l.lane} className="pj2-lane" style={{ left: l.x, top: l.y, width: l.w, height: l.h, ["--tone" as any]: LANE[l.lane].tone }}>
-            <b>{t(english, l.zh, l.en)}</b><span>{l.lane === "user" ? t(english, `${l.paths} 条检索路径 · 5 个偏好维度`, `${l.paths} retrieval paths · 5 preference dimensions`) : t(english, `${l.paths} 条路径`, `${l.paths} path(s)`)}</span></div>)}
+            <b>{t(english, l.zh, l.en)}</b><span>{l.lane === "user" ? t(english, `${l.paths} 条检索路径 · 5 个偏好维度`, `${l.paths} retrieval paths · 5 preference dimensions`) : l.lane === "rag" && data.lanes?.external_rag?.enabled === false ? t(english, "运行设置里未启用", "Disabled in runtime settings") : l.lane === "kb" ? t(english, "检索 / 读取 2 条路径 · 写入只进 inbox", "search / read · writes go to inbox only") : t(english, `${l.paths} 条路径`, `${l.paths} path(s)`)}</span></div>)}
           <svg className="pj2-edges" width={W} height={H} aria-hidden="true">
             <defs>{(Object.keys(LANE) as Lane[]).map((k) => <linearGradient key={k} id={`pj2-g-${k}`} x1="0" x2="1"><stop offset="0" stopColor={LANE[k].tone} stopOpacity=".15" /><stop offset="1" stopColor={LANE[k].tone} /></linearGradient>)}</defs>
             {EDGES.map(([a, b]) => { const A = BYID[a], B = BYID[b], on = ["done", "partial"].includes(states[a]?.state) && ["done", "partial"].includes(states[b]?.state); const lane = B.lane === "trunk" || A.lane === "trunk" ? (B.lane === "trunk" ? "trunk" : B.lane) : B.lane === "out" ? A.lane : B.lane;
@@ -298,10 +320,13 @@ export function PromptJourney({ row, english }: { row: Json; english: boolean })
       </Dialog>
 
       {mode === "prompt" && calls.length ? <div className="pj-panel mt-3"><h3 className="mb-2 text-sm font-semibold">{t(english, "本条 Prompt 的调用时间线", "Call timeline for this prompt")}</h3>{callRows(calls)}</div> : null}
+      {mode === "prompt" && unbound.length ? <div className="pj-panel mt-3"><h3 className="mb-1 text-sm font-semibold">{t(english, "本轮时间窗内未带 check_id 的调用", "Calls without check_id inside this turn")}（{unbound.length}）</h3>
+        <p className="mb-2 text-xs text-muted-foreground">{t(english, "同一宿主、发生在这条 Prompt 到回答结束（或下一条 Prompt）之间，但没带 check_id，只能作为线索。", "Same host, between this prompt and the end of its turn, but without check_id: clues only.")} {fmtTime(data.turn_window?.start)} → {fmtTime(data.turn_window?.end)}</p>{callRows(unbound)}</div> : null}
 
       <aside className="pj-gaps"><h4>{t(english, "没有被证明的部分", "Not proven")}</h4><ul>
         {!g ? <li>{t(english, "没有找到偏好注入回执。", "No guidance receipt found.")}</li> : !["observed", "received", "delivered"].includes(String(g.host_state)) ? <li>{t(english, "偏好上下文已准备，但宿主是否真正收到未确认。", "Guidance prepared; host delivery unconfirmed.")}</li> : null}
-        {!calls.length ? <li>{t(english, "本轮没有记忆工具调用记录（可能是自足任务，也可能未调用）。", "No memory-tool calls recorded (self-contained task, or none made).")}</li> : null}
+        {!calls.length ? <li>{t(english, "本轮没有带 check_id 的工具调用记录（可能是自足任务，也可能未调用）。", "No tool calls with this turn's check_id (self-contained task, or none made).")}</li> : null}
+        {unbound.length ? <li>{t(english, `有 ${unbound.length} 次调用没带 check_id，标为「未归属」，不能证明属于本轮。`, `${unbound.length} call(s) carried no check_id and are marked unattributed.`)}</li> : null}
         <li>{t(english, "过程观察、门控、融合重排、JEV 审查目前没有按 Prompt 绑定的回执，只显示逻辑位置。送达、回答、写回目前只有 Claude 桌面端的 Prompt 能观测，其他宿主显示为无回执。", "Process observation, gates, fusion/rerank and JEV have no per-prompt receipts, so only their logical position is shown. Delivery, answer and retain are observable for Claude desktop prompts only; other hosts show no receipt.")}</li></ul></aside>
       <details className="pj-raw"><summary><Braces className="h-3.5 w-3.5" />{t(english, "原始回执", "Raw receipts")}</summary><pre>{JSON.stringify(data, null, 2)}</pre></details>
     </section>
