@@ -139,7 +139,7 @@ const TABS: { key: KbTab; label: string; icon: typeof Activity }[] = [
   { key: "hot", label: "热门文档", icon: Flame },
   { key: "browse", label: "浏览", icon: FolderOpen },
   { key: "search", label: "搜索", icon: Search },
-  { key: "review", label: "审核", icon: Inbox },
+  { key: "review", label: "审核与撤销", icon: Inbox },
   { key: "health", label: "健康", icon: HeartPulse },
   { key: "index", label: "索引", icon: Database },
   { key: "quality", label: "检索质量", icon: ListChecks },
@@ -563,7 +563,7 @@ function ReviewTab({ onChanged }: { onChanged: () => void }) {
   const inbox: Json[] = data.inbox;
   const rejected: Json[] = data.rejected.filter((r: Json) => !rejectQuery || `${r.name}${r.reason}`.includes(rejectQuery));
   return <div className="space-y-4">
-    <Section title={`inbox 待审（${inbox.length}）`} hint="采纳 = 移入 wiki/ 并提交 Git；拒绝 = 移入 inbox/rejected/ 并写明原因；每个动作都经过主库 pre-commit 护栏，24 小时内可撤销。"
+    <Section title={`被拦下的提案（${inbox.length}）`} hint="提案默认自动生效：新建进 wiki/，或融合进目标文档，并提交 Git。只有被安全检查拦下（密钥、体检不过、修订稿只写了片段、目标冲突）或撤销过的提案才会留在这里，你可以手动采纳或拒绝。"
       actions={<ActionButton variant="outline" size="sm" onAction={reload}>刷新</ActionButton>}>
       {inbox.length ? <div className="space-y-3">{inbox.map((it) => <div key={it.path} className="rounded-lg border p-3" data-testid="kb-review-item">
         <div className="flex flex-wrap items-center gap-2">
@@ -571,7 +571,9 @@ function ReviewTab({ onChanged }: { onChanged: () => void }) {
           <span className="text-xs text-muted-foreground">{it.name} · {it.age_days} 天前</span>
           {it.deferred_until && <Badge tone="warn">延后至 {it.deferred_until}</Badge>}
           {it.age_days > 7 && <Badge tone="warn">积压</Badge>}
+          {it.held && <Badge>已撤回，不再自动生效</Badge>}
         </div>
+        {it.blocked_reason && <div className="mt-2 rounded border border-red-200 bg-red-50 p-2 text-xs text-red-700">自动生效被拦下：{it.blocked_reason}</div>}
         {it.mode === "merge"
           ? <div className="mt-1 text-xs"><Badge tone="info">融合修订</Badge> <span className="text-muted-foreground">采纳后用这份修订稿替换 <b>{it.merge_into}</b> 的正文（保留原 kb_id，来源取并集，24 小时内可撤销）。展开可看与原文的差异。</span></div>
           : <div className="mt-1 text-xs text-muted-foreground"><Badge>新建</Badge> 采纳后位置：{it.accept_target}{it.target_exists && <span className="text-red-600">（已存在同名文档，需先在 Obsidian 合并）</span>}</div>}
@@ -586,10 +588,10 @@ function ReviewTab({ onChanged }: { onChanged: () => void }) {
           <ActionButton variant="outline" size="sm" successLabel="已延后" onAction={() => act("review_defer", { path: it.path, days: 7 }, "已延后 7 天")}>延后 7 天</ActionButton>
           {primary && <a className={btnCls} href={`obsidian://open?path=${encodeURIComponent(`${primary.path}/${it.path}`)}`}>在 Obsidian 编辑</a>}
         </div>
-      </div>)}</div> : <Empty>inbox 已清空 🎉</Empty>}
+      </div>)}</div> : <Empty>没有被拦下的提案：Agent 的提案都已自动生效</Empty>}
     </Section>
     <section className="grid gap-4 xl:grid-cols-2">
-      <Section title="最近审核动作" hint="只有 24 小时内、由审核产生的提交可以一键撤销（git revert）。">
+      <Section title="最近生效（可撤销）" hint="自动生效和手动采纳的提交都在这里；24 小时内可一键撤销（git revert），撤销过的提案不会再自动生效。">
         {data.recent_actions.length ? <ul className="space-y-2 text-sm">{data.recent_actions.map((r: Json) => <li key={r.commit} className="flex items-center justify-between gap-2 rounded border p-2">
           <div className="min-w-0"><code className="text-xs">{r.commit}</code> <span className="text-xs text-muted-foreground">{fmtTime(r.at)}</span><div className="truncate">{r.message}</div></div>
           {r.undoable ? <ActionButton variant="outline" size="sm" successLabel="已撤销" onAction={() => act("review_undo", { commit: r.commit }, "已撤销")}>撤销</ActionButton> : <Badge>超出撤销窗口</Badge>}
