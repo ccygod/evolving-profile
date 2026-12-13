@@ -723,6 +723,38 @@ function IndexTab() {
 
 // ---------------------------------------------------------------- 7 检索质量
 
+function MetaFlywheel({ goSearch }: { goSearch: (q: string) => void }) {
+  const { data, error, loading, reload } = useKp("meta_review", { days: 30 });
+  if (error) return <ErrorBox error={error} retry={reload} />;
+  if (loading && !data) return <Loading />;
+  const sd = data.sediment, rd = data.reading, hk = data.hook;
+  return <Section title="元认知飞轮 · 近 30 天信号" hint="每次沉淀和读取都在用元认知（说明书、防退化通则、各库演进规范）；这些信号用来回头改进它。Agent 在你要求复盘时调用 kb_reflect 拿到同一份数据。"
+    actions={<ActionButton variant="outline" size="sm" onAction={reload}>刷新</ActionButton>} testId="kb-meta-flywheel">
+    <div className="grid gap-3 md:grid-cols-4">
+      <Stat label="提案 / 采纳 / 拒绝" value={`${sd.proposals} / ${sd.accepted} / ${sd.rejected}`} />
+      <Stat label="提案前先读说明书" value={sd.guide_read_before_propose == null ? "—" : `${Math.round(sd.guide_read_before_propose * 100)}%`} tone={sd.guide_read_before_propose != null && sd.guide_read_before_propose < 1 ? "warn" : undefined} />
+      <Stat label="零结果查询" value={rd.zero_hit_queries.length} tone={rd.zero_hit_queries.length ? "warn" : undefined} />
+      <Stat label="钩子漏点名 / 点名过宽" value={`${hk.missed_trigger_queries.length} / ${hk.noisy_probes}`} hint={`共 ${hk.probes} 次点名`} />
+    </div>
+    <div className="mt-4 grid gap-4 xl:grid-cols-2">
+      <div>
+        <h4 className="mb-2 text-xs font-semibold text-muted-foreground">修订建议</h4>
+        <ul className="space-y-1.5 text-sm">{data.suggestions.map((x: string) => <li key={x} className="flex gap-2"><span className="text-primary">→</span><span>{x}</span></li>)}</ul>
+        {sd.reject_reasons.length > 0 && <><h4 className="mb-1 mt-3 text-xs font-semibold text-muted-foreground">拒绝原因</h4><ul className="space-y-1 text-xs">{sd.reject_reasons.map((x: string, i: number) => <li key={i}>· {x}</li>)}</ul></>}
+        {rd.zero_hit_queries.length > 0 && <><h4 className="mb-1 mt-3 text-xs font-semibold text-muted-foreground">零结果查询</h4><div className="flex flex-wrap gap-1">{rd.zero_hit_queries.map((z: Json) => <button key={z.query} type="button" className="rounded border px-2 py-0.5 text-xs text-primary hover:bg-accent" onClick={() => goSearch(z.query)}>{z.query} ×{z.count}</button>)}</div></>}
+        {hk.missed_trigger_queries.length > 0 && <><h4 className="mb-1 mt-3 text-xs font-semibold text-muted-foreground">钩子没点名但 Agent 查了</h4><ul className="space-y-1 text-xs">{hk.missed_trigger_queries.map((q: string, i: number) => <li key={i}>· {q}</li>)}</ul></>}
+      </div>
+      <div>
+        <h4 className="mb-2 text-xs font-semibold text-muted-foreground">元认知文档</h4>
+        <ul className="space-y-2 text-sm">{data.meta_docs.map((d: Json) => <li key={d.kb_id || d.path} className="rounded-lg border p-2">
+          <div className="flex flex-wrap items-center gap-2"><Badge tone="info">{d.mount}</Badge>{d.kb_id && <code className="text-xs">{d.kb_id}</code>}<span className="truncate text-xs">{d.path}</span></div>
+          <div className="mt-1 text-xs text-muted-foreground">{d.role} · {d.exists ? `${d.days_since_change} 天前修改` : "文件不存在"}</div></li>)}</ul>
+        <p className="mt-3 text-xs leading-5 text-muted-foreground">{data.how_to_revise}</p>
+      </div>
+    </div>
+  </Section>;
+}
+
 function QualityTab({ goSearch }: { goSearch: (q: string) => void }) {
   const { data, error, loading, reload } = useKp("quality");
   const [latest, setLatest] = useState<Json | null>(null);
@@ -731,6 +763,7 @@ function QualityTab({ goSearch }: { goSearch: (q: string) => void }) {
   if (error) return <ErrorBox error={error} retry={reload} />;
   const results = latest?.results || data.golden_latest?.results || [];
   return <div className="space-y-4">
+    <MetaFlywheel goSearch={goSearch} />
     <section className="grid gap-3 md:grid-cols-3 xl:grid-cols-6">
       <Stat label="累计检索" value={data.calls} />
       <Stat label="零结果率" value={data.zero_rate === null ? "—" : `${Math.round(data.zero_rate * 100)}%`} tone={data.zero_rate > 0.2 ? "warn" : undefined} />
