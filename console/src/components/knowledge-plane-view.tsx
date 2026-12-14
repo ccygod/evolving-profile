@@ -1,6 +1,6 @@
 "use client";
 
-import { useKbPending, notifyKbPendingChanged, KB_PENDING_INTERVAL_MS, desktopNotifyState, enableDesktopNotify } from "@/lib/use-kb-pending";
+import { useKbPending, notifyKbPendingChanged, KB_PENDING_INTERVAL_MS } from "@/lib/use-kb-pending";
 
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import ReactMarkdown from "react-markdown";
@@ -185,14 +185,15 @@ export function KnowledgePlaneView() {
       </div>
       <ActionButton variant="outline" type="button" onAction={async () => { await status.reload(); }} className="inline-flex items-center gap-2"><RefreshCw className="h-4 w-4" /> 刷新</ActionButton>
     </header>
-    <nav className="flex gap-1 overflow-x-auto rounded-xl border bg-card p-1" aria-label="知识库分区">
+    <nav className="flex gap-1 overflow-x-auto rounded-xl border bg-card p-1.5 pt-2" aria-label="知识库分区">
       {TABS.map(({ key, label, icon: Icon }) => <button key={key} type="button" onClick={() => setTab(key)} data-testid={`kb-tab-${key}`}
-        className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg px-3 py-2 text-xs font-medium ${tab === key ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:bg-accent hover:text-foreground"}`}>
-        <Icon className="h-3.5 w-3.5" />{label}{key === "review" && pending > 0 && <span className={`ml-1 rounded-full px-1.5 text-[10px] ${tab === key ? "bg-primary-foreground/20" : "bg-amber-100 text-amber-800"}`}>{pending}</span>}
+        className={`relative inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg px-3 py-2 text-xs font-medium ${tab === key ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:bg-accent hover:text-foreground"}`}>
+        <Icon className="h-3.5 w-3.5" />{label}{key === "review" && pending > 0 && <span data-testid="kb-review-badge" title={`${pending} 条提案等你审核`}
+          className="absolute -right-1 -top-1 grid h-[18px] min-w-[18px] place-items-center rounded-full bg-red-500 px-1 text-[10px] font-semibold leading-none text-white shadow ring-2 ring-card">{pending}</span>}
       </button>)}
     </nav>
     {status.error && <ErrorBox error={`知识平面后端不可用：${status.error}`} retry={status.reload} />}
-    {tab === "overview" && <OverviewTab goTab={setTab} goSearch={goSearch} openDoc={openDoc} />}
+    {tab === "overview" && <OverviewTab goTab={setTab} goSearch={goSearch} openDoc={openDoc} mounts={status.data?.mounts || []} pending={pending} />}
     {tab === "flywheel" && <FlywheelTab goSearch={goSearch} openDoc={openDoc} />}
     {tab === "hot" && <HotDocsTab goSearch={goSearch} openDoc={openDoc} />}
     {tab === "browse" && <BrowseTab seed={browseSeed} />}
@@ -209,14 +210,79 @@ export function KnowledgePlaneView() {
 
 // ---------------------------------------------------------------- 1 概况
 
-function OverviewTab({ goTab, goSearch, openDoc }: { goTab: (t: KbTab) => void; goSearch: (q: string) => void; openDoc: (m: string, p: string) => void }) {
+
+// ---------------------------------------------------------------- 0 一张图看懂（按高吸收讲解协议：单母喻、≤3 个新概念、失效红线、判断标尺）
+
+const LIBRARY_ROLES: Record<string, { what: string; who: string }> = {
+  "personal-kb": { what: "你的方法论、规则、领域长文（含给 AI 的说明书）", who: "AI 提案 → 自动上架，24 小时内可撤销；改“规则的规则”要你点采纳" },
+  "ai-training": { what: "AI 培训课程、讲稿、讲解方法论", who: "按库内自己的流程写回，不走自动上架" },
+  "comfyui-kb": { what: "ComfyUI 出图的工作流经验与踩坑", who: "由 CV skill 按库内规范写回" },
+};
+
+const TAB_GUIDE: [string, string][] = [
+  ["飞轮与元认知", "图书馆的“规章制度”怎么越用越好：用 → 发现问题 → 改规章 → 抽考验证"],
+  ["热门文档", "借阅排行：哪些书被 AI 查得最多、读得最多"],
+  ["浏览 / 搜索", "自己逛书架 / 查目录，看 AI 会查到什么"],
+  ["审核与撤销", "上架审批台：要你决定的提案、最近上架的书（可撤销）"],
+  ["健康", "查断链、缺字段、过期文档：书有没有破损、目录卡有没有写全"],
+  ["索引", "目录卡片柜：新书要编进索引，AI 才查得到"],
+  ["检索质量", "定期抽考：用固定的一套题考 AI 能不能找对书，改动后成绩不能掉"],
+  ["EP 联动 / 日志 / 设置", "和记忆系统的连接、每次借阅与改动的流水、书库挂载与开关"],
+];
+
+function LibraryGuide({ mounts, pending, searches4w, goTab }: { mounts: Json[]; pending: number; searches4w: number; goTab: (t: KbTab) => void }) {
+  return <section className="rounded-2xl border bg-gradient-to-br from-sky-50 to-white p-5" data-testid="kb-library-guide">
+    <h2 className="text-base font-semibold">一句话：知识库是 AI 的<b>私人图书馆</b>——AI 干活前来借书，想补充时交提案，你只管审核。</h2>
+    <div className="mt-4 grid items-stretch gap-3 lg:grid-cols-[1.4fr_auto_1fr_auto_1fr]">
+      <div className="rounded-xl border bg-white p-3">
+        <div className="text-xs font-semibold text-sky-700">① 三座书库（放什么、谁来写）</div>
+        <ul className="mt-2 space-y-2 text-xs leading-5">{mounts.map((m) => {
+          const r = LIBRARY_ROLES[m.id] || { what: "挂载的知识库", who: "按库内规范写入" };
+          return <li key={m.id}><span className="font-semibold">{m.name}</span><span className="ml-1 text-muted-foreground">{m.docs} 篇</span>
+            <div className="text-slate-600">{r.what}</div><div className="text-muted-foreground">写入：{r.who}</div></li>;
+        })}</ul>
+      </div>
+      <div className="hidden items-center text-2xl text-muted-foreground lg:flex">→</div>
+      <div className="flex flex-col rounded-xl border bg-white p-3">
+        <div className="text-xs font-semibold text-emerald-700">② AI 来借书（查、读）</div>
+        <div className="mt-2 text-2xl font-semibold tabular-nums">{searches4w}<span className="ml-1 text-xs font-normal text-muted-foreground">次 / 近 4 周</span></div>
+        <p className="mt-1 text-xs leading-5 text-slate-600">你和任何 AI 对话时，钩子会提醒它“这件事库里有书”，它自己决定查不查、读哪篇。</p>
+      </div>
+      <div className="hidden items-center text-2xl text-muted-foreground lg:flex">→</div>
+      <div className="flex flex-col rounded-xl border bg-white p-3">
+        <div className="text-xs font-semibold text-amber-700">③ AI 交提案 → 上架</div>
+        <p className="mt-2 text-xs leading-5 text-slate-600">普通知识过安全检查后<b>自动上架</b>；改规章或配置的提案停下来等你。</p>
+        <button type="button" onClick={() => goTab("review")}
+          className={`mt-auto rounded-lg px-3 py-2 text-left text-sm font-medium ${pending ? "bg-red-50 text-red-700 ring-1 ring-red-200 hover:bg-red-100" : "bg-emerald-50 text-emerald-700"}`}>
+          {pending ? `有 ${pending} 条等你决定 →` : "没有等你决定的提案 ✓"}
+        </button>
+      </div>
+    </div>
+    <p className="mt-3 rounded-lg bg-amber-50 px-3 py-2 text-xs leading-5 text-amber-900">
+      ⚠️ 这个比喻在这里会失效：真图书馆的书由作者写、馆员审；这里很多书是 <b>AI 自己写、自动上架</b>的。所以才多出两样图书馆没有的东西——「审核与撤销」（随时下架）和「检索质量」的抽考（防止越改越差）。
+    </p>
+    <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+      <span className="text-slate-700"><b>判断标尺</b>：看这页只看两件事——下面三盏灯是不是全绿，右上“等你决定”是不是 0。其余数字是给排查用的。</span>
+      <details className="group">
+        <summary className="cursor-pointer select-none text-primary hover:underline">其他标签页分别是干什么的</summary>
+        <ul className="mt-2 grid gap-1 rounded-lg border bg-white p-3 sm:grid-cols-2">{TAB_GUIDE.map(([k, v]) => <li key={k}><span className="font-medium">{k}</span>：<span className="text-muted-foreground">{v}</span></li>)}</ul>
+      </details>
+    </div>
+  </section>;
+}
+
+function OverviewTab({ goTab, goSearch, openDoc, mounts, pending }: { goTab: (t: KbTab) => void; goSearch: (q: string) => void; openDoc: (m: string, p: string) => void; mounts: Json[]; pending: number }) {
   const { data, error, loading, reload } = useKp("overview");
   if (loading && !data) return <Loading />;
   if (error) return <ErrorBox error={error} retry={reload} />;
   const n = data.numbers;
   const coverage = n.chunks ? Math.round((100 * n.vectors) / n.chunks) : 0;
   const lastReviewDays = data.reminders.last_review_at ? Math.floor((Date.now() - new Date(data.reminders.last_review_at).getTime()) / 86400000) : null;
+  const searches4w = (data.trend || []).slice(-4).reduce((a: number, w: Json) => a + (w.searches || 0), 0);
+  const Q = ({ children }: { children: ReactNode }) => <h3 className="pt-2 text-sm font-semibold text-slate-700">{children}</h3>;
   return <div className="space-y-4">
+    <LibraryGuide mounts={mounts} pending={pending} searches4w={searches4w} goTab={goTab} />
+    <Q>三座书库现在能不能用（灯：绿=正常，橙=索引没跟上，红=打不开）</Q>
     <section className="grid gap-3 md:grid-cols-3">
       {data.lights.map((l: Json) => <button key={l.id} type="button" onClick={() => goTab(l.light === "red" ? "settings" : l.light === "orange" ? "index" : "health")}
         className="flex items-center gap-3 rounded-xl border bg-card p-4 text-left hover:bg-accent/40">
@@ -224,6 +290,7 @@ function OverviewTab({ goTab, goSearch, openDoc }: { goTab: (t: KbTab) => void; 
       </button>)}
     </section>
     <CoverageMap openDoc={openDoc} goSearch={goSearch} />
+    <Q>书库体检数字（正常是灰绿色，出问题会变黄或红）</Q>
     <section className="grid gap-3 md:grid-cols-4 xl:grid-cols-8">
       <Stat label="主库文档" value={n.docs} hint={Object.entries(n.by_type).map(([k, v]) => `${k} ${v}`).join(" · ")} />
       <Stat label="本周改动文件" value={n.week_changed_files} />
@@ -240,7 +307,7 @@ function OverviewTab({ goTab, goSearch, openDoc }: { goTab: (t: KbTab) => void; 
       </ul>
     </Section>}
     <section className="grid gap-4 xl:grid-cols-[minmax(0,1.6fr)_minmax(18rem,.9fr)]">
-      <Section title="近 12 周趋势" hint="文档数来自 Git 历史；检索、提案与生效来自知识平面审计日志（启用后才开始累积）。">
+      <Section title="近 12 周：书在变多吗、AI 在借吗" hint="文档数来自 Git 历史；检索、提案与生效来自知识平面审计日志（启用后才开始累积）。">
         <div className="h-64"><ResponsiveContainer width="100%" height="100%"><LineChart data={data.trend}>
           <CartesianGrid strokeDasharray="3 3" /><XAxis dataKey="week" tick={{ fontSize: 11 }} tickFormatter={(v) => String(v).slice(5)} /><YAxis tick={{ fontSize: 11 }} allowDecimals={false} /><Tooltip /><Legend />
           <Line type="monotone" dataKey="docs" name="文档数" stroke="#2563eb" dot={false} />
@@ -249,21 +316,21 @@ function OverviewTab({ goTab, goSearch, openDoc }: { goTab: (t: KbTab) => void; 
           <Line type="monotone" dataKey="inbox_out" name="生效" stroke="#8b5cf6" dot={false} />
         </LineChart></ResponsiveContainer></div>
       </Section>
-      <Section title="内容缺口：近 7 天零结果查询" hint="Agent 查了但没查到的问题，最直接的“该补什么知识”信号。">
+      <Section title="AI 想借却没借到的（该补什么书）" hint="近 7 天零结果查询。Agent 查了但没查到的问题，最直接的“该补什么知识”信号。">
         {data.zero_hit_queries.length ? <ul className="space-y-1.5 text-sm">{data.zero_hit_queries.map((z: Json) => <li key={z.query} className="flex items-center justify-between gap-2">
           <button type="button" className="truncate text-left text-primary hover:underline" onClick={() => goSearch(z.query)}>{z.query}</button><Badge>{z.count} 次</Badge></li>)}</ul>
           : <Empty>近 7 天没有零结果查询</Empty>}
       </Section>
     </section>
     <section className="grid gap-4 xl:grid-cols-2">
-      <Section title="最近变更（Git）" hint="主库最近 20 次提交">
+      <Section title="最近上架和改动" hint="主库最近 20 次 Git 提交；每次上架、修订、撤销都在这里留痕">
         <ul className="max-h-96 space-y-2 overflow-y-auto text-sm">{data.recent_commits.map((c: Json) => <li key={c.commit} className="rounded-lg border p-2">
           <div className="flex flex-wrap items-center gap-2"><code className="text-xs">{c.commit}</code><span className="text-xs text-muted-foreground">{c.at} · {c.author}</span></div>
           <div className="mt-1">{c.message}</div>
           {c.files.length > 0 && <div className="mt-1 truncate text-xs text-muted-foreground">{c.files.slice(0, 4).join("、")}{c.files.length > 4 ? ` 等 ${c.files.length} 个` : ""}</div>}
         </li>)}</ul>
       </Section>
-      <Section title="热门文档 · 近 30 天" hint={data.hot_formula} actions={<button type="button" className={btnCls} onClick={() => goTab("hot")}>查看全部与明细 →</button>}>
+      <Section title="借阅排行 · 近 30 天" hint={data.hot_formula} actions={<button type="button" className={btnCls} onClick={() => goTab("hot")}>查看全部与明细 →</button>}>
         {data.hot_docs.length ? <ul className="space-y-2 text-sm">{data.hot_docs.slice(0, 6).map((h: Json, i: number) => <li key={`${h.mount}:${h.path}`}>
           <div className="flex items-center justify-between gap-2">
             <button type="button" className="min-w-0 truncate text-left text-primary hover:underline" onClick={() => openDoc(h.mount, h.path)}>{i + 1}. {h.title || h.path}</button>
@@ -597,8 +664,6 @@ function ReviewTab({ onChanged }: { onChanged: () => void }) {
   const poll = useKbPending();
   const shown = new Set((data?.inbox || []).map((x: Json) => x.name));
   const fresh = (poll.data?.items || []).filter((x) => !shown.has(x.name));
-  const [notifyState, setNotifyState] = useState<string>("default");
-  useEffect(() => { setNotifyState(desktopNotifyState()); }, []);
   const act = async (action: string, args: Json, success: string) => {
     try { const r = await kpPost(action, args); toast.success(success + (r.commit ? `（提交 ${r.commit}）` : "")); await after(); }
     catch (e) { toast.error(e instanceof Error ? e.message.slice(0, 400) : String(e)); throw e; }
@@ -612,14 +677,7 @@ function ReviewTab({ onChanged }: { onChanged: () => void }) {
       className="w-full rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-left text-sm text-amber-900 hover:bg-amber-100">
       有 {fresh.length} 条新提案等你审核：{fresh.slice(0, 3).map((x) => `「${x.title}」`).join("、")}{fresh.length > 3 ? " 等" : ""} —— 点这里载入
     </button>}
-    <div className="flex flex-wrap items-center justify-end gap-2 text-[11px] text-muted-foreground">
-      <span>每 {KB_PENDING_INTERVAL_MS / 1000} 秒自动检查新提案{poll.checkedAt ? `，上次 ${poll.checkedAt.toLocaleTimeString("zh-CN", { hour12: false })}` : ""}；你和任何 AI 对话时，它也会在回复末尾提醒你</span>
-      {notifyState === "granted" ? <span className="text-emerald-700">桌面提醒已开启</span>
-        : notifyState === "denied" ? <span className="text-amber-700">浏览器已禁止本站通知：在地址栏左侧的站点设置里改为“允许”</span>
-        : notifyState === "unsupported" ? null
-        : <button type="button" data-testid="kb-enable-notify" className="rounded border border-amber-300 bg-amber-50 px-2 py-0.5 text-amber-900 hover:bg-amber-100"
-            onClick={async () => setNotifyState(await enableDesktopNotify())}>开启桌面提醒</button>}
-    </div>
+    <div className="text-right text-[11px] text-muted-foreground">每 {KB_PENDING_INTERVAL_MS / 1000} 秒自动检查新提案{poll.checkedAt ? `，上次 ${poll.checkedAt.toLocaleTimeString("zh-CN", { hour12: false })}` : ""}</div>
     <Section title={`待你决定的提案（${inbox.length}）`} hint="普通知识提案默认自动生效。留在这里的是：改“规则的规则”（说明书、RSI 通则、门禁）和配置（钩子触发、黄金题）的提案——只能由你采纳；以及被安全检查拦下或撤销过的提案。展开可看 AI 写的采纳前讲解、系统核对的影响和原文差异。"
       actions={<ActionButton variant="outline" size="sm" onAction={reload}>刷新</ActionButton>}>
       {inbox.length ? <div className="space-y-3">{inbox.map((it) => <div key={it.path} className="rounded-lg border p-3" data-testid="kb-review-item">
@@ -1170,18 +1228,30 @@ function FlywheelTab({ goSearch, openDoc }: { goSearch: (q: string) => void; ope
       </div>
       <div className="mt-5 grid gap-3 lg:grid-cols-[1fr_auto_1fr_auto_1fr_auto_1fr] lg:items-stretch">
         {data.stages.map((st: Json, i: number) => <div key={st.key} className="contents">
-          <div className={`rounded-xl border-2 p-3 ${STAGE_COLORS[st.key] || ""}`} data-testid={`kb-flywheel-stage-${st.key}`}>
+          <div className={`flex h-full flex-col rounded-xl border-2 p-3 ${STAGE_COLORS[st.key] || ""}`} data-testid={`kb-flywheel-stage-${st.key}`}>
             <div className="font-semibold">{st.name}</div>
             <div className="mt-0.5 text-xs text-slate-600">{st.what}</div>
             <div className="mt-3 grid grid-cols-2 gap-2">{st.numbers.map((x: Json) => <div key={x.label} className="rounded-lg bg-white/70 p-2">
               <div className="text-[11px] text-slate-500">{x.label}</div><div className="text-lg font-semibold">{x.value ?? "—"}</div></div>)}</div>
-            <div className="mt-2 text-[11px] leading-5 text-slate-600">{st.detail}</div>
+            <div className="mt-auto line-clamp-2 pt-2 text-[11px] leading-5 text-slate-600" title={st.detail}>{st.detail}</div>
           </div>
           {i < data.stages.length - 1 && <div className="hidden items-center justify-center text-2xl text-muted-foreground lg:flex">→</div>}
         </div>)}
       </div>
       <div className="mt-2 text-center text-xs text-muted-foreground">↺ ④ 验证通过后，新方法进入下一轮 ① 使用</div>
     </section>
+
+    {(data.suggestions || []).length > 0 && <Section title="信号说了什么：复盘建议" hint="② 信号环节的解读。每条先给结论，后半句是依据；标“样本不足”的只观察、不动规则。">
+      <ol className="grid gap-2 text-sm md:grid-cols-2">{data.suggestions.map((sg: string, i: number) => {
+        const cut = sg.search(/[：:。]/);
+        const head = cut > 0 && cut < 60 ? sg.slice(0, cut) : sg.slice(0, 48);
+        const rest = sg.slice(head.length).replace(/^[：:。；]/, "");
+        return <li key={i} className="flex gap-2 rounded-lg border bg-amber-50/40 p-3">
+          <span className="mt-0.5 grid h-5 w-5 shrink-0 place-items-center rounded-full bg-amber-500 text-[11px] font-semibold text-white">{i + 1}</span>
+          <div className="min-w-0"><div className="font-medium leading-6">{head}</div>{rest && <div className="mt-0.5 text-xs leading-5 text-muted-foreground">{rest}</div>}</div>
+        </li>;
+      })}</ol>
+    </Section>}
 
     <Section title="方法论：三份元认知文档" hint="飞轮修订的对象。Agent 沉淀前必读说明书；改说明书时以防退化通则为底线；ComfyUI 库按自己的 16 号规范演进。">
       <div className="grid gap-3 xl:grid-cols-3">{data.meta_docs.map((d: Json) => <div key={d.kb_id || d.path} className="rounded-xl border p-3">
