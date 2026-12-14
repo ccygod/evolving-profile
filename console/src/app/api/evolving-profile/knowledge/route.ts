@@ -11,7 +11,7 @@ const ADAPTER_DIR = epStatePath("runtime/host-adapter");
 const READ_ACTIONS = new Set([
   "status", "overview", "search", "read", "browse", "doc", "doc_at", "mount_test", "health", "index_status",
   "schedule_status", "quality", "links", "review_list", "logs", "config_get", "qmd_compare", "usage", "prompt_activity", "meta_review",
-  "coverage", "flywheel",
+  "coverage", "flywheel", "review_pending",
 ]);
 const WRITE_ACTIONS = new Set([
   "index_build", "vectors_reset", "schedule_apply", "reveal", "golden_save", "golden_delete", "golden_run", "review_accept", "review_reject", "review_restore",

@@ -1,6 +1,7 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { useKbPending } from "@/lib/use-kb-pending";
 import { useLocale, useTranslations } from "next-intl";
 import { useBank } from "@/lib/bank-context";
 import { bankRoute } from "@/lib/bank-url";
@@ -28,6 +29,12 @@ interface SidebarProps {
 }
 
 export function Sidebar({ currentTab, onTabChange }: SidebarProps) {
+  // 知识库待审提案：侧栏角标 + 浏览器标签页标题前缀，每 60 秒自动刷新。
+  const kbPending = useKbPending().data?.count ?? 0;
+  useEffect(() => {
+    const base = document.title.replace(/^\(\d+\) /, "");
+    document.title = kbPending > 0 ? `(${kbPending}) ${base}` : base;
+  }, [kbPending]);
   const t = useTranslations("bank.sidebar");
   const tBank = useTranslations("bank");
   const locale = useLocale();
@@ -126,6 +133,13 @@ export function Sidebar({ currentTab, onTabChange }: SidebarProps) {
                         )}
                       />
                       {!isCollapsed && <span className="truncate">{item.label}</span>}
+                      {item.id === "knowledge" && kbPending > 0 && (
+                        <span
+                          className={cn("rounded-full bg-amber-500 text-[10px] font-semibold text-white", isCollapsed ? "absolute right-1 top-1 h-2 w-2" : "ml-auto px-1.5 py-px")}
+                          title={`${kbPending} 条提案等你审核`}
+                          data-testid="kb-pending-badge"
+                        >{isCollapsed ? "" : kbPending}</span>
+                      )}
                     </Link>
                   </li>
                 );

@@ -1,5 +1,7 @@
 "use client";
 
+import { useKbPending, notifyKbPendingChanged, KB_PENDING_INTERVAL_MS } from "@/lib/use-kb-pending";
+
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -167,7 +169,8 @@ export function KnowledgePlaneView() {
   };
   const goSearch = (q: string) => { setSearchSeed(q); setTab("search"); };
   const openDoc = (mount: string, path: string) => { setBrowseSeed({ mount, path }); setTab("browse"); };
-  const pending = status.data?.inbox_pending ?? 0;
+  const pendingPoll = useKbPending();
+  const pending = pendingPoll.data?.count ?? status.data?.inbox_pending ?? 0;
 
   return <div className="space-y-5" data-testid="knowledge-plane">
     <header className="flex flex-col gap-4 rounded-2xl border bg-card p-6 shadow-sm md:flex-row md:items-start md:justify-between">
@@ -590,7 +593,10 @@ function ReviewTab({ onChanged }: { onChanged: () => void }) {
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [rejectQuery, setRejectQuery] = useState("");
   const [epForm, setEpForm] = useState({ title: "", body: "", sources: "" });
-  const after = async () => { await reload(); onChanged(); };
+  const after = async () => { await reload(); onChanged(); notifyKbPendingChanged(); };
+  const poll = useKbPending();
+  const shown = new Set((data?.inbox || []).map((x: Json) => x.name));
+  const fresh = (poll.data?.items || []).filter((x) => !shown.has(x.name));
   const act = async (action: string, args: Json, success: string) => {
     try { const r = await kpPost(action, args); toast.success(success + (r.commit ? `（提交 ${r.commit}）` : "")); await after(); }
     catch (e) { toast.error(e instanceof Error ? e.message.slice(0, 400) : String(e)); throw e; }
@@ -600,6 +606,11 @@ function ReviewTab({ onChanged }: { onChanged: () => void }) {
   const inbox: Json[] = data.inbox;
   const rejected: Json[] = data.rejected.filter((r: Json) => !rejectQuery || `${r.name}${r.reason}`.includes(rejectQuery));
   return <div className="space-y-4">
+    {fresh.length > 0 && <button type="button" onClick={() => void reload()} data-testid="kb-review-fresh"
+      className="w-full rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-left text-sm text-amber-900 hover:bg-amber-100">
+      有 {fresh.length} 条新提案等你审核：{fresh.slice(0, 3).map((x) => `「${x.title}」`).join("、")}{fresh.length > 3 ? " 等" : ""} —— 点这里载入
+    </button>}
+    <div className="text-right text-[11px] text-muted-foreground">每 {KB_PENDING_INTERVAL_MS / 1000} 秒自动检查新提案{poll.checkedAt ? `，上次 ${poll.checkedAt.toLocaleTimeString("zh-CN", { hour12: false })}` : ""}；有新提案时 macOS 也会弹通知</div>
     <Section title={`待你决定的提案（${inbox.length}）`} hint="普通知识提案默认自动生效。留在这里的是：改“规则的规则”（说明书、RSI 通则、门禁）和配置（钩子触发、黄金题）的提案——只能由你采纳；以及被安全检查拦下或撤销过的提案。展开可看 AI 写的采纳前讲解、系统核对的影响和原文差异。"
       actions={<ActionButton variant="outline" size="sm" onAction={reload}>刷新</ActionButton>}>
       {inbox.length ? <div className="space-y-3">{inbox.map((it) => <div key={it.path} className="rounded-lg border p-3" data-testid="kb-review-item">
