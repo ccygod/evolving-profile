@@ -521,7 +521,7 @@ function SearchTab({ seed, openDoc }: { seed: string; openDoc: (m: string, p: st
     {result && <div className={`grid gap-4 ${qmd ? "xl:grid-cols-2" : ""}`}>
       <Section title={`EP 内置后端 · ${result.returned} 条`} hint={`${result.latency_ms} ms · ${result.tokens} tokens · 词法 ${result.retrieval.lexical} · 向量 ${result.retrieval.vector} · 查询词 ${result.query_terms.slice(0, 12).join(" ")}`}>
         {result.items.length ? <ol className="space-y-3">{result.items.map((it: Json, i: number) => <li key={`${it.path}-${it.chunk_index}`} className="rounded-lg border p-3">
-          <div className="flex flex-wrap items-center gap-2 text-xs"><span className="font-semibold">#{i + 1}</span><Badge tone="info">{it.mount}</Badge>
+          <div className="flex flex-wrap items-center gap-2 text-xs"><span className="font-semibold">#{i + 1}</span><Badge tone="info">{it.mount}</Badge>{it.tier && it.tier !== "active" && <Badge tone={it.tier === "unknown" ? undefined : "warn"}>{({ draft: "草稿", archive: "原始材料", hidden: "已过期", unknown: "未标状态" } as Json)[it.tier] ?? it.tier}</Badge>}
             <button type="button" className="min-w-0 truncate text-left font-medium text-primary hover:underline" onClick={() => openDoc(it.mount, it.path)}>{it.path}</button>
             {it.kb_id && <code className="text-muted-foreground">{it.kb_id}</code>}{it.commit && <code className="text-muted-foreground">@{it.commit}</code>}</div>
           {it.heading && <div className="mt-1 text-xs text-muted-foreground">§ {it.heading}</div>}
@@ -529,7 +529,7 @@ function SearchTab({ seed, openDoc }: { seed: string; openDoc: (m: string, p: st
           <div className="mt-2 flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
             <span>融合 {it.scores.fused}</span><span>词法 {it.scores.lexical}</span><span>向量 {it.scores.vector}</span><span>{it.tokens} tokens</span>
             {it.matched_terms.length > 0 && <span>命中：{it.matched_terms.slice(0, 10).join(" ")}</span>}
-            <ActionButton variant="ghost" size="sm" className="h-6 px-2 text-[11px]" successLabel="已加入回归集" onAction={async () => { await kpPost("golden_save", { query: result.query, expect: [it.path], note: "from search tab" }); }}>保存为回归用例</ActionButton>
+            <ActionButton variant="ghost" size="sm" className="h-6 px-2 text-[11px]" successLabel="已加入回归集" onAction={async () => { await kpPost("golden_save", { query: result.query, expect: [{ mount: it.mount, path: it.path }], note: "from search tab" }); }}>保存为回归用例</ActionButton>
           </div>
         </li>)}</ol> : <Empty>没有结果。这条查询会计入“内容缺口”。</Empty>}
       </Section>
@@ -793,14 +793,14 @@ function QualityTab({ goSearch }: { goSearch: (q: string) => void }) {
       <table className="w-full text-sm"><thead><tr className="text-left text-xs text-muted-foreground"><th>问题</th><th>期望命中</th><th>名次</th><th /></tr></thead>
         <tbody>{data.golden_cases.map((c: Json) => { const r = results.find((x: Json) => x.id === c.id); return <tr key={c.id} className="border-t align-top">
           <td className="py-1.5"><button type="button" className="text-left text-primary hover:underline" onClick={() => goSearch(c.query)}>{c.query}</button></td>
-          <td className="text-xs text-muted-foreground">{(c.expect || []).join("、")}</td>
+          <td className="text-xs text-muted-foreground">{(c.expect || []).map((e: Json) => typeof e === "string" ? `${e}（非严格）` : `${e.mount}:${e.path}`).join("、")}</td>
           <td>{r ? (r.rank ? <Badge tone={r.rank === 1 ? "ok" : r.rank <= 3 ? "warn" : "bad"}>#{r.rank}</Badge> : <Badge tone="bad">未命中</Badge>) : "—"}</td>
           <td><ActionButton variant="ghost" size="sm" onAction={async () => { await kpPost("golden_delete", { case_id: c.id }); await reload(); }}><Trash2 className="h-3.5 w-3.5" /></ActionButton></td>
         </tr>; })}</tbody></table>
       <div className="mt-3 grid gap-2 md:grid-cols-[1fr_1fr_auto]">
         <input className={inputCls} placeholder="新问题" value={form.query} onChange={(e) => setForm({ ...form, query: e.target.value })} />
-        <input className={inputCls} placeholder="期望命中的文件（路径片段，逗号分隔）" value={form.expect} onChange={(e) => setForm({ ...form, expect: e.target.value })} />
-        <ActionButton disabled={!form.query.trim() || !form.expect.trim()} onAction={async () => { await kpPost("golden_save", { query: form.query, expect: form.expect.split(/[,，]/).map((s) => s.trim()).filter(Boolean) }); setForm({ query: "", expect: "" }); await reload(); }}>添加</ActionButton>
+        <input className={inputCls} placeholder="期望命中：挂载库:完整路径，如 personal-kb:wiki/学习偏好模型.md（逗号分隔）" value={form.expect} onChange={(e) => setForm({ ...form, expect: e.target.value })} />
+        <ActionButton disabled={!form.query.trim() || !form.expect.trim()} onAction={async () => { await kpPost("golden_save", { query: form.query, expect: form.expect.split(/[,，]/).map((s) => s.trim()).filter(Boolean).map((s) => { const i = s.indexOf(":"); return i > 0 ? { mount: s.slice(0, i), path: s.slice(i + 1) } : s; }) }); setForm({ query: "", expect: "" }); await reload(); }}>添加</ActionButton>
       </div>
     </Section>
   </div>;

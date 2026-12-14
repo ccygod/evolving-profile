@@ -309,10 +309,15 @@ function RagPanel({ state, setState, chooseDirectory, directoryMessage, onSave, 
     <ConfigSaveForm onSave={onSave} className="space-y-4">
       <SectionHeading
         icon={<FolderOpen className="h-4 w-4" />}
-        title={inlineUiText("外部 RAG")}
+        title={inlineUiText("旧版外部 RAG（兼容入口）")}
         description={inlineUiText("只读取外部资料目录，不进入 EP Bank。")}
         message={message}
       />
+      <div className="rounded-md border border-dashed bg-muted/40 px-3 py-2 text-xs leading-relaxed text-muted-foreground">
+        {inlineUiText(
+          "这里是旧版 rag_search 的开关，和 EP 知识库无关。EP 知识库（知识平面：kb_search / kb_read，三个挂载库）独立运行，这里关着不影响它；它的启用状态、挂载库和索引时间在侧栏「知识平面 → 知识库」查看。",
+        )}
+      </div>
       <div className="grid gap-4 md:grid-cols-2">
         <label className="flex items-center gap-2 text-sm">
           <input
