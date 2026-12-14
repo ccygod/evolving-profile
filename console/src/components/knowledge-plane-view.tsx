@@ -791,12 +791,18 @@ function QualityTab({ goSearch }: { goSearch: (q: string) => void }) {
         <CartesianGrid strokeDasharray="3 3" /><XAxis dataKey="at" tick={{ fontSize: 10 }} tickFormatter={(v) => String(v).slice(5, 16)} /><YAxis domain={[0, 1]} tick={{ fontSize: 11 }} /><Tooltip /><Legend />
         <Line dataKey="hit_at_1" name="Hit@1" stroke="#2563eb" dot={false} /><Line dataKey="hit_at_3" name="Hit@3" stroke="#10b981" dot={false} /><Line dataKey="mrr" name="MRR" stroke="#f59e0b" dot={false} />
       </LineChart></ResponsiveContainer></div>}
-      {(latest || data.golden_latest) && <p className="mb-3 text-xs text-muted-foreground">最近一次：{fmtTime((latest || data.golden_latest).at)} · Hit@1 {(latest || data.golden_latest).hit_at_1} · Hit@3 {(latest || data.golden_latest).hit_at_3} · MRR {(latest || data.golden_latest).mrr}</p>}
+      {(latest || data.golden_latest) && (() => { const g = latest || data.golden_latest; const ci = g.hit_at_3_ci95; const fl = g.flips; const ho = g.holdout; return <div className="mb-3 space-y-1 text-xs text-muted-foreground">
+        <p>最近一次（开发集）：{fmtTime(g.at)} · Hit@1 {g.hit_at_1} · Hit@3 {g.hit_at_3}{g.hit_at_3_count ? `（${g.hit_at_3_count}）` : ""}{ci ? ` · 95% 区间 ${ci[0]}–${ci[1]}` : ""} · MRR {g.mrr}</p>
+        {fl && <p>与上次相比：<span className="text-emerald-700">由错变对 {fl.fixed}</span> · <span className={fl.broken ? "font-medium text-red-700" : ""}>由对变错 {fl.broken}</span>{fl.broken ? "（逐题看下面标红的题，确认是检索退化再回退改动）" : ""}</p>}
+        {ho && <p>留出集：{ho.cases} 题 · Hit@3 {ho.hit_at_3}（{ho.hit_at_3_count}）· MRR {ho.mrr}{ho.flips ? ` · 由对变错 ${ho.flips.broken}` : ""}。留出题平时不看逐题名次，只在大改动后看总分，防止照着它调参。</p>}
+        {g.strata && Object.keys(g.strata).length > 0 && <p>分层 Hit@3：{Object.entries(g.strata).map(([k, v]: [string, Json]) => `${({ exact: "精确词", colloquial: "口语", confusable: "易混", multi: "跨篇" } as Json)[k] || k} ${v.hit_at_3}（${v.cases} 题）`).join(" · ")}</p>}
+        {ci && ci[1] - ci[0] > 0.2 && <p>题少时区间很宽：两次运行的总分差在区间内不算退化，以“由对变错”为准。</p>}
+      </div>; })()}
       <table className="w-full text-sm"><thead><tr className="text-left text-xs text-muted-foreground"><th>问题</th><th>期望命中</th><th>名次</th><th /></tr></thead>
-        <tbody>{data.golden_cases.map((c: Json) => { const r = results.find((x: Json) => x.id === c.id); return <tr key={c.id} className="border-t align-top">
-          <td className="py-1.5"><button type="button" className="text-left text-primary hover:underline" onClick={() => goSearch(c.query)}>{c.query}</button></td>
-          <td className="text-xs text-muted-foreground">{(c.expect || []).map((e: Json) => typeof e === "string" ? `${e}（非严格）` : `${e.mount}:${e.path}`).join("、")}</td>
-          <td>{r ? (r.rank ? <Badge tone={r.rank === 1 ? "ok" : r.rank <= 3 ? "warn" : "bad"}>#{r.rank}</Badge> : <Badge tone="bad">未命中</Badge>) : "—"}</td>
+        <tbody>{data.golden_cases.map((c: Json) => { const r = results.find((x: Json) => x.id === c.id); const hold = c.split === "holdout"; const broke = ((latest || data.golden_latest)?.flip_detail?.broken || []).some((x: Json) => x.id === c.id); return <tr key={c.id} className={`border-t align-top ${broke ? "bg-red-50" : ""}`}>
+          <td className="py-1.5">{hold ? <span className="text-muted-foreground">{c.query}</span> : <button type="button" className="text-left text-primary hover:underline" onClick={() => goSearch(c.query)}>{c.query}</button>}</td>
+          <td className="text-xs text-muted-foreground">{hold ? "（留出题，不显示）" : (c.expect || []).map((e: Json) => typeof e === "string" ? `${e}（非严格）` : `${e.mount}:${e.path}`).join("、")}</td>
+          <td>{hold ? <Badge tone="info">留出</Badge> : r ? (r.rank ? <Badge tone={r.rank === 1 ? "ok" : r.rank <= 3 ? "warn" : "bad"}>#{r.rank}</Badge> : <Badge tone="bad">未命中</Badge>) : "—"}</td>
           <td><ActionButton variant="ghost" size="sm" onAction={async () => { await kpPost("golden_delete", { case_id: c.id }); await reload(); }}><Trash2 className="h-3.5 w-3.5" /></ActionButton></td>
         </tr>; })}</tbody></table>
       <div className="mt-3 grid gap-2 md:grid-cols-[1fr_1fr_auto]">
