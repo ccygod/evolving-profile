@@ -6,7 +6,7 @@ import remarkGfm from "remark-gfm";
 import { toast } from "sonner";
 import {
   Activity, AlertTriangle, BookOpen, CheckCircle2, Clock, Flame, Database, FileText, FolderOpen, GitBranch, HeartPulse,
-  Inbox, Link2, ListChecks, RefreshCw, Search, Settings, ShieldCheck, Trash2, XCircle,
+  Inbox, Link2, ListChecks, Map as MapIcon, RefreshCw, Repeat, Search, Settings, ShieldCheck, Trash2, XCircle,
 } from "lucide-react";
 import { CartesianGrid, Legend, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { ActionButton } from "@/components/ui/action-button";
@@ -133,9 +133,10 @@ function copyText(text: string, label = "已复制") {
 
 // ---------------------------------------------------------------- shell
 
-export type KbTab = "overview" | "hot" | "browse" | "search" | "review" | "health" | "index" | "quality" | "links" | "logs" | "settings";
+export type KbTab = "overview" | "flywheel" | "hot" | "browse" | "search" | "review" | "health" | "index" | "quality" | "links" | "logs" | "settings";
 const TABS: { key: KbTab; label: string; icon: typeof Activity }[] = [
   { key: "overview", label: "概况", icon: Activity },
+  { key: "flywheel", label: "飞轮与元认知", icon: Repeat },
   { key: "hot", label: "热门文档", icon: Flame },
   { key: "browse", label: "浏览", icon: FolderOpen },
   { key: "search", label: "搜索", icon: Search },
@@ -173,7 +174,7 @@ export function KnowledgePlaneView() {
       <div>
         <div className="mb-2 flex items-center gap-2 text-xs font-bold uppercase tracking-[0.18em] text-primary"><BookOpen className="h-4 w-4" /> Knowledge Plane · 知识平面</div>
         <h1 className="text-2xl font-semibold tracking-tight">知识库</h1>
-        <p className="mt-2 max-w-3xl text-sm text-muted-foreground">人工维护、Git 版本化的本地知识（方法论、领域长文、原子规则）。与 EP 记忆平面完全隔离：这里的内容不进入事实提取、偏好融合或心智模型；Agent 通过 kb_search / kb_read 查阅，通过 kb_propose 提交到 inbox 等你审核。</p>
+        <p className="mt-2 max-w-3xl text-sm text-muted-foreground">人工维护、Git 版本化的本地知识（方法论、领域长文、原子规则），与 EP 记忆平面完全隔离。Agent 用 kb_search / kb_read 查阅；需要沉淀时先读《沉淀与提炼说明书》判断，再用 kb_propose 提交——过安全检查后自动生效，24 小时内可在「审核与撤销」里一键撤销。</p>
         <div className="mt-3 flex flex-wrap gap-2">
           {(status.data?.mounts || []).map((m: Json) => <span key={m.id} className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-xs">
             <Light light={!m.enabled ? "off" : !m.available ? "red" : m.chunks && m.vectors < m.chunks ? "orange" : "green"} />{m.name}<span className="text-muted-foreground">{m.docs} 篇</span></span>)}
@@ -189,6 +190,7 @@ export function KnowledgePlaneView() {
     </nav>
     {status.error && <ErrorBox error={`知识平面后端不可用：${status.error}`} retry={status.reload} />}
     {tab === "overview" && <OverviewTab goTab={setTab} goSearch={goSearch} openDoc={openDoc} />}
+    {tab === "flywheel" && <FlywheelTab goSearch={goSearch} openDoc={openDoc} />}
     {tab === "hot" && <HotDocsTab goSearch={goSearch} openDoc={openDoc} />}
     {tab === "browse" && <BrowseTab seed={browseSeed} />}
     {tab === "search" && <SearchTab seed={searchSeed} openDoc={openDoc} />}
@@ -218,29 +220,30 @@ function OverviewTab({ goTab, goSearch, openDoc }: { goTab: (t: KbTab) => void; 
         <Light light={l.light} /><div className="min-w-0"><div className="text-sm font-semibold">{l.name}</div><div className="truncate text-xs text-muted-foreground">{l.reason}</div></div>
       </button>)}
     </section>
+    <CoverageMap openDoc={openDoc} goSearch={goSearch} />
     <section className="grid gap-3 md:grid-cols-4 xl:grid-cols-8">
       <Stat label="主库文档" value={n.docs} hint={Object.entries(n.by_type).map(([k, v]) => `${k} ${v}`).join(" · ")} />
       <Stat label="本周改动文件" value={n.week_changed_files} />
-      <Stat label="inbox 待审" value={n.inbox} tone={n.inbox_aged ? "warn" : undefined} hint={n.inbox_aged ? `${n.inbox_aged} 篇超过 7 天` : "无积压"} />
+      <Stat label="被拦下的提案" value={n.inbox} tone={n.inbox ? "warn" : "ok"} hint={n.inbox ? (n.inbox_aged ? `${n.inbox_aged} 篇超过 7 天未处理` : "在「审核与撤销」里查看原因") : "没有被拦下的"} />
       <Stat label="断链" value={n.broken_links} tone={n.broken_links ? "bad" : "ok"} />
       <Stat label="缺字段（wiki）" value={n.missing_frontmatter} tone={n.missing_frontmatter ? "warn" : "ok"} />
       <Stat label="向量覆盖" value={`${coverage}%`} hint={`${n.vectors}/${n.chunks} 片段`} tone={coverage < 100 ? "warn" : "ok"} />
       <Stat label="索引更新" value={<span className="text-sm">{fmtTime(n.last_indexed)}</span>} />
-      <Stat label="上次审阅" value={lastReviewDays === null ? "—" : `${lastReviewDays} 天前`} tone={lastReviewDays !== null && lastReviewDays > 7 ? "warn" : undefined} />
+      <Stat label="最近生效 / 撤销" value={lastReviewDays === null ? "—" : `${lastReviewDays} 天前`} />
     </section>
     {data.reminders.milestones?.length > 0 && <Section title="提醒与里程碑">
       <ul className="space-y-2 text-sm">{data.reminders.milestones.map((m: Json) => <li key={m.name} className="flex items-center gap-2"><Clock className="h-4 w-4 text-muted-foreground" />{m.name}<Badge tone={m.days_left > 0 ? "info" : "ok"}>{m.days_left > 0 ? `还有 ${m.days_left} 天（${m.date}）` : `已到期（${m.date}）`}</Badge></li>)}
-        {n.inbox_aged > 0 && <li className="flex items-center gap-2"><AlertTriangle className="h-4 w-4 text-amber-600" />有 {n.inbox_aged} 篇提案积压超过 7 天，<button type="button" className="text-primary underline" onClick={() => goTab("review")}>去审核</button></li>}
+        {n.inbox_aged > 0 && <li className="flex items-center gap-2"><AlertTriangle className="h-4 w-4 text-amber-600" />有 {n.inbox_aged} 篇被拦下的提案超过 7 天没处理，<button type="button" className="text-primary underline" onClick={() => goTab("review")}>去看原因</button></li>}
       </ul>
     </Section>}
     <section className="grid gap-4 xl:grid-cols-[minmax(0,1.6fr)_minmax(18rem,.9fr)]">
-      <Section title="近 12 周趋势" hint="文档数来自 Git 历史；检索与 inbox 进出来自知识平面审计日志（启用后才开始累积）。">
+      <Section title="近 12 周趋势" hint="文档数来自 Git 历史；检索、提案与生效来自知识平面审计日志（启用后才开始累积）。">
         <div className="h-64"><ResponsiveContainer width="100%" height="100%"><LineChart data={data.trend}>
           <CartesianGrid strokeDasharray="3 3" /><XAxis dataKey="week" tick={{ fontSize: 11 }} tickFormatter={(v) => String(v).slice(5)} /><YAxis tick={{ fontSize: 11 }} allowDecimals={false} /><Tooltip /><Legend />
           <Line type="monotone" dataKey="docs" name="文档数" stroke="#2563eb" dot={false} />
           <Line type="monotone" dataKey="searches" name="检索次数" stroke="#10b981" dot={false} />
           <Line type="monotone" dataKey="inbox_in" name="提案进" stroke="#f59e0b" dot={false} />
-          <Line type="monotone" dataKey="inbox_out" name="审核出" stroke="#8b5cf6" dot={false} />
+          <Line type="monotone" dataKey="inbox_out" name="生效" stroke="#8b5cf6" dot={false} />
         </LineChart></ResponsiveContainer></div>
       </Section>
       <Section title="内容缺口：近 7 天零结果查询" hint="Agent 查了但没查到的问题，最直接的“该补什么知识”信号。">
@@ -595,7 +598,7 @@ function ReviewTab({ onChanged }: { onChanged: () => void }) {
         {data.recent_actions.length ? <ul className="space-y-2 text-sm">{data.recent_actions.map((r: Json) => <li key={r.commit} className="flex items-center justify-between gap-2 rounded border p-2">
           <div className="min-w-0"><code className="text-xs">{r.commit}</code> <span className="text-xs text-muted-foreground">{fmtTime(r.at)}</span><div className="truncate">{r.message}</div></div>
           {r.undoable ? <ActionButton variant="outline" size="sm" successLabel="已撤销" onAction={() => act("review_undo", { commit: r.commit }, "已撤销")}>撤销</ActionButton> : <Badge>超出撤销窗口</Badge>}
-        </li>)}</ul> : <Empty>还没有审核动作</Empty>}
+        </li>)}</ul> : <Empty>还没有生效记录</Empty>}
       </Section>
       <Section title="体检待处理" hint="kb_lint 报出的错误和警告；需要人判断的部分在这里处理。">
         {data.lint ? (data.lint.fails.length + data.lint.warns.length ? <ul className="space-y-1 text-xs">{[...data.lint.fails, ...data.lint.warns].map((l: string) => <li key={l} className={l.includes("FAIL") ? "text-red-600" : "text-amber-700"}>{l}</li>)}</ul> : <Empty>体检全部通过</Empty>) : <Empty>主库没有 kb_lint.py</Empty>}
@@ -611,7 +614,7 @@ function ReviewTab({ onChanged }: { onChanged: () => void }) {
         {data.stale.length ? <ul className="space-y-1 text-sm">{data.stale.map((s: Json) => <li key={s.path} className="flex justify-between gap-2"><span className="truncate">{s.path}</span><Badge tone="warn">{s.stale_after}</Badge></li>)}</ul> : <Empty>没有到期文档（目前 wiki 尚未启用 stale_after 字段）</Empty>}
       </Section>
     </section>
-    <Section title="EP 晋升候选 → inbox" hint="把 EP 中跨会话验证过的通用规律导入为 inbox/ep-*.md，和其他提案走同一审核流程（不会直接进入 wiki）。">
+    <Section title="EP 晋升候选 → inbox" hint="把 EP 中跨会话验证过的通用规律导入为 inbox/ep-*.md，和其他提案一样过安全检查后自动生效，24 小时内可撤销。">
       <div className="grid gap-2">
         <input className={inputCls} placeholder="标题" value={epForm.title} onChange={(e) => setEpForm({ ...epForm, title: e.target.value })} />
         <textarea className={`${inputCls} min-h-28`} placeholder="规律正文（建议附上适用条件、例外和来源）" value={epForm.body} onChange={(e) => setEpForm({ ...epForm, body: e.target.value })} />
@@ -730,7 +733,7 @@ function MetaFlywheel({ goSearch }: { goSearch: (q: string) => void }) {
   if (error) return <ErrorBox error={error} retry={reload} />;
   if (loading && !data) return <Loading />;
   const sd = data.sediment, rd = data.reading, hk = data.hook;
-  return <Section title="元认知飞轮 · 近 30 天信号" hint="每次沉淀和读取都在用元认知（说明书、防退化通则、各库演进规范）；这些信号用来回头改进它。Agent 在你要求复盘时调用 kb_reflect 拿到同一份数据。"
+  return <Section title="当前信号与修订建议 · 近 30 天" hint="每次沉淀和读取都在用元认知（说明书、防退化通则、各库演进规范）；这些信号用来回头改进它。Agent 在你要求复盘时调用 kb_reflect 拿到同一份数据。"
     actions={<ActionButton variant="outline" size="sm" onAction={reload}>刷新</ActionButton>} testId="kb-meta-flywheel">
     <div className="grid gap-3 md:grid-cols-4">
       <Stat label="提案 / 采纳 / 拒绝" value={`${sd.proposals} / ${sd.accepted} / ${sd.rejected}`} />
@@ -765,7 +768,6 @@ function QualityTab({ goSearch }: { goSearch: (q: string) => void }) {
   if (error) return <ErrorBox error={error} retry={reload} />;
   const results = latest?.results || data.golden_latest?.results || [];
   return <div className="space-y-4">
-    <MetaFlywheel goSearch={goSearch} />
     <section className="grid gap-3 md:grid-cols-3 xl:grid-cols-6">
       <Stat label="累计检索" value={data.calls} />
       <Stat label="零结果率" value={data.zero_rate === null ? "—" : `${Math.round(data.zero_rate * 100)}%`} tone={data.zero_rate > 0.2 ? "warn" : undefined} />
@@ -859,7 +861,7 @@ function LogsTab() {
     : r.kind === "read" ? `${r.path}` : r.kind === "write" ? `${r.path || r.commit || ""} ${r.reason ? `· ${r.reason}` : ""} ${r.commit ? `@${r.commit}` : ""}`
     : r.kind === "config" ? `${(r.changed || []).join("、")}` : r.action === "index_build" ? `全量=${r.full} · ${Object.keys(r.report?.mounts || {}).join("、")}` : r.summary || "";
   return <div className="space-y-4">
-    <Section title="审计日志" hint="检索、读取、写入（提案 / 审核 / 撤销）、运维（索引 / 体检 / 回归）、配置变更，全部在这条时间线上。"
+    <Section title="审计日志" hint="检索、读取、写入（提案 / 生效 / 撤销）、运维（索引 / 体检 / 回归）、配置变更，全部在这条时间线上。"
       actions={<><ActionButton variant="outline" size="sm" onAction={reload}>刷新</ActionButton><ActionButton variant="outline" size="sm" onAction={exportAll}>导出 JSONL</ActionButton></>}>
       <form className="mb-3 flex flex-wrap gap-2 text-xs" onSubmit={(e) => { e.preventDefault(); setPage(0); void reload(); }}>
         <select className="rounded border bg-background px-2 py-1" value={filters.kind} onChange={(e) => setFilters({ ...filters, kind: e.target.value })}><option value="">全部类型</option>{Object.entries(KINDS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select>
@@ -911,7 +913,7 @@ function SettingsTab({ onSaved }: { onSaved: () => void }) {
       <span className="text-xs text-muted-foreground">配置文件：{data.path}（保存前会校验；每次修改都会记录前后差异）</span>
       <div className="flex gap-2"><button type="button" className={btnCls} onClick={() => setCfg(structuredClone(data.config))}>放弃修改</button><ActionButton onAction={save} successLabel="已保存">保存设置</ActionButton></div>
     </div>
-    <Section title="挂载点" hint="知识平面读取的本地文件夹。主库（primary）只能有一个，是 inbox 写入和审核的位置；参考库只读。卸载只断开索引，永不删除任何文件。"
+    <Section title="挂载点" hint="知识平面读取的本地文件夹。主库（primary）只能有一个，是提案写入和自动生效的位置；参考库只读。卸载只断开索引，永不删除任何文件。"
       actions={<button type="button" className={btnCls} onClick={() => setCfg({ ...cfg, mounts: [...cfg.mounts, { id: `mount-${cfg.mounts.length + 1}`, name: "新挂载点", path: "", role: "reference", enabled: true, include: ["**/*.md"], exclude: [".git/**", ".obsidian/**", "node_modules/**"], readonly_dirs: [], health_cmd: "" }] })}>＋ 添加挂载点</button>}>
       <div className="space-y-3">{cfg.mounts.map((m: Json, i: number) => <div key={i} className="rounded-lg border p-3" data-testid="kb-mount-row">
         <div className="grid gap-2 md:grid-cols-[8rem_12rem_minmax(0,1fr)_auto]">
@@ -960,7 +962,7 @@ function SettingsTab({ onSaved }: { onSaved: () => void }) {
       </Section>
     </section>
     <section className="grid gap-4 xl:grid-cols-2">
-      <Section title="写入策略" hint="Agent 只能写 inbox；网页只能审核，不能在线编辑正文，永远不能改只读目录。">
+      <Section title="写入策略" hint="Agent 通过提案写入：过安全检查后自动生效，24 小时内可撤销。网页只处理被拦下的提案和撤销，不在线编辑正文，永远不改只读目录。">
         <div className="grid gap-3 text-xs md:grid-cols-2">
           <label>inbox 目录<input className={inputCls} value={w.inbox_dir} onChange={(e) => set(["write", "inbox_dir"], e.target.value)} /></label>
           <label>采纳后移入<input className={inputCls} value={w.accept_dir} onChange={(e) => set(["write", "accept_dir"], e.target.value)} /></label>
@@ -969,6 +971,7 @@ function SettingsTab({ onSaved }: { onSaved: () => void }) {
           {Object.keys(w.prefixes || {}).map((h) => <label key={h}>{h} 文件名前缀<input className={inputCls} value={w.prefixes[h]} onChange={(e) => set(["write", "prefixes", h], e.target.value)} /></label>)}
           <label>撤销窗口（小时）<input type="number" min={1} max={168} className={inputCls} value={w.undo_window_hours} onChange={(e) => set(["write", "undo_window_hours"], Number(e.target.value))} /></label>
           <label className="flex items-center gap-2"><input type="checkbox" checked={w.require_reject_reason} onChange={(e) => set(["write", "require_reject_reason"], e.target.checked)} />拒绝时必须填原因</label>
+          <label className="flex items-center gap-2"><input type="checkbox" checked={w.auto_accept !== false} onChange={(e) => set(["write", "auto_accept"], e.target.checked)} />提案自动生效（关掉后改回人工采纳）</label>
           <label className="flex items-center gap-2"><input type="checkbox" checked={w.auto_commit} onChange={(e) => set(["write", "auto_commit"], e.target.checked)} />提案写入后自动提交 Git</label>
         </div>
       </Section>
@@ -977,8 +980,8 @@ function SettingsTab({ onSaved }: { onSaved: () => void }) {
           <label>每日刷新索引时间<div className="flex gap-1"><input type="time" className={inputCls} value={time} onChange={(e) => setTime(e.target.value)} />
             <ActionButton variant="outline" size="sm" className="h-auto shrink-0" successLabel="已应用" onAction={async () => { const [h, m] = time.split(":").map(Number); await kpPost("schedule_apply", { hour: h, minute: m }); await reload(); }}>应用到定时任务</ActionButton></div></label>
           <label>launchd 任务标签<input className={inputCls} value={sc.launchd_label} onChange={(e) => set(["schedule", "launchd_label"], e.target.value)} /></label>
-          <label>inbox 超过多少篇提醒<input type="number" min={1} className={inputCls} value={sc.inbox_alert_count} onChange={(e) => set(["schedule", "inbox_alert_count"], Number(e.target.value))} /></label>
-          <label>超过多少天未审算积压<input type="number" min={1} className={inputCls} value={sc.inbox_alert_days} onChange={(e) => set(["schedule", "inbox_alert_days"], Number(e.target.value))} /></label>
+          <label>被拦下的提案超过多少篇提醒<input type="number" min={1} className={inputCls} value={sc.inbox_alert_count} onChange={(e) => set(["schedule", "inbox_alert_count"], Number(e.target.value))} /></label>
+          <label>被拦下超过多少天算积压<input type="number" min={1} className={inputCls} value={sc.inbox_alert_days} onChange={(e) => set(["schedule", "inbox_alert_days"], Number(e.target.value))} /></label>
           <label className="md:col-span-2">里程碑（每行“日期 名称”，显示在概况页）<textarea className={`${inputCls} min-h-16`} value={(cfg.integrity?.milestones || []).map((m: Json) => `${m.date} ${m.name}`).join("\n")} onChange={(e) => set(["integrity", "milestones"], e.target.value.split("\n").map((l) => l.trim()).filter(Boolean).map((l) => ({ date: l.slice(0, 10), name: l.slice(10).trim() })))} /></label>
         </div>
       </Section>
@@ -1018,5 +1021,141 @@ function SettingsTab({ onSaved }: { onSaved: () => void }) {
         <button type="button" className={`${btnCls} border-red-300 text-red-700`} onClick={() => { setCfg({ ...cfg, mounts: cfg.mounts.filter((_: Json, j: number) => j !== removeIdx) }); setRemoveIdx(null); }}>卸载（记得保存）</button></div>
     </Modal>}
     <p className="flex items-center gap-1 text-xs text-muted-foreground"><GitBranch className="h-3.5 w-3.5" />所有设置写入 ~/.evolving-profile/knowledge-plane/config.json，不修改 EP 的 runtime-settings.json。</p>
+  </div>;
+}
+
+// ---------------------------------------------------------------- 知识地图（概况顶部）
+
+const TIER_META: { key: string; label: string; color: string }[] = [
+  { key: "active", label: "正式", color: "#10b981" },
+  { key: "draft", label: "草稿", color: "#f59e0b" },
+  { key: "archive", label: "原始资料", color: "#94a3b8" },
+  { key: "unknown", label: "未标状态", color: "#cbd5e1" },
+];
+
+function CoverageMap({ openDoc, goSearch }: { openDoc: (m: string, p: string) => void; goSearch: (q: string) => void }) {
+  const { data, error, loading, reload } = useKp("coverage", { days: 30 });
+  const [open, setOpen] = useState<string | null>(null);
+  if (loading && !data) return <Loading />;
+  if (error) return <ErrorBox error={error} retry={reload} />;
+  return <Section title="知识地图 · 这个知识库都涵盖什么" hint={`${data.note} 点一个方向展开代表文档。`} testId="kb-coverage-map">
+    <div className="grid gap-4 xl:grid-cols-3">
+      {data.mounts.map((m: Json) => {
+        const max = Math.max(1, ...m.directions.map((d: Json) => d.docs));
+        const total = Object.values(m.tiers as Record<string, number>).reduce((a, b) => a + b, 0) || 1;
+        return <div key={m.mount} className="rounded-xl border p-3">
+          <div className="flex items-baseline justify-between gap-2">
+            <div className="font-semibold">{m.name}</div>
+            <div className="text-xs text-muted-foreground">{m.docs} 篇 · {m.chunks} 块</div>
+          </div>
+          <div className="mt-2 flex h-2 overflow-hidden rounded-full bg-muted" title="文档状态分布">
+            {TIER_META.map((t) => (m.tiers[t.key] || 0) > 0 && <div key={t.key} style={{ width: `${(100 * m.tiers[t.key]) / total}%`, background: t.color }} />)}
+          </div>
+          <div className="mt-1 flex flex-wrap gap-x-3 text-[11px] text-muted-foreground">
+            {TIER_META.map((t) => (m.tiers[t.key] || 0) > 0 && <span key={t.key} className="inline-flex items-center gap-1"><span className="inline-block h-2 w-2 rounded-full" style={{ background: t.color }} />{t.label} {m.tiers[t.key]}</span>)}
+          </div>
+          <ul className="mt-3 space-y-1.5">{m.directions.map((d: Json) => {
+            const id = `${m.mount}:${d.key}`;
+            return <li key={id}>
+              <button type="button" onClick={() => setOpen(open === id ? null : id)} className="w-full text-left" data-testid="kb-coverage-direction">
+                <div className="flex items-center justify-between gap-2 text-xs">
+                  <span className="truncate font-medium">{d.label}</span>
+                  <span className="shrink-0 text-muted-foreground">{d.docs} 篇{d.heat > 0 && <span className="ml-1 text-orange-600">· 热度 {d.heat}</span>}</span>
+                </div>
+                <div className="mt-1 h-1.5 rounded-full bg-muted"><div className="h-1.5 rounded-full bg-primary/70" style={{ width: `${(100 * d.docs) / max}%` }} /></div>
+              </button>
+              {open === id && <div className="mt-2 rounded-lg bg-muted/40 p-2 text-xs">
+                <div className="mb-1 text-muted-foreground">{d.key ? <code>{d.key}/</code> : "库根目录"} · 近 30 天被用到 {d.used_docs} 篇</div>
+                <ul className="space-y-1">{d.samples.map((x: Json) => <li key={x.path}><button type="button" className="truncate text-left text-primary hover:underline" onClick={() => openDoc(m.mount, x.path)}>{x.title}</button></li>)}</ul>
+                <button type="button" className="mt-1 text-[11px] text-muted-foreground underline" onClick={() => goSearch(d.label.split(" / ").pop() || d.label)}>按这个方向搜索 →</button>
+              </div>}
+            </li>;
+          })}</ul>
+        </div>;
+      })}
+    </div>
+  </Section>;
+}
+
+// ---------------------------------------------------------------- 飞轮与元认知
+
+const STAGE_COLORS: Record<string, string> = { use: "border-sky-300 bg-sky-50", signal: "border-amber-300 bg-amber-50", revise: "border-violet-300 bg-violet-50", verify: "border-emerald-300 bg-emerald-50" };
+
+const GATES: { when: string; items: string[] }[] = [
+  { when: "写之前", items: ["只在用户明确要求沉淀时动手", "先读《沉淀与提炼说明书》，过“值不值得写”四问", "先查现状，决定融合已有文档还是新建", "单一来源只标草稿，不直接升为正式"] },
+  { when: "写的时候", items: ["密钥 / 隐私检测", "提交前体检：必填字段、ID 唯一、零断链", "原始资料目录只读，任何修改都拦下", "融合修订稿不得短于原文 60%（防整篇被冲掉）"] },
+  { when: "写之后", items: ["每次生效都是一个 Git 提交", "24 小时内可一键撤销", "撤销过的提案不再被自动采纳"] },
+  { when: "改方法时", items: ["修订元认知文档必须附使用信号证据", "只有一条信号支撑的修改只作候选", "已有门禁只能收紧，不能放宽", "改完重跑回归题，成绩不得下降"] },
+];
+
+function FlywheelTab({ goSearch, openDoc }: { goSearch: (q: string) => void; openDoc: (m: string, p: string) => void }) {
+  const { data, error, loading, reload } = useKp("flywheel", { days: 30 });
+  if (loading && !data) return <Loading />;
+  if (error) return <ErrorBox error={error} retry={reload} />;
+  const series = data.golden_series.map((g: Json, i: number) => ({ ...g, idx: i + 1, label: `${i + 1}`, hit3: g.hit_at_3 }));
+  return <div className="space-y-4" data-testid="kb-flywheel">
+    <section className="rounded-2xl border bg-card p-5">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h2 className="text-lg font-semibold">知识库怎么越用越好</h2>
+          <p className="mt-1 max-w-3xl text-sm leading-6 text-muted-foreground">
+            库里除了领域知识，还存着“怎么用这个库”的方法（元认知）：怎么判断值不值得沉淀、怎么查、怎么防止越改越差。Agent 每次读写都按这些方法做；
+            使用中留下的信号（没查到、提醒不准、被拒）再反过来修订方法；每次修订都要过防退化门禁，并用回归题验证没有变差。
+          </p>
+        </div>
+        <div className="flex items-center gap-2"><Badge tone="info">{data.phase}</Badge><ActionButton variant="outline" size="sm" onAction={reload}>刷新</ActionButton></div>
+      </div>
+      <div className="mt-5 grid gap-3 lg:grid-cols-[1fr_auto_1fr_auto_1fr_auto_1fr] lg:items-stretch">
+        {data.stages.map((st: Json, i: number) => <div key={st.key} className="contents">
+          <div className={`rounded-xl border-2 p-3 ${STAGE_COLORS[st.key] || ""}`} data-testid={`kb-flywheel-stage-${st.key}`}>
+            <div className="font-semibold">{st.name}</div>
+            <div className="mt-0.5 text-xs text-slate-600">{st.what}</div>
+            <div className="mt-3 grid grid-cols-2 gap-2">{st.numbers.map((x: Json) => <div key={x.label} className="rounded-lg bg-white/70 p-2">
+              <div className="text-[11px] text-slate-500">{x.label}</div><div className="text-lg font-semibold">{x.value ?? "—"}</div></div>)}</div>
+            <div className="mt-2 text-[11px] leading-5 text-slate-600">{st.detail}</div>
+          </div>
+          {i < data.stages.length - 1 && <div className="hidden items-center justify-center text-2xl text-muted-foreground lg:flex">→</div>}
+        </div>)}
+      </div>
+      <div className="mt-2 text-center text-xs text-muted-foreground">↺ ④ 验证通过后，新方法进入下一轮 ① 使用</div>
+    </section>
+
+    <Section title="方法论：三份元认知文档" hint="飞轮修订的对象。Agent 沉淀前必读说明书；改说明书时以防退化通则为底线；ComfyUI 库按自己的 16 号规范演进。">
+      <div className="grid gap-3 xl:grid-cols-3">{data.meta_docs.map((d: Json) => <div key={d.kb_id || d.path} className="rounded-xl border p-3">
+        <div className="flex flex-wrap items-center gap-2"><Badge tone="info">{d.mount}</Badge>{d.kb_id && <code className="text-[11px]">{d.kb_id}</code>}</div>
+        <button type="button" className="mt-2 text-left font-semibold text-primary hover:underline" onClick={() => d.path && openDoc(d.mount, d.path)}>{d.title || d.path}</button>
+        <div className="mt-1 text-xs text-muted-foreground">{d.role}</div>
+        {d.summary && <p className="mt-2 text-xs leading-5">{d.summary}</p>}
+        {d.outline.length > 0 && <ol className="mt-2 list-inside list-decimal space-y-0.5 text-xs text-slate-600">{d.outline.map((o: string) => <li key={o} className="truncate">{o}</li>)}</ol>}
+        <div className="mt-2 text-[11px] text-muted-foreground">共 {d.revisions.length} 次修订{d.revisions[0] ? `，最近 ${fmtTime(d.revisions[0].at)}` : ""}</div>
+      </div>)}</div>
+    </Section>
+
+    <Section title="机制：防退化门禁" hint="没有人工逐条审核以后，质量靠这四段把关。">
+      <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">{GATES.map((g) => <div key={g.when} className="rounded-xl border p-3">
+        <div className="flex items-center gap-1.5 font-semibold"><ShieldCheck className="h-4 w-4 text-emerald-600" />{g.when}</div>
+        <ul className="mt-2 space-y-1 text-xs leading-5">{g.items.map((x) => <li key={x} className="flex gap-1.5"><span className="text-emerald-600">✓</span><span>{x}</span></li>)}</ul>
+      </div>)}</div>
+    </Section>
+
+    <section className="grid gap-4 xl:grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)]">
+      <Section title="效果：回归题成绩走势" hint="每个点是一次回归运行（横轴为第几次）。题集扩充时成绩会掉，那是新题暴露了盲区，不是检索变差；同一题集前后比较才有意义。">
+        {series.length ? <div className="h-64"><ResponsiveContainer width="100%" height="100%"><LineChart data={series}>
+          <CartesianGrid strokeDasharray="3 3" /><XAxis dataKey="label" tick={{ fontSize: 11 }} /><YAxis domain={[0, 1]} tick={{ fontSize: 11 }} /><Legend />
+          <Tooltip formatter={(v: Json) => v} labelFormatter={(l: Json) => { const g = series[Number(l) - 1]; return g ? `第 ${l} 次 · ${g.reason} · ${g.cases} 道题` : l; }} />
+          <Line type="monotone" dataKey="hit3" name="前3命中率" stroke="#10b981" />
+          <Line type="monotone" dataKey="mrr" name="MRR（排名得分）" stroke="#6366f1" />
+        </LineChart></ResponsiveContainer></div> : <Empty>还没有回归运行记录</Empty>}
+      </Section>
+      <Section title="飞轮转动记录" hint="方法修订（紫）与回归验证（绿）按时间排列。">
+        <ol className="max-h-72 space-y-2 overflow-y-auto text-sm">{data.timeline.map((e: Json, i: number) => <li key={i} className="flex gap-2">
+          <span className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${e.kind === "method" ? "bg-violet-500" : "bg-emerald-500"}`} />
+          <div className="min-w-0"><div className="font-medium">{e.title}<span className="ml-2 text-[11px] font-normal text-muted-foreground">{fmtTime(e.at)}</span></div>
+            <div className="truncate text-xs text-muted-foreground" title={e.detail}>{e.detail}</div></div>
+        </li>)}</ol>
+      </Section>
+    </section>
+
+    <MetaFlywheel goSearch={goSearch} />
   </div>;
 }
