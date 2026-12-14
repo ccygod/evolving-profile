@@ -1190,9 +1190,9 @@ function FlywheelTab({ goSearch, openDoc }: { goSearch: (q: string) => void; ope
           <Line type="monotone" dataKey="mrr" name="MRR（排名得分）" stroke="#6366f1" />
         </LineChart></ResponsiveContainer></div> : <Empty>还没有回归运行记录</Empty>}
       </Section>
-      <Section title="飞轮转动记录" hint="方法修订（紫）与回归验证（绿）按时间排列。">
+      <Section title="飞轮转动记录" hint="方法修订（紫）、你的纠正与待改进信号（橙）、提案采纳或拒绝（蓝）、回归验证（绿）按时间排列。">
         <ol className="max-h-72 space-y-2 overflow-y-auto text-sm">{data.timeline.map((e: Json, i: number) => <li key={i} className="flex gap-2">
-          <span className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${e.kind === "method" ? "bg-violet-500" : "bg-emerald-500"}`} />
+          <span className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${({ method: "bg-violet-500", signal: "bg-amber-500", proposal: "bg-sky-500" } as Json)[e.kind] || "bg-emerald-500"}`} />
           <div className="min-w-0"><div className="font-medium">{e.title}<span className="ml-2 text-[11px] font-normal text-muted-foreground">{fmtTime(e.at)}</span></div>
             <div className="truncate text-xs text-muted-foreground" title={e.detail}>{e.detail}</div></div>
         </li>)}</ol>
