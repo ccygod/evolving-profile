@@ -547,6 +547,40 @@ function SearchTab({ seed, openDoc }: { seed: string; openDoc: (m: string, p: st
 
 // ---------------------------------------------------------------- 4 审核
 
+const pretty = (v: unknown) => v == null ? "（无）" : typeof v === "string" ? v : JSON.stringify(v, null, 2);
+
+function ProposalDetail({ it }: { it: Json }) {
+  const d: Json = it.detail || {};
+  const [tab, setTab] = useState<string>(d.explain ? "explain" : "impact");
+  const tabs: [string, string][] = [["explain", "采纳前讲解"], ["impact", "系统核对的影响"], ["raw", it.diff ? "原文差异" : "原文"]];
+  return <div className="mt-2 rounded-lg border bg-background" data-testid="kb-proposal-detail">
+    <div className="flex gap-1 border-b p-1 text-xs">{tabs.map(([k, l]) => <button key={k} type="button" onClick={() => setTab(k)}
+      className={`rounded px-2 py-1 ${tab === k ? "bg-muted font-medium" : "text-muted-foreground hover:text-foreground"}`}>{l}{k === "explain" && !d.explain ? "（未写）" : ""}</button>)}</div>
+    <div className="space-y-3 p-3 text-sm">
+      {tab === "explain" && (d.explain
+        ? <><p className="text-xs text-muted-foreground">由提案的 AI 按《高吸收讲解协议》撰写，帮你理解采纳后会有什么不同。措辞可能偏乐观：具体改了什么，以「系统核对的影响」为准。</p><Markdown text={d.explain} /></>
+        : <Empty>提案人没有写讲解（普通提案可选；控制面和配置类提案必填）。请看「系统核对的影响」。</Empty>)}
+      {tab === "impact" && <>
+        <div><span className="text-xs text-muted-foreground">这是什么：</span>{d.kind_label && <Badge tone="info">{d.kind_label}</Badge>} {d.what}</div>
+        {d.error && <div className="rounded border border-red-200 bg-red-50 p-2 text-xs text-red-700">推演失败：{d.error}</div>}
+        {d.rationale && <div><div className="text-xs text-muted-foreground">为什么改（提案理由）</div><p className="whitespace-pre-wrap">{d.rationale}</p></div>}
+        {d.impact?.length > 0 && <div><div className="text-xs text-muted-foreground">采纳后会影响什么（系统确定性计算，不依赖 AI 措辞）</div>
+          <ul className="mt-1 list-disc space-y-1 pl-5">{d.impact.map((x: string) => <li key={x}>{x}</li>)}</ul></div>}
+        {d.entries?.length > 0 && <div><div className="text-xs text-muted-foreground">逐条变化（{d.entries.length} 条）：左边是现在，右边是采纳后</div>
+          {d.entries.map((e: Json) => <div key={e.id} className="mt-2 rounded border p-2"><div className="text-xs"><Badge>{e.id}</Badge> {e.change}</div>
+            <div className="mt-1 grid gap-2 md:grid-cols-2"><pre className="whitespace-pre-wrap rounded bg-red-50 p-2 text-xs dark:bg-red-950/30">{e.before ?? "（无）"}</pre>
+              <pre className="whitespace-pre-wrap rounded bg-emerald-50 p-2 text-xs dark:bg-emerald-950/30">{e.after ?? "（移入文末“历史”区，原文保留）"}</pre></div></div>)}</div>}
+        {d.config?.length > 0 && <div><div className="text-xs text-muted-foreground">配置逐项变化（{d.config.length} 项）</div>
+          {d.config.map((c: Json, i: number) => <div key={i} className="mt-2 rounded border p-2"><div className="font-medium">{c.label}</div><p className="text-xs text-muted-foreground">{c.effect}</p>
+            <div className="mt-1 grid gap-2 md:grid-cols-2"><div><div className="text-[11px] text-muted-foreground">现在</div><pre className="max-h-48 overflow-auto whitespace-pre-wrap rounded bg-red-50 p-2 text-xs dark:bg-red-950/30">{pretty(c.before)}</pre></div>
+              <div><div className="text-[11px] text-muted-foreground">采纳后</div><pre className="max-h-48 overflow-auto whitespace-pre-wrap rounded bg-emerald-50 p-2 text-xs dark:bg-emerald-950/30">{pretty(c.after)}</pre></div></div></div>)}</div>}
+        {d.evidence?.length > 0 && <div><div className="text-xs text-muted-foreground">依据</div><ul className="mt-1 list-disc pl-5 text-xs">{d.evidence.map((x: string) => <li key={x}>{x}</li>)}</ul></div>}
+      </>}
+      {tab === "raw" && (it.diff ? <pre className="max-h-96 overflow-auto rounded bg-muted p-2 text-xs">{it.diff}</pre> : <Markdown text={it.preview} />)}
+    </div>
+  </div>;
+}
+
 function ReviewTab({ onChanged }: { onChanged: () => void }) {
   const { data, error, loading, reload } = useKp("review_list");
   const cfg = useKp("config_get");
@@ -566,7 +600,7 @@ function ReviewTab({ onChanged }: { onChanged: () => void }) {
   const inbox: Json[] = data.inbox;
   const rejected: Json[] = data.rejected.filter((r: Json) => !rejectQuery || `${r.name}${r.reason}`.includes(rejectQuery));
   return <div className="space-y-4">
-    <Section title={`被拦下的提案（${inbox.length}）`} hint="提案默认自动生效：新建进 wiki/，或融合进目标文档，并提交 Git。只有被安全检查拦下（密钥、体检不过、修订稿只写了片段、目标冲突）或撤销过的提案才会留在这里，你可以手动采纳或拒绝。"
+    <Section title={`待你决定的提案（${inbox.length}）`} hint="普通知识提案默认自动生效。留在这里的是：改“规则的规则”（说明书、RSI 通则、门禁）和配置（钩子触发、黄金题）的提案——只能由你采纳；以及被安全检查拦下或撤销过的提案。展开可看 AI 写的采纳前讲解、系统核对的影响和原文差异。"
       actions={<ActionButton variant="outline" size="sm" onAction={reload}>刷新</ActionButton>}>
       {inbox.length ? <div className="space-y-3">{inbox.map((it) => <div key={it.path} className="rounded-lg border p-3" data-testid="kb-review-item">
         <div className="flex flex-wrap items-center gap-2">
@@ -577,16 +611,17 @@ function ReviewTab({ onChanged }: { onChanged: () => void }) {
           {it.held && <Badge>已撤回，不再自动生效</Badge>}
         </div>
         {it.blocked_reason && <div className="mt-2 rounded border border-red-200 bg-red-50 p-2 text-xs text-red-700">自动生效被拦下：{it.blocked_reason}</div>}
-        {it.mode === "merge"
+        {it.mode === "config" ? <div className="mt-1 text-xs"><Badge tone="warn">配置变更</Badge> <span className="text-muted-foreground">{it.detail?.what}。只能由你人工采纳，24 小时内可撤销（配置与黄金题还原到采纳前）。</span></div>
+          : it.mode === "merge"
           ? <div className="mt-1 text-xs"><Badge tone="info">融合修订</Badge> <span className="text-muted-foreground">采纳后用这份修订稿替换 <b>{it.merge_into}</b> 的正文（保留原 kb_id，来源取并集，24 小时内可撤销）。展开可看与原文的差异。</span></div>
           : <div className="mt-1 text-xs text-muted-foreground"><Badge>新建</Badge> 采纳后位置：{it.accept_target}{it.target_exists && <span className="text-red-600">（已存在同名文档，需先在 Obsidian 合并）</span>}</div>}
         {it.merge_error && <div className="mt-1 text-xs text-red-600">融合目标找不到：{it.merge_error}</div>}
         {it.similar_rejected.length > 0 && <div className="mt-2 rounded border border-amber-200 bg-amber-50 p-2 text-xs text-amber-800">⚠ 与已拒提案相似：{it.similar_rejected.map((s: Json) => `${s.path}（${Math.round(s.similarity * 100)}%）`).join("、")}</div>}
         {it.similar_wiki.length > 0 && <div className="mt-1 rounded border border-blue-200 bg-blue-50 p-2 text-xs text-blue-800">与已有正文相似：{it.similar_wiki.map((s: Json) => `${s.path}（${Math.round(s.similarity * 100)}%）`).join("、")}</div>}
-        <button type="button" className="mt-2 text-xs text-primary hover:underline" onClick={() => setExpanded({ ...expanded, [it.path]: !expanded[it.path] })}>{expanded[it.path] ? "收起全文" : "展开预览"}</button>
-        {expanded[it.path] && (it.diff ? <pre className="mt-2 max-h-80 overflow-auto rounded bg-muted p-2 text-xs">{it.diff}</pre> : <div className="mt-2 rounded border p-3"><Markdown text={it.preview} /></div>)}
+        <button type="button" className="mt-2 text-xs text-primary hover:underline" onClick={() => setExpanded({ ...expanded, [it.path]: !expanded[it.path] })}>{expanded[it.path] ? "收起详情" : "展开详情：讲解、影响、原文"}</button>
+        {expanded[it.path] && <ProposalDetail it={it} />}
         <div className="mt-3 flex flex-wrap gap-2">
-          <ActionButton size="sm" disabled={it.target_exists || Boolean(it.merge_error)} successLabel="已采纳" onAction={() => act("review_accept", { path: it.path }, it.mode === "merge" ? `已融合进 ${it.merge_into}` : "已采纳并移入 wiki/")}>{it.mode === "merge" ? "采纳并融合" : "采纳"}</ActionButton>
+          <ActionButton size="sm" disabled={it.target_exists || Boolean(it.merge_error)} successLabel="已采纳" onAction={() => act("review_accept", { path: it.path }, it.mode === "config" ? "配置变更已生效" : it.mode === "merge" ? `已融合进 ${it.merge_into}` : "已采纳并移入 wiki/")}>{it.mode === "config" ? "采纳配置变更" : it.mode === "merge" ? "采纳并融合" : "采纳"}</ActionButton>
           <button type="button" className={btnCls} onClick={() => { setRejecting(it); setReason(""); }}>拒绝…</button>
           <ActionButton variant="outline" size="sm" successLabel="已延后" onAction={() => act("review_defer", { path: it.path, days: 7 }, "已延后 7 天")}>延后 7 天</ActionButton>
           {primary && <a className={btnCls} href={`obsidian://open?path=${encodeURIComponent(`${primary.path}/${it.path}`)}`}>在 Obsidian 编辑</a>}
@@ -596,7 +631,9 @@ function ReviewTab({ onChanged }: { onChanged: () => void }) {
     <section className="grid gap-4 xl:grid-cols-2">
       <Section title="最近生效（可撤销）" hint="自动生效和手动采纳的提交都在这里；24 小时内可一键撤销（git revert），撤销过的提案不会再自动生效。">
         {data.recent_actions.length ? <ul className="space-y-2 text-sm">{data.recent_actions.map((r: Json) => <li key={r.commit} className="flex items-center justify-between gap-2 rounded border p-2">
-          <div className="min-w-0"><code className="text-xs">{r.commit}</code> <span className="text-xs text-muted-foreground">{fmtTime(r.at)}</span><div className="truncate">{r.message}</div></div>
+          <div className="min-w-0"><code className="text-xs">{r.commit}</code> <span className="text-xs text-muted-foreground">{fmtTime(r.at)}</span>{r.kind === "config" && <> <Badge tone="warn">配置</Badge></>}<div className="truncate">{r.message}</div>
+            {(r.explain || r.rationale) && <details className="mt-1 text-xs"><summary className="cursor-pointer text-primary">采纳时的讲解与理由</summary>
+              <div className="mt-1 rounded border p-2">{r.explain ? <Markdown text={r.explain} /> : <p className="whitespace-pre-wrap">{r.rationale}</p>}</div></details>}</div>
           {r.undoable ? <ActionButton variant="outline" size="sm" successLabel="已撤销" onAction={() => act("review_undo", { commit: r.commit }, "已撤销")}>撤销</ActionButton> : <Badge>超出撤销窗口</Badge>}
         </li>)}</ul> : <Empty>还没有生效记录</Empty>}
       </Section>
