@@ -947,7 +947,7 @@ function SettingsTab({ onSaved }: { onSaved: () => void }) {
           <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={r.vector_enabled} onChange={(e) => set(["retrieval", "vector_enabled"], e.target.checked)} />启用向量检索</label>
           {([["lexical_weight", "词法权重", 0, 1, 0.1], ["vector_weight", "向量权重", 0, 1, 0.1], ["top_k", "默认返回条数", 1, 50, 1], ["min_score", "最低融合分", 0, 1, 0.001], ["token_budget", "单次返回 Token 上限", 200, 32000, 100], ["chunk_chars", "切块长度（字符，改后需全量重建）", 200, 4000, 50]] as const).map(([k, label, min, max, step]) =>
             <label key={k} className="text-xs">{label}<input type="number" min={min} max={max} step={step} className={inputCls} value={r[k]} onChange={(e) => set(["retrieval", k], Number(e.target.value))} /></label>)}
-          <label className="text-xs">融合方式<select className={inputCls} value={r.fusion} onChange={(e) => set(["retrieval", "fusion"], e.target.value)}><option value="rrf">RRF（按名次融合）</option></select></label>
+          <label className="text-xs">融合方式<select className={inputCls} value={r.fusion} onChange={(e) => set(["retrieval", "fusion"], e.target.value)}><option value="zscore">标准化加权（推荐）</option><option value="rrf">RRF（按名次融合，旧）</option></select></label>
         </div>
       </Section>
       <Section title="路由与权限">
