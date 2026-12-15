@@ -2,7 +2,7 @@
 
 import { useKbPending, notifyKbPendingChanged, KB_PENDING_INTERVAL_MS } from "@/lib/use-kb-pending";
 
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { toast } from "sonner";
@@ -13,6 +13,7 @@ import {
 import { CartesianGrid, Legend, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { ActionButton } from "@/components/ui/action-button";
 import { KnowledgeGraph } from "@/components/knowledge-graph";
+import { KnowledgeStructure } from "@/components/knowledge-structure";
 
 // ---------------------------------------------------------------- data access
 
@@ -61,7 +62,7 @@ const fmtTime = (v?: string | number | null) => {
 };
 
 function Section({ title, hint, actions, children, testId }: { title: ReactNode; hint?: ReactNode; actions?: ReactNode; children: ReactNode; testId?: string }) {
-  return <section className="rounded-xl border bg-card p-4" data-testid={testId}>
+  return <section className="scroll-mt-4 rounded-xl border bg-card p-4" data-testid={testId} id={testId}>
     <div className="mb-3 flex flex-wrap items-start justify-between gap-3">
       <div><h2 className="text-sm font-semibold">{title}</h2>{hint && <p className="mt-1 text-xs text-muted-foreground">{hint}</p>}</div>
       {actions && <div className="flex flex-wrap items-center gap-2">{actions}</div>}
@@ -70,13 +71,15 @@ function Section({ title, hint, actions, children, testId }: { title: ReactNode;
   </section>;
 }
 
-function Stat({ label, value, hint, tone }: { label: string; value: ReactNode; hint?: ReactNode; tone?: "ok" | "warn" | "bad" }) {
+function Stat({ label, value, hint, tone, onClick, action }: { label: string; value: ReactNode; hint?: ReactNode; tone?: "ok" | "warn" | "bad"; onClick?: () => void; action?: string }) {
   const color = tone === "bad" ? "text-red-600" : tone === "warn" ? "text-amber-600" : "";
-  return <div className="rounded-xl border bg-card p-4">
-    <div className="text-xs text-muted-foreground">{label}</div>
+  const body = <>
+    <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground"><span>{label}</span>{onClick && <span className="text-primary opacity-60 group-hover:opacity-100">{action || "查看"} →</span>}</div>
     <div className={`mt-2 text-2xl font-semibold ${color}`}>{value}</div>
     {hint && <div className="mt-1 text-xs text-muted-foreground">{hint}</div>}
-  </div>;
+  </>;
+  return onClick ? <button type="button" onClick={onClick} className="group rounded-xl border bg-card p-4 text-left transition hover:border-primary/50 hover:bg-accent/40 hover:shadow-sm">{body}</button>
+    : <div className="rounded-xl border bg-card p-4">{body}</div>;
 }
 
 function Light({ light }: { light: string }) {
@@ -124,6 +127,136 @@ function Modal({ title, onClose, children, wide }: { title: ReactNode; onClose: 
   </div>;
 }
 
+// ---------------------------------------------------------------- navigation: every path, kb_id and commit on the page is clickable
+
+export type BrowseSeed = { mount?: string; path?: string; type?: string; status?: string; q?: string; nonce?: number };
+type LogsSeed = { kind?: string; host?: string; q?: string; nonce?: number };
+type DocRef = { mount: string; path: string };
+type KbNav = {
+  peek: (mount: string, path: string) => void;          // slide-out preview, keeps the current tab
+  read: (mount: string, path: string) => void;          // full reader in 浏览与阅读
+  commit: (mount: string, commit: string) => void;      // commit detail dialog
+  goTab: (t: KbTab) => void;
+  goSearch: (q: string) => void;
+  browse: (seed: BrowseSeed) => void;
+  logs: (seed: LogsSeed) => void;
+  locate: (mount: string, path: string) => void;        // knowledge graph centred on one document
+  index: { nodes: Map<string, Json>; byStem: Map<string, string>; byKb: Map<string, string>; mounts: Json[]; data: Json | null };
+};
+const KbNavCtx = createContext<KbNav | null>(null);
+const useNav = () => { const nav = useContext(KbNavCtx); if (!nav) throw new Error("KbNav missing"); return nav; };
+
+function buildIndex(graph: Json | null): KbNav["index"] {
+  const nodes = new Map<string, Json>(); const byStem = new Map<string, string>(); const byKb = new Map<string, string>();
+  for (const n of graph?.nodes || []) {
+    nodes.set(n.id, n);
+    const stem = String(n.path).split("/").pop()!.replace(/\.md$/, "");
+    if (!byStem.has(`${n.mount}:${stem}`)) byStem.set(`${n.mount}:${stem}`, n.id);
+    if (!byStem.has(stem)) byStem.set(stem, n.id);
+    if (n.kb_id && !byKb.has(n.kb_id)) byKb.set(n.kb_id, n.id);
+  }
+  return { nodes, byStem, byKb, mounts: graph?.mounts || [], data: graph };
+}
+const primaryMountOf = (nav: KbNav) => (nav.index.mounts.find((m: Json) => m.role === "primary") || nav.index.mounts[0])?.id || "personal-kb";
+const splitId = (id: string): DocRef => { const i = id.indexOf(":"); return { mount: id.slice(0, i), path: id.slice(i + 1) }; };
+
+/** A document reference that opens the preview drawer. `id` may be "mount:path"; otherwise give mount + path. */
+function DocLink({ mount, path, title, className, mono }: { mount: string; path: string; title?: ReactNode; className?: string; mono?: boolean }) {
+  const nav = useNav();
+  const node = nav.index.nodes.get(`${mount}:${path}`);
+  return <button type="button" onClick={(e) => { e.stopPropagation(); nav.peek(mount, path); }} title={`${path} · 点击预览`}
+    className={`max-w-full truncate text-left text-primary underline decoration-primary/30 underline-offset-2 hover:decoration-primary ${mono ? "font-mono text-[11px]" : ""} ${className || ""}`}>{title ?? node?.title ?? path}</button>;
+}
+
+function CommitLink({ mount, commit }: { mount: string; commit: string }) {
+  const nav = useNav();
+  return <button type="button" onClick={(e) => { e.stopPropagation(); nav.commit(mount, commit); }} title="查看这次提交改了什么"
+    className="rounded bg-muted px-1 font-mono text-xs text-primary hover:bg-primary/10">{commit}</button>;
+}
+
+/** kb-… ids inside free text become links when they belong to a known document. */
+function KbText({ text }: { text: string }) {
+  const nav = useNav();
+  const parts = String(text || "").split(/(kb-[A-Za-z0-9_-]+)/g);
+  return <>{parts.map((p, i) => { const id = i % 2 ? nav.index.byKb.get(p) : undefined; if (!id) return <span key={i}>{p}</span>;
+    const ref = splitId(id); return <DocLink key={i} mount={ref.mount} path={ref.path} title={p} mono />; })}</>;
+}
+
+const CHANGE_LABEL: Record<string, [string, "ok" | "warn" | "bad" | "info" | undefined]> = { A: ["新增", "ok"], M: ["修改", "info"], D: ["删除", "bad"], R: ["改名", "warn"], C: ["复制", undefined] };
+
+function DiffView({ diff }: { diff: string }) {
+  return <pre className="max-h-[50vh] overflow-auto rounded-lg border bg-muted/40 p-3 text-[11px] leading-5">{diff.split("\n").map((line, i) => <div key={i}
+    className={line.startsWith("+++") || line.startsWith("---") ? "font-semibold text-slate-500" : line.startsWith("+") ? "bg-emerald-50 text-emerald-800" : line.startsWith("-") ? "bg-red-50 text-red-800" : line.startsWith("@@") ? "text-sky-700" : line.startsWith("diff ") ? "mt-2 border-t pt-2 font-semibold" : ""}>{line || " "}</div>)}</pre>;
+}
+
+function CommitDialog({ mount, commit, onClose }: { mount: string; commit: string; onClose: () => void }) {
+  const { data, error, loading } = useKp("commit_detail", { commit, mount_id: mount }, [commit, mount]);
+  const nav = useNav();
+  const mountName = nav.index.mounts.find((m: Json) => m.id === mount)?.name || mount;
+  return <Modal wide title={<span>提交 <code>{commit}</code> · {mountName}</span>} onClose={onClose}>
+    {loading && !data ? <Loading /> : error ? <ErrorBox error={error} /> : data.status !== "ok" ? <Empty>这个库里找不到这次提交</Empty> : <div className="space-y-4" data-testid="kb-commit-dialog">
+      <div><div className="text-base font-medium">{data.message}</div><div className="mt-1 text-xs text-muted-foreground">{data.at} · {data.author} · {data.files.length} 个文件</div>
+        {data.body && <pre className="mt-2 whitespace-pre-wrap rounded-lg bg-muted/50 p-2 text-xs">{data.body}</pre>}</div>
+      <div><h4 className="mb-2 text-xs font-semibold text-muted-foreground">改了哪些文件（点 .md 文件预览当前内容）</h4>
+        <ul className="space-y-1 text-sm">{data.files.map((f: Json) => { const [label, tone] = CHANGE_LABEL[f.change] || [f.change, undefined]; const md = f.path.endsWith(".md") && f.change !== "D";
+          return <li key={f.path} className="flex items-center gap-2"><Badge tone={tone}>{label}</Badge>
+            {md ? <DocLink mount={mount} path={f.path} title={f.path} mono /> : <span className="truncate font-mono text-[11px] text-muted-foreground">{f.path}</span>}
+            <span className="ml-auto shrink-0 font-mono text-[11px]">{f.added != null && <span className="text-emerald-700">+{f.added}</span>} {f.deleted != null && <span className="text-red-700">−{f.deleted}</span>}</span></li>; })}</ul></div>
+      <details><summary className="cursor-pointer text-xs font-semibold text-primary">逐行改动（绿色是新增，红色是删除）</summary><div className="mt-2"><DiffView diff={data.diff} /></div>
+        {data.diff_truncated && <p className="mt-1 text-xs text-muted-foreground">改动太长，只显示前一部分。</p>}</details>
+    </div>}
+  </Modal>;
+}
+
+function DocPeek({ mount, path, onClose }: { mount: string; path: string; onClose: () => void }) {
+  const nav = useNav();
+  const { data, error, loading } = useKp("doc", { path, mount_id: mount }, [path, mount]);
+  useEffect(() => { const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") onClose(); }; window.addEventListener("keydown", onKey); return () => window.removeEventListener("keydown", onKey); }, [onClose]);
+  const node = nav.index.nodes.get(`${mount}:${path}`);
+  const mountName = nav.index.mounts.find((m: Json) => m.id === mount)?.name || mount;
+  const resolve = (name: string) => { const stem = name.split("#")[0].split("|")[0].split("/").pop()!.replace(/\.md$/, ""); return nav.index.byStem.get(`${mount}:${stem}`) || nav.index.byStem.get(stem); };
+  const fm = data?.frontmatter || {};
+  const List = ({ title, ids, empty }: { title: string; ids: string[]; empty: string }) => <div>
+    <div className="mb-1 text-xs font-semibold text-muted-foreground">{title}（{ids.length}）</div>
+    {ids.length ? <ul className="space-y-0.5 text-xs">{ids.map((id) => { const r = splitId(id); return <li key={id} className="truncate"><DocLink mount={r.mount} path={r.path} />{r.mount !== mount && <span className="ml-1 text-[10px] text-muted-foreground">（{nav.index.mounts.find((m: Json) => m.id === r.mount)?.name || r.mount}）</span>}</li>; })}</ul>
+      : <p className="text-xs text-muted-foreground">{empty}</p>}</div>;
+  return <div className="fixed inset-0 z-50 flex justify-end bg-slate-950/30" onClick={onClose} data-testid="kb-doc-peek">
+    <aside className="flex h-full w-full max-w-2xl flex-col border-l bg-card shadow-2xl" onClick={(e) => e.stopPropagation()}>
+      <div className="flex items-start gap-3 border-b p-4">
+        <div className="min-w-0 flex-1">
+          <div className="text-xs text-muted-foreground">{mountName}{node?.folder && node.folder !== "(根目录)" ? ` › ${node.folder}` : ""}</div>
+          <h3 className="mt-0.5 text-lg font-semibold leading-snug">{node?.title || data?.title || path}</h3>
+          <button type="button" className="mt-1 break-all text-left font-mono text-[11px] text-muted-foreground hover:text-primary" title="复制完整路径" onClick={() => data?.abs_path && copyText(data.abs_path, "已复制路径")}>{path}</button>
+        </div>
+        <button type="button" onClick={onClose} className="rounded-md px-2 py-1 text-muted-foreground hover:bg-accent" aria-label="关闭">✕</button>
+      </div>
+      <div className="flex flex-wrap gap-2 border-b px-4 py-2">
+        <button type="button" className="rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground" onClick={() => { onClose(); nav.read(mount, path); }}>完整阅读</button>
+        <button type="button" className={btnCls.replace("py-2", "py-1.5")} onClick={() => { onClose(); nav.locate(mount, path); }}>在知识图谱中定位</button>
+        {data?.obsidian_uri && <a className={btnCls.replace("py-2", "py-1.5")} href={data.obsidian_uri}>在 Obsidian 中打开</a>}
+        {data?.abs_path && <button type="button" className={btnCls.replace("py-2", "py-1.5")} onClick={() => copyText(data.abs_path, "已复制路径")}>复制路径</button>}
+      </div>
+      <div className="flex-1 space-y-4 overflow-y-auto p-4">
+        {loading && !data ? <Loading /> : error || data?.status !== "ok" ? <ErrorBox error={error || String(data?.status)} /> : <>
+          <div className="flex flex-wrap gap-1.5 text-xs">
+            {fm.id && <Badge>kb_id {fm.id}</Badge>}{fm.type && <Badge tone="info">{fm.type}</Badge>}{fm.status && <Badge tone={fm.status === "active" ? "ok" : fm.status === "draft" ? "warn" : undefined}>{fm.status}</Badge>}
+            {data.readonly && <Badge tone="warn">只读原文</Badge>}{data.commit && <span className="inline-flex items-center gap-1 text-muted-foreground">当前版本 <CommitLink mount={mount} commit={data.commit} /></span>}
+          </div>
+          <div className="grid gap-3 rounded-xl border bg-muted/20 p-3 sm:grid-cols-3">
+            <List title="它链接到" ids={[...new Set((data.outlinks || []).map((o: string) => resolve(o)).filter(Boolean) as string[])]} empty="没有链接别的文档" />
+            <List title="链接到它" ids={(data.backlinks || []).map((b: string) => `${mount}:${b}`)} empty="还没有文档链接到这里" />
+            <List title="用 kb_id 引用它" ids={(data.kb_referenced_by_full || []).map((r: Json) => `${r.mount}:${r.path}`)} empty="无" />
+          </div>
+          {(data.outlinks || []).some((o: string) => !resolve(o)) && <p className="text-xs text-red-600">断链：{(data.outlinks || []).filter((o: string) => !resolve(o)).join("、")}</p>}
+          {data.history?.length > 0 && <div><div className="mb-1 text-xs font-semibold text-muted-foreground">改动历史（点提交号看改了什么）</div>
+            <ul className="space-y-1 text-xs">{data.history.slice(0, 6).map((h: Json) => <li key={h.commit} className="flex items-baseline gap-2"><CommitLink mount={mount} commit={h.commit} /><span className="shrink-0 text-muted-foreground">{h.at}</span><span className="truncate">{h.message}</span></li>)}</ul></div>}
+          <div className="rounded-xl border p-5"><Markdown text={data.body} onWikiLink={(name) => { const id = resolve(name); if (id) { const r = splitId(id); nav.peek(r.mount, r.path); } else toast.error(`找不到「${name}」，可能是断链`); }} /></div>
+        </>}
+      </div>
+    </aside>
+  </div>;
+}
+
 const WIKILINK_RE = /\[\[([^\]|#\n]+)(#[^\]|\n]*)?(?:\|([^\]\n]+))?\]\]/g;
 
 // Obsidian-style [[name]] / [[name|alias]] become real links (kbwiki:name); without a handler they render as plain text.
@@ -152,9 +285,10 @@ function copyText(text: string, label = "已复制") {
 
 // ---------------------------------------------------------------- shell
 
-export type KbTab = "overview" | "graph" | "flywheel" | "hot" | "browse" | "search" | "review" | "health" | "index" | "quality" | "links" | "logs" | "settings";
+export type KbTab = "overview" | "structure" | "graph" | "flywheel" | "hot" | "browse" | "search" | "review" | "health" | "index" | "quality" | "links" | "logs" | "settings";
 const TABS: { key: KbTab; label: string; icon: typeof Activity }[] = [
   { key: "overview", label: "概况", icon: Activity },
+  { key: "structure", label: "结构与机制", icon: MapIcon },
   { key: "browse", label: "浏览与阅读", icon: FolderOpen },
   { key: "graph", label: "知识图谱", icon: Network },
   { key: "search", label: "搜索", icon: Search },
@@ -172,8 +306,14 @@ const TABS: { key: KbTab; label: string; icon: typeof Activity }[] = [
 export function KnowledgePlaneView() {
   const [tab, setTabState] = useState<KbTab>("overview");
   const [searchSeed, setSearchSeed] = useState("");
-  const [browseSeed, setBrowseSeed] = useState<{ mount?: string; path?: string } | null>(null);
+  const [browseSeed, setBrowseSeed] = useState<BrowseSeed | null>(null);
+  const [logsSeed, setLogsSeed] = useState<LogsSeed | null>(null);
+  const [graphFocus, setGraphFocus] = useState<string | null>(null);
+  const [peek, setPeek] = useState<DocRef | null>(null);
+  const [commitSel, setCommitSel] = useState<{ mount: string; commit: string } | null>(null);
   const status = useKp("status");
+  const graph = useKp("graph");
+  const index = useMemo(() => buildIndex(graph.data), [graph.data]);
 
   useEffect(() => {
     const fromUrl = new URLSearchParams(window.location.search).get("kbTab") as KbTab | null;
@@ -186,20 +326,30 @@ export function KnowledgePlaneView() {
     window.history.replaceState(null, "", url.toString());
   };
   const goSearch = (q: string) => { setSearchSeed(q); setTab("search"); };
-  const openDoc = (mount: string, path: string) => { setBrowseSeed({ mount, path }); setTab("browse"); };
+  const read = (mount: string, path: string) => { setBrowseSeed({ mount, path, nonce: Date.now() }); setTab("browse"); };
+  // Every list of documents on this page opens the preview drawer first; 「完整阅读」 inside it goes to the reader.
+  const openDoc = (mount: string, path: string) => { setCommitSel(null); setPeek({ mount, path }); };
+  const nav: KbNav = {
+    peek: openDoc, read, goTab: setTab, goSearch, index,
+    commit: (mount, commit) => setCommitSel({ mount, commit }),
+    browse: (seed) => { setBrowseSeed({ ...seed, nonce: Date.now() }); setTab("browse"); },
+    logs: (seed) => { setLogsSeed({ ...seed, nonce: Date.now() }); setTab("logs"); },
+    locate: (mount, path) => { setGraphFocus(`${mount}:${path}`); setTab("graph"); },
+  };
   const pendingPoll = useKbPending();
   const pending = pendingPoll.data?.count ?? status.data?.inbox_pending ?? 0;
   const friction = pendingPoll.data?.friction;
 
-  return <div className="space-y-5" data-testid="knowledge-plane">
+  return <KbNavCtx.Provider value={nav}><div className="space-y-5" data-testid="knowledge-plane">
     <header className="flex flex-col gap-4 rounded-2xl border bg-card p-6 shadow-sm md:flex-row md:items-start md:justify-between">
       <div>
         <div className="mb-2 flex items-center gap-2 text-xs font-bold uppercase tracking-[0.18em] text-primary"><BookOpen className="h-4 w-4" /> Knowledge Plane · 知识平面</div>
         <h1 className="text-2xl font-semibold tracking-tight">知识库</h1>
         <p className="mt-2 max-w-3xl text-sm text-muted-foreground">人工维护、Git 版本化的本地知识（方法论、领域长文、原子规则），与 EP 记忆平面完全隔离。Agent 用 kb_search / kb_read 查阅；需要沉淀时先读《沉淀与提炼说明书》判断，再用 kb_propose 提交——过安全检查后自动生效，24 小时内可在「审核与撤销」里一键撤销。</p>
         <div className="mt-3 flex flex-wrap gap-2">
-          {(status.data?.mounts || []).map((m: Json) => <span key={m.id} className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-xs">
-            <Light light={!m.enabled ? "off" : !m.available ? "red" : m.chunks && m.vectors < m.chunks ? "orange" : "green"} />{m.name}<span className="text-muted-foreground">{m.docs} 篇</span></span>)}
+          {(status.data?.mounts || []).map((m: Json) => <button type="button" key={m.id} onClick={() => nav.browse({ mount: m.id })} title={`浏览${m.name}的全部文档`}
+            className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-xs hover:border-primary/50 hover:bg-accent">
+            <Light light={!m.enabled ? "off" : !m.available ? "red" : m.chunks && m.vectors < m.chunks ? "orange" : "green"} />{m.name}<span className="text-muted-foreground">{m.docs} 篇 →</span></button>)}
         </div>
       </div>
       <ActionButton variant="outline" type="button" onAction={async () => { await status.reload(); }} className="inline-flex items-center gap-2"><RefreshCw className="h-4 w-4" /> 刷新</ActionButton>
@@ -217,17 +367,20 @@ export function KnowledgePlaneView() {
     {tab === "overview" && <OverviewTab goTab={setTab} goSearch={goSearch} openDoc={openDoc} mounts={status.data?.mounts || []} pending={pending} />}
     {tab === "flywheel" && <FlywheelTab goSearch={goSearch} openDoc={openDoc} />}
     {tab === "hot" && <HotDocsTab goSearch={goSearch} openDoc={openDoc} />}
-    {tab === "browse" && <BrowseTab seed={browseSeed} />}
-    {tab === "graph" && <GraphTab openDoc={openDoc} />}
+    {tab === "structure" && (graph.data ? <KnowledgeStructure graph={graph.data} status={status.data} nav={{ peek: openDoc, browse: nav.browse, goTab: (t) => setTab(t as KbTab), logs: nav.logs, locate: nav.locate }} /> : graph.error ? <ErrorBox error={graph.error} retry={graph.reload} /> : <Loading />)}
+    {tab === "browse" && <BrowseTab key={browseSeed?.nonce} seed={browseSeed} />}
+    {tab === "graph" && (graph.data ? <KnowledgeGraph key={graphFocus || "all"} data={graph.data} openDoc={openDoc} focus={graphFocus} defaultMount={(status.data?.mounts || []).find((m: Json) => m.role === "primary")?.id} /> : <Loading />)}
     {tab === "search" && <SearchTab seed={searchSeed} openDoc={openDoc} />}
     {tab === "review" && <ReviewTab onChanged={status.reload} />}
     {tab === "health" && <HealthTab />}
     {tab === "index" && <IndexTab />}
     {tab === "quality" && <QualityTab goSearch={goSearch} />}
     {tab === "links" && <LinksTab openDoc={openDoc} />}
-    {tab === "logs" && <LogsTab />}
+    {tab === "logs" && <LogsTab key={logsSeed?.nonce} seed={logsSeed} />}
     {tab === "settings" && <SettingsTab onSaved={status.reload} />}
-  </div>;
+    {peek && <DocPeek key={`${peek.mount}:${peek.path}`} mount={peek.mount} path={peek.path} onClose={() => setPeek(null)} />}
+    {commitSel && <CommitDialog mount={commitSel.mount} commit={commitSel.commit} onClose={() => setCommitSel(null)} />}
+  </div></KbNavCtx.Provider>;
 }
 
 // ---------------------------------------------------------------- 1 概况
@@ -242,6 +395,7 @@ const LIBRARY_ROLES: Record<string, { what: string; who: string }> = {
 };
 
 const TAB_GUIDE: [string, string][] = [
+  ["结构与机制", "一页看懂：有哪几座书库和书架、每篇书是什么类型、一篇知识怎么进来被用再变好、谁能改什么"],
   ["飞轮与元认知", "图书馆的“规章制度”怎么越用越好：用 → 发现问题 → 改规章 → 抽考验证"],
   ["热门文档", "借阅排行：哪些书被 AI 查得最多、读得最多"],
   ["浏览与阅读 / 搜索", "自己逛书架、按路径看每篇书（排版后的正文、它链接谁、谁链接它）/ 查目录，看 AI 会查到什么"],
@@ -254,6 +408,7 @@ const TAB_GUIDE: [string, string][] = [
 ];
 
 function LibraryGuide({ mounts, pending, searches4w, goTab }: { mounts: Json[]; pending: number; searches4w: number; goTab: (t: KbTab) => void }) {
+  const nav = useNav();
   return <section className="rounded-2xl border bg-gradient-to-br from-sky-50 to-white p-5" data-testid="kb-library-guide">
     <h2 className="text-base font-semibold">一句话：知识库是 AI 的<b>私人图书馆</b>——AI 干活前来借书，想补充时交提案，你只管审核。</h2>
     <div className="mt-4 grid items-stretch gap-3 lg:grid-cols-[1.4fr_auto_1fr_auto_1fr]">
@@ -261,14 +416,15 @@ function LibraryGuide({ mounts, pending, searches4w, goTab }: { mounts: Json[]; 
         <div className="text-xs font-semibold text-sky-700">① 三座书库（放什么、谁来写）</div>
         <ul className="mt-2 space-y-2 text-xs leading-5">{mounts.map((m) => {
           const r = LIBRARY_ROLES[m.id] || { what: "挂载的知识库", who: "按库内规范写入" };
-          return <li key={m.id}><span className="font-semibold">{m.name}</span><span className="ml-1 text-muted-foreground">{m.docs} 篇</span>
-            <div className="text-slate-600">{r.what}</div><div className="text-muted-foreground">写入：{r.who}</div></li>;
+          return <li key={m.id}><button type="button" onClick={() => nav.browse({ mount: m.id })} className="-mx-1 w-full rounded-md px-1 py-0.5 text-left hover:bg-sky-50">
+            <span className="font-semibold text-primary">{m.name}</span><span className="ml-1 text-muted-foreground">{m.docs} 篇 · 进去看 →</span>
+            <div className="text-slate-600">{r.what}</div><div className="text-muted-foreground">写入：{r.who}</div></button></li>;
         })}</ul>
       </div>
       <div className="hidden items-center text-2xl text-muted-foreground lg:flex">→</div>
       <div className="flex flex-col rounded-xl border bg-white p-3">
         <div className="text-xs font-semibold text-emerald-700">② AI 来借书（查、读）</div>
-        <div className="mt-2 text-2xl font-semibold tabular-nums">{searches4w}<span className="ml-1 text-xs font-normal text-muted-foreground">次 / 近 4 周</span></div>
+        <button type="button" onClick={() => nav.logs({ kind: "search" })} title="看每一次检索：谁查的、查了什么、查到几条" className="mt-2 text-left text-2xl font-semibold tabular-nums text-primary hover:underline">{searches4w}<span className="ml-1 text-xs font-normal text-muted-foreground">次 / 近 4 周 · 看明细 →</span></button>
         <p className="mt-1 text-xs leading-5 text-slate-600">你和任何 AI 对话时，钩子会提醒它“这件事库里有书”，它自己决定查不查、读哪篇。</p>
       </div>
       <div className="hidden items-center text-2xl text-muted-foreground lg:flex">→</div>
@@ -285,6 +441,7 @@ function LibraryGuide({ mounts, pending, searches4w, goTab }: { mounts: Json[]; 
       ⚠️ 这个比喻在这里会失效：真图书馆的书由作者写、馆员审；这里很多书是 <b>AI 自己写、自动上架</b>的。所以才多出两样图书馆没有的东西——「审核与撤销」（随时下架）和「检索质量」的抽考（防止越改越差）。
     </p>
     <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+      <button type="button" onClick={() => goTab("structure")} className="rounded-md border border-sky-200 bg-white px-2 py-1 font-medium text-sky-700 hover:bg-sky-50">看整体结构与运转机制 →</button>
       <span className="text-slate-700"><b>判断标尺</b>：看这页只看两件事——下面三盏灯是不是全绿，右上“等你决定”是不是 0。其余数字是给排查用的。</span>
       <details className="group">
         <summary className="cursor-pointer select-none text-primary hover:underline">其他标签页分别是干什么的</summary>
@@ -294,8 +451,31 @@ function LibraryGuide({ mounts, pending, searches4w, goTab }: { mounts: Json[]; 
   </section>;
 }
 
+/** Broken [[links]] and wiki docs missing required front-matter, each entry opening the preview. */
+function ProblemList({ kind, onClose }: { kind: "broken" | "fields"; onClose: () => void }) {
+  const nav = useNav();
+  const primary = primaryMountOf(nav);
+  const cfg = useKp("config_get");
+  const primaryId = (cfg.data?.config?.mounts || []).find((m: Json) => m.role === "primary")?.id || primary;
+  const browse = useKp("browse", { mount_id: primaryId }, [primaryId]);
+  const broken: Json[] = (nav.index.data?.broken_links || []);
+  const groups = useMemo(() => { const out = new Map<string, string[]>(); for (const b of broken) { if (!out.has(b.source)) out.set(b.source, []); out.get(b.source)!.push(b.link); } return [...out.entries()]; }, [broken]);
+  const missing: Json[] = (browse.data?.docs || []).filter((d: Json) => d.path.startsWith("wiki/") && (!d.has_frontmatter || !d.kb_id || !d.type || !d.status));
+  return <Modal wide title={kind === "broken" ? `断链：${broken.length} 个链接指向不存在的文档` : `wiki 里缺必填字段的文档：${missing.length} 篇`} onClose={onClose}>
+    {kind === "broken" ? (groups.length ? <><p className="mb-3 text-xs text-muted-foreground">按“写了断链的文档”分组，三座书库都算。概况里的数字只统计主库，所以可能比这里少。点文档名打开预览，在里面改掉或补上目标文档。</p>
+      <ul className="space-y-2 text-sm">{groups.map(([src, links]) => { const r = splitId(src); return <li key={src} className="rounded-lg border p-2">
+        <div className="flex items-center gap-2"><Badge>{nav.index.mounts.find((m: Json) => m.id === r.mount)?.name || r.mount}</Badge><DocLink mount={r.mount} path={r.path} /></div>
+        <div className="mt-1 flex flex-wrap gap-1">{[...new Set(links)].map((l) => <span key={l} className="rounded bg-red-50 px-1.5 py-0.5 font-mono text-[11px] text-red-700">[[{l}]]</span>)}</div></li>; })}</ul></> : <Empty>没有断链</Empty>)
+      : browse.loading && !browse.data ? <Loading /> : missing.length ? <ul className="space-y-1 text-sm">{missing.map((d: Json) => <li key={d.path} className="flex items-center gap-2">
+        <DocLink mount={primaryId} path={d.path} title={d.title || d.path} /><span className="ml-auto shrink-0 text-[11px] text-amber-700">缺 {[!d.kb_id && "id", !d.type && "type", !d.status && "status"].filter(Boolean).join(" / ") || "frontmatter"}</span></li>)}</ul>
+      : <Empty>wiki 下的文档字段都齐全</Empty>}
+  </Modal>;
+}
+
 function OverviewTab({ goTab, goSearch, openDoc, mounts, pending }: { goTab: (t: KbTab) => void; goSearch: (q: string) => void; openDoc: (m: string, p: string) => void; mounts: Json[]; pending: number }) {
   const { data, error, loading, reload } = useKp("overview");
+  const nav = useNav();
+  const [problem, setProblem] = useState<"broken" | "fields" | null>(null);
   if (loading && !data) return <Loading />;
   if (error) return <ErrorBox error={error} retry={reload} />;
   const n = data.numbers;
@@ -316,15 +496,17 @@ function OverviewTab({ goTab, goSearch, openDoc, mounts, pending }: { goTab: (t:
     <CoverageMap openDoc={openDoc} goSearch={goSearch} />
     <Q>书库体检数字（正常是灰绿色，出问题会变黄或红）</Q>
     <section className="grid gap-3 md:grid-cols-4 xl:grid-cols-8">
-      <Stat label="主库文档" value={n.docs} hint={Object.entries(n.by_type).map(([k, v]) => `${k} ${v}`).join(" · ")} />
-      <Stat label="本周改动文件" value={n.week_changed_files} />
-      <Stat label="被拦下的提案" value={n.inbox} tone={n.inbox ? "warn" : "ok"} hint={n.inbox ? (n.inbox_aged ? `${n.inbox_aged} 篇超过 7 天未处理` : "在「审核与撤销」里查看原因") : "没有被拦下的"} />
-      <Stat label="断链" value={n.broken_links} tone={n.broken_links ? "bad" : "ok"} />
-      <Stat label="缺字段（wiki）" value={n.missing_frontmatter} tone={n.missing_frontmatter ? "warn" : "ok"} />
-      <Stat label="向量覆盖" value={`${coverage}%`} hint={`${n.vectors}/${n.chunks} 片段`} tone={coverage < 100 ? "warn" : "ok"} />
-      <Stat label="索引更新" value={<span className="text-sm">{fmtTime(n.last_indexed)}</span>} />
-      <Stat label="最近生效 / 撤销" value={lastReviewDays === null ? "—" : `${lastReviewDays} 天前`} />
+      <Stat label="主库文档" value={n.docs} onClick={() => nav.browse({ mount: primaryMount })} action="浏览" hint={<span className="flex flex-wrap gap-x-2">{Object.entries(n.by_type).map(([k, v]) => <span key={k} role="link" tabIndex={0}
+        className="cursor-pointer hover:text-primary hover:underline" onClick={(e) => { e.stopPropagation(); nav.browse({ mount: primaryMount, type: k === "(无)" ? "" : k }); }}>{k} {String(v)}</span>)}</span>} />
+      <Stat label="本周改动文件" value={n.week_changed_files} onClick={() => document.getElementById("kb-recent-commits")?.scrollIntoView({ behavior: "smooth", block: "start" })} action="看提交" />
+      <Stat label="被拦下的提案" value={n.inbox} tone={n.inbox ? "warn" : "ok"} onClick={() => goTab("review")} hint={n.inbox ? (n.inbox_aged ? `${n.inbox_aged} 篇超过 7 天未处理` : "在「审核与撤销」里查看原因") : "没有被拦下的"} />
+      <Stat label="断链" value={n.broken_links} tone={n.broken_links ? "bad" : "ok"} onClick={() => setProblem("broken")} action="列出" hint="正文里的 [[链接]] 指向不存在的文档" />
+      <Stat label="缺字段（wiki）" value={n.missing_frontmatter} tone={n.missing_frontmatter ? "warn" : "ok"} onClick={() => setProblem("fields")} action="列出" hint="缺 id / type / status / sources" />
+      <Stat label="向量覆盖" value={`${coverage}%`} hint={`${n.vectors}/${n.chunks} 片段`} tone={coverage < 100 ? "warn" : "ok"} onClick={() => goTab("index")} />
+      <Stat label="索引更新" value={<span className="text-sm">{fmtTime(n.last_indexed)}</span>} onClick={() => goTab("index")} />
+      <Stat label="最近生效 / 撤销" value={lastReviewDays === null ? "—" : `${lastReviewDays} 天前`} onClick={() => goTab("review")} />
     </section>
+    {problem && <ProblemList kind={problem} onClose={() => setProblem(null)} />}
     {data.reminders.milestones?.length > 0 && <Section title="提醒与里程碑">
       <ul className="space-y-2 text-sm">{data.reminders.milestones.map((m: Json) => <li key={m.name} className="flex items-center gap-2"><Clock className="h-4 w-4 text-muted-foreground" />{m.name}<Badge tone={m.days_left > 0 ? "info" : "ok"}>{m.days_left > 0 ? `还有 ${m.days_left} 天（${m.date}）` : `已到期（${m.date}）`}</Badge></li>)}
         {n.inbox_aged > 0 && <li className="flex items-center gap-2"><AlertTriangle className="h-4 w-4 text-amber-600" />有 {n.inbox_aged} 篇被拦下的提案超过 7 天没处理，<button type="button" className="text-primary underline" onClick={() => goTab("review")}>去看原因</button></li>}
@@ -347,9 +529,9 @@ function OverviewTab({ goTab, goSearch, openDoc, mounts, pending }: { goTab: (t:
       </Section>
     </section>
     <section className="grid gap-4 xl:grid-cols-2">
-      <Section title="最近上架和改动" hint="主库最近 20 次 Git 提交；每次上架、修订、撤销都在这里留痕">
+      <Section title="最近上架和改动" hint="主库最近 20 次 Git 提交；点提交号看改了哪些行，点文件名预览文档" testId="kb-recent-commits">
         <ul className="max-h-96 space-y-2 overflow-y-auto text-sm">{data.recent_commits.map((c: Json) => <li key={c.commit} className="rounded-lg border p-2">
-          <div className="flex flex-wrap items-center gap-2"><code className="text-xs">{c.commit}</code><span className="text-xs text-muted-foreground">{c.at} · {c.author}</span></div>
+          <div className="flex flex-wrap items-center gap-2"><CommitLink mount={primaryMount} commit={c.commit} /><span className="text-xs text-muted-foreground">{c.at} · {c.author}</span></div>
           <div className="mt-1">{c.message}</div>
           {c.files.length > 0 && <div className="mt-1 flex flex-wrap gap-x-2 gap-y-0.5 text-xs">{c.files.slice(0, 6).map((f: string) => f.endsWith(".md")
             ? <button key={f} type="button" className="max-w-full truncate text-left font-mono text-primary hover:underline" title="打开阅读" onClick={() => openDoc(primaryMount, f)}>{f}</button>
@@ -485,11 +667,11 @@ function HotDocsTab({ goSearch, openDoc }: { goSearch: (q: string) => void; open
 
 // ---------------------------------------------------------------- 2 浏览
 
-function BrowseTab({ seed }: { seed: { mount?: string; path?: string } | null }) {
+function BrowseTab({ seed }: { seed: BrowseSeed | null }) {
   const cfg = useKp("config_get");
   const mounts: Json[] = cfg.data?.config?.mounts || [];
   const [mount, setMount] = useState<string>(seed?.mount || "");
-  const [filters, setFilters] = useState({ type: "", status: "", q: "" });
+  const [filters, setFilters] = useState({ type: seed?.type || "", status: seed?.status || "", q: seed?.q || "" });
   const [selected, setSelected] = useState<string | null>(seed?.path || null);
   const [open, setOpen] = useState<Record<string, boolean>>({});
   const [order, setOrder] = useState<"folder" | "recent">("folder");
@@ -544,13 +726,9 @@ function BrowseTab({ seed }: { seed: { mount?: string; path?: string } | null })
   </div>;
 }
 
-function GraphTab({ openDoc }: { openDoc: (m: string, p: string) => void }) {
-  const { data, error, loading, reload } = useKp("graph");
-  const cfg = useKp("config_get");
-  if (loading && !data) return <Loading />;
-  if (error) return <ErrorBox error={error} retry={reload} />;
-  const primary = (cfg.data?.config?.mounts || []).find((m: Json) => m.role === "primary")?.id;
-  return <KnowledgeGraph data={data} openDoc={openDoc} defaultMount={primary} />;
+function LocateButton({ mount, path }: { mount: string; path: string }) {
+  const nav = useNav();
+  return <button type="button" className={btnCls} onClick={() => nav.locate(mount, path)}>在知识图谱中定位</button>;
 }
 
 function DocViewer({ mount, path, onNavigate }: { mount: string; path: string; onNavigate: (p: string) => void }) {
@@ -567,11 +745,12 @@ function DocViewer({ mount, path, onNavigate }: { mount: string; path: string; o
       {data.kb_id && <button type="button" className={btnCls} onClick={() => copyText(data.kb_id, "已复制 kb_id")}>复制 kb_id</button>}
       <button type="button" className={btnCls} onClick={() => copyText(data.abs_path, "已复制路径")}>复制路径</button>
       <ActionButton variant="outline" size="sm" onAction={async () => { await kpPost("reveal", { path, mount_id: mount }); }}>在 Finder 中显示</ActionButton>
+      <LocateButton mount={mount} path={path} />
     </>}>
       <div className="grid gap-2 text-xs md:grid-cols-4">
         <div className="rounded-lg border p-2"><div className="text-muted-foreground">kb_id</div><div className="mt-1 font-mono">{fm.id || "—"}</div></div>
         <div className="rounded-lg border p-2"><div className="text-muted-foreground">type / status</div><div className="mt-1">{fm.type || "—"} / {fm.status || "—"}</div></div>
-        <div className="rounded-lg border p-2"><div className="text-muted-foreground">当前提交</div><div className="mt-1 font-mono">{data.commit || "未提交"}</div></div>
+        <div className="rounded-lg border p-2"><div className="text-muted-foreground">当前提交</div><div className="mt-1 font-mono">{data.commit ? <CommitLink mount={mount} commit={data.commit} /> : "未提交"}</div></div>
         <div className="rounded-lg border p-2"><div className="text-muted-foreground">保护</div><div className="mt-1">{data.readonly ? (data.locked ? "只读原文 · 已上锁" : "只读原文 · ⚠ 未上锁") : "可编辑（经审核）"}</div></div>
       </div>
       <div className="mt-2 break-all font-mono text-[11px] text-muted-foreground">完整路径：{data.abs_path}</div>
@@ -585,9 +764,9 @@ function DocViewer({ mount, path, onNavigate }: { mount: string; path: string; o
       <div className="space-y-4">
         <Section title={`反向链接（${data.backlinks.length}）`}>{data.backlinks.length ? <ul className="space-y-1 text-xs">{data.backlinks.map((b: string) => <li key={b}><button type="button" className="text-left text-primary hover:underline" onClick={() => onNavigate(b)}>{b}</button></li>)}</ul> : <p className="text-xs text-muted-foreground">没有文档链接到这里</p>}</Section>
         <Section title={`正向链接（${data.outlinks.length}）`}>{data.outlinks.length ? <ul className="space-y-1 text-xs">{data.outlinks.map((o: string) => { const target = resolve(o); return <li key={o}>{target ? <button type="button" className="text-left text-primary hover:underline" onClick={() => onNavigate(target)}>{o}</button> : <span className="text-red-600">{o}（断链）</span>}</li>; })}</ul> : <p className="text-xs text-muted-foreground">无</p>}</Section>
-        <Section title="被 kb_id 引用">{data.kb_referenced_by.length ? <ul className="space-y-1 text-xs">{data.kb_referenced_by.map((r: string) => <li key={r}>{r}</li>)}</ul> : <p className="text-xs text-muted-foreground">无</p>}</Section>
+        <Section title="被 kb_id 引用">{(data.kb_referenced_by_full || []).length ? <ul className="space-y-1 text-xs">{data.kb_referenced_by_full.map((r: Json) => <li key={`${r.mount}:${r.path}`}><DocLink mount={r.mount} path={r.path} /></li>)}</ul> : <p className="text-xs text-muted-foreground">无</p>}</Section>
         <Section title="Git 历史">{data.history.length ? <ul className="space-y-2 text-xs">{data.history.map((h: Json) => <li key={h.commit} className="rounded border p-2">
-          <div className="flex items-center justify-between gap-2"><code>{h.commit}</code><button type="button" className="text-primary hover:underline" onClick={async () => setVersion(await kpGet("doc_at", { path, commit: h.commit, mount_id: mount }))}>查看此版本</button></div>
+          <div className="flex items-center justify-between gap-2"><CommitLink mount={mount} commit={h.commit} /><button type="button" className="text-primary hover:underline" onClick={async () => setVersion(await kpGet("doc_at", { path, commit: h.commit, mount_id: mount }))}>查看此版本</button></div>
           <div className="mt-1 text-muted-foreground">{h.at} · {h.author}</div><div className="mt-1">{h.message}</div></li>)}</ul> : <p className="text-xs text-muted-foreground">尚未提交</p>}</Section>
       </div>
     </section>
@@ -706,6 +885,7 @@ function ReviewTab({ onChanged }: { onChanged: () => void }) {
   const { data, error, loading, reload } = useKp("review_list");
   const cfg = useKp("config_get");
   const primary = (cfg.data?.config?.mounts || []).find((m: Json) => m.role === "primary");
+  const reviewMount = primary?.id || "personal-kb";
   const [rejecting, setRejecting] = useState<Json | null>(null);
   const [reason, setReason] = useState("");
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
@@ -760,7 +940,7 @@ function ReviewTab({ onChanged }: { onChanged: () => void }) {
     <section className="grid gap-4 xl:grid-cols-2">
       <Section title="最近生效（可撤销）" hint="自动生效和手动采纳的提交都在这里；24 小时内可一键撤销（git revert），撤销过的提案不会再自动生效。">
         {data.recent_actions.length ? <ul className="space-y-2 text-sm">{data.recent_actions.map((r: Json) => <li key={r.commit} className="flex items-center justify-between gap-2 rounded border p-2">
-          <div className="min-w-0"><code className="text-xs">{r.commit}</code> <span className="text-xs text-muted-foreground">{fmtTime(r.at)}</span>{r.kind === "config" && <> <Badge tone="warn">配置</Badge></>}<div className="truncate">{r.message}</div>
+          <div className="min-w-0"><CommitLink mount={reviewMount} commit={r.commit} /> <span className="text-xs text-muted-foreground">{fmtTime(r.at)}</span>{r.kind === "config" && <> <Badge tone="warn">配置</Badge></>}<div className="truncate">{r.message}</div>
             {(r.explain || r.rationale) && <details className="mt-1 text-xs"><summary className="cursor-pointer text-primary">采纳时的讲解与理由</summary>
               <div className="mt-1 rounded border p-2">{r.explain ? <Markdown text={r.explain} /> : <p className="whitespace-pre-wrap">{r.rationale}</p>}</div></details>}</div>
           {r.undoable ? <ActionButton variant="outline" size="sm" successLabel="已撤销" onAction={() => act("review_undo", { commit: r.commit }, "已撤销")}>撤销</ActionButton> : <Badge>超出撤销窗口</Badge>}
@@ -896,29 +1076,30 @@ function IndexTab() {
 
 function MetaFlywheel({ goSearch }: { goSearch: (q: string) => void }) {
   const { data, error, loading, reload } = useKp("meta_review", { days: 30 });
+  const nav = useNav();
   if (error) return <ErrorBox error={error} retry={reload} />;
   if (loading && !data) return <Loading />;
   const sd = data.sediment, rd = data.reading, hk = data.hook;
   return <Section title="当前信号与修订建议 · 近 30 天" hint="每次沉淀和读取都在用元认知（说明书、防退化通则、各库演进规范）；这些信号用来回头改进它。Agent 在你要求复盘时调用 kb_reflect 拿到同一份数据。"
     actions={<ActionButton variant="outline" size="sm" onAction={reload}>刷新</ActionButton>} testId="kb-meta-flywheel">
     <div className="grid gap-3 md:grid-cols-4">
-      <Stat label="提案 / 采纳 / 拒绝" value={`${sd.proposals} / ${sd.accepted} / ${sd.rejected}`} />
+      <Stat label="提案 / 采纳 / 拒绝" value={`${sd.proposals} / ${sd.accepted} / ${sd.rejected}`} onClick={() => nav.logs({ kind: "write" })} action="看流水" />
       <Stat label="提案前先读说明书" value={sd.guide_read_before_propose == null ? "—" : `${Math.round(sd.guide_read_before_propose * 100)}%`} tone={sd.guide_read_before_propose != null && sd.guide_read_before_propose < 1 ? "warn" : undefined} />
-      <Stat label="零结果查询" value={rd.zero_hit_queries.length} tone={rd.zero_hit_queries.length ? "warn" : undefined} />
+      <Stat label="零结果查询" value={rd.zero_hit_queries.length} tone={rd.zero_hit_queries.length ? "warn" : undefined} onClick={() => nav.logs({ kind: "search", q: "" })} action="看检索" />
       <Stat label="钩子漏点名 / 点名过宽" value={`${hk.missed_trigger_queries.length} / ${hk.noisy_probes}`} hint={`共 ${hk.probes} 次点名`} />
     </div>
     <div className="mt-4 grid gap-4 xl:grid-cols-2">
       <div>
         <h4 className="mb-2 text-xs font-semibold text-muted-foreground">修订建议</h4>
-        <ul className="space-y-1.5 text-sm">{data.suggestions.map((x: string) => <li key={x} className="flex gap-2"><span className="text-primary">→</span><span>{x}</span></li>)}</ul>
+        <ul className="space-y-1.5 text-sm">{data.suggestions.map((x: string) => <li key={x} className="flex gap-2"><span className="text-primary">→</span><span><KbText text={x} /></span></li>)}</ul>
         {sd.reject_reasons.length > 0 && <><h4 className="mb-1 mt-3 text-xs font-semibold text-muted-foreground">拒绝原因</h4><ul className="space-y-1 text-xs">{sd.reject_reasons.map((x: string, i: number) => <li key={i}>· {x}</li>)}</ul></>}
         {rd.zero_hit_queries.length > 0 && <><h4 className="mb-1 mt-3 text-xs font-semibold text-muted-foreground">零结果查询</h4><div className="flex flex-wrap gap-1">{rd.zero_hit_queries.map((z: Json) => <button key={z.query} type="button" className="rounded border px-2 py-0.5 text-xs text-primary hover:bg-accent" onClick={() => goSearch(z.query)}>{z.query} ×{z.count}</button>)}</div></>}
-        {hk.missed_trigger_queries.length > 0 && <><h4 className="mb-1 mt-3 text-xs font-semibold text-muted-foreground">钩子没点名但 Agent 查了</h4><ul className="space-y-1 text-xs">{hk.missed_trigger_queries.map((q: string, i: number) => <li key={i}>· {q}</li>)}</ul></>}
+        {hk.missed_trigger_queries.length > 0 && <><h4 className="mb-1 mt-3 text-xs font-semibold text-muted-foreground">钩子没点名但 Agent 查了</h4><ul className="space-y-1 text-xs">{hk.missed_trigger_queries.map((q: string, i: number) => <li key={i}>· <button type="button" className="text-left text-primary hover:underline" onClick={() => goSearch(q)}>{q}</button></li>)}</ul></>}
       </div>
       <div>
         <h4 className="mb-2 text-xs font-semibold text-muted-foreground">元认知文档</h4>
         <ul className="space-y-2 text-sm">{data.meta_docs.map((d: Json) => <li key={d.kb_id || d.path} className="rounded-lg border p-2">
-          <div className="flex flex-wrap items-center gap-2"><Badge tone="info">{d.mount}</Badge>{d.kb_id && <code className="text-xs">{d.kb_id}</code>}<span className="truncate text-xs">{d.path}</span></div>
+          <div className="flex flex-wrap items-center gap-2"><Badge tone="info">{d.mount}</Badge>{d.kb_id && <code className="text-xs">{d.kb_id}</code>}{d.exists && d.path ? <DocLink mount={d.mount} path={d.path} title={d.path} mono /> : <span className="truncate text-xs">{d.path}</span>}</div>
           <div className="mt-1 text-xs text-muted-foreground">{d.role} · {d.exists ? `${d.days_since_change} 天前修改` : "文件不存在"}</div></li>)}</ul>
         <p className="mt-3 text-xs leading-5 text-muted-foreground">{data.how_to_revise}</p>
       </div>
@@ -928,6 +1109,7 @@ function MetaFlywheel({ goSearch }: { goSearch: (q: string) => void }) {
 
 function QualityTab({ goSearch }: { goSearch: (q: string) => void }) {
   const { data, error, loading, reload } = useKp("quality");
+  const nav = useNav();
   const [latest, setLatest] = useState<Json | null>(null);
   const [form, setForm] = useState({ query: "", expect: "" });
   if (loading && !data) return <Loading />;
@@ -935,7 +1117,7 @@ function QualityTab({ goSearch }: { goSearch: (q: string) => void }) {
   const results = latest?.results || data.golden_latest?.results || [];
   return <div className="space-y-4">
     <section className="grid gap-3 md:grid-cols-3 xl:grid-cols-6">
-      <Stat label="累计检索" value={data.calls} />
+      <Stat label="累计检索" value={data.calls} onClick={() => nav.logs({ kind: "search" })} action="看每一次" />
       <Stat label="零结果率" value={data.zero_rate === null ? "—" : `${Math.round(data.zero_rate * 100)}%`} tone={data.zero_rate > 0.2 ? "warn" : undefined} />
       <Stat label="平均返回" value={data.avg_returned ?? "—"} hint="条/次" />
       <Stat label="平均 Token" value={data.avg_tokens ?? "—"} hint="每次返回给 Agent" />
@@ -945,7 +1127,7 @@ function QualityTab({ goSearch }: { goSearch: (q: string) => void }) {
     <section className="grid gap-4 xl:grid-cols-2">
       <Section title="按宿主拆分">
         {Object.keys(data.by_host).length ? <table className="w-full text-sm"><thead><tr className="text-left text-xs text-muted-foreground"><th>宿主</th><th>调用</th><th>零结果</th><th>平均返回</th><th>Token</th></tr></thead>
-          <tbody>{Object.entries(data.by_host).map(([h, v]: [string, Json]) => <tr key={h} className="border-t"><td className="py-1">{h}</td><td>{v.calls}</td><td>{v.zero}</td><td>{(v.returned / v.calls).toFixed(1)}</td><td>{v.tokens}</td></tr>)}</tbody></table> : <Empty>还没有检索记录</Empty>}
+          <tbody>{Object.entries(data.by_host).map(([h, v]: [string, Json]) => <tr key={h} className="cursor-pointer border-t hover:bg-accent/40" title={`看 ${h} 的检索记录`} onClick={() => nav.logs({ kind: "search", host: h })}><td className="py-1 text-primary">{h} →</td><td>{v.calls}</td><td>{v.zero}</td><td>{(v.returned / v.calls).toFixed(1)}</td><td>{v.tokens}</td></tr>)}</tbody></table> : <Empty>还没有检索记录</Empty>}
       </Section>
       <Section title="平面对照（近 7 天）" hint="判断 Agent 是否“该查知识库却只查了记忆”">
         <div className="grid grid-cols-2 gap-3"><Stat label="记忆平面召回调用" value={data.plane_compare_7d.memory_recall_calls} /><Stat label="知识平面 Agent 调用" value={data.plane_compare_7d.knowledge_agent_calls} /></div>
@@ -967,7 +1149,7 @@ function QualityTab({ goSearch }: { goSearch: (q: string) => void }) {
       <table className="w-full text-sm"><thead><tr className="text-left text-xs text-muted-foreground"><th>问题</th><th>期望命中</th><th>名次</th><th /></tr></thead>
         <tbody>{data.golden_cases.map((c: Json) => { const r = results.find((x: Json) => x.id === c.id); const hold = c.split === "holdout"; const broke = ((latest || data.golden_latest)?.flip_detail?.broken || []).some((x: Json) => x.id === c.id); return <tr key={c.id} className={`border-t align-top ${broke ? "bg-red-50" : ""}`}>
           <td className="py-1.5">{hold ? <span className="text-muted-foreground">{c.query}</span> : <button type="button" className="text-left text-primary hover:underline" onClick={() => goSearch(c.query)}>{c.query}</button>}</td>
-          <td className="text-xs text-muted-foreground">{hold ? "（留出题，不显示）" : (c.expect || []).map((e: Json) => typeof e === "string" ? `${e}（非严格）` : `${e.mount}:${e.path}`).join("、")}</td>
+          <td className="text-xs text-muted-foreground">{hold ? "（留出题，不显示）" : <span className="flex flex-col gap-0.5">{(c.expect || []).map((e: Json, i: number) => typeof e === "string" ? <span key={i}>{e}（非严格）</span> : <DocLink key={i} mount={e.mount} path={e.path} />)}</span>}</td>
           <td>{hold ? <Badge tone="info">留出</Badge> : r ? (r.rank ? <Badge tone={r.rank === 1 ? "ok" : r.rank <= 3 ? "warn" : "bad"}>#{r.rank}</Badge> : <Badge tone="bad">未命中</Badge>) : "—"}</td>
           <td><ActionButton variant="ghost" size="sm" onAction={async () => { await kpPost("golden_delete", { case_id: c.id }); await reload(); }}><Trash2 className="h-3.5 w-3.5" /></ActionButton></td>
         </tr>; })}</tbody></table>
@@ -984,6 +1166,8 @@ function QualityTab({ goSearch }: { goSearch: (q: string) => void }) {
 
 function LinksTab({ openDoc }: { openDoc: (m: string, p: string) => void }) {
   const { data, error, loading, reload } = useKp("links");
+  const nav = useNav();
+  const primary = primaryMountOf(nav);
   if (loading && !data) return <Loading />;
   if (error) return <ErrorBox error={error} retry={reload} />;
   const epBroken = data.ep_refs.filter((r: Json) => !r.exists);
@@ -1005,24 +1189,26 @@ function LinksTab({ openDoc }: { openDoc: (m: string, p: string) => void }) {
           : <Empty>{data.ep_scan_status === "ok" ? "EP 记忆里还没有引用任何 kb_id" : `EP 扫描不可用：${data.ep_scan_status}`}</Empty>}
       </Section>
       <Section title="知识库内部的 kb_id 引用">
-        {data.dangling_refs.length ? <ul className="space-y-1 text-xs">{data.dangling_refs.map((d: Json) => <li key={`${d.from}${d.kb_id}`}><code>{d.kb_id}</code> ← {d.from}</li>)}</ul> : <Empty>没有悬空引用</Empty>}
-        {Object.keys(data.duplicates).length > 0 && <div className="mt-3 text-xs text-red-700">{Object.entries(data.duplicates).map(([k, v]: [string, Json]) => <div key={k}>重复 {k}：{v.join("、")}</div>)}</div>}
+        {data.dangling_refs.length ? <ul className="space-y-1 text-xs">{data.dangling_refs.map((d: Json) => <li key={`${d.from}${d.kb_id}`}><code>{d.kb_id}</code> ← {String(d.from).includes(":") ? (() => { const r = splitId(String(d.from)); return <DocLink mount={r.mount} path={r.path} />; })() : <DocLink mount={primary} path={String(d.from)} />}</li>)}</ul> : <Empty>没有悬空引用</Empty>}
+        {Object.keys(data.duplicates).length > 0 && <div className="mt-3 text-xs text-red-700">{Object.entries(data.duplicates).map(([k, v]: [string, Json]) => <div key={k} className="flex flex-wrap gap-x-2">重复 {k}：{v.map((x: string) => { const r = x.includes(":") ? splitId(x) : { mount: primary, path: x }; return <DocLink key={x} mount={r.mount} path={r.path} title={x} mono />; })}</div>)}</div>}
       </Section>
     </section>
     <Section title="晋升记录（EP → inbox → wiki）">
-      {data.promotions.length ? <ul className="space-y-1 text-sm">{data.promotions.map((p: Json) => <li key={p.commit}><code className="text-xs">{p.commit}</code> <span className="text-xs text-muted-foreground">{p.at}</span> {p.message}</li>)}</ul> : <Empty>还没有 EP 晋升的提案</Empty>}
+      {data.promotions.length ? <ul className="space-y-1 text-sm">{data.promotions.map((p: Json) => <li key={p.commit}><CommitLink mount={primary} commit={p.commit} /> <span className="text-xs text-muted-foreground">{p.at}</span> {p.message}</li>)}</ul> : <Empty>还没有 EP 晋升的提案</Empty>}
     </Section>
   </div>;
 }
 
 // ---------------------------------------------------------------- 9 日志
 
-function LogsTab() {
-  const [filters, setFilters] = useState({ kind: "", host: "", q: "" });
+function LogsTab({ seed }: { seed?: LogsSeed | null }) {
+  const nav = useNav();
+  const [filters, setFilters] = useState({ kind: seed?.kind || "", host: seed?.host || "", q: seed?.q || "" });
   const [page, setPage] = useState(0);
   const [detail, setDetail] = useState<Json | null>(null);
   const size = 100;
-  const { data, error, loading, reload } = useKp("logs", { kind: filters.kind || undefined, host: filters.host || undefined, q: filters.q || undefined, limit: size, offset: page * size }, [page]);
+  const [applied, setApplied] = useState(filters);
+  const { data, error, loading, reload } = useKp("logs", { kind: applied.kind || undefined, host: applied.host || undefined, q: applied.q || undefined, limit: size, offset: page * size }, [page]);
   const KINDS: Record<string, string> = { search: "检索", read: "读取", write: "写入", ops: "运维", config: "配置" };
   const exportAll = async () => {
     const all = await kpGet("logs", { kind: filters.kind || undefined, host: filters.host || undefined, q: filters.q || undefined, limit: 100000 });
@@ -1035,12 +1221,13 @@ function LogsTab() {
   return <div className="space-y-4">
     <Section title="审计日志" hint="检索、读取、写入（提案 / 生效 / 撤销）、运维（索引 / 体检 / 回归）、配置变更，全部在这条时间线上。"
       actions={<><ActionButton variant="outline" size="sm" onAction={reload}>刷新</ActionButton><ActionButton variant="outline" size="sm" onAction={exportAll}>导出 JSONL</ActionButton></>}>
-      <form className="mb-3 flex flex-wrap gap-2 text-xs" onSubmit={(e) => { e.preventDefault(); setPage(0); void reload(); }}>
+      <form className="mb-3 flex flex-wrap gap-2 text-xs" onSubmit={(e) => { e.preventDefault(); setPage(0); setApplied(filters); }}>
         <select className="rounded border bg-background px-2 py-1" value={filters.kind} onChange={(e) => setFilters({ ...filters, kind: e.target.value })}><option value="">全部类型</option>{Object.entries(KINDS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select>
         <input className="rounded border bg-background px-2 py-1" placeholder="宿主（claude / codex / antigravity / console）" value={filters.host} onChange={(e) => setFilters({ ...filters, host: e.target.value })} />
         <input className="rounded border bg-background px-2 py-1" placeholder="关键词" value={filters.q} onChange={(e) => setFilters({ ...filters, q: e.target.value })} />
         <button type="submit" className={btnCls}>筛选</button>
-        {data && <span className="self-center text-muted-foreground">共 {data.total} 条 · {Object.entries(data.kinds).map(([k, v]) => `${KINDS[k] || k} ${v}`).join(" · ")}</span>}
+        {data && <span className="flex flex-wrap items-center gap-1 self-center text-muted-foreground">共 {data.total} 条 ·{Object.entries(data.kinds).map(([k, v]) => <button key={k} type="button" className={`rounded px-1.5 py-0.5 hover:bg-accent ${applied.kind === k ? "bg-primary/10 font-medium text-primary" : ""}`}
+          onClick={() => { const next = { ...filters, kind: applied.kind === k ? "" : k }; setFilters(next); setApplied(next); setPage(0); }}>{KINDS[k] || k} {String(v)}</button>)}</span>}
       </form>
       {loading && !data ? <Loading /> : error ? <ErrorBox error={error} /> : data.items.length ? <div className="overflow-x-auto"><table className="w-full min-w-[760px] text-sm">
         <thead><tr className="text-left text-xs text-muted-foreground"><th className="py-1">时间</th><th>类型</th><th>动作</th><th>宿主</th><th>摘要</th></tr></thead>
@@ -1049,7 +1236,36 @@ function LogsTab() {
           <td className="max-w-[28rem] truncate text-xs">{summary(r)}</td></tr>)}</tbody></table></div> : <Empty>没有匹配的日志</Empty>}
       {data && data.total > size && <div className="mt-3 flex items-center justify-end gap-2 text-xs"><button type="button" className={btnCls} disabled={page === 0} onClick={() => setPage(page - 1)}>上一页</button><span>{page + 1} / {Math.ceil(data.total / size)}</span><button type="button" className={btnCls} disabled={(page + 1) * size >= data.total} onClick={() => setPage(page + 1)}>下一页</button></div>}
     </Section>
-    {detail && <Modal wide title={`${detail.action} · ${fmtTime(detail.at)}`} onClose={() => setDetail(null)}><pre className="max-h-[60vh] overflow-auto rounded bg-muted p-3 text-xs">{JSON.stringify(detail, null, 2)}</pre></Modal>}
+    {detail && <Modal wide title={`${KINDS[detail.kind] || detail.kind} · ${detail.action} · ${fmtTime(detail.at)}`} onClose={() => setDetail(null)}><LogDetail r={detail} onDone={() => setDetail(null)} nav={nav} /></Modal>}
+  </div>;
+}
+
+const LOG_FIELD_LABEL: Record<string, string> = { at: "时间", kind: "类型", action: "动作", host: "宿主（哪个 AI）", query: "查询原文", returned: "返回条数", zero: "零结果", latency_ms: "耗时 (ms)", tokens: "返回 Token",
+  path: "文档", mount: "书库", commit: "提交", reason: "原因", changed: "改了哪些配置", top: "排名前几的结果", mode: "检索方式", mounts: "查了哪些库", summary: "摘要" };
+
+function LogDetail({ r, onDone, nav }: { r: Json; onDone: () => void; nav: KbNav }) {
+  const mount = r.mount || primaryMountOf(nav);
+  const docs: DocRef[] = (Array.isArray(r.top) ? r.top : []).map((x: Json) => typeof x === "string" && x.includes(":") ? splitId(x) : x?.path ? { mount: x.mount || mount, path: x.path } : null).filter(Boolean);
+  const applied: Json[] = [...(Array.isArray(r.applied) ? r.applied : []), ...(Array.isArray(r.blocked) ? r.blocked : [])];
+  const fields = Object.entries(r).filter(([k, v]) => LOG_FIELD_LABEL[k] && v !== null && v !== undefined && v !== "" && typeof v !== "object");
+  return <div className="space-y-4">
+    <div className="flex flex-wrap gap-2">
+      {r.path && <button type="button" className="rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground" onClick={() => { onDone(); nav.peek(mount, r.path); }}>打开这篇文档</button>}
+      {r.query && <button type="button" className={btnCls} onClick={() => { onDone(); nav.goSearch(r.query); }}>用同样的话再搜一次</button>}
+      {r.commit && <button type="button" className={btnCls} onClick={() => nav.commit(mount, String(r.commit))}>看这次提交改了什么</button>}
+      {r.host && <button type="button" className={btnCls} onClick={() => { onDone(); nav.logs({ host: r.host }); }}>只看 {r.host} 的记录</button>}
+    </div>
+    <dl className="grid gap-x-4 gap-y-1.5 text-sm sm:grid-cols-[9rem_1fr]">{fields.map(([k, v]) => <div key={k} className="contents">
+      <dt className="text-xs text-muted-foreground">{LOG_FIELD_LABEL[k]}</dt><dd className="break-all">{k === "at" ? fmtTime(String(v)) : typeof v === "boolean" ? (v ? "是" : "否") : String(v)}</dd></div>)}</dl>
+    {docs.length > 0 && <div><div className="mb-1 text-xs font-semibold text-muted-foreground">这次查到的文档（按排名）</div>
+      <ol className="list-decimal space-y-0.5 pl-5 text-sm">{docs.map((d, i) => <li key={i}><DocLink mount={d.mount} path={d.path} />
+        <span className="ml-1 text-[10px] text-muted-foreground">{nav.index.mounts.find((m: Json) => m.id === d.mount)?.name || d.mount}</span></li>)}</ol></div>}
+    {applied.length > 0 && <div><div className="mb-1 text-xs font-semibold text-muted-foreground">这次写入</div>
+      <ul className="space-y-1 text-sm">{applied.map((a: Json, i: number) => <li key={i} className="flex flex-wrap items-center gap-2">
+        <Badge tone={a.commit ? "ok" : "warn"}>{a.commit ? (a.mode === "new" ? "新上架" : "修订") : "被拦下"}</Badge>
+        {a.target && a.commit ? <DocLink mount={mount} path={a.target} /> : <span className="font-mono text-[11px]">{a.target || a.path}</span>}
+        {a.commit && <CommitLink mount={mount} commit={a.commit} />}{a.reason && <span className="text-xs text-muted-foreground">{a.reason}</span>}</li>)}</ul></div>}
+    <details><summary className="cursor-pointer text-xs text-muted-foreground">原始记录（JSON）</summary><pre className="mt-1 max-h-[40vh] overflow-auto rounded bg-muted p-3 text-xs">{JSON.stringify(r, null, 2)}</pre></details>
   </div>;
 }
 
@@ -1272,8 +1488,12 @@ function lagDetail(k: string, m: Json): string {
   return `${m.applied} 次生效，其中 ${m.reworked} 次被撤销或 24 小时内改写 ≥30%`;
 }
 
+const STAGE_TARGET: Record<string, [KbTab | "signals", string]> = { use: ["hot", "看借阅排行"], signal: ["signals", "看信号与建议"], revise: ["review", "看审核与修订"], verify: ["quality", "看回归题"] };
+
 function FlywheelTab({ goSearch, openDoc }: { goSearch: (q: string) => void; openDoc: (m: string, p: string) => void }) {
   const { data, error, loading, reload } = useKp("flywheel", { days: 30 });
+  const nav = useNav();
+  const [openEvent, setOpenEvent] = useState<number | null>(null);
   if (loading && !data) return <Loading />;
   if (error) return <ErrorBox error={error} retry={reload} />;
   const series = data.golden_series.map((g: Json, i: number) => ({ ...g, idx: i + 1, label: `${i + 1}`, hit3: g.hit_at_3 }));
@@ -1291,13 +1511,15 @@ function FlywheelTab({ goSearch, openDoc }: { goSearch: (q: string) => void; ope
       </div>
       <div className="mt-5 grid gap-3 lg:grid-cols-[1fr_auto_1fr_auto_1fr_auto_1fr] lg:items-stretch">
         {data.stages.map((st: Json, i: number) => <div key={st.key} className="contents">
-          <div className={`flex h-full flex-col rounded-xl border-2 p-3 ${STAGE_COLORS[st.key] || ""}`} data-testid={`kb-flywheel-stage-${st.key}`}>
+          <button type="button" onClick={() => { const t = STAGE_TARGET[st.key]?.[0]; if (t === "signals") document.getElementById("kb-meta-flywheel")?.scrollIntoView({ behavior: "smooth" }); else if (t) nav.goTab(t); }}
+            className={`flex h-full flex-col rounded-xl border-2 p-3 text-left transition hover:shadow-md ${STAGE_COLORS[st.key] || ""}`} data-testid={`kb-flywheel-stage-${st.key}`}>
             <div className="font-semibold">{st.name}</div>
             <div className="mt-0.5 text-xs text-slate-600">{st.what}</div>
             <div className="mt-3 grid grid-cols-2 gap-2">{st.numbers.map((x: Json) => <div key={x.label} className="rounded-lg bg-white/70 p-2">
               <div className="text-[11px] text-slate-500">{x.label}</div><div className="text-lg font-semibold">{x.value ?? "—"}</div></div>)}</div>
             <div className="mt-auto line-clamp-2 pt-2 text-[11px] leading-5 text-slate-600" title={st.detail}>{st.detail}</div>
-          </div>
+            {STAGE_TARGET[st.key] && <div className="mt-1 text-[11px] font-medium text-primary">{STAGE_TARGET[st.key][1]} →</div>}
+          </button>
           {i < data.stages.length - 1 && <div className="hidden items-center justify-center text-2xl text-muted-foreground lg:flex">→</div>}
         </div>)}
       </div>
@@ -1353,10 +1575,17 @@ function FlywheelTab({ goSearch, openDoc }: { goSearch: (q: string) => void; ope
         </LineChart></ResponsiveContainer></div> : <Empty>还没有回归运行记录</Empty>}
       </Section>
       <Section title="飞轮转动记录" hint="方法修订（紫）、你的纠正与待改进信号（橙）、提案采纳或拒绝（蓝）、回归验证（绿）按时间排列。">
-        <ol className="max-h-72 space-y-2 overflow-y-auto text-sm">{data.timeline.map((e: Json, i: number) => <li key={i} className="flex gap-2">
+        <ol className="max-h-72 space-y-1 overflow-y-auto text-sm">{data.timeline.map((e: Json, i: number) => <li key={i}>
+          <button type="button" onClick={() => setOpenEvent(openEvent === i ? null : i)} className="flex w-full gap-2 rounded-md p-1 text-left hover:bg-accent/50">
           <span className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${({ method: "bg-violet-500", signal: "bg-amber-500", proposal: "bg-sky-500" } as Json)[e.kind] || "bg-emerald-500"}`} />
-          <div className="min-w-0"><div className="font-medium">{e.title}<span className="ml-2 text-[11px] font-normal text-muted-foreground">{fmtTime(e.at)}</span></div>
-            <div className="truncate text-xs text-muted-foreground" title={e.detail}>{e.detail}</div></div>
+          <div className="min-w-0 flex-1"><div className="font-medium">{e.title}<span className="ml-2 text-[11px] font-normal text-muted-foreground">{fmtTime(e.at)}</span></div>
+            <div className={`text-xs text-muted-foreground ${openEvent === i ? "whitespace-pre-wrap" : "truncate"}`} title={e.detail}>{e.detail}</div></div></button>
+          {openEvent === i && <div className="mb-1 ml-5 flex flex-wrap gap-2 text-xs">
+            {e.kind === "method" && e.ref && <button type="button" className="text-primary hover:underline" onClick={() => nav.commit(e.mount || primaryMountOf(nav), e.ref)}>看这次修订改了什么 →</button>}
+            {e.kind === "proposal" && <button type="button" className="text-primary hover:underline" onClick={() => nav.goTab("review")}>去审核与撤销 →</button>}
+            {e.kind === "verify" && <button type="button" className="text-primary hover:underline" onClick={() => nav.goTab("quality")}>看逐题成绩 →</button>}
+            {e.kind === "signal" && <span className="text-muted-foreground">信号编号 {e.ref}；说“复盘一下知识库”时会被汇总处理</span>}
+          </div>}
         </li>)}</ol>
       </Section>
     </section>

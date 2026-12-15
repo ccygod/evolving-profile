@@ -74,13 +74,14 @@ function fmtTime(mtime: number | null) {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")} ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
 }
 
-export function KnowledgeGraph({ data, openDoc, defaultMount }: { data: Json; openDoc: (mount: string, path: string) => void; defaultMount?: string }) {
+export function KnowledgeGraph({ data, openDoc, defaultMount, focus }: { data: Json; openDoc: (mount: string, path: string) => void; defaultMount?: string; focus?: string | null }) {
   const allNodes: GraphNode[] = data.nodes || [];
   const allEdges: GraphEdge[] = data.edges || [];
-  const [mount, setMount] = useState<string>(defaultMount || "");
-  const [hideIsolated, setHideIsolated] = useState(true);
+  const focusNode = focus ? (data.nodes || []).find((n: GraphNode) => n.id === focus) as GraphNode | undefined : undefined;
+  const [mount, setMount] = useState<string>(focusNode?.mount || defaultMount || "");
+  const [hideIsolated, setHideIsolated] = useState(!focusNode);
   const [query, setQuery] = useState("");
-  const [selected, setSelected] = useState<string | null>(null);
+  const [selected, setSelected] = useState<string | null>(focusNode?.id || null);
 
   const scoped = useMemo(() => {
     const nodes = allNodes.filter((n) => !mount || n.mount === mount);
@@ -147,6 +148,7 @@ export function KnowledgeGraph({ data, openDoc, defaultMount }: { data: Json; op
       </div>
       <div className="h-[68vh] min-h-[420px]">
         {scoped.nodes.length ? <ReactFlow key={`${mount}:${hideIsolated}`} nodes={flowNodes} edges={flowEdges} nodeTypes={nodeTypes} fitView minZoom={0.05} maxZoom={3}
+          fitViewOptions={focusNode && neighbours ? { nodes: [...neighbours.all].map((id) => ({ id })), padding: 0.3, maxZoom: 1.4 } : undefined}
           proOptions={{ hideAttribution: true }} nodesConnectable={false} elementsSelectable={false}
           onNodeClick={(_, n) => setSelected(n.id === selected ? null : n.id)}
           onNodeDoubleClick={(_, n) => { const d = byId.get(n.id); if (d) openDoc(d.mount, d.path); }}
