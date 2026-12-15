@@ -110,3 +110,12 @@ describe("describeManualSourceCoverage", () => {
     expect(describeManualSourceCoverage(undefined, 160)).toBeNull();
   });
 });
+
+it("counts a turn-card reviewed session as reviewed only when every message and the revision match",()=>{
+  const base={context_id:"c",session_id:"s",status:"episode_directory_ready",source_message_count:3,source_revision:"r",
+    automated_source_coverage:{schema:"evolving-profile.turn-card-coverage.v1",method:"every_turn_has_a_reviewed_card",issues:[],source_revision:"r",reviewed_message_ids:["a","b","c"]}};
+  expect(projectSessionContextNode(base as any).automatedSourceCoverage?.status).toBe("reviewed");
+  expect(projectSessionContextNode({...base,source_revision:"r2"} as any).automatedSourceCoverage?.status).toBe("unverified");
+  expect(projectSessionContextNode({...base,source_message_count:4} as any).automatedSourceCoverage?.status).toBe("unverified");
+  expect(projectSessionContextNode({...base,automated_source_coverage:{...base.automated_source_coverage,issues:["x"]}} as any).automatedSourceCoverage?.status).toBe("unverified");
+});

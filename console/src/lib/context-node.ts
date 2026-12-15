@@ -102,6 +102,7 @@ type SessionContextRecord = {
   source_message_count?: number;
   source_revision?: string;
   automated_source_coverage?: {
+    schema?: string; method?: string; issues?: unknown[];
     accept?: boolean; whole_source_topics_covered?: boolean; corrections_preserved?: boolean;
     assistant_claims_labeled?: boolean; partition_exact?: boolean; source_revision?: string;
     reviewed_message_ids?: string[]; reviewed_episode_ids?: string[]; coverage_protocol?: string;
@@ -123,12 +124,16 @@ export function projectSessionContextNode(row: SessionContextRecord) {
   const automated=row.automated_source_coverage;
   const receipt=automated?.model_review_receipt;
   const reviewedMessageCount=new Set(automated?.reviewed_message_ids || []).size;
+  // Since 2026-12-09 sessions are reviewed card by card; host code then checks every row and turn has a reviewed card.
+  const turnCardReviewed=automated?.schema==="evolving-profile.turn-card-coverage.v1" && automated.method==="every_turn_has_a_reviewed_card"
+    && Array.isArray(automated.issues) && automated.issues.length===0 && reviewedMessageCount===row.source_message_count
+    && Boolean(row.source_revision) && automated.source_revision===row.source_revision;
   const automatedSourceCoverage:AutomatedSourceCoverage|undefined=automated ? {
-    status:["model_reviewed","episode_directory_ready"].includes(row.status || "") && automated.accept===true && automated.whole_source_topics_covered===true && automated.corrections_preserved===true
+    status:["model_reviewed","episode_directory_ready"].includes(row.status || "") && (turnCardReviewed || automated.accept===true && automated.whole_source_topics_covered===true && automated.corrections_preserved===true
       && automated.assistant_claims_labeled===true && automated.partition_exact===true
       && reviewedMessageCount===row.source_message_count && Boolean(row.source_revision) && automated.source_revision===row.source_revision
       && receipt?.source_revision===row.source_revision && receipt?.input_clipped===false
-      && automated.coverage_protocol==="per_user_source_to_state_and_summary.v2" && receipt?.host_validation_version==="source-coverage-primary-context.v3" ? "reviewed" : "unverified",
+      && automated.coverage_protocol==="per_user_source_to_state_and_summary.v2" && receipt?.host_validation_version==="source-coverage-primary-context.v3") ? "reviewed" : "unverified",
     reviewedSourceMessageCount:reviewedMessageCount,coverageProtocol:automated.coverage_protocol,hostValidationVersion:receipt?.host_validation_version,
     ...(receipt?.schema==="evolving-profile.native-source-coverage-receipt.v1" && receipt?.transport==="native_agent_review_not_provider_http" ? {reviewTransport:"native_agent_review_not_provider_http" as const}:{}),
   } : undefined;
