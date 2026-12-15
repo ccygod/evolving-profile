@@ -1620,6 +1620,7 @@ function DailyTokenBudgetCard({ state }: { state: any }) {
     downgrade_tokens: Number(savedCfg.downgrade_tokens ?? 15_000_000),
     hard_cap_tokens: Number(savedCfg.hard_cap_tokens ?? 25_000_000),
     downgrade_mode: String(savedCfg.downgrade_mode ?? "eco_same_model"),
+    downgrade_model: String(savedCfg.downgrade_model ?? ""),
     bypass_date: String(savedCfg.bypass_date ?? ""),
   });
   useEffect(() => {
@@ -1630,6 +1631,7 @@ function DailyTokenBudgetCard({ state }: { state: any }) {
       downgrade_tokens: Number(cfg.downgrade_tokens ?? 15_000_000),
       hard_cap_tokens: Number(cfg.hard_cap_tokens ?? 25_000_000),
       downgrade_mode: String(cfg.downgrade_mode ?? "eco_same_model"),
+      downgrade_model: String(cfg.downgrade_model ?? ""),
       bypass_date: String(cfg.bypass_date ?? ""),
     });
   }, [state.runtimeSettings?.daily_token_budget]);
@@ -1733,7 +1735,7 @@ function DailyTokenBudgetCard({ state }: { state: any }) {
           <input
             type="number"
             min={10}
-            step={50}
+            step={1}
             className="h-9 w-full rounded border bg-background px-2 font-mono"
             value={Math.round(budgetDraft.warn_tokens / 10_000)}
             onChange={(e) =>
@@ -1746,7 +1748,7 @@ function DailyTokenBudgetCard({ state }: { state: any }) {
           <input
             type="number"
             min={10}
-            step={50}
+            step={1}
             className="h-9 w-full rounded border bg-background px-2 font-mono"
             value={Math.round(budgetDraft.downgrade_tokens / 10_000)}
             onChange={(e) =>
@@ -1762,7 +1764,7 @@ function DailyTokenBudgetCard({ state }: { state: any }) {
           <input
             type="number"
             min={10}
-            step={50}
+            step={1}
             className="h-9 w-full rounded border bg-background px-2 font-mono"
             value={Math.round(budgetDraft.hard_cap_tokens / 10_000)}
             onChange={(e) =>
@@ -1771,7 +1773,7 @@ function DailyTokenBudgetCard({ state }: { state: any }) {
           />
         </label>
         <label className="space-y-1 text-xs md:col-span-3">
-          <span>{inlineUiText("超降档线策略（平时整合去重已默认使用本地 4B）")}</span>
+          <span>{inlineUiText("超降档线策略")}</span>
           <select
             className="h-9 w-full rounded border bg-background px-2"
             value={budgetDraft.downgrade_mode}
@@ -1780,11 +1782,35 @@ function DailyTokenBudgetCard({ state }: { state: any }) {
             <option value="eco_same_model">
               {inlineUiText("同模型省流模式（保持当前主模型/备用链，延后心智刷新、合并分块并收紧输出）")}
             </option>
+            <option value="fallback_member">
+              {inlineUiText("降档改用指定模型（后台排队的写入、整合、语义地图等改由下面选的模型处理；后台暂停线照常生效）")}
+            </option>
             <option value="local_4b">
-              {inlineUiText("本地 4B 模型兜底（0 云端 Token 消耗，写入/整合切到本地 Ollama 4B）")}
+              {inlineUiText("仅本地模型（需在供应商里登记本机 Ollama；没登记时按同模型省流处理，不会转去付费备用模型）")}
             </option>
           </select>
         </label>
+        {budgetDraft.downgrade_mode === "fallback_member" ? (
+          <label className="space-y-1 text-xs md:col-span-3">
+            <span>{inlineUiText("降档后使用的模型（从已配置的主供应商与备用供应商中选）")}</span>
+            <select
+              className="h-9 w-full rounded border bg-background px-2 font-mono"
+              value={budgetDraft.downgrade_model}
+              onChange={(e) => setBudgetDraft({ ...budgetDraft, downgrade_model: e.target.value })}
+            >
+              <option value="">{inlineUiText("请选择")}</option>
+              {[state.runtimeSettings?.providers?.primary, ...(state.runtimeSettings?.providers?.fallbacks ?? [])]
+                .map((p: any) => String(p?.model ?? ""))
+                .filter((m: string, i: number, all: string[]) => m && all.indexOf(m) === i)
+                .map((m: string) => (
+                  <option key={m} value={m}>{m}</option>
+                ))}
+            </select>
+            <span className="block text-muted-foreground">
+              {inlineUiText("这些模型共用中转账号的每分钟请求上限，换模型省的是钱，不会更快。降档后心智模型刷新仍然延后，不会交给降档模型。")}
+            </span>
+          </label>
+        ) : null}
       </div>
       <div className="flex flex-wrap items-center gap-2">
         <button

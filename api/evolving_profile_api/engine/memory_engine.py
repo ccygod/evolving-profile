@@ -644,6 +644,25 @@ def _member_to_llm(member: "LLMMemberConfig", config: HindsightConfig, defaults:
     )
 
 
+def _downgrade_member_llm(
+    members: list, cache: dict, config: "HindsightConfig", defaults: "_LLMCallDefaults", model: str
+) -> "LLMConfig | None":
+    """The configured LLM member whose model is exactly ``model``, built once; None otherwise.
+
+    Used by the ``fallback_member`` downgrade mode. Never picks some other member: an unknown or
+    empty name keeps the task on eco_same_model.
+    """
+    model = (model or "").strip()
+    if not model:
+        return None
+    if model not in cache:
+        member = next((m for m in members if (m.model or "") == model), None)
+        cache[model] = _member_to_llm(member, config, defaults) if member is not None else None
+        if member is None:
+            logger.warning("downgrade_model %r is not a configured LLM member; staying on eco_same_model", model)
+    return cache[model]
+
+
 def _build_llm(
     base: LLMConfig,
     config: HindsightConfig,
@@ -2161,8 +2180,12 @@ class MemoryEngine(MemoryEngineInterface):
             )
             if local_member is not None:
                 self._local_4b_llm_config = _member_to_llm(local_member, config, default_call_defaults)
-            chosen_member = local_member or config.llm_members[-1]
-            self._downgrade_llm_config = _member_to_llm(chosen_member, config, default_call_defaults)
+                # local_4b only ever means a local model; without one it stays eco_same_model.
+                self._downgrade_llm_config = self._local_4b_llm_config
+        self._llm_members_for_downgrade = list(config.llm_members or [])
+        self._downgrade_member_cache: dict[str, Any] = {}
+        self._downgrade_call_defaults = default_call_defaults
+        self._downgrade_engine_config = config
 
         # Initialize cross-encoder reranker (cached for performance)
         self._cross_encoder_reranker = CrossEncoderReranker(cross_encoder=cross_encoder)
@@ -3247,7 +3270,27 @@ class MemoryEngine(MemoryEngineInterface):
                     )
                 eco_token = set_eco_mode_active(True)
                 downgrade_mode = budget.get("downgrade_mode", "eco_same_model")
-                if downgrade_mode == "local_4b" and self._downgrade_llm_config is not None:
+                member_llm = (
+                    _downgrade_member_llm(
+                        self._llm_members_for_downgrade,
+                        self._downgrade_member_cache,
+                        self._downgrade_engine_config,
+                        self._downgrade_call_defaults,
+                        budget.get("downgrade_model") or "",
+                    )
+                    if downgrade_mode == "fallback_member"
+                    else None
+                )
+                if member_llm is not None:
+                    logger.info(
+                        "Downgrading %s to the chosen member %s at %s/%s tokens",
+                        task_type,
+                        getattr(member_llm, "model", "?"),
+                        budget.get("today_tokens"),
+                        budget.get("downgrade_tokens"),
+                    )
+                    downgrade_token = set_downgrade_llm_override(member_llm)
+                elif downgrade_mode == "local_4b" and self._downgrade_llm_config is not None:
                     logger.info(
                         "Downgrading %s to local/fallback LLM (%s) at %s/%s tokens",
                         task_type,

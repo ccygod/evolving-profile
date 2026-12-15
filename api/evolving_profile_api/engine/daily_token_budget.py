@@ -29,7 +29,10 @@ _backend_ref: dict[str, Any] = {"backend": None}
 _background_ctx: ContextVar[bool] = ContextVar("ep_daily_budget_background", default=False)
 # Share of the *downgrade* line that models acting as fallbacks may spend per day (see multi_llm).
 FALLBACK_SHARE_OF_DOWNGRADE = 1 / 3
-VALID_DOWNGRADE_MODES = ("eco_same_model", "local_4b")
+# eco_same_model: keep the primary, cheaper settings.  local_4b: a local (Ollama/localhost) member only;
+# with none configured it behaves as eco_same_model, never as "the last member" (that was a paid fallback).
+# fallback_member: route background work past the downgrade line to the member named by downgrade_model.
+VALID_DOWNGRADE_MODES = ("eco_same_model", "local_4b", "fallback_member")
 
 
 def get_downgrade_llm_override() -> Any | None:
@@ -110,6 +113,7 @@ def load_daily_budget_settings(path: Path | None = None) -> tuple[dict[str, Any]
                 "downgrade_tokens": DEFAULT_DOWNGRADE_TOKENS,
                 "hard_cap_tokens": DEFAULT_HARD_CAP_TOKENS,
                 "downgrade_mode": "eco_same_model",
+                "downgrade_model": "",
                 "bypass_date": "",
             },
             None,
@@ -130,6 +134,7 @@ def load_daily_budget_settings(path: Path | None = None) -> tuple[dict[str, Any]
             "downgrade_tokens": downgrade,
             "hard_cap_tokens": hard_cap,
             "downgrade_mode": mode,
+            "downgrade_model": str(cfg.get("downgrade_model") or "").strip(),
             "bypass_date": str(cfg.get("bypass_date") or "").strip(),
         },
         mtime,
@@ -183,6 +188,7 @@ def evaluate_budget_state(
         "downgrade_tokens": downgrade_tokens,
         "hard_cap_tokens": hard_cap_tokens,
         "downgrade_mode": downgrade_mode,
+        "downgrade_model": str(settings.get("downgrade_model") or "").strip(),
         "bypass_date": bypass_date,
         "bypass_active": bypass_active,
         "raw_tier": raw_tier,

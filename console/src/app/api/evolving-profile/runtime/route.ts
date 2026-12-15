@@ -42,6 +42,7 @@ const RUNTIME_SETTINGS_DEFAULTS = {
     downgrade_tokens: 15_000_000,
     hard_cap_tokens: 25_000_000,
     downgrade_mode: "eco_same_model",
+    downgrade_model: "",
     bypass_date: "",
   },
 };

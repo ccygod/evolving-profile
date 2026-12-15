@@ -39,6 +39,7 @@ const defaults = {
     downgrade_tokens: 15_000_000,
     hard_cap_tokens: 25_000_000,
     downgrade_mode: "eco_same_model",
+    downgrade_model: "",
     bypass_date: "",
   },
 };
@@ -149,8 +150,14 @@ async function validate(value: any) {
     if (dtb.warn_tokens > dtb.downgrade_tokens || dtb.downgrade_tokens > dtb.hard_cap_tokens) {
       throw new Error("每日 Token 预算阈值必须满足：提醒线 ≤ 自动降档线 ≤ 后台暂停线");
     }
-    if (dtb.downgrade_mode !== undefined && !["eco_same_model", "local_4b"].includes(String(dtb.downgrade_mode))) {
+    if (dtb.downgrade_mode !== undefined && !["eco_same_model", "local_4b", "fallback_member"].includes(String(dtb.downgrade_mode))) {
       throw new Error("invalid_daily_token_budget_downgrade_mode");
+    }
+    if (dtb.downgrade_mode === "fallback_member") {
+      const models = [value.providers?.primary, ...(value.providers?.fallbacks ?? [])].map((p: any) => String(p?.model ?? ""));
+      if (!dtb.downgrade_model || !models.includes(String(dtb.downgrade_model))) {
+        throw new Error("降档改用指定模型时，必须从已配置的供应商里选一个模型");
+      }
     }
   }
 }
