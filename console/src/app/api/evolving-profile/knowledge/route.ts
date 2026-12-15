@@ -9,7 +9,7 @@ const execFileAsync = promisify(execFile);
 const ADAPTER_DIR = epStatePath("runtime/host-adapter");
 
 const READ_ACTIONS = new Set([
-  "status", "overview", "search", "read", "browse", "doc", "doc_at", "mount_test", "health", "index_status",
+  "status", "overview", "search", "read", "browse", "graph", "doc", "doc_at", "mount_test", "health", "index_status",
   "schedule_status", "quality", "links", "review_list", "logs", "config_get", "qmd_compare", "usage", "prompt_activity", "meta_review",
   "coverage", "flywheel", "review_pending",
 ]);

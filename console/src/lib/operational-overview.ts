@@ -304,7 +304,10 @@ export function buildOperationalOverview(input: Input) {
   if (input.map.semantic_status && !["ready", "fresh_with_pending_changes"].includes(input.map.semantic_status)) {
     add({ id: "map:semantic", category: "map", severity: "warning", title: "语义目录待更新", detail: "结构目录已可查询，但模型摘要尚未覆盖当前源版本；有缺口时直接检索 Bank", at: input.map.checked_at ?? null, source: "语义目录回执", action: "flow" });
   }
-  if (input.map.semantic_worker_status === "failed") {
+  if (input.map.semantic_worker_status === "failed" && input.map.semantic_error_type === "BudgetPaused") {
+    // Not a failure: the daily token budget paused background model work; it resumes after the reset.
+    add({ id: "map:semantic-worker", category: "map", severity: "unknown", title: "语义地图因每日预算暂停", detail: "已过自动降档线，语义地图的模型加工暂停；结构目录仍可用，北京时间零点预算重置后自动继续", at: input.map.checked_at ?? null, source: "语义地图任务回执", action: "flow" });
+  } else if (input.map.semantic_worker_status === "failed") {
     add({ id: "map:semantic-worker", category: "map", severity: "warning", title: "语义地图加工失败", detail: `本轮模型输出未通过发布检查（${input.map.semantic_error_type || "未知错误"}）；结构目录仍可用，后台会自动重试`, at: input.map.checked_at ?? null, source: "语义地图任务回执", action: "flow" });
   }
   for (const service of runtime.services ?? []) {

@@ -166,6 +166,13 @@ describe("operational overview", () => {
     expect(view.incidents.find((issue) => issue.title === "语义地图加工失败")?.detail).toContain("结构目录仍可用");
   });
 
+  it("reports a budget pause of the semantic map as a pause, not a failure", () => {
+    const view = buildOperationalOverview({ now, runtime, backupEvents: [], map: { status: "ready", checked_at: "2026-09-20T11:59:00Z", semantic_status: "fresh_with_pending_changes", semantic_worker_status: "failed", semantic_error_type: "BudgetPaused" }, llm: { status: "observed", items: [] }, operations: { status: "observed", items: [] } });
+    const issue = view.incidents.find((item) => item.id === "map:semantic-worker");
+    expect(issue?.title).toBe("语义地图因每日预算暂停");
+    expect(issue?.severity).toBe("unknown");
+  });
+
   it("splits local and cloud backup status and exposes concrete success evidence", () => {
     const view = buildOperationalOverview({ now, runtime, backupEvents: [], map: { status: "ready", checked_at: "2026-09-20T11:59:00Z", semantic_status: "ready", semantic_worker_status: "published" }, llm: { status: "observed", items: [{ id: "llm-ok", operation: "retain", status: "success", started_at: "2026-09-20T11:40:00Z" }] }, operations: { status: "observed", items: [{ id: "retain-ok", task_type: "retain", status: "completed", created_at: "2026-09-20T11:30:00Z" }] } });
     const backup = view.lanes.find((lane) => lane.id === "backup");

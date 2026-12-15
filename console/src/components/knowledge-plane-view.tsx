@@ -8,10 +8,11 @@ import remarkGfm from "remark-gfm";
 import { toast } from "sonner";
 import {
   Activity, AlertTriangle, BookOpen, CheckCircle2, Clock, Flame, Database, FileText, FolderOpen, GitBranch, HeartPulse,
-  Inbox, Link2, ListChecks, Map as MapIcon, RefreshCw, Repeat, Search, Settings, ShieldCheck, Trash2, XCircle,
+  Inbox, Link2, ListChecks, Map as MapIcon, Network, RefreshCw, Repeat, Search, Settings, ShieldCheck, Trash2, XCircle,
 } from "lucide-react";
 import { CartesianGrid, Legend, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { ActionButton } from "@/components/ui/action-button";
+import { KnowledgeGraph } from "@/components/knowledge-graph";
 
 // ---------------------------------------------------------------- data access
 
@@ -123,11 +124,27 @@ function Modal({ title, onClose, children, wide }: { title: ReactNode; onClose: 
   </div>;
 }
 
-function Markdown({ text }: { text: string }) {
-  return <div className="prose prose-sm max-w-none dark:prose-invert prose-headings:font-semibold prose-pre:whitespace-pre-wrap">
-    <ReactMarkdown remarkPlugins={[remarkGfm]}>{text}</ReactMarkdown>
+const WIKILINK_RE = /\[\[([^\]|#\n]+)(#[^\]|\n]*)?(?:\|([^\]\n]+))?\]\]/g;
+
+// Obsidian-style [[name]] / [[name|alias]] become real links (kbwiki:name); without a handler they render as plain text.
+function Markdown({ text, onWikiLink }: { text: string; onWikiLink?: (name: string) => void }) {
+  // Leave code alone: `[[x]]` inside backticks or fences is an example, not a link.
+  const source = (text || "").split(/(```[\s\S]*?```|`[^`\n]*`)/).map((part, i) => i % 2 ? part : part.replace(WIKILINK_RE,
+    (_m, name: string, _anchor: string | undefined, alias: string | undefined) => `[${(alias || name).trim().replace(/[[\]]/g, "")}](kbwiki:${encodeURIComponent(name.trim())})`)).join("");
+  return <div className="prose prose-sm max-w-none dark:prose-invert prose-headings:font-semibold prose-headings:tracking-tight prose-h1:text-2xl prose-h2:mt-8 prose-h2:border-b prose-h2:pb-1 prose-h2:text-xl prose-h3:text-base prose-a:text-primary prose-code:rounded prose-code:bg-muted prose-code:px-1 prose-code:py-0.5 prose-code:before:content-none prose-code:after:content-none prose-pre:whitespace-pre-wrap prose-table:text-xs prose-th:bg-muted/60 prose-th:px-2 prose-td:px-2 prose-blockquote:border-l-primary/40 prose-blockquote:not-italic prose-blockquote:text-muted-foreground">
+    <ReactMarkdown remarkPlugins={[remarkGfm]} urlTransform={(url) => url}
+      components={{ a: ({ href, children }) => {
+        if (href?.startsWith("kbwiki:")) {
+          const name = decodeURIComponent(href.slice(7));
+          return onWikiLink ? <button type="button" className="font-medium text-primary underline decoration-primary/40 underline-offset-2 hover:decoration-primary" onClick={() => onWikiLink(name)} title={`打开 ${name}`}>{children}</button>
+            : <span className="font-medium text-primary">{children}</span>;
+        }
+        const safe = href && /^(https?:|mailto:|#|\/)/.test(href) ? href : undefined;
+        return <a href={safe} target={safe?.startsWith("http") ? "_blank" : undefined} rel="noreferrer">{children}</a>;
+      } }}>{source}</ReactMarkdown>
   </div>;
 }
+
 
 function copyText(text: string, label = "已复制") {
   void navigator.clipboard.writeText(text).then(() => toast.success(label));
@@ -135,14 +152,15 @@ function copyText(text: string, label = "已复制") {
 
 // ---------------------------------------------------------------- shell
 
-export type KbTab = "overview" | "flywheel" | "hot" | "browse" | "search" | "review" | "health" | "index" | "quality" | "links" | "logs" | "settings";
+export type KbTab = "overview" | "graph" | "flywheel" | "hot" | "browse" | "search" | "review" | "health" | "index" | "quality" | "links" | "logs" | "settings";
 const TABS: { key: KbTab; label: string; icon: typeof Activity }[] = [
   { key: "overview", label: "概况", icon: Activity },
-  { key: "flywheel", label: "飞轮与元认知", icon: Repeat },
-  { key: "hot", label: "热门文档", icon: Flame },
-  { key: "browse", label: "浏览", icon: FolderOpen },
+  { key: "browse", label: "浏览与阅读", icon: FolderOpen },
+  { key: "graph", label: "知识图谱", icon: Network },
   { key: "search", label: "搜索", icon: Search },
+  { key: "hot", label: "热门文档", icon: Flame },
   { key: "review", label: "审核与撤销", icon: Inbox },
+  { key: "flywheel", label: "飞轮与元认知", icon: Repeat },
   { key: "health", label: "健康", icon: HeartPulse },
   { key: "index", label: "索引", icon: Database },
   { key: "quality", label: "检索质量", icon: ListChecks },
@@ -200,6 +218,7 @@ export function KnowledgePlaneView() {
     {tab === "flywheel" && <FlywheelTab goSearch={goSearch} openDoc={openDoc} />}
     {tab === "hot" && <HotDocsTab goSearch={goSearch} openDoc={openDoc} />}
     {tab === "browse" && <BrowseTab seed={browseSeed} />}
+    {tab === "graph" && <GraphTab openDoc={openDoc} />}
     {tab === "search" && <SearchTab seed={searchSeed} openDoc={openDoc} />}
     {tab === "review" && <ReviewTab onChanged={status.reload} />}
     {tab === "health" && <HealthTab />}
@@ -225,7 +244,8 @@ const LIBRARY_ROLES: Record<string, { what: string; who: string }> = {
 const TAB_GUIDE: [string, string][] = [
   ["飞轮与元认知", "图书馆的“规章制度”怎么越用越好：用 → 发现问题 → 改规章 → 抽考验证"],
   ["热门文档", "借阅排行：哪些书被 AI 查得最多、读得最多"],
-  ["浏览 / 搜索", "自己逛书架 / 查目录，看 AI 会查到什么"],
+  ["浏览与阅读 / 搜索", "自己逛书架、按路径看每篇书（排版后的正文、它链接谁、谁链接它）/ 查目录，看 AI 会查到什么"],
+  ["知识图谱", "整座书库的关系网：哪些书互相引用、哪几本是枢纽"],
   ["审核与撤销", "上架审批台：要你决定的提案、最近上架的书（可撤销）"],
   ["健康", "查断链、缺字段、过期文档：书有没有破损、目录卡有没有写全"],
   ["索引", "目录卡片柜：新书要编进索引，AI 才查得到"],
@@ -279,6 +299,7 @@ function OverviewTab({ goTab, goSearch, openDoc, mounts, pending }: { goTab: (t:
   if (loading && !data) return <Loading />;
   if (error) return <ErrorBox error={error} retry={reload} />;
   const n = data.numbers;
+  const primaryMount = mounts.find((m) => m.role === "primary")?.id || mounts[0]?.id || "personal-kb";
   const coverage = n.chunks ? Math.round((100 * n.vectors) / n.chunks) : 0;
   const lastReviewDays = data.reminders.last_review_at ? Math.floor((Date.now() - new Date(data.reminders.last_review_at).getTime()) / 86400000) : null;
   const searches4w = (data.trend || []).slice(-4).reduce((a: number, w: Json) => a + (w.searches || 0), 0);
@@ -330,7 +351,9 @@ function OverviewTab({ goTab, goSearch, openDoc, mounts, pending }: { goTab: (t:
         <ul className="max-h-96 space-y-2 overflow-y-auto text-sm">{data.recent_commits.map((c: Json) => <li key={c.commit} className="rounded-lg border p-2">
           <div className="flex flex-wrap items-center gap-2"><code className="text-xs">{c.commit}</code><span className="text-xs text-muted-foreground">{c.at} · {c.author}</span></div>
           <div className="mt-1">{c.message}</div>
-          {c.files.length > 0 && <div className="mt-1 truncate text-xs text-muted-foreground">{c.files.slice(0, 4).join("、")}{c.files.length > 4 ? ` 等 ${c.files.length} 个` : ""}</div>}
+          {c.files.length > 0 && <div className="mt-1 flex flex-wrap gap-x-2 gap-y-0.5 text-xs">{c.files.slice(0, 6).map((f: string) => f.endsWith(".md")
+            ? <button key={f} type="button" className="max-w-full truncate text-left font-mono text-primary hover:underline" title="打开阅读" onClick={() => openDoc(primaryMount, f)}>{f}</button>
+            : <span key={f} className="max-w-full truncate font-mono text-muted-foreground">{f}</span>)}{c.files.length > 6 && <span className="text-muted-foreground">等 {c.files.length} 个</span>}</div>}
         </li>)}</ul>
       </Section>
       <Section title="借阅排行 · 近 30 天" hint={data.hot_formula} actions={<button type="button" className={btnCls} onClick={() => goTab("hot")}>查看全部与明细 →</button>}>
@@ -469,21 +492,27 @@ function BrowseTab({ seed }: { seed: { mount?: string; path?: string } | null })
   const [filters, setFilters] = useState({ type: "", status: "", q: "" });
   const [selected, setSelected] = useState<string | null>(seed?.path || null);
   const [open, setOpen] = useState<Record<string, boolean>>({});
+  const [order, setOrder] = useState<"folder" | "recent">("folder");
   useEffect(() => { if (!mount && mounts.length) setMount(mounts.find((m) => m.role === "primary")?.id || mounts[0].id); }, [mounts, mount]);
   useEffect(() => { if (seed?.path) { setMount(seed.mount || mount); setSelected(seed.path); } }, [seed]); // eslint-disable-line react-hooks/exhaustive-deps
   const list = useKp("browse", { mount_id: mount || undefined, type: filters.type || undefined, status: filters.status || undefined, q: filters.q || undefined }, [mount]);
   const groups = useMemo(() => {
     const out: Record<string, Json[]> = {};
-    for (const d of list.data?.docs || []) { const top = d.path.includes("/") ? d.path.split("/")[0] : "(根目录)"; (out[top] ||= []).push(d); }
+    const docs: Json[] = list.data?.docs || [];
+    if (order === "recent") return { "最近修改在前（按 Git 提交）": [...docs].sort((a, b) => String(b.changed_at || "").localeCompare(String(a.changed_at || "")) || String(a.path).localeCompare(String(b.path))) };
+    for (const d of docs) { const top = d.path.includes("/") ? d.path.split("/")[0] : "(根目录)"; (out[top] ||= []).push(d); }
     return out;
-  }, [list.data]);
+  }, [list.data, order]);
+
   return <div className="grid gap-4 xl:grid-cols-[22rem_minmax(0,1fr)]">
     <Section title="文档" hint={list.data ? `${list.data.docs.length} 篇` : undefined}>
       <div className="space-y-2">
         <select className={inputCls} value={mount} onChange={(e) => { setMount(e.target.value); setSelected(null); }}>
           {mounts.map((m) => <option key={m.id} value={m.id}>{m.name}{m.role === "primary" ? "（主库）" : "（只读参考）"}</option>)}
         </select>
-        <input className={inputCls} placeholder="按文件名或标题过滤" value={filters.q} onChange={(e) => setFilters({ ...filters, q: e.target.value })} />
+        <input className={inputCls} placeholder="按文件名、路径或标题过滤" value={filters.q} onChange={(e) => setFilters({ ...filters, q: e.target.value })} />
+        <div className="flex gap-1 text-xs">{([["folder", "按目录"], ["recent", "最近修改"]] as const).map(([k, l]) => <button key={k} type="button" onClick={() => setOrder(k)}
+          className={`flex-1 rounded-md border px-2 py-1 ${order === k ? "bg-primary text-primary-foreground" : "hover:bg-accent"}`}>{l}</button>)}</div>
         <div className="grid grid-cols-2 gap-2">
           <select className={inputCls} value={filters.type} onChange={(e) => setFilters({ ...filters, type: e.target.value })}>
             <option value="">全部 type</option>{Object.keys(list.data?.facets?.type || {}).filter((k) => k !== "(无)").map((k) => <option key={k} value={k}>{k}</option>)}
@@ -498,15 +527,30 @@ function BrowseTab({ seed }: { seed: { mount?: string; path?: string } | null })
           <button type="button" onClick={() => setOpen({ ...open, [g]: !(open[g] ?? true) })} className="flex w-full items-center justify-between rounded px-2 py-1 text-xs font-semibold text-muted-foreground hover:bg-accent">
             <span>{(open[g] ?? true) ? "▾" : "▸"} {g}</span><span>{docs.length}</span></button>
           {(open[g] ?? true) && docs.map((d) => <button key={d.path} type="button" onClick={() => setSelected(d.path)}
-            className={`flex w-full items-center gap-2 rounded px-2 py-1 pl-5 text-left ${selected === d.path ? "bg-primary/10 text-primary" : "hover:bg-accent"}`}>
-            <span className="min-w-0 flex-1 truncate">{d.title || d.path}</span>
-            {d.readonly && <Badge>只读</Badge>}{d.status && <Badge tone={d.status === "active" ? "ok" : d.status === "draft" ? "warn" : undefined}>{d.status}</Badge>}
+            className={`flex w-full items-start gap-2 rounded px-2 py-1.5 pl-5 text-left ${selected === d.path ? "bg-primary/10 text-primary" : "hover:bg-accent"}`}>
+            <span className="min-w-0 flex-1">
+              <span className="block truncate">{d.title || d.path}</span>
+              <span className="block truncate font-mono text-[10px] text-muted-foreground" title={d.path}>{d.path}{d.added_at ? ` · 上架 ${d.added_at}` : d.changed_at ? ` · 改于 ${d.changed_at}` : ""}</span>
+            </span>
+            <span className="flex shrink-0 flex-col items-end gap-0.5">
+              {d.added_at && <Badge tone="info">新上架</Badge>}
+              {d.readonly && <Badge>只读</Badge>}{d.status && <Badge tone={d.status === "active" ? "ok" : d.status === "draft" ? "warn" : undefined}>{d.status}</Badge>}
+            </span>
           </button>)}
         </div>)}
       </div>
     </Section>
     {selected ? <DocViewer mount={mount} path={selected} onNavigate={setSelected} /> : <Empty>从左侧选择一篇文档</Empty>}
   </div>;
+}
+
+function GraphTab({ openDoc }: { openDoc: (m: string, p: string) => void }) {
+  const { data, error, loading, reload } = useKp("graph");
+  const cfg = useKp("config_get");
+  if (loading && !data) return <Loading />;
+  if (error) return <ErrorBox error={error} retry={reload} />;
+  const primary = (cfg.data?.config?.mounts || []).find((m: Json) => m.role === "primary")?.id;
+  return <KnowledgeGraph data={data} openDoc={openDoc} defaultMount={primary} />;
 }
 
 function DocViewer({ mount, path, onNavigate }: { mount: string; path: string; onNavigate: (p: string) => void }) {
@@ -530,10 +574,14 @@ function DocViewer({ mount, path, onNavigate }: { mount: string; path: string; o
         <div className="rounded-lg border p-2"><div className="text-muted-foreground">当前提交</div><div className="mt-1 font-mono">{data.commit || "未提交"}</div></div>
         <div className="rounded-lg border p-2"><div className="text-muted-foreground">保护</div><div className="mt-1">{data.readonly ? (data.locked ? "只读原文 · 已上锁" : "只读原文 · ⚠ 未上锁") : "可编辑（经审核）"}</div></div>
       </div>
-      {Array.isArray(fm.sources) && fm.sources.length > 0 && <div className="mt-2 text-xs text-muted-foreground">sources：{fm.sources.join("；")}</div>}
+      <div className="mt-2 break-all font-mono text-[11px] text-muted-foreground">完整路径：{data.abs_path}</div>
+      {Array.isArray(fm.sources) && fm.sources.length > 0 && <details className="mt-1 text-xs text-muted-foreground">
+        <summary className="cursor-pointer select-none">来源 {fm.sources.length} 条（点开查看）</summary>
+        <ul className="mt-1 max-h-56 list-disc space-y-0.5 overflow-y-auto pl-5">{fm.sources.map((src: string, i: number) => <li key={i} className="break-all">{String(src)}</li>)}</ul>
+      </details>}
     </Section>
     <section className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_18rem]">
-      <section className="rounded-xl border bg-card p-5"><Markdown text={data.body} /></section>
+      <section className="rounded-xl border bg-card p-6"><Markdown text={data.body} onWikiLink={(name) => { const target = resolve(name.split("/").pop()?.replace(/\.md$/, "") || name); if (target) onNavigate(target); else toast.error(`找不到「${name}」，可能是断链`); }} /></section>
       <div className="space-y-4">
         <Section title={`反向链接（${data.backlinks.length}）`}>{data.backlinks.length ? <ul className="space-y-1 text-xs">{data.backlinks.map((b: string) => <li key={b}><button type="button" className="text-left text-primary hover:underline" onClick={() => onNavigate(b)}>{b}</button></li>)}</ul> : <p className="text-xs text-muted-foreground">没有文档链接到这里</p>}</Section>
         <Section title={`正向链接（${data.outlinks.length}）`}>{data.outlinks.length ? <ul className="space-y-1 text-xs">{data.outlinks.map((o: string) => { const target = resolve(o); return <li key={o}>{target ? <button type="button" className="text-left text-primary hover:underline" onClick={() => onNavigate(target)}>{o}</button> : <span className="text-red-600">{o}（断链）</span>}</li>; })}</ul> : <p className="text-xs text-muted-foreground">无</p>}</Section>
