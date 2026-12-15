@@ -129,9 +129,12 @@ def mcp_config(path: Path) -> None:
 
 def run_claude(prompt: str, *, model: str, cwd: Path, extra: list[str], timeout: int) -> list[dict]:
     """Run one isolated non-interactive Claude process; return its stream-json events."""
+    # Eval runs are test traffic: no transcript on disk (nothing for EP to summarise or
+    # retain) and EP_SYNTHETIC_TYPE for any hook that does run in the process tree.
     cmd = [claude_bin(), "-p", "--model", model, "--setting-sources", "", "--strict-mcp-config",
-           "--output-format", "stream-json", "--verbose", *extra, "--", prompt]
-    proc = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=timeout)
+           "--no-session-persistence", "--output-format", "stream-json", "--verbose", *extra, "--", prompt]
+    env = dict(os.environ, EP_SYNTHETIC_TYPE="eval")
+    proc = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=timeout, env=env)
     events = []
     for line in proc.stdout.splitlines():
         try:

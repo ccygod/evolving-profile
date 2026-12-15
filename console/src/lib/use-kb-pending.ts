@@ -6,7 +6,8 @@ import { useCallback, useEffect, useState } from "react";
 // 只读轻量接口 review_pending；侧栏角标、页面标题、审核页“有新提案”横幅共用。
 export const KB_PENDING_INTERVAL_MS = 60_000;
 
-export type KbPending = { count: number; items: { name: string; title: string; host: string; kind: string; age_days: number }[] };
+export type KbFriction = { count: number; threshold: number; ripe: boolean; by_kind: Record<string, number> };
+export type KbPending = { count: number; items: { name: string; title: string; host: string; kind: string; age_days: number }[]; friction?: KbFriction };
 
 export function useKbPending(enabled = true) {
   const [data, setData] = useState<KbPending | null>(null);

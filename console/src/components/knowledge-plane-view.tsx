@@ -171,6 +171,7 @@ export function KnowledgePlaneView() {
   const openDoc = (mount: string, path: string) => { setBrowseSeed({ mount, path }); setTab("browse"); };
   const pendingPoll = useKbPending();
   const pending = pendingPoll.data?.count ?? status.data?.inbox_pending ?? 0;
+  const friction = pendingPoll.data?.friction;
 
   return <div className="space-y-5" data-testid="knowledge-plane">
     <header className="flex flex-col gap-4 rounded-2xl border bg-card p-6 shadow-sm md:flex-row md:items-start md:justify-between">
@@ -190,6 +191,8 @@ export function KnowledgePlaneView() {
         className={`relative inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg px-3 py-2 text-xs font-medium ${tab === key ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:bg-accent hover:text-foreground"}`}>
         <Icon className="h-3.5 w-3.5" />{label}{key === "review" && pending > 0 && <span data-testid="kb-review-badge" title={`${pending} 条提案等你审核`}
           className="absolute -right-1 -top-1 grid h-[18px] min-w-[18px] place-items-center rounded-full bg-red-500 px-1 text-[10px] font-semibold leading-none text-white shadow ring-2 ring-card">{pending}</span>}
+        {key === "flywheel" && friction?.ripe && <span data-testid="kb-friction-badge" title={`攒了 ${friction.count} 条没处理的摩擦信号（纠正、缺口、生效后被改写），该复盘了`}
+          className="absolute -right-1 -top-1 grid h-[18px] min-w-[18px] place-items-center rounded-full bg-red-500 px-1 text-[10px] font-semibold leading-none text-white shadow ring-2 ring-card">{friction.count}</span>}
       </button>)}
     </nav>
     {status.error && <ErrorBox error={`知识平面后端不可用：${status.error}`} retry={status.reload} />}
@@ -1209,6 +1212,18 @@ const GATES: { when: string; items: string[] }[] = [
   { when: "改方法时", items: ["修订元认知文档必须附使用信号证据", "只有一条信号支撑的修改只作候选", "已有门禁只能收紧，不能放宽", "改完重跑回归题，成绩不得下降"] },
 ];
 
+const FRICTION_LABELS: Record<string, string> = { correction: "用户纠正", user_marker: "你亲口标记", gap: "没覆盖", conflict: "与实际冲突", post_edit: "生效后被改写" };
+const LAG_KEYS: [string, string, (v: number) => string][] = [
+  ["recurrence", "", (v) => `${Math.round(v * 100)}%`],
+  ["interventions_per_10", " 次", (v) => String(v)],
+  ["first_pass", "", (v) => `${Math.round(v * 100)}%`],
+];
+function lagDetail(k: string, m: Json): string {
+  if (k === "recurrence") return `${m.corrections} 次纠正里 ${m.recurrent} 次落在此前已被纠正过的条目上`;
+  if (k === "interventions_per_10") return `${m.proposals} 次提案，拒绝 + 撤销 + 生效后被改写共 ${m.interventions} 次`;
+  return `${m.applied} 次生效，其中 ${m.reworked} 次被撤销或 24 小时内改写 ≥30%`;
+}
+
 function FlywheelTab({ goSearch, openDoc }: { goSearch: (q: string) => void; openDoc: (m: string, p: string) => void }) {
   const { data, error, loading, reload } = useKp("flywheel", { days: 30 });
   if (loading && !data) return <Loading />;
@@ -1241,6 +1256,15 @@ function FlywheelTab({ goSearch, openDoc }: { goSearch: (q: string) => void; ope
       <div className="mt-2 text-center text-xs text-muted-foreground">↺ ④ 验证通过后，新方法进入下一轮 ① 使用</div>
     </section>
 
+    {data.friction?.ripe && <div data-testid="kb-friction-banner" className="rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-800">
+      攒了 <b>{data.friction.count}</b> 条没处理的摩擦信号（{Object.entries(data.friction.by_kind || {}).map(([k, n]) => `${FRICTION_LABELS[k] ?? k} ${n}`).join("、")}），够做一次复盘了：
+      在任意 AI 对话里说“复盘一下知识库”，它会调 kb_reflect 汇总后按条提修订，补丁再交给另一家模型审。</div>}
+    {data.lag && <Section title="飞轮在变好吗：三个滞后指标" hint={`近 ${data.lag.window_days} 天。样本少于 5 时只显示计数，不给比率。这三个数按月看趋势，单次波动不说明问题。`}>
+      <div className="grid gap-3 md:grid-cols-3" data-testid="kb-lag-metrics">{LAG_KEYS.map(([k, unit, fmt]) => { const m = data.lag[k]; return <div key={k} className="rounded-lg border p-3">
+        <div className="text-xs text-muted-foreground">{m.label}<span className="ml-1">（{m.better === "lower" ? "越低越好" : "越高越好"}）</span></div>
+        <div className="mt-1 text-2xl font-semibold">{m.value == null ? <span className="text-base text-muted-foreground">样本不足</span> : fmt(m.value)}{m.value != null && unit}</div>
+        <div className="mt-1 text-[11px] text-muted-foreground">{lagDetail(k, m)}</div></div>; })}</div>
+    </Section>}
     {(data.suggestions || []).length > 0 && <Section title="信号说了什么：复盘建议" hint="② 信号环节的解读。每条先给结论，后半句是依据；标“样本不足”的只观察、不动规则。">
       <ol className="grid gap-2 text-sm md:grid-cols-2">{data.suggestions.map((sg: string, i: number) => {
         const cut = sg.search(/[：:。]/);
