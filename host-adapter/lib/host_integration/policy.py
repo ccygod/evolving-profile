@@ -5,7 +5,12 @@ READ_TOOLS=frozenset({'memory_check','user_preference','refresh_runtime_guidance
     'read_preference_unit','read_memory_instructions','user_recall','user_research','read_research',
     'read_source','find_sources','catalog_list','catalog_search','catalog_read',
     'search_scenario_summary','read_scenario_summary','scenario_gate','agent_recall','agent_research',
-    'read_agent_process_memory','rag_search','personal_record_search','ep_exhaustive_search'})
+    'read_agent_process_memory','rag_search','personal_record_search','ep_exhaustive_search',
+    'kb_search','kb_read','kb_status','kb_reflect'})
+# 知识平面（EP 知识库）的提案写入：只写主库 inbox/，经人工审核才进 wiki/。
+# EVOLVING_PROFILE_ACCESS_MODE=read-only 保护的是记忆平面，不限制知识库沉淀；
+# Agent 是否沉淀、怎么沉淀，由它在用户明确指令下先读知识库《沉淀与提炼说明书》后自行判断。
+INBOX_WRITE_TOOLS=frozenset({'kb_propose','kb_note','kb_ledger'})  # kb_note / kb_ledger 只追加信号、标签与案例，不改规则正文
 
 
 def governed_mode():
@@ -14,7 +19,8 @@ def governed_mode():
 
 def allowed_tool_names(profile,authorization):
     allowed=authorization.get('allowed_tools')
-    return READ_TOOLS if allowed is None else READ_TOOLS.intersection(allowed)
+    base=READ_TOOLS|INBOX_WRITE_TOOLS
+    return base if allowed is None else base.intersection(allowed)
 
 
 def authorize_tool_call(name,arguments,authorization):
