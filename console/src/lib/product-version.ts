@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 
-/** 构建时从仓库根 VERSION 写入的版本号（next.config.ts 的 env）；运行态读不到时的兜底。 */
+/** 构建时从仓库根 VERSION 写入的版本号（next.config.ts 的 env）：它就是这份控制台代码对应的版本。 */
 const BUILD_VERSION = (process.env.NEXT_PUBLIC_EP_BUILD_VERSION || "").trim();
 
 let cached: string | null | undefined;
@@ -27,7 +27,7 @@ export function loadProductVersion(): Promise<string | null> {
   return pending;
 }
 
-/** 版本号：先用运行态发布清单，读不到退回构建时版本，都没有就是 null（界面不显示版本，也不写死任何版本）。 */
+/** 版本号：先用构建时版本（与页面代码一致，不会被没更新的清单带偏），没有再读运行态发布清单，都没有就是 null（界面不显示版本，也不写死任何版本）。 */
 export function useProductVersion(): string | null {
   const [version, setVersion] = useState<string | null>(cached ?? null);
   useEffect(() => {
@@ -39,5 +39,5 @@ export function useProductVersion(): string | null {
       active = false;
     };
   }, []);
-  return version || BUILD_VERSION || null;
+  return BUILD_VERSION || version || null;
 }
