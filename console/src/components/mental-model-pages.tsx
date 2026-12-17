@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import { ChevronLeft, ChevronRight, Loader2 } from "lucide-react";
 import { CompactMarkdown } from "@/components/compact-markdown";
 import { bankApi } from "@/lib/bank-url";
+import { useBank } from "@/lib/bank-context";
 import type { Json } from "@/lib/ep7";
 
 /** 一页至多 10000 字：先看目录，再逐页读；整篇读取仍在“内容”页签。只读。 */
@@ -69,5 +70,42 @@ export function MentalModelPagesTab({ bankId, mentalModelId }: { bankId: string;
         </div>}
       </>}
     </div>}
+  </div>;
+}
+
+type MentalModelItem = { id: string; name: string; last_refreshed_at?: string | null; is_stale?: boolean | null; tags?: string[] };
+
+/** 记忆页的“心智模型”子标签：左边选一篇，右边按页读。整篇很长（有的超过十万字），所以只给分页读法。 */
+export function MentalModelReader() {
+  const { currentBank } = useBank();
+  const [items, setItems] = useState<MentalModelItem[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [selected, setSelected] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!currentBank) return;
+    let alive = true;
+    fetch(bankApi(currentBank, "/mental-models?detail=metadata"), { cache: "no-store" })
+      .then(async (response) => { const body = await response.json(); if (!response.ok) throw new Error(body?.error ?? `HTTP ${response.status}`); return body; })
+      .then((body) => { if (alive) { setItems(body.items ?? []); setError(null); } })
+      .catch((reason) => { if (alive) setError(reason instanceof Error ? reason.message : String(reason)); });
+    return () => { alive = false; };
+  }, [currentBank]);
+
+  if (!currentBank) return null;
+  return <div className="space-y-4" data-testid="mm-reader">
+    <p className="text-sm text-muted-foreground">心智模型是长期维护的活文档，一页至多 10000 字：先看目录，再逐页读，每页附条目的来源与确认时间。本页只读，不提供刷新、编辑或清空。</p>
+    {error && <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">暂无数据：{error}</div>}
+    {!items && !error && <div className="flex items-center gap-2 py-6 text-sm text-muted-foreground"><Loader2 className="h-4 w-4 animate-spin" /> 加载中…</div>}
+    {items && (items.length === 0 ? <div className="rounded-lg border border-dashed px-4 py-6 text-center text-sm text-muted-foreground">这个库还没有心智模型</div>
+      : <div className="grid gap-4 lg:grid-cols-[18rem_1fr]">
+        <div className="max-h-[70vh] space-y-1 overflow-y-auto" data-testid="mm-list">{items.map((item) => <button key={item.id} type="button" onClick={() => setSelected(item.id)}
+          className={`block w-full rounded-md border px-3 py-2 text-left text-xs hover:bg-accent ${selected === item.id ? "border-primary bg-accent" : ""}`}>
+          <div className="font-medium">{item.name}</div>
+          <div className="mt-0.5 font-mono text-[10px] text-muted-foreground">{item.id}</div>
+          <div className="mt-0.5 text-[10px] text-muted-foreground">{item.last_refreshed_at ? `刷新于 ${String(item.last_refreshed_at).slice(0, 16).replace("T", " ")}` : "尚未刷新"}{item.is_stale ? " · 已过期" : ""}</div>
+        </button>)}</div>
+        <div>{selected ? <MentalModelPagesTab key={selected} bankId={currentBank} mentalModelId={selected} /> : <div className="rounded-lg border border-dashed px-4 py-10 text-center text-sm text-muted-foreground">从左边选一篇心智模型</div>}</div>
+      </div>)}
   </div>;
 }

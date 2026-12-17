@@ -1,4 +1,4 @@
-export const DATA_SUB_TABS = ["world", "experience", "entities", "preferences", "context", "lifecycle"] as const;
+export const DATA_SUB_TABS = ["world", "experience", "entities", "preferences", "context", "lifecycle", "mm-pages"] as const;
 
 export type DataSubTab = (typeof DATA_SUB_TABS)[number];
 

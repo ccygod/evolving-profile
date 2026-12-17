@@ -16,6 +16,7 @@ import { GET as listRoute } from "@/app/api/list/route";
 import { GET as graphRoute } from "@/app/api/graph/route";
 import { GET as observations } from "@/app/api/banks/[bankId]/observations/route";
 import { GET as pages } from "@/app/api/banks/[bankId]/mental-models/[mentalModelId]/pages/route";
+import { GET as mmList } from "@/app/api/banks/[bankId]/mental-models/route";
 import { GET as byHost } from "@/app/api/banks/[bankId]/llm-requests/by-host/route";
 import { GET as audit } from "@/app/api/banks/[bankId]/audit-logs/route";
 
@@ -77,6 +78,16 @@ describe("new read-only proxies", () => {
     expect((await pages(new Request("http://c/p?page=0"), ctx)).status).toBe(400);
     expect((await pages(new Request("http://c/p?page=../x"), ctx)).status).toBe(400);
     expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("mental model list accepts a metadata-only detail level and ignores unknown ones", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(json({ items: [] }));
+    vi.stubGlobal("fetch", fetchMock);
+    const ctx = { params: Promise.resolve({ bankId: "b1" }) };
+    await mmList(new Request("http://c/m?detail=metadata"), ctx);
+    await mmList(new Request("http://c/m?detail=evil"), ctx);
+    expect(String(fetchMock.mock.calls[0][0])).toContain("detail=metadata");
+    expect(String(fetchMock.mock.calls[1][0])).not.toContain("detail=");
   });
 
   it("by-host forwards period and returns the groups", async () => {

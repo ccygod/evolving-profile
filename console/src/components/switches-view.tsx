@@ -37,7 +37,7 @@ function CopyButton({ text, label, testId }: { text: string; label: string; test
 function CurrentCell({ row }: { row: SwitchRow }) {
   if (row.type === "none") return <span className="text-muted-foreground">尚未接线</span>;
   if (row.type === "code") return <span className="text-muted-foreground">代码常量 {row.name}</span>;
-  if (!row.is_set) return <span className="text-muted-foreground">未设置（走默认）</span>;
+  if (!row.is_set) return <span className="text-muted-foreground">{row.source?.startsWith("内置默认") ? "内置默认（写在代码里）" : "未设置（走默认）"}</span>;
   return <span><Badge tone="info">{row.current ?? "—"}</Badge><div className="mt-0.5 text-[10px] text-muted-foreground">{row.source}</div></span>;
 }
 
