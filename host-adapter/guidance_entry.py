@@ -278,10 +278,23 @@ ANNOTATE_MIN_CANDIDATES = 12
 POINTER_CHARS = 36
 
 
-def _preference_relevance(prompt: str, row: dict, *, context: str = '', task: dict | None = None) -> str:
+def _preference_relevance(prompt: str, row: dict, *, context: str = '', task: dict | None = None, host: str | None = None) -> str:
     """与主动检索共用的相关度判定（lib/recall_relevance.classify_candidate，PRD C3），
-    再补偏好自带作用范围（applies_when / scope）与提问、任务目标的匹配：任一命中就算相关。"""
-    from lib.recall_relevance import classify_candidate, preference_scope_signal
+    再补偏好自带作用范围（applies_when / scope）与提问、任务目标的匹配：任一命中就算相关。
+    F7：偏好带治理字段（governance，开关 governance_view_fields 打开后才有）时，先按治理字段判
+    （scope 的项目/领域/媒介、tier、applies_when、exceptions、补偿类只给目标宿主），字面判定只作兜底；
+    补偿类对非目标宿主返回 'hidden'（不注入）。字段不存在时与原来一致。"""
+    from lib.recall_relevance import classify_candidate, preference_scope_signal, governance_relevance
+    gov = row.get('governance') if isinstance(row.get('governance'), dict) else None
+    if gov:
+        try:
+            verdict = governance_relevance(gov, prompt, context=context, task=task, host=host)
+            if not verdict['visible']:
+                return 'hidden'
+            if verdict['level'] not in ('none', 'unknown'):
+                return verdict['level']
+        except Exception:  # noqa: BLE001
+            pass
     text = ' '.join(str(row.get(key) or '') for key in ('text', 'content', 'applies_when', 'exceptions'))
     try:
         level = classify_candidate(prompt, {'text': text})['level']
@@ -290,6 +303,23 @@ def _preference_relevance(prompt: str, row: dict, *, context: str = '', task: di
         return level
     except Exception:  # noqa: BLE001 — 判定失败按相关处理，宁多勿漏
         return 'weak'
+
+
+def _hard_predicate_lines(result: dict, host: str | None) -> list[str]:
+    """顶层 hard_predicates[]（用户明确的禁令与“忘掉某事”）：不参与相关度筛选，每轮都给相关宿主。"""
+    from lib.recall_relevance import governance_line, governance_relevance
+    lines = []
+    for row in result.get('hard_predicates') or []:
+        if not isinstance(row, dict):
+            continue
+        gov = row.get('governance') if isinstance(row.get('governance'), dict) else {}
+        try:
+            if not governance_relevance(gov, '', host=host)['visible']:
+                continue
+        except Exception:  # noqa: BLE001
+            pass
+        lines.append(governance_line(str(row.get('id') or ''), gov, '硬约束', fallback_text=str(row.get('text') or '')))
+    return lines
 
 
 def _pointer(row: dict) -> str:
@@ -301,7 +331,7 @@ def _pointer(row: dict) -> str:
 
 def render_entry(result: dict, prompt: str = "", *, max_chars=None, include_instruction=True, ledger=None,
                  relevance: bool = False, context: str = "", task: dict | None = None,
-                 expand_limit: int | None = None, pick: str | None = None) -> tuple[str, dict]:
+                 expand_limit: int | None = None, pick: str | None = None, host: str | None = None) -> tuple[str, dict]:
     """Pack whole records; the receipt describes exactly the emitted bodies.
 
     With a ``ledger``, records the session already holds are named in one line
@@ -323,7 +353,13 @@ def render_entry(result: dict, prompt: str = "", *, max_chars=None, include_inst
     groups = (('候选偏好', result.get('included') or [], included),
               ('稳定协作骨架', [x for x in result.get('stable_profile') or [] if str(x.get('id')) not in selected_ids], stable),
               ('融合心智模型', result.get('model_sections') or [], models))
-    repeated, pointers = [], []
+    repeated, pointers, hidden = [], [], []
+    hard_lines = _hard_predicate_lines(result, host) if result.get('hard_predicates') else []
+    if hard_lines:
+        hard_block = '用户明确的硬约束（不经相关度筛选，每轮都给）：\n' + '\n'.join(hard_lines) + '\n'
+        used += len(hard_block)
+    else:
+        hard_block = ''
     for kind, rows, emitted in groups:
         for row in rows:
             identity = str(row.get('id') or row.get('section_id') or '')
@@ -332,18 +368,31 @@ def render_entry(result: dict, prompt: str = "", *, max_chars=None, include_inst
                 repeated.append(identity)
                 continue
             level = None
+            gov = row.get('governance') if isinstance(row.get('governance'), dict) else None
+            if gov and gov.get('kind') == 'assistant_compensation':
+                from lib.recall_relevance import governance_relevance
+                if not governance_relevance(gov, prompt, host=host)['visible']:
+                    hidden.append(identity)
+                    continue
             if relevance and kind == '候选偏好':
-                level = _preference_relevance(prompt, row, context=context, task=task)
+                level = _preference_relevance(prompt, row, context=context, task=task, host=host)
+                if level == 'hidden':
+                    hidden.append(identity)
+                    continue
                 if level in ('none', 'unknown'):
                     pointers.append(row)
                     continue
                 if expand_limit is not None and len(included) >= int(expand_limit):
                     pointers.append(row)
                     continue
-            body = f'- {kind} {identity}：{text}'
+            if gov:
+                from lib.recall_relevance import governance_line
+                body = governance_line(identity, gov, kind, fallback_text=text)
+            else:
+                body = f'- {kind} {identity}：{text}'
             if level and pick == 'all_relevant_with_scores':
                 body += f'（相关度={level}）'
-            for field, label in (('scope','作用范围'),('applies_when','适用条件'),('exceptions','例外'),('effect_on_action','行动影响')):
+            for field, label in (() if gov else (('scope','作用范围'),('applies_when','适用条件'),('exceptions','例外'),('effect_on_action','行动影响'))):
                 if row.get(field):
                     body += '\n  ' + label + '：' + json.dumps(row[field], ensure_ascii=False)
             # Escape structural markup from stored content; never cut a record.
@@ -362,8 +411,8 @@ def render_entry(result: dict, prompt: str = "", *, max_chars=None, include_inst
                         + '；'.join(_pointer(row) for row in pointers) + '。需要时用 read_preference_unit 按编号读。')
         if used + len(pointer_line) > budget:
             pointer_line = '\n另有 ' + str(len(pointers)) + ' 条候选偏好与本轮提问字面关联不明显，未展开；可用 Get Preference 读取。'
-    value = manual + start + summary + '\n'.join(bodies) + pointer_line + footer
-    if ledger is not None and not bodies and not deferred and not pointers:
+    value = manual + start + summary + hard_block + '\n'.join(bodies) + pointer_line + footer
+    if ledger is not None and not bodies and not deferred and not pointers and not hard_block:
         # Nothing new for the Agent to read: say nothing rather than a header.
         value = manual
     if len(value) > budget:
@@ -373,9 +422,21 @@ def render_entry(result: dict, prompt: str = "", *, max_chars=None, include_inst
     if ledger is not None and value:
         ledger.mark(stable + included + models)
     extra = {'withheld_low_relevance': [str(row.get('id') or '') for row in pointers]} if relevance else {}
+    if hidden:
+        extra['hidden_other_host'] = hidden
+    if hard_lines:
+        extra['hard_predicates'] = [str(row.get('id') or '') for row in result.get('hard_predicates') or [] if isinstance(row, dict)]
     return value, {'stable_profile':stable,'included':included,'preference_candidates':included,**extra,
         'model_sections':models,'deferred':deferred,'coverage':coverage,'already_delivered_this_session':repeated,
         'budget':dict(result.get('budget') or {}),'next_cursor':result.get('next_cursor')}
+
+
+def _entry_host(hook_input=None):
+    try:
+        from lib.host_identity import resolve_host_id
+        return resolve_host_id('recall', hook_input if isinstance(hook_input, dict) else None)
+    except Exception:  # noqa: BLE001
+        return None
 
 
 def _tier_injection(hook_input=None) -> dict:
@@ -478,9 +539,10 @@ def prepare_agent_owned_entry(hook_input: dict, prompt: str, *, memory_policy: s
             goal=str((task_state or {}).get('current_objective') or '')
             tier_injection=_tier_injection(hook_input)
             guidance_context,guidance_rendered=render_entry(guidance_result,prompt,max_chars=remaining,include_instruction=False,ledger=ledger,
-                relevance=relevance,context=goal if goal!=prompt else '',task=request.get('task'),
+                relevance=relevance,context=goal if goal!=prompt else '',task=dict(request.get('task') or {},cwd=hook_input.get('cwd')) if isinstance(hook_input,dict) and hook_input.get('cwd') else request.get('task'),
                 expand_limit=tier_injection.get('preference_expand_limit') if relevance else None,
-                pick=tier_injection.get('preference_pick') if relevance else None)
+                pick=tier_injection.get('preference_pick') if relevance else None,
+                host=_entry_host(hook_input))
             if remaining and guidance_context:
                 context += '\n' + guidance_context
             if ledger is not None:

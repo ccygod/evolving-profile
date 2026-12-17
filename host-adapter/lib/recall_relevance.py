@@ -718,3 +718,109 @@ def apply_relevance_policy(query: str, records: list[dict[str, Any]], policy: An
     wants_cases = bool(re.search(r'故障|修复|经验|实际|案例|复盘|failure|repair|fix|incident|case|retrospective', str(main_query or query), re.I))
     kept.sort(key=lambda record: (({'execution_case': 0, 'source_claim': 1, 'mechanism_discussion': 2}.get(record['candidate_role'], 1) if wants_cases else 0), -record["relevance_score"]))
     return kept, {**resolved, "reason": "explained_content_relation_before_pagination", "level_counts": counts, "kept_count": len(kept), "excluded_count": len(records) - len(kept), "exclusion_reasons": exclusion_reasons, "decisions": decisions, "score_semantics": "ordinal_content_relation_not_vector_probability"}
+
+
+# ---------------------------------------------------------------- F7 偏好治理字段的相关度（C 统一接线第 3 项）
+
+def _governance_module():
+    try:
+        import preference_governance as pg  # guidance 目录已由 lib.instruction_entry 放进 sys.path
+        return pg
+    except Exception:  # noqa: BLE001
+        try:
+            import sys as _sys
+            _sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "guidance"))
+            import preference_governance as pg
+            return pg
+        except Exception:  # noqa: BLE001
+            return None
+
+
+TASK_DOMAIN_MIN_HITS = 2
+
+
+def task_profile(prompt: str, *, context: str = "", task: dict[str, Any] | None = None) -> dict[str, Any]:
+    """本轮提问与任务目标的领域、媒介（与偏好治理同一套词表），项目键（sha256(路径)[:12]）。"""
+    pg = _governance_module()
+    text = _scope_text(prompt) + "\n" + _scope_text(context) + "\n" + _scope_text(str((task or {}).get("objective") or ""))
+    out: dict[str, Any] = {"domains": set(), "media": set(), "project_ids": set()}
+    if pg is None:
+        return out
+    try:
+        unit = {"text": text}
+        # 词表偏宽（“页面”“修复”这类词随处可见）：本轮领域要命中至少 TASK_DOMAIN_MIN_HITS 个不同关键词才算
+        out["domains"] = {k for k, hits in pg.classify_domains(unit).items() if len(set(hits)) >= TASK_DOMAIN_MIN_HITS}
+        out["media"] = set(pg.classify_media(unit))
+    except Exception:  # noqa: BLE001
+        pass
+    for path in _as_list((task or {}).get("project_paths")) + _as_list((task or {}).get("cwd")):
+        try:
+            out["project_ids"].add(pg.project_key(path))
+        except Exception:  # noqa: BLE001
+            pass
+    for key in _as_list((task or {}).get("project_ids")):
+        out["project_ids"].add(str(key))
+    return out
+
+
+def governance_relevance(governance: dict[str, Any], prompt: str, *, context: str = "", task: dict[str, Any] | None = None,
+                         host: str | None = None, profile: dict[str, Any] | None = None) -> dict[str, Any]:
+    """按偏好自带的治理字段判相关：{level, by, visible}。
+    - 补偿类（assistant_compensation）只给目标助手家族的宿主（visible=False 时不注入）；
+    - scope.project_ids 命中当前项目 -> strong；scope.domains / media 与本轮交集 -> medium；
+    - applies_when 条件实词命中 -> medium；例外命中照样给，标 exception_hit（标注不拒绝）；
+    - 稳定层且没有声明领域（=不限领域）-> weak（宁多勿漏）；其余 -> unknown，由调用方用字面判定兜底。"""
+    pg = _governance_module()
+    gov = governance if isinstance(governance, dict) else {}
+    visible = True
+    if pg is not None:
+        try:
+            visible = pg.visible_to_host(gov, host)
+        except Exception:  # noqa: BLE001
+            visible = True
+    if gov.get("kind") == "assistant_compensation" and not host:
+        visible = False
+    profile = profile or task_profile(prompt, context=context, task=task)
+    scope = gov.get("scope") if isinstance(gov.get("scope"), dict) else {}
+    result = {"level": "unknown", "by": None, "visible": visible, "exception_hit": False}
+    projects = {str(v) for v in _as_list(scope.get("project_ids"))}
+    if projects and projects & profile["project_ids"]:
+        result.update(level="strong", by="scope.project_ids")
+    else:
+        for key in ("domains", "media"):
+            wanted = {str(v) for v in _as_list(scope.get(key))}
+            if wanted and wanted & profile[key]:
+                result.update(level="medium", by="scope." + key)
+                break
+    text_grams = _scope_grams(_scope_text(prompt) + "\n" + _scope_text(context))
+    if result["level"] == "unknown" and text_grams:
+        for condition in _as_list(gov.get("applies_when")):
+            grams = _scope_grams(condition)
+            hits = grams & text_grams if grams else set()
+            if hits and ((len(hits) >= 2 and len(hits) >= SCOPE_MIN_HIT_SHARE * len(grams)) or len(grams) <= 2):
+                result.update(level="medium", by="applies_when")
+                break
+    if text_grams:
+        for condition in _as_list(gov.get("exceptions")):
+            grams = _scope_grams(condition)
+            hits = grams & text_grams if grams else set()
+            if len(hits) >= 2 and len(hits) >= SCOPE_MIN_HIT_SHARE * len(grams):
+                result["exception_hit"] = True
+                break
+    if result["level"] == "unknown" and gov.get("tier") == "stable" and not _as_list(scope.get("domains")) \
+            and not projects:
+        result.update(level="weak", by="stable_unscoped")
+    return result
+
+
+def governance_line(identity: str, governance: dict[str, Any], kind: str = "候选偏好", *, fallback_text: str = "") -> str:
+    """注入用的紧凑写法：短句 + 适用条件 + 例外（一行）。"""
+    statement = str(governance.get("statement") or fallback_text or "").strip()
+    line = f"- {kind} {identity}：{statement}"
+    when = "；".join(str(v) for v in _as_list(governance.get("applies_when")) if str(v).strip())
+    exc = "；".join(str(v) for v in _as_list(governance.get("exceptions")) if str(v).strip())
+    if when:
+        line += f"｜适用：{when}"
+    if exc:
+        line += f"｜例外：{exc}"
+    return line.replace("<", "&lt;").replace("\n", " ")
