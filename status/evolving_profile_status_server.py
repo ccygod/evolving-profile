@@ -39,11 +39,11 @@ from prompt_origin import PromptOriginResolver,select_prompt_occurrences
 from status_projection import prompt_population_projection
 CODEX_SESSION_ROOTS=[Path(os.environ.get('EVOLVING_PROFILE_HOST_SESSIONS_ROOT',str(HOME/'.codex/sessions' if STATE_ROOT==HOME/'.evolving-profile' else STATE_ROOT/'host-sessions'))),
                      Path(os.environ.get('EVOLVING_PROFILE_HOST_ARCHIVED_SESSIONS_ROOT',str(HOME/'.codex/archived_sessions' if STATE_ROOT==HOME/'.evolving-profile' else STATE_ROOT/'archived-host-sessions')))]
-_cache_spec=importlib.util.spec_from_file_location('dashboard_cache',RUNTIME_ROOT/'host-adapter/dashboard_cache.py')
+_cache_spec=importlib.util.spec_from_file_location('dashboard_cache',HOST_ADAPTER_ROOT/'dashboard_cache.py')
 _cache_module=importlib.util.module_from_spec(_cache_spec);_cache_spec.loader.exec_module(_cache_module)
-_receipts_spec=importlib.util.spec_from_file_location('turn_host_receipts',RUNTIME_ROOT/'host-adapter/host_receipt_projection.py')
+_receipts_spec=importlib.util.spec_from_file_location('turn_host_receipts',HOST_ADAPTER_ROOT/'host_receipt_projection.py')
 _receipts_module=importlib.util.module_from_spec(_receipts_spec);_receipts_spec.loader.exec_module(_receipts_module)
-_turn_contract_spec=importlib.util.spec_from_file_location('turn_receipt_contract',RUNTIME_ROOT/'host-adapter/lib/turn_receipt_contract.py')
+_turn_contract_spec=importlib.util.spec_from_file_location('turn_receipt_contract',HOST_ADAPTER_ROOT/'lib/turn_receipt_contract.py')
 _turn_contract_module=importlib.util.module_from_spec(_turn_contract_spec);_turn_contract_spec.loader.exec_module(_turn_contract_module)
 READ_CACHE=_cache_module.SnapshotCache(ttl=30,backoff=60)
 SERIALIZED={};SERIALIZED_LOCK=threading.Lock()
@@ -1163,7 +1163,7 @@ def research_snapshot(root=STATE_ROOT/'memory-os/research',capture_path=STATE_RO
  host={'research':{},'status':'unavailable'}
  try:
   import importlib.util
-  spec=importlib.util.spec_from_file_location('hindsight_host_receipts',RUNTIME_ROOT/'host-adapter/host_receipt_projection.py')
+  spec=importlib.util.spec_from_file_location('hindsight_host_receipts',HOST_ADAPTER_ROOT/'host_receipt_projection.py')
   module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
   host=module.read_host_receipts(capture_path,allowed)
  except Exception as error:errors.append('host_receipt_projection:'+type(error).__name__)
@@ -1176,7 +1176,7 @@ def research_snapshot(root=STATE_ROOT/'memory-os/research',capture_path=STATE_RO
   'meaning':'MCP证据研究独立审计；Agent查询不是用户原始Prompt。stdout与宿主PostToolUse返回观测分开；均不证明模型最终上下文完整性或答案使用。'}
 def reference_snapshot(research=None):
  import importlib.util
- spec=importlib.util.spec_from_file_location('hindsight_reference_audit',RUNTIME_ROOT/'host-adapter/reference_audit.py')
+ spec=importlib.util.spec_from_file_location('hindsight_reference_audit',HOST_ADAPTER_ROOT/'reference_audit.py')
  module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
  if research is None:research=research_snapshot()
  result=module.snapshot(research_rows=research['items'])
@@ -1194,7 +1194,7 @@ def request_audit_snapshot():
 def request_turn_audit():
  def build():
   import importlib.util
-  spec=importlib.util.spec_from_file_location('hindsight_turn_check',RUNTIME_ROOT/'host-adapter/memory_turn_check.py')
+  spec=importlib.util.spec_from_file_location('hindsight_turn_check',HOST_ADAPTER_ROOT/'memory_turn_check.py')
   module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
   result=module.snapshot()
   gate_sessions=(load(STATE_ROOT/'codex.json').get('memoryCompletionGateSessions') or [])
