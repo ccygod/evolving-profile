@@ -32,6 +32,7 @@ from topic_catalog import TopicCatalog,knowledge_review,redact_unreviewed_page,m
 from evidence_gap import record_decision
 from task_state import TaskStateStore
 from lib.context_summary import read_context_index, BUDGETS
+from lib.ep_paths import audit_root as _ep_audit_root, state_root as _ep_state_root
 from lib.scenario_episodes import revalidate_persisted_episode_source
 from lib.scenario_source import read_session_source
 from lib.scenario_gate import decide_scenario_summary
@@ -96,7 +97,7 @@ def runtime_disabled(module: str, action: str = 'retrieve'):
 
 
 def _process_store() -> ProcessMemoryStore:
-    return ProcessMemoryStore(PROCESS_MEMORY_PATH)
+    return ProcessMemoryStore(_process_memory_path())
 
 
 def _process_reply(value: dict, recall_arguments: dict | None = None) -> dict:
@@ -124,7 +125,7 @@ def _safe_workspace_id(value: object, prefix: str = 'agent-process') -> str:
 
 
 def _process_workspace_path(workspace_id: str) -> Path:
-    root = Path(PROCESS_MEMORY_WORKSPACE_ROOT).expanduser()
+    root = _state_path(PROCESS_MEMORY_WORKSPACE_ROOT, 'EVOLVING_PROFILE_PROCESS_WORKSPACE_ROOT', 'process-memory/workspaces').expanduser()
     root.mkdir(parents=True, exist_ok=True)
     return root / f'{_safe_workspace_id(workspace_id)}.json'
 
@@ -564,7 +565,7 @@ def capture_tool_trajectory(tool_name: str, arguments: dict, *, outcome: str = '
             context.update({key: bound[key] for key in ('session_id', 'turn_id', 'project_id', 'project_key', 'cwd') if bound.get(key)})
         locator = {key: bound[key] for key in ('session_id', 'turn_id', 'hook_invocation_id', 'transcript_path') if bound.get(key)}
         locator.update(tool_call_id=tool_call_id, check_id=arguments.get('check_id'),
-                       activity_path=str(Path.home()/'.evolving-profile/audit/mcp-tool-activity.jsonl'))
+                       activity_path=str(_activity_log_path()))
         if bound.get('raw_context_locator'): locator['raw_context_locator'] = bound['raw_context_locator']
         body = result if isinstance(result, dict) else {}
         store.record_trajectory({
@@ -598,12 +599,49 @@ def capture_tool_trajectory(tool_name: str, arguments: dict, *, outcome: str = '
         return
 GUIDANCE_V1_CONFIG = os.environ.get("EVOLVING_PROFILE_GUIDANCE_CONFIG", str(Path.home() / ".evolving-profile/guidance-v1/guidance-v1.json"))
 TOPIC_CATALOG_PATH = Path(os.environ.get("EVOLVING_PROFILE_TOPIC_CATALOG", str(Path.home()/'.evolving-profile/catalog/topics.sqlite3')))
-EVIDENCE_DECISION_ROOT = Path(os.environ.get("EVOLVING_PROFILE_EVIDENCE_DECISION_ROOT", str(Path.home()/'.evolving-profile/audit/evidence-decisions')))
-TASK_STATE_ROOT = Path(os.environ.get("EVOLVING_PROFILE_TASK_STATE_ROOT", str(Path.home()/'.evolving-profile/task-state')))
+# 写路径不在导入时固定：None 表示调用时按 EVOLVING_PROFILE_STATE_ROOT（lib/ep_paths）取；测试与评测可直接赋值覆盖。
+EVIDENCE_DECISION_ROOT = None
+TASK_STATE_ROOT = None
 CONTEXT_INDEX_PATH = Path(os.environ.get("EVOLVING_PROFILE_CONTEXT_INDEX", str(Path.home()/'.evolving-profile/context/context-index.json')))
-PROCESS_MEMORY_PATH = Path(os.environ.get("EVOLVING_PROFILE_PROCESS_MEMORY_PATH", str(Path.home()/'.evolving-profile/process-memory/records.json')))
-PROCESS_MEMORY_WORKSPACE_ROOT = Path(os.environ.get("EVOLVING_PROFILE_PROCESS_WORKSPACE_ROOT", str(Path.home()/'.evolving-profile/process-memory/workspaces')))
+PROCESS_MEMORY_PATH = None
+PROCESS_MEMORY_WORKSPACE_ROOT = None
 THREAD_SESSION_ROOT = Path(os.environ.get("EVOLVING_PROFILE_THREAD_SESSION_ROOT", str(Path.home()/'.codex/sessions')))
+
+
+def _state_path(override, env_name, relative):
+    """模块级覆盖值 > 专用环境变量 > <状态目录>/relative（状态目录在调用时读 EVOLVING_PROFILE_STATE_ROOT）。"""
+    if override is not None:
+        return Path(override)
+    value = os.environ.get(env_name) if env_name else None
+    return Path(value) if value else _ep_state_root() / relative
+
+
+def _process_memory_path():
+    return _state_path(PROCESS_MEMORY_PATH, 'EVOLVING_PROFILE_PROCESS_MEMORY_PATH', 'process-memory/records.json')
+
+
+def _task_state_root():
+    return _state_path(TASK_STATE_ROOT, 'EVOLVING_PROFILE_TASK_STATE_ROOT', 'task-state')
+
+
+def _evidence_decision_root():
+    return _state_path(EVIDENCE_DECISION_ROOT, 'EVOLVING_PROFILE_EVIDENCE_DECISION_ROOT', 'audit/evidence-decisions')
+
+
+def _route_receipt_root():
+    return _state_path(None, 'EVOLVING_PROFILE_ROUTE_RECEIPT_ROOT', 'audit/memory-route-receipts')
+
+
+def _research_root():
+    value = os.environ.get('EVOLVING_PROFILE_RESEARCH_ROOT')
+    if value:
+        return Path(value)
+    from evidence_workspace import research_root
+    return research_root()
+
+
+def _activity_log_path():
+    return _ep_audit_root() / 'mcp-tool-activity.jsonl'
 
 
 def _session_root(session_id):
@@ -1420,12 +1458,12 @@ def _record_failed_tool_call(tool, args, error, event_at):
         if trace_state: event['retrieval_state'] = trace_state
     except Exception:
         pass
-    audit_root = Path.home()/'.evolving-profile/audit'
+    audit_root = _ep_audit_root()
     audit_root.mkdir(parents=True,exist_ok=True)
     with (audit_root/'mcp-tool-activity.jsonl').open('a',encoding='utf-8') as stream:
         stream.write(json.dumps(event,ensure_ascii=False)+'\n')
     if binding.get('state') == 'prompt_bound':
-        root = Path(os.environ.get('EVOLVING_PROFILE_ROUTE_RECEIPT_ROOT',str(audit_root/'memory-route-receipts')))
+        root = _route_receipt_root()
         root.mkdir(parents=True,exist_ok=True)
         target,receipt = _route_receipt_for_binding(root,check_id,binding)
         events = list(receipt.get('tool_events') or []);events.append(event)
@@ -1570,10 +1608,10 @@ def _query_scope_audit(check_id, query, binding, home=None):
     """Flag query details absent from this Prompt, without judging prior context."""
     if binding.get('state') != 'prompt_bound' or not str(query or '').strip():
         return {'status': 'unavailable', 'boundary': 'Prompt scope was not verified; retrieval is not blocked.'}
-    home = Path(home) if home is not None else Path.home()
+    ingress = (Path(home)/'.evolving-profile/audit' if home is not None else _ep_audit_root())/'prompt-ingress.jsonl'
     try:
         from collections import deque
-        with (home/'.evolving-profile/audit/prompt-ingress.jsonl').open('r',encoding='utf-8') as stream:
+        with ingress.open('r',encoding='utf-8') as stream:
             recent = deque(stream,maxlen=4000)
         row = None
         for line in reversed(recent):
@@ -1652,7 +1690,8 @@ def _record_schema_drift(name, arguments):
                                                      if e.validator == 'additionalProperties' and isinstance(e.instance, dict) else None)}
                                 for e in errors],
                  'argument_shape': {k: type(v).__name__ for k, v in (arguments or {}).items()} if isinstance(arguments, dict) else type(arguments).__name__}
-        with (Path.home() / '.evolving-profile/audit/mcp-schema-drift.jsonl').open('a', encoding='utf-8') as stream:
+        _ep_audit_root().mkdir(parents=True, exist_ok=True)
+        with (_ep_audit_root() / 'mcp-schema-drift.jsonl').open('a', encoding='utf-8') as stream:
             stream.write(json.dumps(event, ensure_ascii=False) + '\n')
     except Exception:
         pass
@@ -1771,7 +1810,7 @@ def reply(message_id, result=None, error=None):
             memories=value.get('memories') or value.get('records') or (value.get('items') if tool in ('ep_find','ep_read') else None) or []
             discovered=value.get('discovered_reference_count')
             if discovered is None:discovered=value.get('candidate_count')
-            activity_root=Path.home()/'.evolving-profile/audit/mcp-tool-activity.jsonl'
+            activity_root=_activity_log_path()
             activity_root.parent.mkdir(parents=True,exist_ok=True)
             snapshot=None
             if not result.get('isError'):
@@ -1849,7 +1888,7 @@ def reply(message_id, result=None, error=None):
     try:
         if CURRENT_TOOL_CALL and result and isinstance(result,dict) and result.get('content') and check_id and binding.get('state')=='prompt_bound':
                 value=json.loads(result['content'][0].get('text','{}'))
-                root=Path(os.environ.get('EVOLVING_PROFILE_ROUTE_RECEIPT_ROOT',str(Path.home()/'.evolving-profile/audit/memory-route-receipts')))
+                root=_route_receipt_root()
                 target,receipt=_route_receipt_for_binding(root,check_id,binding)
                 events=list(receipt.get('tool_events') or [])
                 events.append({'tool':tool,'at':event_at,'check_id':check_id,
@@ -1898,14 +1937,14 @@ def reply(message_id, result=None, error=None):
         try:
             value=json.loads(result['content'][0].get('text','{}'))
             if value.get('research_id') and value.get('mode')=='official_discovery_evidence_only':
-                record_stdout(value,Path(os.environ.get('EVOLVING_PROFILE_RESEARCH_ROOT',str(DEFAULT_ROOT))))
+                record_stdout(value,_research_root())
             elif value.get('mode')=='literal_original_source_search':
                 from reference_audit import record_source_stdout
                 record_source_stdout(value)
             guidance=value if value.get('mode')=='reviewed_guidance_view' else value.get('guidance_view')
             if guidance:
                 from evidence_workspace import _save
-                _save(Path.home()/'.evolving-profile/memory-os/guidance-receipts'/(uuid.uuid4().hex+'.json'),
+                _save(_ep_state_root()/'memory-os/guidance-receipts'/(uuid.uuid4().hex+'.json'),
                     {'kind':'mcp_guidance_output','checked_at':guidance.get('checked_at'),'entries':guidance.get('entries',[]),
                      'research_id':value.get('research_id'),'status':guidance.get('status'),
                      'delivery_stage':'mcp_stdout_write_completed','host_visibility':'unknown'})
@@ -1929,7 +1968,7 @@ def memory_check_route(args):
         value['identity_origin']='host' if binding.get('state')=='prompt_bound' else 'adapter_assigned'
         # A route hint is not a Hook registration. Never load Codex receipt state.
         return value
-    route_root=Path(os.environ.get('EVOLVING_PROFILE_ROUTE_RECEIPT_ROOT',str(Path.home()/'.evolving-profile/audit/memory-route-receipts')))
+    route_root=_route_receipt_root()
     previous={}
     if args.get('check_id'):
         try: previous=json.loads(_route_receipt_path(route_root,args['check_id']).read_text(encoding='utf-8'))
@@ -1962,7 +2001,7 @@ def memory_check_declaration(args):
     if binding.get('state') == 'prompt_bound' and not all(binding.get(key) for key in ('session_id','turn_id','hook_invocation_id')):
         raise ValueError('memory_check Hook identity incomplete')
     from collections import deque
-    ingress = Path.home()/'.evolving-profile/audit/prompt-ingress.jsonl'
+    ingress = _ep_audit_root()/'prompt-ingress.jsonl'
     try:
         with ingress.open(encoding='utf-8') as stream:
             lines = deque(stream, maxlen=4000)
@@ -1979,7 +2018,7 @@ def memory_check_declaration(args):
             raise ValueError('new_host_requires_verified_current_binding')
         # A modern unknown may be a real legacy registration, never a new ID.
         import sqlite3
-        root = Path(os.environ.get('HINDSIGHT_TURN_CHECK_ROOT', str(Path.home()/'.evolving-profile/memory-os/turn-checks')))
+        root = _state_path(None, 'HINDSIGHT_TURN_CHECK_ROOT', 'memory-os/turn-checks')
         registry = root/'checks.sqlite3'
         if not registry.is_file():
             raise ValueError('check_id was not registered by a Hook; do not invent one')
@@ -2031,7 +2070,7 @@ def memory_check_declaration(args):
         'agent_full_prompt':prompt, 'reason':reason, 'semantic_alignment':'not_verified',
         'policy_version':POLICY_VERSION, 'process_memory_route':process_memory_route_hint(prompt),
         'next_action':'Use recall/research with this check_id when required; declaration does not perform retrieval.'}
-    root = Path(os.environ.get('EVOLVING_PROFILE_ROUTE_RECEIPT_ROOT', str(Path.home()/'.evolving-profile/audit/memory-route-receipts')))
+    root = _route_receipt_root()
     target, receipt = _route_receipt_for_binding(root, check_id, binding)
     receipt['declaration'] = mask_value({**value, 'at':event_at})
     from evidence_workspace import _save
@@ -2661,7 +2700,7 @@ def _delivery_defaults(mode):
 def research(args,page=False):
     disabled = runtime_disabled('facts', 'retrieve')
     if disabled: return disabled
-    root=Path(os.environ.get('EVOLVING_PROFILE_RESEARCH_ROOT',str(DEFAULT_ROOT)))
+    root=_research_root()
     policy = resolve_min_relevance(load_runtime_settings(), 'user_memory', args.get('minimum_relevance'))
     if page:
         result=read_page(BANK,args.get('research_id'),args.get('offset'),official_json,root,relevance_policy=policy)
@@ -2679,7 +2718,7 @@ def research(args,page=False):
 def evidence_recall(args):
     disabled = runtime_disabled('facts', 'retrieve')
     if disabled: return disabled
-    root=Path(os.environ.get('EVOLVING_PROFILE_RESEARCH_ROOT',str(DEFAULT_ROOT)))
+    root=_research_root()
     policy = resolve_min_relevance(load_runtime_settings(), 'user_memory', args.get('minimum_relevance'))
     args=dict(args);facets=args.get('facets')
     if facets is not None:
@@ -2944,7 +2983,7 @@ def _personal_record_read_value(args):
 
 def _route_receipt_value(args):
     check_id = str(args.get('check_id') or '').strip()
-    root = Path(os.environ.get('EVOLVING_PROFILE_ROUTE_RECEIPT_ROOT', str(Path.home()/'.evolving-profile/audit/memory-route-receipts')))
+    root = _route_receipt_root()
     binding = _prompt_binding_for_check_id(check_id, datetime.datetime.now(datetime.timezone.utc).isoformat())
     try:
         receipt = json.loads(_route_receipt_path(root, check_id, binding).read_text(encoding='utf-8'))
@@ -2958,14 +2997,14 @@ def _route_receipt_value(args):
 
 
 def _record_evidence_decision_reply(args):
-    value=record_decision(EVIDENCE_DECISION_ROOT,args or {})
+    value=record_decision(_evidence_decision_root(),args or {})
     return {'content':[{'type':'text','text':json.dumps(value,ensure_ascii=False)}],'isError':False}
 
 
 def _update_task_state_reply(args):
     args=dict(args or {});session_id=args.pop('session_id');turn_id=args.pop('turn_id',None);check_id=args.pop('check_id',None)
     expected_version=args.pop('expected_version',None);update_reason=args.pop('update_reason','agent_update')
-    value=TaskStateStore(TASK_STATE_ROOT).update(session_id,args,turn_id,check_id,expected_version=expected_version,update_reason=update_reason)
+    value=TaskStateStore(_task_state_root()).update(session_id,args,turn_id,check_id,expected_version=expected_version,update_reason=update_reason)
     return {'content':[{'type':'text','text':json.dumps(value,ensure_ascii=False)}],'isError':False}
 
 
@@ -3039,7 +3078,7 @@ def _facade_backend():
 
 
 def _research_exists(research_id):
-    root = Path(os.environ.get('EVOLVING_PROFILE_RESEARCH_ROOT', str(DEFAULT_ROOT)))
+    root = _research_root()
     try:
         return (root/(str(uuid.UUID(str(research_id)))+'.json')).is_file()
     except ValueError:
@@ -3083,7 +3122,7 @@ def _write_facade_channels(entry, channels, args):
         host_id = _resolve_host_id()
         surface = _tool_surface().get('mode')
         at = datetime.datetime.now(datetime.timezone.utc).isoformat()
-        root = Path.home()/'.evolving-profile/audit'
+        root = _ep_audit_root()
         root.mkdir(parents=True, exist_ok=True)
         with (root/'mcp-tool-activity.jsonl').open('a', encoding='utf-8') as stream:
             for channel in channels:
@@ -3220,7 +3259,8 @@ def _maybe_reload_code(prefix: bytes = b''):
         sys.stderr.write('ep-mcp live reload skipped, new code does not compile: ' + type(exc).__name__ + '\n')
         return
     try:
-        with (Path.home() / '.evolving-profile/audit/mcp-adapter-reloads.jsonl').open('a', encoding='utf-8') as stream:
+        _ep_audit_root().mkdir(parents=True, exist_ok=True)
+        with (_ep_audit_root() / 'mcp-adapter-reloads.jsonl').open('a', encoding='utf-8') as stream:
             stream.write(json.dumps({'at': datetime.datetime.now(datetime.timezone.utc).isoformat(), 'pid': os.getpid(),
                                      'from': _BOOT_FINGERPRINT, 'to': current, 'started_at': _STARTED_AT,
                                      'pending_bytes': len(_STDIN_STATE['buffer'])}) + '\n')
@@ -3250,7 +3290,7 @@ for line in (_stdin_lines() if __name__ == "__main__" else ()):
         message_id = request.get("id")
         if method == "initialize":
             client_info = _record_client_info(request.get("params"))
-            try:record_instruction(Path.home()/'.evolving-profile/guidance-v1/instruction-receipts','mcp_initialize_prepared','mcp-server',{'pid':os.getpid(), **({'client_info':client_info} if client_info else {})})
+            try:record_instruction(_ep_state_root()/'guidance-v1/instruction-receipts','mcp_initialize_prepared','mcp-server',{'pid':os.getpid(), **({'client_info':client_info} if client_info else {})})
             except Exception:pass
             reply(message_id, {"protocolVersion": "2024-11-05", "capabilities": {"tools": {}}, "serverInfo": {"name": "evolving-profile-controller-mcp", "version": VERSION}, "instructions": _surface_instructions()})
         elif method == "notifications/initialized":
