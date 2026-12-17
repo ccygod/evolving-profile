@@ -4,7 +4,7 @@ import os
 import re
 
 from adapters import codex
-from adapters._common import count, load_line, new_stats
+from adapters._common import clean_user_text, count, load_line, new_stats
 from envelope import tool_target
 
 _USER_REQ_RE = re.compile(r"<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>", re.DOTALL)
@@ -142,10 +142,10 @@ def parse(path, stats=None):
         stype = d.get("type")
         source = d.get("source")
 
-        def make(event_type, role, body=None, tool=None, suffix=""):
+        def make(event_type, role, body=None, tool=None, suffix="", automated=False):
             nonlocal seq
             seq += 1
-            return {
+            row = {
                 "host": "antigravity",
                 "source_kind": "native_file",
                 "time_quality": "native",
@@ -163,13 +163,23 @@ def parse(path, stats=None):
                 "source_locator": str(lineno),
                 "native_key": "%s:%s%s" % (step_index, lineno, suffix),
             }
+            if automated:
+                row["is_automated"] = True
+            return row
 
         if stype == "USER_INPUT":
             content = d.get("content")
             if isinstance(content, str) and content.strip():
                 cleaned = _clean_user_input(content)
                 if cleaned:
-                    yield make("user_message", "user", cleaned)
+                    # Real transcripts: every USER_INPUT is source USER_EXPLICIT and wrapped in <USER_REQUEST>.
+                    # Anything else (another source, EP block that slipped into the request) is not user-written.
+                    cleaned, generated = clean_user_text(cleaned, "antigravity", stats)
+                    explicit = source in (None, "USER_EXPLICIT")
+                    if not explicit:
+                        count(stats["ignored"], "antigravity/user_input_not_explicit/%s" % source)
+                    if cleaned is not None:
+                        yield make("user_message", "user", cleaned, automated=bool(generated) or not explicit)
                 else:
                     count(stats["ignored"], "antigravity/empty_user_input")
             else:

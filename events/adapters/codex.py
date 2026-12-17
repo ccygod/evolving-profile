@@ -3,7 +3,7 @@ import json
 import re
 import subprocess
 
-from adapters._common import UnmappedRowType, count, load_line, new_stats, unmapped  # noqa: F401
+from adapters._common import UnmappedRowType, clean_user_text, count, load_line, new_stats, unmapped  # noqa: F401
 from envelope import classify_error, error_head, redact, tool_target
 
 _EXIT_RE = re.compile(r"[Ee]xit code:? (\d+)")
@@ -17,6 +17,17 @@ MAPPED_RESPONSE = {"message", "function_call", "custom_tool_call", "function_cal
                    "custom_tool_call_output", "web_search_call", "tool_search_call",
                    "tool_search_output", "image_generation_call", "compaction"}
 MAPPED_EVENT = {"task_complete", "turn_aborted", "task_started"}
+
+# Codex hands these to the model with role=user although nobody typed them (structure seen in real rollouts:
+# environment/plugin/app/browser context blocks, automation heartbeats, hook prompts, abort and subagent
+# notices, delegated tasks, skill bodies, the AGENTS.md block, the auto-review prompt). They stay in the ledger
+# (turns still anchor on them) but are marked is_automated so the handoff card and the host rollouts skip them.
+# Names ending in "_" are prefixes. <send_user_message_question_reply> is the user's own answer in an envelope:
+# not listed.
+CODEX_GENERATED_TAGS = ("environment_context", "external_codex_apps_", "recommended_plugins", "heartbeat",
+                        "in-app-browser-context", "hook_prompt", "turn_aborted", "subagent_notification",
+                        "codex_internal_context", "codex_delegation", "skill", "user_instructions")
+CODEX_GENERATED_PREFIXES = ("# AGENTS.md instructions", "The following is the Codex agent history")
 
 
 def _split(data):
@@ -116,10 +127,10 @@ def parse(path, strict=False, stats=None):
         turn = (p.get("turn_id") or (p.get("internal_chat_message_metadata_passthrough") or {}).get("turn_id")
                 or current_turn)
 
-        def make(event_type, role, body=None, tool=None):
+        def make(event_type, role, body=None, tool=None, automated=False):
             nonlocal seq
             seq += 1
-            return {
+            row = {
                 "host": "codex", "source_kind": "native_file", "time_quality": "native",
                 "session_id": session_id, "seq": seq, "turn_key": turn,
                 "event_type": event_type, "role": role, "occurred_at": ts,
@@ -127,6 +138,9 @@ def parse(path, strict=False, stats=None):
                 "is_sidechain": False, "source_uri": path, "source_locator": str(lineno),
                 "native_key": "%s:%s" % (ordinal, event_type),
             }
+            if automated:
+                row["is_automated"] = True
+            return row
 
         if typ == "session_meta":
             session_id = p.get("session_id") or p.get("id")
@@ -150,8 +164,14 @@ def parse(path, strict=False, stats=None):
             elif ptype == "turn_aborted":
                 yield make("turn_abort", "system")
         elif ptype == "message":
-            et = "user_message" if p["role"] == "user" else "assistant_message"
-            yield make(et, p["role"], _text_of(p.get("content")))
+            if p["role"] == "user":
+                text, kind = clean_user_text(_text_of(p.get("content")), "codex", stats,
+                                             CODEX_GENERATED_TAGS, CODEX_GENERATED_PREFIXES)
+                if text is None:
+                    continue
+                yield make("user_message", "user", text, automated=bool(kind))
+            else:
+                yield make("assistant_message", p["role"], _text_of(p.get("content")))
         elif ptype in ("function_call", "custom_tool_call"):
             raw = p.get("arguments") if ptype == "function_call" else p.get("input")
             inp = raw
