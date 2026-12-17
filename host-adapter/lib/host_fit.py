@@ -95,3 +95,331 @@ def fit_to_limit(text: str, limit: int | None) -> tuple[str, dict]:
             break
     report.update(after=len(text), fits=len(text) <= limit)
     return text, report
+
+
+# ---------------------------------------------------------------------------
+# 有序降级（EP 7.0 C 统一接线第 1 项）
+#
+# 上面四步只压目录地图与路由提示；候选块（历史记忆、候选偏好、任务状态）不参与，
+# 所以 host-fit.jsonl 里约一半的压缩压完仍超限，宿主把整段落盘、模型只见前 2KB。
+# fit_injection 在四步之后继续按价值从低到高降级，并保证最终长度一定不超过上限：
+#   1. 已送达且未变的固定块换成一行标记（只换调用方确认送达过的块）；
+#   2. 任务状态里过长的字段缩短（全文仍在任务状态文件里）；
+#   3. 低置信候选的预览缩短到 LOW_CONF_PREVIEW 字符，重激活与完整提问的复述同样缩短；
+#   4. 候选偏好从相关度最低的一组起降为只列编号（融合心智模型 → 稳定协作骨架 → 候选偏好，组内从后往前）；
+#   5. 候选记忆条数从置信最低、排位最后的开始减；
+#   6. 兜底：仍超限时按块截断中段正文（保留起止标签）。
+# 首部绑定（ep_prompt_binding）与尾部路由护栏（evolving_profile_memory_route）任何一步都不删；
+# 有降级发生时，在护栏前加一行说明本轮有 N 条候选未展开、可用工具读取。
+# 开关：环境变量 EVOLVING_PROFILE_HOST_FIT_DEGRADE（默认 on；off 时只跑上面四步，行为同旧版）。
+# ---------------------------------------------------------------------------
+import os as _os
+from pathlib import Path as _Path
+
+ENV_DEGRADE = 'EVOLVING_PROFILE_HOST_FIT_DEGRADE'
+ENV_UNKNOWN_LIMIT = 'EVOLVING_PROFILE_HOST_FIT_UNKNOWN_LIMIT'
+# 上限未知的宿主取保守默认：与 Claude 的 EP 预算相同（宿主 1 万字符、留 1 千余量）
+UNKNOWN_HOST_LIMIT = 9000
+LOW_CONF_PREVIEW = 120
+QUOTE_PREVIEW = 200
+TASK_STATE_VALUE = 160
+NOTE_TAG = 'ep_host_fit_note'
+NOTE_RESERVE = 160
+PROTECTED = ('ep_prompt_binding', 'evolving_profile_memory_route')
+_CAPS_PATH = _Path(__file__).resolve().parents[2] / 'config' / 'host-capabilities.v1.json'
+
+_ITEM = re.compile(r'^- \[[^\n]*\n?(?:(?:  |\t)[^\n]*\n?)*', re.M)
+_PREF_ITEM = re.compile(r'^- (候选偏好|稳定协作骨架|融合心智模型) ([^：\n]+)：[^\n]*\n?(?:  [^\n]*\n?)*', re.M)
+_PREF_ORDER = ('融合心智模型', '稳定协作骨架', '候选偏好')
+_LOW_MARKERS = ('未独立核验', '待判断', '低置信', 'confidence=low', '置信=低')
+_REACT = re.compile(r'(<live_task_context_reactivation>)([\s\S]*?)(</live_task_context_reactivation>)')
+_HANDOFF = re.compile(r'(<evolving_profile_task_handoff[^>]*>)([\s\S]*?)(</evolving_profile_task_handoff>)')
+QUOTE_SECTION = 800
+HANDOFF_PREVIEW = 600
+_FULL_PROMPT = re.compile(r'(<full_prompt[^>]*>)([\s\S]*?)(</full_prompt>)')
+
+
+def degrade_enabled(env=None) -> bool:
+    env = _os.environ if env is None else env
+    return str(env.get(ENV_DEGRADE) or 'on').strip().casefold() not in ('0', 'off', 'false', 'no')
+
+
+def capability_limits(path=None) -> dict:
+    """宿主能力矩阵里登记的 EP 预算（ep_budget）；没有预算但有宿主上限的取上限的九成。"""
+    try:
+        data = json.loads(_Path(path or _CAPS_PATH).read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return {}
+    out = {}
+    for host in data.get('hosts') or []:
+        inline = ((host.get('limits') or {}).get('inline_context_chars') or {})
+        budget = inline.get('ep_budget') or (int(inline['value'] * 0.9) if isinstance(inline.get('value'), (int, float)) else None)
+        if budget:
+            out[str(host.get('id')).casefold()] = int(budget)
+    return out
+
+
+def resolve_limit(host: str, overrides: dict | None = None, *, env=None, caps: dict | None = None) -> int | None:
+    """宿主上限：设置覆盖 > 宿主能力矩阵 > 内置表 > 未知宿主保守默认（开关关时未知宿主不限）。"""
+    env = _os.environ if env is None else env
+    key = str(host or '').casefold()
+    table = {**DEFAULT_HOST_LIMITS, **(capability_limits() if caps is None else caps),
+             **{str(k).casefold(): v for k, v in (overrides or {}).items()}}
+    value = table.get(key)
+    if isinstance(value, (int, float)) and value > 0:
+        return int(value)
+    if not degrade_enabled(env):
+        return None
+    raw = env.get(ENV_UNKNOWN_LIMIT)
+    if raw is not None and str(raw).strip() != '':
+        try:
+            value = int(raw)
+        except ValueError:
+            value = UNKNOWN_HOST_LIMIT
+        return value if value > 0 else None
+    star = table.get('*')
+    return int(star) if isinstance(star, (int, float)) and star > 0 else UNKNOWN_HOST_LIMIT
+
+
+def _block_spans(text: str, name: str):
+    pattern = re.compile(r'<' + re.escape(name) + r'(?:\s[^>]*)?>[\s\S]*?</' + re.escape(name) + r'>')
+    return list(pattern.finditer(text))
+
+
+def _sub_block(text: str, name: str, transform) -> str:
+    spans = _block_spans(text, name)
+    for match in reversed(spans):
+        text = text[:match.start()] + transform(match.group(0)) + text[match.end():]
+    return text
+
+
+def _is_low(header: str) -> bool:
+    return any(marker in header for marker in _LOW_MARKERS)
+
+
+def _cut(value: str, n: int) -> str:
+    return value if len(value) <= n else value[:n] + '…'
+
+
+def _shorten_item(item: str, n: int) -> str:
+    lines = item.rstrip('\n').split('\n')
+    head, rest = lines[0], lines[1:]
+    if not rest:
+        return item
+    body = ' '.join(line.strip(' -\t') for line in rest)
+    tail = '\n' if item.endswith('\n') else ''
+    return head + '\n  - ' + _cut(body, n) + tail
+
+
+def _shorten_quotes(inner: str) -> str:
+    """重激活的较早用户消息：每条（以“- ”起头，可跨多行）压成一行预览。"""
+    parts = re.split(r'(?m)^(?=- )', inner)
+    out = []
+    for part in parts:
+        if part.startswith('- '):
+            flat = ' '.join(line.strip() for line in part.strip('\n').split('\n') if line.strip())
+            out.append(_cut(flat, QUOTE_PREVIEW) + '\n')
+        else:
+            out.append(part)
+    text, kept = '', 0
+    for part in out:
+        if part.startswith('- ') and len(text) + len(part) > QUOTE_SECTION and kept:
+            text += f'- （另有较早消息因宿主上限省略）\n'
+            break
+        text += part
+        kept += part.startswith('- ')
+    return text
+
+
+def _shorten_low_conf(block: str) -> str:
+    block = _REACT.sub(lambda m: m.group(1) + _shorten_quotes(m.group(2)) + m.group(3), block)
+    block = _HANDOFF.sub(lambda m: m.group(1) + _cut(m.group(2), HANDOFF_PREVIEW) + m.group(3), block)
+    block = _FULL_PROMPT.sub(lambda m: m.group(1) + _cut(m.group(2), QUOTE_PREVIEW) + m.group(3), block)
+    return _ITEM.sub(lambda m: _shorten_item(m.group(0), LOW_CONF_PREVIEW) if _is_low(m.group(0).split('\n', 1)[0]) else m.group(0), block)
+
+
+def _task_state_short(block: str) -> str:
+    match = re.match(r'(<evolving_profile_task_state[^>]*>\s*)([\s\S]*?)(\s*</evolving_profile_task_state>)$', block)
+    if not match:
+        return block
+    try:
+        value = json.loads(match.group(2))
+    except ValueError:
+        return block
+    if not isinstance(value, dict):
+        return block
+    short = {k: (_cut(v, TASK_STATE_VALUE) if isinstance(v, str) and k != 'full_state_file' else v) for k, v in value.items()}
+    if short == value:
+        return block
+    short['projection_truncated'] = True
+    return match.group(1) + json.dumps(short, ensure_ascii=False, separators=(',', ':')).replace('<', '\\u003c') + match.group(3)
+
+
+class _Fitter:
+    def __init__(self, text: str, limit: int, delivered=(), markers=None):
+        self.text, self.limit = text, limit
+        self.delivered, self.markers = set(delivered or ()), markers or {}
+        self.collapsed, self.dropped, self.steps, self.markered = [], [], [], []
+
+    def over(self, reserve=0) -> bool:
+        return len(self.text) + reserve > self.limit
+
+    def apply(self, name, fn):
+        shorter = fn(self.text)
+        if shorter != self.text and len(shorter) < len(self.text):
+            self.text = shorter
+            self.steps.append(name)
+
+    # 1
+    def stable_markers(self, text):
+        for name in list(self.delivered):
+            tag, _, sub = name.partition(':')
+            marker = self.markers.get(name)
+            if not marker:
+                continue
+            for match in reversed(_block_spans(text, tag)):
+                body = match.group(0)
+                if sub == 'navigation' and 'navigation_plus_get_preference_candidate_packet' not in body.split('>', 1)[0]:
+                    continue
+                if sub == 'preferences' or 'deduped=' in body.split('>', 1)[0]:
+                    continue
+                text = text[:match.start()] + marker + text[match.end():]
+                self.markered.append(name)
+        return text
+
+    # 4：一次降一条，直到放得下
+    def collapse_preferences(self):
+        while self.over(NOTE_RESERVE):
+            spans = []
+            for match in _block_spans(self.text, 'evolving_profile_guidance_entry'):
+                for item in _PREF_ITEM.finditer(match.group(0)):
+                    spans.append((match, item))
+            if not spans:
+                return
+            spans.sort(key=lambda pair: (_PREF_ORDER.index(pair[1].group(1)), -pair[1].start()))
+            block_match, item = spans[0]
+            block = block_match.group(0)
+            identity = item.group(2).strip()
+            self.collapsed.append(identity)
+            block = block[:item.start()] + block[item.end():]
+            line = '因宿主上限只列编号（read_preference_unit 按编号读）：'
+            if line in block:
+                block = re.sub(re.escape(line) + r'([^\n]*)', lambda m: line + m.group(1) + '；' + identity, block, count=1)
+            else:
+                close = block.rfind('</evolving_profile_guidance_entry>')
+                block = block[:close].rstrip('\n') + '\n' + line + identity + '\n' + block[close:]
+            self.text = self.text[:block_match.start()] + block + self.text[block_match.end():]
+        if self.collapsed:
+            self.steps.append('preferences_to_ids')
+
+    # 5：一次删一条
+    def drop_candidates(self):
+        while self.over(NOTE_RESERVE):
+            found = []
+            for match in _block_spans(self.text, 'evolving_profile_memories'):
+                for item in _ITEM.finditer(match.group(0)):
+                    found.append((match.start() + item.start(), match.start() + item.end(), item.group(0)))
+            if not found:
+                return
+            found.sort(key=lambda row: (0 if _is_low(row[2].split('\n', 1)[0]) else 1, -row[0]))
+            start, end, item = found[0]
+            ident = re.search(r'claim=([^｜\]\s]+)', item.split('\n', 1)[0])
+            self.dropped.append(ident.group(1) if ident else item.split('\n', 1)[0][:40])
+            self.text = self.text[:start] + self.text[end:]
+        if self.dropped:
+            self.steps.append('candidates_dropped')
+
+    # 6：兜底，保证不超限
+    def hard_cap(self):
+        if not self.over(NOTE_RESERVE if (self.collapsed or self.dropped) else 0):
+            return
+        from lib.injection_layout import split_blocks
+        blocks = split_blocks(self.text)
+        reserve = NOTE_RESERVE
+        protected = sum(len(body) + 1 for name, body in blocks if name.split(':')[0] in PROTECTED)
+        room = max(0, self.limit - reserve - protected)
+        others = [(i, name, body) for i, (name, body) in enumerate(blocks) if name.split(':')[0] not in PROTECTED]
+        need = sum(len(body) + 1 for _, _, body in others) - room
+        new = {i: body for i, (_, body) in enumerate(blocks)}
+        # 从最大的中段块开始截
+        for i, name, body in sorted(others, key=lambda row: -len(row[2])):
+            if need <= 0:
+                break
+            open_match = re.match(r'<[^>]*>', body)
+            tag = name.split(':')[0]
+            close = '</' + tag + '>'
+            if open_match and body.endswith(close) and name != 'text':
+                inner = body[open_match.end():-len(close)]
+                keep = max(0, len(inner) - need - 2)
+                trimmed = open_match.group(0) + inner[:keep] + ('…\n' if keep < len(inner) else '') + close
+                if keep == 0:
+                    trimmed = open_match.group(0) + '…' + close
+            else:
+                trimmed = body[:max(0, len(body) - need - 1)]
+            need -= len(body) - len(trimmed)
+            new[i] = trimmed
+        self.text = '\n'.join(v for _, v in sorted(new.items()) if v)
+        self.steps.append('hard_cap')
+        # 受保护块本身就超限（极端情况）：只缩路由护栏的说明文字，保留起止标签与第一行
+        if self.over(reserve):
+            def shrink(route):
+                head, _, rest = route.partition('\n')
+                budget = max(0, self.limit - reserve - (len(self.text) - len(route)) - len(head) - 40)
+                closing = '</evolving_profile_memory_route>'
+                inner = rest[:-len(closing)] if rest.endswith(closing) else rest
+                return head + '\n' + inner[:budget] + '…\n' + closing
+            self.text = _sub_block(self.text, 'evolving_profile_memory_route', shrink)
+            self.steps.append('route_prose_cut')
+        if len(self.text) + reserve > self.limit:
+            # 最后防线：从中间截断，首尾各留一半
+            keep = max(0, self.limit - reserve - 3)
+            self.text = self.text[:keep // 2] + '\n…\n' + self.text[len(self.text) - (keep - keep // 2):]
+            self.steps.append('middle_cut')
+
+    def note(self):
+        n = len(self.collapsed) + len(self.dropped)
+        if not n and 'hard_cap' not in self.steps:
+            return
+        detail = f'本轮有 {n} 条候选因宿主上限未展开' if n else '本轮部分候选正文因宿主上限被截短'
+        line = (f'<{NOTE_TAG}>{detail}（偏好只列编号 {len(self.collapsed)} 条、记忆省略 {len(self.dropped)} 条），'
+                '可用工具读取：ep_find / user_recall 重新检索，read_preference_unit 按编号读偏好。</' + NOTE_TAG + '>')
+        line = line[:NOTE_RESERVE]
+        if not line.endswith('</' + NOTE_TAG + '>'):
+            line = f'<{NOTE_TAG}>本轮有 {n} 条候选因宿主上限未展开，可用工具读取。</{NOTE_TAG}>'
+        spans = _block_spans(self.text, 'evolving_profile_memory_route')
+        if spans:
+            at = spans[-1].start()
+            self.text = self.text[:at] + line + '\n' + self.text[at:]
+        else:
+            self.text = self.text.rstrip('\n') + '\n' + line
+        if len(self.text) > self.limit:  # 余量不够时宁可不加说明，也不超限
+            self.text = self.text.replace(line + '\n', '', 1).replace('\n' + line, '', 1)
+
+
+def fit_injection(text: str, limit: int | None, *, delivered=(), markers: dict | None = None) -> tuple[str, dict]:
+    """有序降级后的 (文本, 报告)。保证 len(文本) <= limit（limit 为空时原样返回）。"""
+    if not limit or len(text) <= limit:
+        return fit_to_limit(text, limit)
+    text_in = text
+    fitter = _Fitter(text, int(limit), delivered, markers)
+    fitter.apply('stable_markers', fitter.stable_markers)
+    text, report = fit_to_limit(fitter.text, limit)
+    report['before'] = len(text_in)
+    fitter.text = text
+    report['steps'] = fitter.steps + report['steps']
+    fitter.steps = []
+    if fitter.over():
+        fitter.apply('task_state_values', lambda t: _sub_block(t, 'evolving_profile_task_state', _task_state_short))
+    if fitter.over():
+        fitter.apply('low_confidence_previews', lambda t: _sub_block(t, 'evolving_profile_memories', _shorten_low_conf))
+    if fitter.over():
+        fitter.collapse_preferences()
+    if fitter.over():
+        fitter.drop_candidates()
+    fitter.hard_cap()
+    fitter.note()
+    report['steps'] = report['steps'] + fitter.steps
+    report.update(after=len(fitter.text), fits=len(fitter.text) <= limit, degraded=True,
+                  collapsed_preferences=len(fitter.collapsed), dropped_candidates=len(fitter.dropped),
+                  markered=fitter.markered)
+    return fitter.text, report

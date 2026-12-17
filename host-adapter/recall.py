@@ -316,8 +316,10 @@ def qwen_full_prompt_fallback(prompt: str, messages: list[dict], *, timeout_ms: 
 
 
 def _host_inline_limit():
-    """Characters the calling host keeps inline from a Hook context, or None if unknown."""
-    from lib.host_fit import host_limit
+    """Characters the calling host keeps inline from a Hook context, or None if unknown.
+
+    有序降级开着时（默认）上限按 设置覆盖 > 宿主能力矩阵 > 内置表 > 未知宿主保守默认 取。"""
+    from lib.host_fit import host_limit, resolve_limit, degrade_enabled
     host = resolve_host_id("recall")
     overrides = None
     try:
@@ -325,7 +327,28 @@ def _host_inline_limit():
             overrides = json.load(stream).get("host_inline_limits")
     except (OSError, ValueError, AttributeError):
         pass
-    return host_limit(host, overrides if isinstance(overrides, dict) else None)
+    overrides = overrides if isinstance(overrides, dict) else None
+    if degrade_enabled():
+        return resolve_limit(host, overrides)
+    return host_limit(host, overrides)
+
+
+def _fit(text: str, limit, *, ledger=None):
+    """宿主限长：有序降级（lib/host_fit.fit_injection）或旧的四步压缩（开关关时）。"""
+    from lib.host_fit import fit_to_limit, fit_injection, degrade_enabled
+    if not degrade_enabled():
+        return fit_to_limit(text, limit)
+    delivered, marks = set(), None
+    if ledger is not None:
+        try:
+            from lib import injection_layout
+            delivered, marks = ledger.delivered_unchanged(text), injection_layout.markers()
+        except Exception:  # noqa: BLE001
+            delivered = set()
+    fitted, report = fit_injection(text, limit, delivered=delivered, markers=marks)
+    if ledger is not None and report.get("markered"):
+        ledger.keep_prior(report["markered"])
+    return fitted, report
 
 
 _ARRANGED: dict = {}
@@ -344,20 +367,20 @@ def _arranged_entry(combined: str, binding: str, *, record: bool) -> str:
             TASK_STATE_ROOT = None
         ledger = injection_layout.InjectionLedger(TASK_STATE_ROOT, session_id)
         head, tail, stats = injection_layout.arrange(combined, ledger=ledger)
-        _ARRANGED[key] = (head + ("\n" + tail if head and tail else tail), stats, ledger)
-    body, stats, ledger = _ARRANGED[key]
+        body = head + ("\n" + tail if head and tail else tail)
+        fit = None
+        try:
+            # 宿主限长时有序降级；check_id 绑定不参与（总在最前），路由护栏在尾且永不被挤掉。
+            limit = _host_inline_limit()
+            body, fit = _fit(body, limit - len(binding) - 1 if limit and binding else limit, ledger=ledger)
+        except Exception:
+            fit = None
+        _ARRANGED[key] = (body, stats, ledger, fit)
+    body, stats, ledger, fit = _ARRANGED[key]
     if record:
         ledger.save()
-    try:
-        # 宿主限长时压缩整段（含路由块的压缩步骤）；check_id 绑定不参与压缩，且总在最前，
-        # 宿主从尾部截断时也不会丢（锚点在首、路由护栏在尾）。
-        from lib.host_fit import fit_to_limit
-        limit = _host_inline_limit()
-        body, fit = fit_to_limit(body, limit - len(binding) - 1 if limit and binding else limit)
-        if record and (fit["steps"] or not fit["fits"]):
+        if fit and (fit["steps"] or not fit["fits"]):
             _record_host_fit(fit)
-    except Exception:
-        pass
     return (binding + "\n" if binding else "") + body
 
 
@@ -378,9 +401,8 @@ def _with_entry_guidance(context: str = "", *, record: bool = False) -> str:
     # A host that keeps only a preview of a long context loses the candidates and
     # route hint behind the navigation map, so arrive inside the limit instead.
     try:
-        from lib.host_fit import fit_to_limit
         limit = _host_inline_limit()
-        combined, fit = fit_to_limit(combined, limit - len(prefix) if limit else None)
+        combined, fit = _fit(combined, limit - len(prefix) if limit else None)
         # Receipts re-derive the delivered text; only the real emission is logged.
         if record and (fit["steps"] or not fit["fits"]):
             _record_host_fit(fit)

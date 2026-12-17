@@ -98,7 +98,7 @@ class InjectionLedger:
 
     def __init__(self, root: Path | None, session_id: str | None):
         self.path = None
-        self.prompt_count, self.items = 0, {}
+        self.prompt_count, self.items, self.prior = 0, {}, {}
         if root is None or not session_id or session_id == "unknown":
             return
         self.path = Path(root) / (hashlib.sha256(str(session_id).encode()).hexdigest() + ".injection.json")
@@ -108,6 +108,7 @@ class InjectionLedger:
             self.items = dict(value.get("items") or {})
         except (OSError, ValueError, TypeError):
             pass
+        self.prior = {k: dict(v) for k, v in self.items.items() if isinstance(v, dict)}
         self.prompt_count += 1
 
     def seen(self, name: str, digest: str) -> bool:
@@ -119,6 +120,24 @@ class InjectionLedger:
         if self.path:
             self.items[name] = {"sha": digest, "at_prompt": self.prompt_count}
 
+    def delivered_unchanged(self, text: str) -> set:
+        """本会话此前送达过、且与这次内容相同的固定块名（不看重送间隔），供宿主限长时换成标记。"""
+        out = set()
+        if not self.path:
+            return out
+        for name, body in split_blocks(text):
+            if name in DEDUPABLE and 'deduped=' not in body.split('>', 1)[0]:
+                digest = hashlib.sha256(normalize_stable(name, body).encode()).hexdigest()
+                if (self.prior.get(name) or {}).get("sha") == digest:
+                    out.add(name)
+        return out
+
+    def keep_prior(self, names) -> None:
+        """限长时换成标记的块没有真正重送，送达记录退回到上一次。"""
+        for name in names or ():
+            if name in self.prior:
+                self.items[name] = dict(self.prior[name])
+
     def save(self) -> None:
         if not self.path:
             return
@@ -129,6 +148,10 @@ class InjectionLedger:
             tmp.replace(self.path)
         except OSError:
             pass
+
+
+def markers() -> dict:
+    return {name: _marker(name) for name in DEDUPABLE}
 
 
 def reset(root: Path, session_id: str) -> None:
