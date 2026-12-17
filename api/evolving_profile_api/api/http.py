@@ -5703,6 +5703,37 @@ def _register_routes(app: FastAPI):
             raise HTTPException(status_code=500, detail=str(e))
 
     @app.get(
+        "/v1/default/banks/{bank_id}/mental-models/{mental_model_id}/pages",
+        summary="Mental model table of contents",
+        description="EP 7.0 E4: the mental model as pages of at most 10 000 characters; "
+        "without `page` the table of contents, with `page` that page and its entries.",
+        operation_id="get_mental_model_pages",
+        tags=["Mental Models"],
+    )
+    async def api_get_mental_model_pages(
+        bank_id: str,
+        mental_model_id: str,
+        page: int | None = Query(None, ge=1, description="1-based page number; omit for the table of contents"),
+        request_context: RequestContext = Depends(get_request_context),
+    ):
+        try:
+            result = await app.state.memory.get_mental_model_pages(
+                bank_id, mental_model_id, page=page, request_context=request_context
+            )
+            if result is None:
+                raise HTTPException(status_code=404, detail=f"Mental model '{mental_model_id}' not found")
+            return result
+        except (AuthenticationError, HTTPException):
+            raise
+        except OperationValidationError as e:
+            raise HTTPException(status_code=e.status_code, detail=e.reason)
+        except ValueError as e:
+            raise HTTPException(status_code=404, detail=str(e))
+        except Exception as e:
+            logger.error(f"Error in GET /v1/default/banks/{bank_id}/mental-models/{mental_model_id}/pages: {e}")
+            raise HTTPException(status_code=500, detail=str(e))
+
+    @app.get(
         "/v1/default/banks/{bank_id}/mental-models/{mental_model_id}/history",
         summary="Get mental model history",
         description="Get the refresh history of a mental model, showing content changes over time.",

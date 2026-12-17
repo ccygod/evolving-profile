@@ -13,6 +13,8 @@ from collections.abc import Callable
 from datetime import datetime
 from typing import Any
 
+from ..lifecycle import lifecycle_clause
+
 
 async def consolidation_freshness(*, conn, fq_table: Callable[[str], str], bank_id: str) -> dict[str, Any]:
     """Last consolidation time, the pending / failed fact counts, and the write watermark, in one scan.
@@ -149,7 +151,7 @@ async def observation_scope_counts(*, conn, fq_table: Callable[[str], str], bank
         FROM (
             SELECT COALESCE(ARRAY(SELECT unnest(tags) ORDER BY 1), '{{}}'::text[]) AS scope
             FROM {fq_table("memory_units")}
-            WHERE bank_id = $1 AND fact_type = 'observation'
+            WHERE bank_id = $1 AND fact_type = 'observation'{lifecycle_clause("")}
         ) s
         GROUP BY scope
         ORDER BY count DESC, scope

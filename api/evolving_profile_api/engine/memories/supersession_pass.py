@@ -39,10 +39,12 @@ from .supersession_rules import (
 )
 from .supersession_store import (
     META_SUPERSESSION_CHECKED_AT,
+    apply_coexist,
     apply_conflict,
     apply_supersession,
     mark_checked,
     mark_dependents_for_review,
+    mark_mental_model_entries_for_review,
     new_batch_id,
 )
 
@@ -168,9 +170,9 @@ async def find_candidate_pairs(
     return pairs
 
 
-async def adjudicate(llm_config: Any, pair: CandidatePair) -> SupersessionVerdict | None:
-    """One budget-metered model call; None when the call fails (the fact is retried later)."""
-    prompt = ADJUDICATION_PROMPT.format(
+def adjudication_prompt(pair: CandidatePair) -> str:
+    """The exact prompt the online pass and the backlog adjudicator send (one template)."""
+    return ADJUDICATION_PROMPT.format(
         old_at=pair.old.known_at,
         old_auth=pair.old.authority,
         old_text=pair.old.text[:1200],
@@ -182,6 +184,16 @@ async def adjudicate(llm_config: Any, pair: CandidatePair) -> SupersessionVerdic
         old_value=pair.old_value,
         new_value=pair.new_value,
     )
+
+
+async def adjudicate(llm_config: Any, pair: CandidatePair, *, raise_errors: bool = False) -> SupersessionVerdict | None:
+    """One budget-metered model call; None when the call fails (the fact is retried later).
+
+    ``raise_errors=True`` (backlog adjudication) lets provider/budget exceptions through, so
+    the caller can tell "budget paused, stop and resume later" from "this pair failed".
+    An unparseable answer is still ``None`` either way.
+    """
+    prompt = adjudication_prompt(pair)
     try:
         result = await llm_config.call(
             messages=[{"role": "user", "content": prompt}],
@@ -192,6 +204,8 @@ async def adjudicate(llm_config: Any, pair: CandidatePair) -> SupersessionVerdic
         )
     except Exception as exc:
         logger.warning("[SUPERSESSION] adjudication failed for %s -> %s: %s", pair.old.id, pair.new.id, exc)
+        if raise_errors:
+            raise
         return None
     if isinstance(result, SupersessionVerdict):
         return result
@@ -204,8 +218,20 @@ async def adjudicate(llm_config: Any, pair: CandidatePair) -> SupersessionVerdic
 
 
 async def record_decision(
-    conn, fq_table, *, bank_id: str, pair: CandidatePair, verdict: str | None, model_reason: str, decided_by: str, batch_id: str, stats: PassStats
+    conn,
+    fq_table,
+    *,
+    bank_id: str,
+    pair: CandidatePair,
+    verdict: str | None,
+    model_reason: str,
+    decided_by: str,
+    batch_id: str,
+    stats: PassStats,
+    record_coexist: bool = False,
 ) -> str:
+    """Gate the verdict (:func:`decide`) and write it. ``record_coexist`` also stores a coexist
+    verdict on both rows (backlog adjudication, so a re-run does not ask again)."""
     decision = decide(pair, verdict, model_reason)
     stats.decisions.append(
         {"old": pair.old.id, "new": pair.new.id, "attribute": pair.attribute, "action": decision.action, "reason": decision.reason}
@@ -228,6 +254,9 @@ async def record_decision(
             stats.reviews_marked += len(
                 await mark_dependents_for_review(conn, fq_table, bank_id=bank_id, superseded_ids=[pair.old.id], batch_id=batch_id)
             )
+            stats.reviews_marked += await mark_mental_model_entries_for_review(
+                conn, fq_table, bank_id=bank_id, superseded_ids=[pair.old.id], batch_id=batch_id
+            )
     elif decision.action == "conflict":
         res = await apply_conflict(
             conn, fq_table, bank_id=bank_id, a_id=pair.old.id, b_id=pair.new.id, reason=decision.reason, batch_id=batch_id
@@ -236,6 +265,8 @@ async def record_decision(
             stats.conflicts += 1
     else:
         stats.coexist += 1
+        if record_coexist:
+            await apply_coexist(conn, fq_table, bank_id=bank_id, a_id=pair.old.id, b_id=pair.new.id, batch_id=batch_id)
     return decision.action
 
 

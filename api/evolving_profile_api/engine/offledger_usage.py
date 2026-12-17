@@ -45,3 +45,71 @@ def usage_since(day_start_utc: datetime, path: Path | None = None) -> dict[str, 
     except OSError:
         pass
     return {"calls": calls, "total_tokens": tokens, "error_tokens": error_tokens}
+
+
+def append_usage(
+    scope: str,
+    model: str | None,
+    input_tokens: int,
+    output_tokens: int,
+    *,
+    status: str = "ok",
+    caller: str | None = None,
+    path: Path | None = None,
+) -> None:
+    """Append one call in the same line format as ``guidance/llm_budget_guard.record_usage``.
+
+    For tools that run the API's model wrapper in their own process (their calls never reach
+    ``llm_requests``). Never raises.
+    """
+    line = json.dumps(
+        {
+            "at": datetime.now(timezone.utc).isoformat(),
+            "scope": scope,
+            "caller": caller or scope,
+            "priority": "background",
+            "model": model,
+            "status": status,
+            "prompt_tokens": int(input_tokens or 0),
+            "completion_tokens": int(output_tokens or 0),
+            "total_tokens": int(input_tokens or 0) + int(output_tokens or 0),
+        },
+        ensure_ascii=False,
+        separators=(",", ":"),
+    ) + "\n"
+    target = path or usage_log_path()
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(target, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+        try:
+            os.write(fd, line.encode("utf-8"))
+        finally:
+            os.close(fd)
+    except OSError:
+        pass
+
+
+class OffLedgerRecorder:
+    """Span recorder that reports every model call of this process to the off-ledger log, so
+    the API's daily budget counts it. Register it with ``tracing.register_span_recorder``."""
+
+    def __init__(self, caller: str, path: Path | None = None) -> None:
+        self.caller = caller
+        self.path = path
+        self.calls = 0
+        self.tokens = 0
+
+    def record_llm_call(
+        self, model: Any = None, scope: Any = None, input_tokens: int = 0, output_tokens: int = 0, error: Any = None, **_: Any
+    ) -> None:
+        self.calls += 1
+        self.tokens += int(input_tokens or 0) + int(output_tokens or 0)
+        append_usage(
+            str(scope or self.caller),
+            str(model) if model else None,
+            int(input_tokens or 0),
+            int(output_tokens or 0),
+            status="error" if error is not None else "ok",
+            caller=self.caller,
+            path=self.path,
+        )

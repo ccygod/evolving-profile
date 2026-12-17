@@ -76,14 +76,20 @@ async def record_supersession(
     old_claim_text: str,
     reason: str | None = None,
     effective_from: datetime | str | None = None,
+    update_rows: bool = True,
 ) -> None:
-    """Record a scoped supersession edge and a tombstone to prevent claim reflux."""
+    """Record a scoped supersession edge and a tombstone to prevent claim reflux.
+
+    ``update_rows=False`` writes the tombstone only: the E5 path marks the row itself
+    (:func:`.supersession_store.retire_observation`) and must not have its lifecycle scope
+    overwritten with the tag scope key used here.
+    """
     old_uuid = uuid.UUID(str(old_memory_id)) if old_memory_id else None
     new_uuid = uuid.UUID(str(superseded_by_id)) if superseded_by_id else None
     scope = (scope_key or "global").strip() or "global"
     eff_dt = _parse_dt(effective_from) or datetime.now(timezone.utc)
 
-    if old_uuid is not None:
+    if old_uuid is not None and update_rows:
         for table in ("memory_units", "invalidated_memory_units"):
             await conn.execute(
                 f"UPDATE public.{table} "
@@ -168,13 +174,20 @@ def filter_extracted_against_tombstones(
     extracted_facts: list[Any],
     processed_facts: list[Any],
     tombstones: list[dict[str, Any]],
+    remap_causal: Any = None,
 ) -> tuple[list[Any], list[Any], list[dict[str, Any]]]:
-    """Drop extracted/processed fact pairs that match an overturned tombstone in the same scope."""
+    """Drop extracted/processed fact pairs that match an overturned tombstone in the same scope.
+
+    ``remap_causal`` (the retain orchestrator's ``_remap_causal_relations``) re-points the
+    survivors' causal relations onto the shortened sequence. Without it (the pre-E5 call) the
+    relations keep their original ordinals — the known defect, kept only with the flag off.
+    """
     if not tombstones or not extracted_facts or len(extracted_facts) != len(processed_facts):
         return extracted_facts, processed_facts, []
     kept_ex: list[Any] = []
     kept_pr: list[Any] = []
     suppressed: list[dict[str, Any]] = []
+    retained_index_by_original: list[int | None] = []
     for ef, pf in zip(extracted_facts, processed_facts):
         tags = sorted(str(t) for t in (getattr(pf, "tags", None) or []) if t)
         scope_key = "|".join(tags) if tags else "global"
@@ -198,7 +211,15 @@ def filter_extracted_against_tombstones(
                 hit.get("superseded_by_id"),
                 getattr(pf, "fact_text", "")[:120],
             )
+            retained_index_by_original.append(None)
             continue
+        retained_index_by_original.append(len(kept_pr))
         kept_ex.append(ef)
         kept_pr.append(pf)
+    if suppressed and remap_causal is not None:
+        # Causal relations address facts by ordinal; dropping a fact shifts every later ordinal.
+        remapped = remap_causal([getattr(pf, "causal_relations", None) or [] for pf in processed_facts], retained_index_by_original)
+        for ef, pf, relations in zip(kept_ex, kept_pr, remapped):
+            ef.causal_relations = relations
+            pf.causal_relations = relations
     return kept_ex, kept_pr, suppressed

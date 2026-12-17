@@ -49,11 +49,22 @@ META_CONFLICT_LOG = "ep_conflict_log"  # "other_id@batch,..."
 META_NEEDS_REVIEW_BATCH = "ep_needs_review_batch"
 META_PROOF_MERGE_LOG = "ep_proof_merge_log"  # "batch:before_count,..." on a duplicate keeper
 META_SUPERSESSION_CHECKED_AT = "ep_supersession_checked_at"
+#: "other_id@batch,..." — a model looked at this pair and found both values true (backlog
+#: adjudication only; it is what makes a re-run skip the pair without another model call).
+META_COEXIST_LOG = "ep_coexist_log"
 
 SCOPE_VALUE = "value"
 SCOPE_DUPLICATE = "duplicate"
+#: E5 (consolidation is append-only): an observation the consolidator withdrew without naming a
+#: successor. ``superseded_by_id`` points at the row itself so every reader that already filters
+#: ``superseded_by_id IS NULL`` hides it; nothing follows the chain, so the self-reference is safe.
+SCOPE_RETRACTED = "retracted"
+#: E5: an observation folded into another by semantic dedup; ``superseded_by_id`` = the keeper.
+SCOPE_MERGED = "merged"
+META_RETIRED_REASON = "ep_retired_reason"
 
 _SUPERSESSION_KEYS = (
+    "ep_retired_reason",
     META_VALID_TO,
     META_SUPERSEDED_AT,
     META_SUPERSEDED_BY,
@@ -228,6 +239,100 @@ async def apply_conflict(
     return WriteResult(True, "conflict", [str(a_id), str(b_id)])
 
 
+async def retire_observation(
+    conn,
+    fq_table,
+    *,
+    bank_id: str,
+    observation_id: str,
+    superseded_by_id: str | None,
+    reason: str,
+    decided_by: str = "consolidation",
+) -> WriteResult:
+    """E5: withdraw an observation by marking it, instead of deleting it (and its history).
+
+    With a successor the row is ``merged`` into it; without one it is ``retracted`` (self
+    reference, see :data:`SCOPE_RETRACTED`). The batch id written lets
+    :func:`rollback_batch` bring the observation back.
+    """
+    scope = SCOPE_MERGED if superseded_by_id else SCOPE_RETRACTED
+    target = str(superseded_by_id or observation_id)
+    batch_id = new_batch_id(f"consolidation-{scope}")
+    now = datetime.now(UTC).isoformat()
+    patch = {
+        META_VALID_TO: now,
+        META_SUPERSEDED_AT: now,
+        META_SUPERSEDED_BY: target,
+        META_SUPERSESSION_REASON: str(reason or "")[:500],
+        META_SUPERSESSION_BASIS: f"consolidation {scope}",
+        META_SUPERSESSION_DECIDED_BY: decided_by,
+        META_SUPERSESSION_BATCH: batch_id,
+        META_SUPERSESSION_RECORDED_AT: now,
+        META_SUPERSESSION_SCOPE: scope,
+        META_RETIRED_REASON: str(reason or "")[:500],
+    }
+    row = await conn.fetchrow(
+        f"UPDATE {fq_table('memory_units')} SET superseded_by_id = $3, supersession_scope = $4, "
+        f"metadata = COALESCE(metadata, '{{}}'::jsonb) || $5::jsonb "
+        f"WHERE bank_id = $1 AND id = $2 AND fact_type = 'observation' AND superseded_by_id IS NULL RETURNING id",
+        bank_id,
+        uuid.UUID(str(observation_id)),
+        uuid.UUID(target),
+        scope,
+        json.dumps(patch, ensure_ascii=False),
+    )
+    if row is None:
+        return WriteResult(False, "missing_or_already_superseded")
+    if superseded_by_id:
+        keeper = await conn.fetchrow(
+            f"SELECT metadata FROM {fq_table('memory_units')} WHERE bank_id = $1 AND id = $2 FOR UPDATE",
+            bank_id,
+            uuid.UUID(target),
+        )
+        if keeper is not None:
+            log = _split(_meta(keeper["metadata"]).get(META_SUPERSEDES_LOG)) + [f"{observation_id}@{batch_id}"]
+            await _merge_meta(
+                conn,
+                fq_table,
+                bank_id,
+                target,
+                {META_SUPERSEDES_LOG: ",".join(log), META_SUPERSEDES: _log_ids(log), META_SUPERSEDES_AT: now},
+            )
+    await mark_mental_model_entries_for_review(
+        conn, fq_table, bank_id=bank_id, superseded_ids=[str(observation_id)], batch_id=batch_id
+    )
+    return WriteResult(True, scope, [str(observation_id), target])
+
+
+async def apply_coexist(conn, fq_table, *, bank_id: str, a_id: str, b_id: str, batch_id: str) -> WriteResult:
+    """Record that a pair was adjudicated "coexist" (nothing else changes; both stay current)."""
+    rows = await _lock_rows(conn, fq_table, bank_id, [a_id, b_id])
+    if str(a_id) not in rows or str(b_id) not in rows:
+        return WriteResult(False, "missing_row")
+    wrote = False
+    for me, other in ((str(a_id), str(b_id)), (str(b_id), str(a_id))):
+        log = _split(_meta(rows[me]["metadata"]).get(META_COEXIST_LOG))
+        if any(e.split("@", 1)[0] == other for e in log):
+            continue
+        wrote = True
+        log.append(f"{other}@{batch_id}")
+        await _merge_meta(conn, fq_table, bank_id, me, {META_COEXIST_LOG: ",".join(log)})
+    return WriteResult(wrote, "coexist" if wrote else "already_coexist", [str(a_id), str(b_id)])
+
+
+def already_adjudicated(meta_a: dict[str, Any], id_a: str, meta_b: dict[str, Any], id_b: str) -> str | None:
+    """Whether a pair already carries a verdict: ``conflict`` / ``coexist`` / None."""
+    for meta, other in ((meta_a, id_b), (meta_b, id_a)):
+        if other in _split(meta.get(META_CONFLICT_WITH)) or other in [
+            e.split("@", 1)[0] for e in _split(meta.get(META_CONFLICT_LOG))
+        ]:
+            return "conflict"
+    for meta, other in ((meta_a, id_b), (meta_b, id_a)):
+        if other in [e.split("@", 1)[0] for e in _split(meta.get(META_COEXIST_LOG))]:
+            return "coexist"
+    return None
+
+
 async def mark_dependents_for_review(
     conn, fq_table, *, bank_id: str, superseded_ids: list[str], batch_id: str
 ) -> list[str]:
@@ -255,6 +360,46 @@ async def mark_dependents_for_review(
     return [str(r["id"]) for r in rows]
 
 
+async def mark_mental_model_entries_for_review(
+    conn, fq_table, *, bank_id: str, superseded_ids: list[str], batch_id: str
+) -> int:
+    """E4/E7: flag mental-model entries whose ``sources`` cite a superseded memory.
+
+    Only ``structured_content`` changes (the entry's ``review``); the rendered markdown and the
+    refresh watermark are left alone. Undone by :func:`rollback_batch`. Returns entries flagged.
+    """
+    if not superseded_ids:
+        return 0
+    from ..reflect.mm_pages import mark_entries_for_review
+    from ..reflect.structured_doc import StructuredDocument
+
+    rows = await conn.fetch(
+        f"SELECT id, structured_content FROM {fq_table('mental_models')} "
+        f"WHERE bank_id = $1 AND structured_content IS NOT NULL "
+        f"AND structured_content::text LIKE ANY($2::text[]) FOR UPDATE",
+        bank_id,
+        [f"%{i}%" for i in superseded_ids],
+    )
+    flagged = 0
+    for row in rows:
+        try:
+            doc = StructuredDocument.model_validate(_meta(row["structured_content"]))
+        except Exception:  # an unreadable structure is rebuilt on the next refresh
+            continue
+        ids = mark_entries_for_review(
+            doc, {str(i) for i in superseded_ids}, f"source superseded: {','.join(map(str, superseded_ids[:3]))}@{batch_id}"
+        )
+        if ids:
+            flagged += len(ids)
+            await conn.execute(
+                f"UPDATE {fq_table('mental_models')} SET structured_content = $3::jsonb WHERE bank_id = $1 AND id = $2",
+                bank_id,
+                row["id"],
+                doc.model_dump_json(),
+            )
+    return flagged
+
+
 async def mark_checked(conn, fq_table, *, bank_id: str, unit_ids: list[str]) -> None:
     """Record that the online pass looked at these rows (so it does not re-adjudicate them)."""
     if not unit_ids:
@@ -275,7 +420,9 @@ class RollbackReport:
     supersedes_cleaned: int = 0
     proof_restored: int = 0
     conflicts_cleaned: int = 0
+    coexist_cleaned: int = 0
     reviews_cleared: int = 0
+    mm_entries_cleared: int = 0
     skipped: list[str] = field(default_factory=list)
 
 
@@ -364,6 +511,19 @@ async def rollback_batch(conn, fq_table, *, bank_id: str, batch_id: str) -> Roll
                 conn, fq_table, bank_id, str(row["id"]), {}, remove=[META_CONFLICT_LOG, META_CONFLICT_WITH, META_CONFLICT_REASON]
             )
         rep.conflicts_cleaned += 1
+    # 3b. coexist records (backlog adjudication)
+    coex = await conn.fetch(
+        f"SELECT id, metadata FROM {mu} WHERE bank_id = $1 AND strpos(metadata->>'{META_COEXIST_LOG}', $2) > 0 FOR UPDATE",
+        bank_id,
+        tag,
+    )
+    for row in coex:
+        log = [e for e in _split(_meta(row["metadata"]).get(META_COEXIST_LOG)) if not e.endswith(tag)]
+        if log:
+            await _merge_meta(conn, fq_table, bank_id, str(row["id"]), {META_COEXIST_LOG: ",".join(log)})
+        else:
+            await _merge_meta(conn, fq_table, bank_id, str(row["id"]), {}, remove=[META_COEXIST_LOG])
+        rep.coexist_cleaned += 1
     # 4. review marks
     res = await conn.fetch(
         f"UPDATE {mu} SET metadata = metadata - ARRAY['{META_NEEDS_REVIEW}','{META_NEEDS_REVIEW_REASON}',"
@@ -373,4 +533,29 @@ async def rollback_batch(conn, fq_table, *, bank_id: str, batch_id: str) -> Roll
         batch_id,
     )
     rep.reviews_cleared = len(res)
+    # 5. mental-model entries flagged by this batch
+    mms = await conn.fetch(
+        f"SELECT id, structured_content FROM {fq_table('mental_models')} WHERE bank_id = $1 "
+        f"AND strpos(structured_content::text, $2) > 0 FOR UPDATE",
+        bank_id,
+        tag,
+    )
+    if mms:
+        from ..reflect.mm_pages import clear_review_batch
+        from ..reflect.structured_doc import StructuredDocument
+
+        for row in mms:
+            try:
+                doc = StructuredDocument.model_validate(_meta(row["structured_content"]))
+            except Exception:
+                continue
+            n = clear_review_batch(doc, batch_id)
+            if n:
+                rep.mm_entries_cleared += n
+                await conn.execute(
+                    f"UPDATE {fq_table('mental_models')} SET structured_content = $3::jsonb WHERE bank_id = $1 AND id = $2",
+                    bank_id,
+                    row["id"],
+                    doc.model_dump_json(),
+                )
     return rep
