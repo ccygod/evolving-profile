@@ -39,6 +39,23 @@ _MUTATION_LOCKS_GUARD = threading.Lock()
 _MUTATION_DEPTH = threading.local()
 
 
+_AUTO_PROMOTE_LAST_RUN: dict[str, float] = {}
+AUTO_PROMOTE_DEFAULT_INTERVAL = 60.0
+
+
+def auto_promote_min_interval() -> float:
+    """EVOLVING_PROFILE_PROCESS_AUTO_PROMOTE_MIN_INTERVAL in seconds; 60 by default, 0 disables the limit."""
+    raw = str(os.environ.get("EVOLVING_PROFILE_PROCESS_AUTO_PROMOTE_MIN_INTERVAL", "")).strip().casefold()
+    if raw in {"", "default"}:
+        return AUTO_PROMOTE_DEFAULT_INTERVAL
+    if raw in {"off", "false", "no"}:
+        return 0.0
+    try:
+        return max(0.0, float(raw))
+    except ValueError:
+        return AUTO_PROMOTE_DEFAULT_INTERVAL
+
+
 def serialized_mutation(method):
     """Serialize complete read/modify/write operations, including nested ones."""
     @wraps(method)
@@ -581,6 +598,27 @@ class ProcessMemoryStore:
             row["status"] = "promoted"
             row["promoted_at"] = _now()
             other._write(data)
+        return result
+
+    def auto_promote_if_due(self, *, limit: int = 100, min_interval_seconds: float | None = None, clock=time.monotonic) -> dict[str, Any]:
+        """Rate-limited entry for the per-tool-call path: run ``auto_promote_verified_process`` at most once per interval.
+
+        One MCP adapter process serves one session, so the last-run time is kept per store path in this process.
+        A skipped call returns ``{"episodes": 0, "patterns": 0, "skipped": "rate_limited"}`` and touches nothing, not even a
+        read: a pass costs about 0.5 s on a large store (reading the 65 MB base), and the traces it would have looked at are
+        still among the latest ``limit`` on the next pass. ``EVOLVING_PROFILE_PROCESS_AUTO_PROMOTE_MIN_INTERVAL`` (seconds,
+        default 60, 0 = never skip) sets the interval; the batch/backfill callers keep calling
+        ``auto_promote_verified_process`` directly and are not limited.
+        """
+        interval = auto_promote_min_interval() if min_interval_seconds is None else max(0.0, float(min_interval_seconds))
+        key = str(self.path)
+        now = float(clock())
+        if interval > 0:
+            last = _AUTO_PROMOTE_LAST_RUN.get(key)
+            if last is not None and 0 <= now - last < interval:
+                return {"episodes": 0, "patterns": 0, "skipped": "rate_limited"}
+        result = self.auto_promote_verified_process(limit=limit)
+        _AUTO_PROMOTE_LAST_RUN[key] = now
         return result
 
     @serialized_mutation
