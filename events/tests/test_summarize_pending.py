@@ -181,3 +181,39 @@ def test_counting_llm_counts_chars():
 def test_chain_rollup_disabled_by_default(monkeypatch):
     monkeypatch.delenv("EP_EPISODE_ROLLUP", raising=False)
     assert sp.chain_rollup(["codex:a"], now=NOW, conn_factory=lambda: pytest.fail("no db")) == {"skipped": "disabled"}
+
+
+# ---------------------------------------------------------------- 分层汇总衔接
+class _Cur:
+    def __init__(self, rows): self.rows, self.q = rows, None
+    def execute(self, q, p=None): self.q, self.p = q, p
+    def fetchone(self): return self.rows.get(self.p[0])
+
+
+class _Conn:
+    def __init__(self, rows): self.rows, self.closed = rows, False
+    def cursor(self): return _Cur(self.rows)
+    def close(self): self.closed = True
+
+
+def test_chain_rollup_recomputes_only_affected_keys_in_order(monkeypatch):
+    monkeypatch.setenv("EP_EPISODE_ROLLUP", "1")
+    rows = {"codex:a": ("2026-12-14", "2026-12-15", ["P1"]),        # 跨两天，同一 ISO 周（W51）
+            "codex:b": ("2026-12-21", "2026-12-21", [])}            # 下一周
+    calls = []
+    monkeypatch.setattr(sm, "DbStore", lambda conn: "store")
+    monkeypatch.setattr(sm, "run_rollup", lambda conn, store, level, key, now: calls.append((level, key)) or {"action": "written"})
+    conn = _Conn(rows)
+    out = sp.chain_rollup(["codex:a", "codex:b", "codex:gone"], now=NOW, conn_factory=lambda: conn)
+    assert calls == [("day", "2026-12-14"), ("day", "2026-12-15"), ("day", "2026-12-21"),
+                     ("week", "2026-W51"), ("week", "2026-W52"), ("project", "P1")]
+    assert out["affected"] == {"day": 3, "week": 2, "project": 1} and out["day"] == 3 and out["errors"] == 0 and conn.closed
+
+
+def test_chain_rollup_error_does_not_raise_and_nothing_written(monkeypatch):
+    monkeypatch.setenv("EP_EPISODE_ROLLUP", "1")
+    assert sp.chain_rollup([], now=NOW, conn_factory=lambda: pytest.fail("no db")) == {"skipped": "nothing_written"}
+    monkeypatch.setattr(sm, "DbStore", lambda conn: "store")
+    monkeypatch.setattr(sm, "run_rollup", lambda *a: 1 / 0)
+    out = sp.chain_rollup(["codex:a"], now=NOW, conn_factory=lambda: _Conn({"codex:a": ("2026-12-14", "2026-12-14", [])}))
+    assert out["errors"] == 2 and out["day"] == 0   # day 与 week 各失败一次，project 无
