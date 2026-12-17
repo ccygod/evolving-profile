@@ -306,8 +306,7 @@ def rollback_receipt(repo, receipt: dict) -> dict:
         return rollback_supersede(repo, receipt)
     if receipt.get("kind") == "revision":
         return repo.restore_revision(receipt["unit_id"], from_revision=receipt["revision"],
-                                     to_revision=receipt["previous_revision"],
-                                     active_revision=receipt.get("previous_active_revision") or None)
+                                     to_revision=receipt["previous_revision"])
     return {"skipped": True}
 
 
