@@ -1708,7 +1708,8 @@ def format_memory_route_context(value: dict) -> str:
     if coverage and coverage.get('strength')=='weak':
         # 触发文字只在被转述内容里：不改路由，只加一条弱提示
         weak_coverage,coverage=coverage,None
-        payload['coverage_hint']={'window':weak_coverage.get('window'),'source':'quoted','quoted_kinds':weak_coverage.get('quoted_kinds')}
+        payload['coverage_hint']=({'window':weak_coverage.get('window'),'source':'loose'} if weak_coverage.get('weak_source')=='loose'
+            else {'window':weak_coverage.get('window'),'source':'quoted','quoted_kinds':weak_coverage.get('quoted_kinds')})
     if coverage:
         payload['probe_route']=route
         payload['recommended_route']=route='exhaustive'
