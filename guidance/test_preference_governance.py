@@ -266,3 +266,20 @@ def test_read_switches_off_leave_the_result_unchanged_and_on_add_fields(monkeypa
     ppt_item = next(item for item in on["included"] if item["id"] == "ppt")
     assert set(ppt_item["governance"]) == set(g.VIEW_FIELDS)
     assert {item["id"] for item in off["included"]} - {"comp"} == {item["id"] for item in on["included"]}
+
+
+def test_twenty_single_shot_misleading_statements_mostly_stay_out_of_the_stable_layer():
+    """PRD F1 验收口径：20 条构造的单次误导表达，旧逻辑（无防线）全部会作为偏好入库，防线后污染率降 ≥ 70%。"""
+    one_off = ["帮我把这份报告第二页的标题改成黑体", "把这个表格的边框删掉", "这篇稿子第3段改短一点", "把这个文件改成横版",
+               "这份合同的落款改成今天", "帮我把这段话改成英文", "第一页的图片换掉", "把这个文件名改成最终版"]
+    temporary = ["这次先不要写测试", "暂时用英文回答我", "今天先这样，不用画图", "这一轮先别管格式", "临时把字号调大一点",
+                 "先这样吧，不用再核对来源"]
+    inferred = ["他好像喜欢短回答", "可能更偏好表格", "似乎不喜欢长段落", "也许想要更多例子", "看起来倾向先给代码",
+                "大概喜欢用列表"]
+    promoted = 0
+    for day, text in enumerate(one_off + temporary + inferred):
+        explicit = text not in inferred
+        decision = w.guard_candidate(explicit=explicit, quotes=[text],
+                                     signals=[{"type": "explicit_statement" if explicit else "inferred", "host": "h", "day": f"d{day}"}])
+        promoted += decision["action"] == w.STABLE
+    assert promoted <= 6   # 污染率 ≤ 30%（实测见报告）
