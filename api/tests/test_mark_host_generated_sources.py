@@ -227,6 +227,9 @@ async def test_quote_trace_counts_only_summary_only_evidence(pg0_db_url, tmp_pat
             "summary_only": 2, "found_in_conversation": 2, "found_nowhere": 2, "no_evidence_quote": 1, "no_session_on_disk": 1}
         assert rep["units_would_mark"] == t["summary_only_units"]
         assert t["overlap_with_list"] == 1 and t["list_only"] == 1  # `real` is on the list but its quote is in the conversation
+        dropped = await tool.run(args(pg0_db_url, None, tmp_path, "--list", str(lst), "--selection", "union", "--drop-contradicted",
+                                      "--session-root", str(tmp_path / "sessions"), "--converter-dir", str(REPO / "claude-code")))
+        assert dropped["dropped_contradicted_list_units"] == 1 and dropped["units_would_mark"] == t["summary_only_units"]
         await tool.run(args(pg0_db_url, None, tmp_path, "--list", str(lst), "--selection", "union", "--session-root", str(tmp_path / "sessions"),
                             "--converter-dir", str(REPO / "claude-code"), "--apply", "--expect-db", await conn.fetchval("select current_database()"),
                             "--manifest", str(tmp_path / "m.jsonl")))

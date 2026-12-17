@@ -27,7 +27,8 @@ Selections (--selection):
          quote (metadata.source_quote) is found in the compaction-summary text of its session and NOT in
          the conversation text left after the summaries are removed. Deterministic, read-only.
          Documents whose session file is not on disk are counted and skipped.
-  union  both
+  union  both (--drop-contradicted additionally removes listed units whose quote the trace found in the
+         conversation: the list's heuristic guess is then contradicted by direct evidence)
 
 Usage::
 
@@ -301,6 +302,7 @@ async def select_candidates(conn, args) -> tuple[list[dict], dict]:
     report: dict[str, Any] = {"selection": args.selection}
     list_units = load_list(args.list) if args.list else []
     traced: list[dict] = []
+    unit_class: dict[str, str] = {}
     if args.selection in ("trace", "union"):
         roots = args.session_root or [Path.home() / ".claude" / "projects", Path.home() / "Library" / "Application Support" / "Claude" / "local-agent-mode-sessions"]
         converter = load_converter(args.converter_dir)
@@ -318,6 +320,11 @@ async def select_candidates(conn, args) -> tuple[list[dict], dict]:
     by_id: dict[str, dict] = {}
     bases: dict[str, set[str]] = {}
     if args.selection in ("list", "union"):
+        if args.drop_contradicted and args.selection == "union":
+            # the trace found the unit's evidence quote in the real conversation: the list's guess is contradicted
+            contradicted = {uid for uid, cls in unit_class.items() if cls == "found_in_conversation"}
+            report["dropped_contradicted_list_units"] = sum(1 for u in list_units if u["unit_id"] in contradicted)
+            list_units = [u for u in list_units if u["unit_id"] not in contradicted]
         for u in list_units:
             by_id[u["unit_id"]] = u
             bases.setdefault(u["unit_id"], set()).add("list")
@@ -477,6 +484,8 @@ def parse_args(argv=None) -> argparse.Namespace:
     p.add_argument("--selection", choices=("list", "trace", "union"), default="list")
     p.add_argument("--session-root", type=Path, action="append", help="Where original session .jsonl files live (repeatable).")
     p.add_argument("--converter-dir", type=Path, default=None, help="Directory holding the repaired desktop_rollout.py.")
+    p.add_argument("--drop-contradicted", action="store_true",
+                   help="union only: leave out listed units whose evidence quote the trace found in the real conversation.")
     p.add_argument("--apply", action="store_true")
     p.add_argument("--manifest", type=Path, default=None, help="--apply: JSONL record of every unit's prior values (rollback input).")
     p.add_argument("--rollback", type=Path, default=None, metavar="MANIFEST")
