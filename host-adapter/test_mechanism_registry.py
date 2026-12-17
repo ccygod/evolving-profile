@@ -1,0 +1,158 @@
+"""J14 机制级登记与 J12 日落：真实登记表与代码对得上；三类问题能在合成仓库里被查出；休眠建议默认不自动关。"""
+import copy
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+
+from lib import mechanism_registry as mr  # noqa: E402
+from lib import model_tiers as mt  # noqa: E402
+
+REG = mr.load_registry()
+REQUIRED = {"lexical_relevance_gate", "admission_contract", "result_count_cap", "per_item_preview_cut", "forced_memory_route",
+            "fixed_usage_instruction", "guidance_candidate_selection", "supersession_default_hide", "mental_model_paging",
+            "episode_six_column_validation", "proactive_four_tier", "entry_preference_relevance"}
+
+
+def test_registry_covers_required_mechanisms_and_fields():
+    ids = {m["id"] for m in REG["mechanisms"]}
+    assert REQUIRED <= ids and len(ids) == len(REG["mechanisms"])
+    for m in REG["mechanisms"]:
+        for field in ("name", "locations", "does", "compensates", "kind", "switch", "default_on_tiers", "origin", "last_verified"):
+            assert m.get(field) not in (None, "", []) or field == "default_on_tiers", (m["id"], field)
+        assert m["kind"] in mr.KINDS and m["switch"]["type"] in mr.SWITCH_TYPES
+        assert set(m["default_on_tiers"]) <= set(mr.TIERS)
+
+
+def test_real_registry_matches_real_code():
+    result = mr.check(REG, today="2026-12-17")
+    assert result["ok"], result["problems"]
+    assert {i["id"] for i in result["info"]["no_switch"]} >= {"forced_memory_route", "fixed_usage_instruction"}
+    assert result["info"]["schema"] == []
+
+
+def test_delivery_mechanisms_stay_compatible_with_recall_policy():
+    policy = json.loads((mr.REPO_ROOT / "config" / "recall-policy.json").read_text(encoding="utf-8"))["delivery"]["mechanisms"]
+    assert mr.export_delivery_mechanisms(REG) == policy
+    assert set(policy) == {"lexical_relevance_gate", "result_count_cap", "per_item_preview_cut", "entry_preference_relevance"}
+
+
+def test_default_tiers_agree_with_tier_delivery_for_route_and_note():
+    cfg = mt.load_config()["delivery"]
+    by_id = {m["id"]: m for m in REG["mechanisms"]}
+    # 强档的路由建议与使用说明走轻量版 -> 对应机制默认不在强档开
+    assert cfg["strong"]["injection"]["route_enforcement"] == "advisory" and "strong" not in by_id["forced_memory_route"]["default_on_tiers"]
+    assert cfg["strong"]["injection"]["usage_note"] == "brief" and "strong" not in by_id["fixed_usage_instruction"]["default_on_tiers"]
+    assert "weak" in by_id["forced_memory_route"]["default_on_tiers"]
+
+
+# ------------------------------------------------------------ 合成仓库：三类问题
+
+def make_repo(tmp_path, *, with_unregistered=True, drop_switch=False):
+    (tmp_path / "pkg").mkdir()
+    body = 'import os\nA = os.environ.get("EP_ALPHA_MODE")\n'
+    if not drop_switch:
+        body += 'B = os.environ.get("EP_BETA_ENABLED")\n'
+    if with_unregistered:
+        body += 'C = os.environ.get("EP_GAMMA_GATE")\n'
+    body += "def beta_gate():\n    pass\n"
+    (tmp_path / "pkg" / "mod.py").write_text(body, encoding="utf-8")
+    (tmp_path / "pkg" / "test_mod.py").write_text('X = "EP_TESTONLY_MODE"\n', encoding="utf-8")
+    reg = {
+        "sunset": {"review_days": 90, "auto_dormant": False},
+        "scan": {"roots": ["pkg"], "exclude_globs": ["**/test_*.py"], "key_regex": "[\"']((?:EP)_[A-Z0-9_]+)[\"']",
+                 "switch_suffix": "(MODE|ENABLED|GATE)$", "infra_patterns": []},
+        "mechanisms": [
+            {"id": "alpha", "name": "a", "kind": "model_workaround", "locations": [{"file": "pkg/mod.py", "symbol": "beta_gate"}],
+             "switch": {"type": "env", "key": "EP_ALPHA_MODE"}, "default_on_tiers": ["weak"], "last_verified": "2026-01-01", "compensates": "x"},
+            {"id": "beta", "name": "b", "kind": "resource_limit", "locations": [{"file": "pkg/mod.py", "symbol": "gone_function"}],
+             "switch": {"type": "env", "key": "EP_BETA_ENABLED"}, "default_on_tiers": ["weak"], "last_verified": "2026-01-01", "compensates": "y"},
+            {"id": "delta", "name": "d", "kind": "data_contract", "locations": [{"file": "pkg/mod.py", "symbol": "beta_gate"}],
+             "switch": {"type": "env", "key": "EP_DELTA_ENABLED"}, "default_on_tiers": [], "last_verified": "2026-01-01", "compensates": "z"},
+        ],
+    }
+    return reg
+
+
+def test_check_finds_unregistered_switch(tmp_path):
+    result = mr.check(make_repo(tmp_path), repo=tmp_path, root=tmp_path, today="2026-01-02")
+    assert [p["key"] for p in result["problems"]["unregistered_switch"]] == ["EP_GAMMA_GATE"]      # 测试文件里的不算
+    assert not result["ok"]
+
+
+def test_check_finds_registered_but_missing_switch_and_stale_location(tmp_path):
+    result = mr.check(make_repo(tmp_path), repo=tmp_path, root=tmp_path, today="2026-01-02")
+    assert [p["id"] for p in result["problems"]["missing_switch"]] == ["delta"]
+    assert [p["id"] for p in result["problems"]["location_stale"]] == ["beta"]
+
+
+def test_check_finds_expired_only_for_workaround_and_renew_clears_it(tmp_path):
+    reg = make_repo(tmp_path)
+    result = mr.check(reg, repo=tmp_path, root=tmp_path, today="2026-06-01")
+    assert [p["id"] for p in result["problems"]["expired"]] == ["alpha"]                      # beta 是 resource_limit，没有到期日
+    fresh = mr.check(reg, repo=tmp_path, root=tmp_path, today="2026-03-01")
+    assert fresh["problems"]["expired"] == []                                                  # 刚好 59 天
+    mr.renew("alpha", basis="对照无退步", today="2026-05-30", root=tmp_path, registry=reg)
+    assert mr.check(reg, repo=tmp_path, root=tmp_path, today="2026-06-01")["problems"]["expired"] == []
+
+
+def test_clean_synthetic_repo_has_no_problems(tmp_path):
+    reg = make_repo(tmp_path, with_unregistered=False, drop_switch=True)
+    reg["mechanisms"] = [reg["mechanisms"][0]]
+    result = mr.check(reg, repo=tmp_path, root=tmp_path, today="2026-01-02")
+    assert result["ok"], result["problems"]
+
+
+# ------------------------------------------------------------ J12 日落
+
+def test_sunset_lists_expired_workarounds_and_does_not_apply_by_default(tmp_path):
+    reg = make_repo(tmp_path)
+    report = mr.sunset_report(reg, today="2026-06-01", root=tmp_path, write=True)
+    assert [i["id"] for i in report["items"]] == ["alpha"] and report["items"][0]["suggested_action"] == "dormant"
+    assert report["auto_dormant"] is False and report["applied"] == []
+    assert not mr.is_dormant("alpha", tmp_path)                                                 # 默认不自动关
+
+
+def test_sunset_auto_dormant_only_when_enabled_and_renew_revives(tmp_path):
+    reg = make_repo(tmp_path)
+    reg["sunset"]["auto_dormant"] = True
+    assert mr.sunset_report(reg, today="2026-06-01", root=tmp_path, write=False)["applied"] == []   # 不 write 就不落盘
+    report = mr.sunset_report(reg, today="2026-06-01", root=tmp_path, write=True)
+    assert report["applied"] == ["alpha"] and mr.is_dormant("alpha", tmp_path)
+    mr.renew("alpha", basis="复验", today="2026-06-02", root=tmp_path, registry=reg)
+    assert not mr.is_dormant("alpha", tmp_path)
+
+
+def test_evaluate_renewal_uses_tier_comparison():
+    mech = {"id": "x", "default_on_tiers": ["weak"]}
+    # 关着该机制的 strong/medium 档并不更差 -> no_gain
+    even = {"weak": {"turns": 100, "bad": 10}, "medium": {"turns": 100, "bad": 9}, "strong": {"turns": 100, "bad": 8}}
+    assert mr.evaluate_renewal(mech, even)["result"] == "no_gain"
+    worse = {"weak": {"turns": 100, "bad": 5}, "medium": {"turns": 100, "bad": 30}}
+    assert mr.evaluate_renewal(mech, worse)["result"] == "gain"
+    assert mr.evaluate_renewal(mech, {"weak": {"turns": 3, "bad": 0}, "medium": {"turns": 3, "bad": 3}})["result"] == "insufficient"
+    assert mr.evaluate_renewal({"id": "y", "default_on_tiers": ["strong", "medium", "weak"]}, even)["result"] == "insufficient"
+
+
+def test_sunset_with_evidence_renews_when_gain(tmp_path):
+    reg = make_repo(tmp_path)
+    passive = {"models": {"m": {"arms": {"weak": {"turns": 100, "bad": 5}, "medium": {"turns": 100, "bad": 30}}}}}
+    report = mr.sunset_report(reg, today="2026-06-01", root=tmp_path, passive=passive)
+    assert report["items"][0]["suggested_action"] == "renew"
+    assert mr.tier_cells_from_stats({"models": {"m": {"arms": {"baseline": {"turns": 2, "bad": 1}}}}}) == {"medium": {"turns": 2, "bad": 1}}
+
+
+def test_cli_list_and_check(capsys):
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("mechanism_registry_cli", HERE / "mechanism-registry.py")
+    cli = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(cli)
+    assert cli.main(["list", "--json"]) == 0
+    assert len(json.loads(capsys.readouterr().out)) == len(REG["mechanisms"])
+    assert cli.main(["check", "--json", "--today", "2026-12-17"]) == 0
+    assert json.loads(capsys.readouterr().out)["ok"] is True
+    assert cli.main(["export-delivery"]) == 0
