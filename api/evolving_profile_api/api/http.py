@@ -687,6 +687,14 @@ class RecallResponse(BaseModel):
             "references are not dangling. Only set when source facts were requested."
         ),
     )
+    coverage: dict[str, Any] | None = Field(
+        default=None,
+        description=(
+            "How much the recall looked at: scope size, per-arm candidate counts, cut points, "
+            "and whether it was exhaustive (EP 7.0 M3, D8). Present only when the server enables "
+            "EVOLVING_PROFILE_API_RECALL_COVERAGE_REPORT."
+        ),
+    )
 
 
 class EntityInput(BaseModel):
@@ -5061,6 +5069,7 @@ def _register_routes(app: FastAPI):
                 chunks=chunks_response,
                 source_facts=source_facts_response,
                 source_facts_truncated=core_result.source_facts_truncated,
+                coverage=getattr(core_result, "coverage", None),
             )
 
             handler_duration = time.time() - handler_start

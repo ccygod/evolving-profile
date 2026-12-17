@@ -172,6 +172,38 @@ class PostgresMemories(MemoriesExtension):
                     created_before=created_before,
                 )
 
+        # Typed-value arm (D4, off by default): its own connection, run concurrently with the
+        # graph arm below. A failure only drops this arm — recall must not fail because of it.
+        value_task = None
+        from ...config import get_config as _get_config
+
+        if getattr(_get_config(), "recall_value_channel", False):
+            from ..search.retrieval import retrieve_value_channel_sql
+
+            async def _run_value() -> dict[str, list]:
+                try:
+                    async with acquire_with_retry(pool) as value_conn:
+                        return await retrieve_value_channel_sql(
+                            value_conn,
+                            query_text,
+                            query_embedding,
+                            bank_id,
+                            fact_types,
+                            min(limit, _get_config().recall_value_channel_limit),
+                            tags=tags,
+                            tags_match=tags_match,
+                            tag_groups=tag_groups,
+                            created_after=created_after,
+                            created_before=created_before,
+                        )
+                except Exception:
+                    import logging
+
+                    logging.getLogger(__name__).warning("value channel failed; arm skipped", exc_info=True)
+                    return {}
+
+            value_task = asyncio.ensure_future(_run_value())
+
         # Graph per fact_type in parallel, on the pool, after the dense connection is released —
         # seeded by the dense results (preselected_semantic_seeds), matching the prior path.
         graph_by_ft: dict[str, list] = {ft: [] for ft in fact_types}
@@ -199,12 +231,15 @@ class PostgresMemories(MemoriesExtension):
             graph_lists = await asyncio.gather(*[_run_graph(ft) for ft in fact_types])
             graph_by_ft = dict(zip(fact_types, graph_lists))
 
+        value_by_ft: dict[str, list] = await value_task if value_task is not None else {}
+
         return {
             ft: RecallArms(
                 semantic=semantic_bm25[ft].semantic,
                 bm25=semantic_bm25[ft].bm25,
                 graph=graph_by_ft.get(ft, []),
                 temporal=temporal_by_ft.get(ft, []),
+                value=value_by_ft.get(ft, []),
             )
             for ft in fact_types
         }

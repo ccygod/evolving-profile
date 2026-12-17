@@ -6682,6 +6682,7 @@ class MemoryEngine(MemoryEngineInterface):
             bm25_results = []
             graph_results = []
             temporal_results = []
+            value_results = []
             aggregated_timings = {
                 "semantic": 0.0,
                 "bm25": 0.0,
@@ -6693,10 +6694,19 @@ class MemoryEngine(MemoryEngineInterface):
 
             detected_temporal_constraint = None
             max_conn_wait = multi_result.max_conn_wait
+            # D8: arms that returned a full per-fact-type list (= more matches likely exist).
+            saturated_arms: set[str] = set()
             for ft in fact_type:
                 retrieval_result = multi_result.results_by_fact_type.get(ft)
                 if not retrieval_result:
                     continue
+                for _arm_name, _arm_list in (
+                    ("semantic", retrieval_result.semantic),
+                    ("bm25", retrieval_result.bm25),
+                    ("graph", retrieval_result.graph),
+                ):
+                    if thinking_budget > 0 and len(_arm_list) >= thinking_budget:
+                        saturated_arms.add(_arm_name)
 
                 # Log fact types in this retrieval batch
                 logger.debug(
@@ -6708,6 +6718,7 @@ class MemoryEngine(MemoryEngineInterface):
                 graph_results.extend(retrieval_result.graph)
                 if retrieval_result.temporal:
                     temporal_results.extend(retrieval_result.temporal)
+                value_results.extend(getattr(retrieval_result, "value", None) or [])
                 # Track max timing for each method (since they run in parallel across fact types)
                 for method, duration in retrieval_result.timings.items():
                     aggregated_timings[method] = max(aggregated_timings.get(method, 0.0), duration)
@@ -6721,13 +6732,33 @@ class MemoryEngine(MemoryEngineInterface):
 
             # Sort combined results by score (descending) so higher-scored results
             # get better ranks in the trace, regardless of fact type
-            semantic_results.sort(key=lambda r: r.similarity if hasattr(r, "similarity") else 0, reverse=True)
-            bm25_results.sort(key=lambda r: r.bm25_score if hasattr(r, "bm25_score") else 0, reverse=True)
-            graph_results.sort(key=lambda r: r.activation if hasattr(r, "activation") else 0, reverse=True)
+            stable_ordering = bool(getattr(get_config(), "recall_stable_ordering", False))
+            if stable_ordering:
+                # D12: the same keys, with the doc id breaking exact ties, so the merged order
+                # (and therefore every rank fed to RRF) no longer depends on which fact type's
+                # rows happened to be appended first or on SQL row order among equal scores.
+                semantic_results.sort(key=lambda r: (-(r.similarity or 0.0), r.id))
+                bm25_results.sort(key=lambda r: (-(r.bm25_score or 0.0), r.id))
+                graph_results.sort(key=lambda r: (-(r.activation or 0.0), r.id))
+            else:
+                semantic_results.sort(key=lambda r: r.similarity if hasattr(r, "similarity") else 0, reverse=True)
+                bm25_results.sort(key=lambda r: r.bm25_score if hasattr(r, "bm25_score") else 0, reverse=True)
+                graph_results.sort(key=lambda r: r.activation if hasattr(r, "activation") else 0, reverse=True)
             if temporal_results:
                 temporal_results.sort(
                     key=lambda r: r.combined_score if hasattr(r, "combined_score") else 0, reverse=True
                 )
+            if value_results:
+                # The value arm's SQL order is global across fact types (value_rank); restore it.
+                value_results.sort(key=lambda r: (r.value_rank if r.value_rank is not None else 1 << 30, r.id))
+            # D8: per-arm candidate counts before any cap, for the coverage report.
+            arm_counts_raw = {
+                "semantic": len(semantic_results),
+                "bm25": len(bm25_results),
+                "graph": len(graph_results),
+                "temporal": len(temporal_results) if temporal_results else 0,
+                "value": len(value_results),
+            }
 
             # Cap each source independently before fusion so a single
             # over-expanding backend (e.g. VectorChord returning hundreds of
@@ -6743,6 +6774,8 @@ class MemoryEngine(MemoryEngineInterface):
                 graph_results = cap_per_source(graph_results, per_source_cap)
                 if temporal_results:
                     temporal_results = cap_per_source(temporal_results, per_source_cap)
+                if value_results:
+                    value_results = cap_per_source(value_results, per_source_cap)
                 if pre_cap_counts != (len(semantic_results), len(bm25_results), len(graph_results)):
                     logger.debug(
                         f"[RECALL {recall_id}] Per-source cap ({per_source_cap}) applied: "
@@ -6849,6 +6882,16 @@ class MemoryEngine(MemoryEngineInterface):
                             fact_type=ft_name,
                         )
 
+                    if getattr(rr, "value", None):
+                        tracer.add_retrieval_results(
+                            method_name="value",
+                            results=to_tuple_format(rr.value),
+                            duration_seconds=0.0,
+                            score_field="value_matches",
+                            metadata={"limit": get_config().recall_value_channel_limit},
+                            fact_type=ft_name,
+                        )
+
                     # Add temporal retrieval results for this fact type
                     # Show temporal even with 0 results if constraint was detected
                     if rr.temporal is not None or rr.temporal_constraint is not None:
@@ -6919,12 +6962,24 @@ class MemoryEngine(MemoryEngineInterface):
             fusion_span.set_attribute("hindsight.temporal_count", len(temporal_results) if temporal_results else 0)
 
             try:
-                # Merge 3 or 4 result lists depending on temporal constraint
+                # Merge 3-5 result lists depending on the temporal constraint and the value arm
                 result_lists = [semantic_results, bm25_results, graph_results]
+                fusion_names = ["semantic", "bm25", "graph"]
                 if temporal_results:
                     result_lists.append(temporal_results)
-                fuse = interleave_fusion if reranking == "interleave" else reciprocal_rank_fusion
-                merged_candidates = fuse(result_lists)
+                    fusion_names.append("temporal")
+                if value_results:
+                    result_lists.append(value_results)
+                    fusion_names.append("value")
+                if reranking == "interleave":
+                    merged_candidates = interleave_fusion(result_lists, names=fusion_names)
+                else:
+                    merged_candidates = reciprocal_rank_fusion(
+                        result_lists,
+                        names=fusion_names,
+                        stable=stable_ordering,
+                        weights=getattr(get_config(), "recall_fusion_weights", None) or None,
+                    )
 
                 step_duration = time.time() - step_start
                 log_buffer.append(
@@ -6965,6 +7020,7 @@ class MemoryEngine(MemoryEngineInterface):
                     if reranker_max_candidates is not None
                     else get_config().reranker_max_candidates
                 )
+                merged_before_cut = len(merged_candidates)
                 if len(merged_candidates) > max_candidates:
                     # Sort by RRF score (boosted per-strategy if configured) and take top
                     # candidates. The weighted-RRF boost keeps boosted-arm candidates from
@@ -6973,8 +7029,8 @@ class MemoryEngine(MemoryEngineInterface):
 
                     strategy_boosts = get_config().recall_strategy_boosts
                     merged_candidates.sort(key=lambda mc: boosted_rrf_score(mc, strategy_boosts), reverse=True)
-                    pre_filtered_count = len(merged_candidates) - max_candidates
                     merged_candidates = merged_candidates[:max_candidates]
+                    pre_filtered_count = merged_before_cut - len(merged_candidates)
 
                 # Materialize the payload for the candidates that survived fusion, for a store
                 # that returned scores rather than payloads. THIS is why ranking can be cheap: the
@@ -7442,6 +7498,7 @@ class MemoryEngine(MemoryEngineInterface):
             )
             total_tokens = selection.total_tokens
             selected_ids = set(selection.ids)
+            pre_token_count = len(top_scored)
             top_scored = [sr for sr in top_scored if sr.id in selected_ids]
 
             step_duration = time.time() - step_start
@@ -7869,6 +7926,24 @@ class MemoryEngine(MemoryEngineInterface):
             if not quiet:
                 logger.info("\n" + "\n".join(log_buffer))
 
+            coverage = None
+            if getattr(get_config(), "recall_coverage_report", False):
+                coverage = await self._recall_coverage(
+                    backend=backend,
+                    bank_id=bank_id,
+                    fact_types=fact_type,
+                    arm_counts=arm_counts_raw,
+                    saturated_arms=saturated_arms,
+                    per_arm_limit=thinking_budget,
+                    fused=merged_before_cut,
+                    pool_size=max_candidates,
+                    pool_cut=pre_filtered_count,
+                    rerank_limit=rerank_limit,
+                    scored=len(scored_results),
+                    before_token_budget=pre_token_count,
+                    returned=len(memory_facts),
+                )
+
             return RecallResultModel(
                 results=memory_facts,
                 trace=trace_dict,
@@ -7876,6 +7951,7 @@ class MemoryEngine(MemoryEngineInterface):
                 chunks=chunks_dict,
                 source_facts=source_facts_dict,
                 source_facts_truncated=source_facts_truncated if include_source_facts else None,
+                coverage=coverage,
             )
 
         except OperationCancelledError:
@@ -7892,6 +7968,64 @@ class MemoryEngine(MemoryEngineInterface):
             if not quiet:
                 logger.error("\n" + "\n".join(log_buffer), exc_info=True)
             raise RuntimeError(f"Failed to search memories ({type(e).__name__}): {e!r}") from e
+
+    async def _recall_coverage(
+        self,
+        *,
+        backend,
+        bank_id: str,
+        fact_types: list[str],
+        arm_counts: dict[str, int],
+        saturated_arms: set[str],
+        per_arm_limit: int,
+        fused: int,
+        pool_size: int,
+        pool_cut: int,
+        rerank_limit: int,
+        scored: int,
+        before_token_budget: int,
+        returned: int,
+    ) -> dict[str, Any]:
+        """How much of the bank one recall actually looked at (EP 7.0 M3, D8).
+
+        A structured statement for the caller to label "searched exhaustively" or not, never
+        a filter. ``scope_total`` counts the memories the recall could see (bank, fact types,
+        lifecycle view); ``exhaustive`` is true only when no arm hit its per-fact-type limit
+        and nothing was cut on the way to the response, i.e. every memory any arm matched
+        was returned. Counting is best-effort: on failure ``scope_total`` is ``None``.
+        """
+        from .memories.lifecycle import lifecycle_clause
+
+        scope_total: int | None = None
+        try:
+            async with acquire_with_retry(backend) as conn:
+                scope_total = await conn.fetchval(
+                    f"SELECT count(*) FROM {fq_table('memory_units')} "
+                    f"WHERE bank_id = $1 AND fact_type = ANY($2::text[]){lifecycle_clause('')}",
+                    bank_id,
+                    list(fact_types),
+                )
+        except Exception:  # pragma: no cover - best effort
+            logger.debug("recall coverage count failed", exc_info=True)
+        cut_points = {
+            "pool": pool_cut,
+            "rerank_limit": max(0, scored - min(scored, rerank_limit)),
+            "token_budget": max(0, before_token_budget - returned),
+        }
+        exhaustive = not saturated_arms and not any(cut_points.values())
+        return {
+            "version": "recall-coverage.v1",
+            "scope_total": int(scope_total) if scope_total is not None else None,
+            "fact_types": list(fact_types),
+            "arm_candidates": dict(arm_counts),
+            "arm_limit_per_fact_type": per_arm_limit,
+            "saturated_arms": sorted(saturated_arms),
+            "fused_candidates": fused,
+            "pool_size": pool_size,
+            "cut": cut_points,
+            "returned": returned,
+            "exhaustive": exhaustive,
+        }
 
     def _observations_via_source_match_sql(
         self,

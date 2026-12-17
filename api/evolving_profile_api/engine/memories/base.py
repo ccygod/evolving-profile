@@ -484,6 +484,9 @@ class RecallArms:
     bm25: list = field(default_factory=list)
     graph: list = field(default_factory=list)
     temporal: list = field(default_factory=list)
+    # Typed-value arm (EP 7.0 M3, D4). Empty unless ``recall_value_channel`` is on and the
+    # query names a typed value; a store without the arm simply leaves it empty.
+    value: list = field(default_factory=list)
 
 
 class MemoriesExtension(Extension, ABC):

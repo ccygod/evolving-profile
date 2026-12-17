@@ -60,7 +60,7 @@ stats AS (
     SELECT unnest(most_common_elems::text::text[]) AS lexeme,
            unnest((most_common_elem_freqs)[1:array_length(most_common_elems::text::text[], 1)]) AS freq
     FROM pg_stats
-    WHERE schemaname = $2 AND tablename = $3 AND attname = 'search_vector'
+    WHERE schemaname = $2 AND tablename = $3 AND attname = $5
 )
 SELECT lex.ord AS ord,
        bool_or(lex.lexeme IS NOT NULL) AS has_lexeme,
@@ -80,6 +80,7 @@ async def select_selective_bm25_tokens(
     table: str,
     language: str,
     max_terms: int,
+    column: str = "search_vector",
 ) -> list[str]:
     """Return at most ``max_terms`` tokens, preferring the lowest-df (most selective).
 
@@ -92,7 +93,7 @@ async def select_selective_bm25_tokens(
         return tokens
 
     try:
-        rows = await conn.fetch(_TOKEN_DF_SQL, tokens, schema, table, language)
+        rows = await conn.fetch(_TOKEN_DF_SQL, tokens, schema, table, language, column)
     except Exception:
         logger.debug("BM25 term-df lookup failed; falling back to first-N cap", exc_info=True)
         return tokens[:max_terms]

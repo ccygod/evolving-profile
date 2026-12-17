@@ -26,7 +26,13 @@ def cap_per_source(results: list[RetrievalResult], cap: int) -> list[RetrievalRe
     return results[:cap]
 
 
-def reciprocal_rank_fusion(result_lists: list[list[RetrievalResult]], k: int = 60) -> list[MergedCandidate]:
+def reciprocal_rank_fusion(
+    result_lists: list[list[RetrievalResult]],
+    k: int = 60,
+    names: list[str] | None = None,
+    stable: bool = False,
+    weights: dict[str, float] | None = None,
+) -> list[MergedCandidate]:
     """
     Merge multiple ranked result lists using Reciprocal Rank Fusion.
 
@@ -35,6 +41,13 @@ def reciprocal_rank_fusion(result_lists: list[list[RetrievalResult]], k: int = 6
     Args:
         result_lists: List of result lists, each containing RetrievalResult objects
         k: Constant for RRF formula (default: 60)
+        names: Arm name per list (default: semantic, bm25, graph, temporal by position).
+            Needed when an optional arm is absent but a later one is present.
+        stable: Break equal fused scores by doc id instead of first-seen order (D12).
+        weights: Optional per-arm multiplier on the ``1/(k+rank)`` vote (weighted RRF, D5).
+            Arms not listed weigh 1.0. The graph arm is seeded from the semantic arm, so with
+            plain RRF a document both of them return collects two correlated votes and can
+            outrank what a single arm puts at the top; down-weighting the graph arm undoes that.
 
     Returns:
         Merged list of MergedCandidate objects, sorted by RRF score
@@ -53,7 +66,7 @@ def reciprocal_rank_fusion(result_lists: list[list[RetrievalResult]], k: int = 6
     all_retrievals = {}  # Store the actual RetrievalResult (use first occurrence)
     arm_scores: dict[str, ArmScores] = {}  # doc_id -> raw per-strategy scores across arms
 
-    source_names = ["semantic", "bm25", "graph", "temporal"]
+    source_names = names or ["semantic", "bm25", "graph", "temporal"]
 
     for source_idx, results in enumerate(result_lists):
         source_name = source_names[source_idx] if source_idx < len(source_names) else f"source_{source_idx}"
@@ -82,7 +95,7 @@ def reciprocal_rank_fusion(result_lists: list[list[RetrievalResult]], k: int = 6
                 source_ranks[doc_id] = {}
                 arm_scores[doc_id] = ArmScores()
 
-            rrf_scores[doc_id] += 1.0 / (k + rank)
+            rrf_scores[doc_id] += (1.0 if weights is None else weights.get(source_name, 1.0)) / (k + rank)
             source_ranks[doc_id][f"{source_name}_rank"] = rank
 
             # Capture this arm's raw score for the doc (the merged RetrievalResult
@@ -94,9 +107,11 @@ def reciprocal_rank_fusion(result_lists: list[list[RetrievalResult]], k: int = 6
 
     # Combine into final results with metadata
     merged_results = []
-    for rrf_rank, (doc_id, rrf_score) in enumerate(
-        sorted(rrf_scores.items(), key=lambda x: x[1], reverse=True), start=1
-    ):
+    if stable:
+        ordered = sorted(rrf_scores.items(), key=lambda x: (-x[1], x[0]))
+    else:
+        ordered = sorted(rrf_scores.items(), key=lambda x: x[1], reverse=True)
+    for rrf_rank, (doc_id, rrf_score) in enumerate(ordered, start=1):
         merged_candidate = MergedCandidate(
             retrieval=all_retrievals[doc_id],
             rrf_score=rrf_score,
@@ -109,7 +124,7 @@ def reciprocal_rank_fusion(result_lists: list[list[RetrievalResult]], k: int = 6
     return merged_results
 
 
-def interleave_fusion(result_lists: list[list[RetrievalResult]]) -> list[MergedCandidate]:
+def interleave_fusion(result_lists: list[list[RetrievalResult]], names: list[str] | None = None) -> list[MergedCandidate]:
     """Round-robin (interleaved) fusion — an alternative to RRF for dedup-style recall.
 
     RRF scores a doc by the *sum* of its reciprocal ranks across arms, so a result
@@ -128,7 +143,7 @@ def interleave_fusion(result_lists: list[list[RetrievalResult]]) -> list[MergedC
     downstream order-by-score sorts preserve the interleave order; ``source_ranks``
     mirrors the RRF bookkeeping (each doc's rank within every arm it appears in).
     """
-    source_names = ["semantic", "bm25", "graph", "temporal"]
+    source_names = names or ["semantic", "bm25", "graph", "temporal"]
     source_ranks: dict[str, dict[str, int]] = {}
     all_retrievals: dict[str, RetrievalResult] = {}
     arm_scores: dict[str, ArmScores] = {}
@@ -174,3 +189,4 @@ def interleave_fusion(result_lists: list[list[RetrievalResult]]) -> list[MergedC
         )
         for pos, doc_id in enumerate(ordered_ids)
     ]
+

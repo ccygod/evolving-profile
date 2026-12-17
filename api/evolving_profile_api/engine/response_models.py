@@ -404,6 +404,14 @@ class RecallResult(BaseModel):
             "references are not dangling. Only set when source facts were requested."
         ),
     )
+    coverage: dict[str, Any] | None = Field(
+        None,
+        description=(
+            "How much the recall looked at (EP 7.0 M3, D8): scope size, per-arm candidate counts, "
+            "the cut points between retrieval and the response, and whether the search was "
+            "exhaustive. Only set when EVOLVING_PROFILE_API_RECALL_COVERAGE_REPORT is on."
+        ),
+    )
 
 
 class ReflectResult(BaseModel):
