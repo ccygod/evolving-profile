@@ -93,6 +93,13 @@ _current_schema: contextvars.ContextVar[str | None] = contextvars.ContextVar("cu
 # Set by the engine wherever it learns the bank (recall/retain/batch/reflect/task execution) so
 # downstream provider calls can attribute spend per bank — e.g. tagging the OpenAI `user`
 # field for cost gateways. None outside a bank-scoped operation.
+def _stamp_task_origin(payload: dict[str, Any]) -> None:
+    """Carry the submitting request's host / synthetic marker into an async task payload."""
+    from .request_origin import stamp_payload
+
+    stamp_payload(payload)
+
+
 _current_bank_id: contextvars.ContextVar[str | None] = contextvars.ContextVar("current_bank_id", default=None)
 
 
@@ -2776,6 +2783,7 @@ class MemoryEngine(MemoryEngineInterface):
             "bank_id": bank_id,
             **retain_task_payload,
         }
+        _stamp_task_origin(full_retain_payload)
         payload_json = json.dumps(full_retain_payload, default=_json_default)
 
         backend = await self._get_backend()
@@ -3179,6 +3187,13 @@ class MemoryEngine(MemoryEngineInterface):
 
     @_bind_bank_id("task_dict", key="bank_id")
     async def execute_task(self, task_dict: dict[str, Any]):
+        """Execute a task with the origin (host / synthetic marker) of its submitter bound."""
+        from .request_origin import bind_for_task
+
+        with bind_for_task(task_dict, task_dict.get("type")):
+            return await self._execute_task_bound(task_dict)
+
+    async def _execute_task_bound(self, task_dict: dict[str, Any]):
         """
         Execute a task by routing it to the appropriate handler.
 
@@ -11967,6 +11982,72 @@ class MemoryEngine(MemoryEngineInterface):
             ],
         )
 
+    async def llm_request_by_host(
+        self,
+        bank_id: str,
+        *,
+        request_context: "RequestContext",
+        operation: str | None = None,
+        period: str = "7d",
+    ) -> dict[str, Any] | None:
+        """LLM request counts and token sums grouped by the host / host model that triggered them.
+
+        Reads ``metadata.host_id`` / ``metadata.host_model_id`` (host attribution); rows written
+        before attribution existed fall under ``host_id = null``. Read-only.
+        """
+        if await self.get_bank_profile(bank_id, request_context=request_context, create_if_missing=False) is None:
+            return None
+        now = datetime.now(timezone.utc)
+        days = {"1d": 1, "30d": 30}.get(period, 7)
+        start = now - timedelta(days=days)
+
+        from .schema import _is_oracle  # noqa: PLC0415
+
+        if _is_oracle():
+            return {"bank_id": bank_id, "period": period, "start": start.isoformat(), "groups": []}
+
+        where = ["bank_id = $1", "started_at >= $2"]
+        params: list[Any] = [bank_id, start]
+        if operation:
+            where.append("operation = $3")
+            params.append(operation)
+        table = fq_table("llm_requests")
+        backend = await self._get_backend()
+        async with acquire_with_retry(backend) as conn:
+            rows = await conn.fetch(
+                f"""
+                SELECT metadata->>'host_id' AS host_id,
+                       metadata->>'host_model_id' AS host_model_id,
+                       COUNT(*) AS count,
+                       COUNT(*) FILTER (WHERE status = 'error') AS errors,
+                       COALESCE(SUM(input_tokens), 0) AS input_tokens,
+                       COALESCE(SUM(output_tokens), 0) AS output_tokens,
+                       COALESCE(SUM(total_tokens), 0) AS total_tokens
+                FROM {table}
+                WHERE {" AND ".join(where)}
+                GROUP BY 1, 2
+                ORDER BY total_tokens DESC, count DESC
+                """,
+                *params,
+            )
+        return {
+            "bank_id": bank_id,
+            "period": period,
+            "start": start.isoformat(),
+            "groups": [
+                {
+                    "host_id": r["host_id"],
+                    "host_model_id": r["host_model_id"],
+                    "count": int(r["count"]),
+                    "errors": int(r["errors"]),
+                    "input_tokens": int(r["input_tokens"]),
+                    "output_tokens": int(r["output_tokens"]),
+                    "total_tokens": int(r["total_tokens"]),
+                }
+                for r in rows
+            ],
+        }
+
     # ==================== Audit log read methods ====================
 
     async def list_audit_logs(
@@ -18883,6 +18964,7 @@ class MemoryEngine(MemoryEngineInterface):
             "bank_id": bank_id,
             **task_payload,
         }
+        _stamp_task_origin(full_payload)
 
         from evolving_profile_api.extensions.operation_validator import OperationValidationError
 
@@ -19315,6 +19397,7 @@ class MemoryEngine(MemoryEngineInterface):
                             "bank_id": bank_id,
                             **task_payload,
                         }
+                        _stamp_task_origin(full_payload)
 
                         await conn.execute(
                             f"""

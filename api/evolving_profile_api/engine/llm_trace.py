@@ -453,6 +453,11 @@ class LLMTraceRecorder:
         call_metadata = current_call_metadata()
         if call_metadata:
             metadata.update(call_metadata)
+        # Host attribution (X-EP-Host / X-EP-Host-Model, or background:<task type>).
+        from .request_origin import metadata_patch
+
+        for _k, _v in metadata_patch().items():
+            metadata.setdefault(_k, _v)
 
         llm_info: dict[str, Any] = {}
         request_params = current_request_context()

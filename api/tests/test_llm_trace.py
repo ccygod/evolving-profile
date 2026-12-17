@@ -780,6 +780,21 @@ async def test_stats_endpoint_includes_tokens(trace_api_client, bank_id):
 
 
 @pytest.mark.asyncio
+async def test_by_host_endpoint_groups_requests_by_header(trace_api_client, bank_id):
+    await trace_api_client.put(f"/v1/default/banks/{bank_id}", json={"name": "Trace Bank"})
+    await trace_api_client.post(
+        f"/v1/default/banks/{bank_id}/memories",
+        json={"items": [{"content": "host attribution content", "context": "test"}]},
+        headers={"X-EP-Host": "test-host", "X-EP-Host-Model": "test-model"},
+    )
+    await asyncio.sleep(1.5)
+    response = await trace_api_client.get(f"/v1/default/banks/{bank_id}/llm-requests/by-host", params={"period": "1d"})
+    assert response.status_code == 200
+    groups = response.json()["groups"]
+    assert any(g["host_id"] == "test-host" and g["host_model_id"] == "test-model" and g["count"] >= 1 for g in groups)
+
+
+@pytest.mark.asyncio
 async def test_disabled_writes_no_rows(memory):
     # Recorders live in a process-global registry, and this test can only prove
     # anything about the one it disables. A recorder leaked by an earlier test is

@@ -4296,6 +4296,10 @@ def create_app(
     # Request.is_disconnected(), so the only way to observe an abandoned request
     # is to own the raw ASGI receive channel from outside it (issue #2122).
     app.add_middleware(ClientDisconnectCancellationMiddleware)
+    # Host / synthetic-traffic origin headers (X-EP-Host, X-EP-Host-Model, X-EP-Synthetic).
+    from evolving_profile_api.engine.request_origin import RequestOriginMiddleware
+
+    app.add_middleware(RequestOriginMiddleware)
 
     _instrument_app_for_tracing(app, config)
 
@@ -9197,6 +9201,37 @@ def _register_routes(app: FastAPI):
             import traceback
 
             logger.error(f"Error getting LLM request stats: {traceback.format_exc()}")
+            raise HTTPException(status_code=500, detail=str(e))
+
+    @app.get(
+        "/v1/default/banks/{bank_id}/llm-requests/by-host",
+        summary="LLM request usage grouped by host",
+        description="Read-only: LLM request counts and token sums grouped by the host and host model "
+        "that triggered them (X-EP-Host / X-EP-Host-Model; background work is labelled background:<type>).",
+        operation_id="llm_request_by_host",
+        tags=["LLM Traces"],
+    )
+    async def api_llm_request_by_host(
+        bank_id: str,
+        operation: str | None = Query(None, description="Filter by operation"),
+        period: str = Query("7d", description="Time period: 1d, 7d, or 30d"),
+        request_context: RequestContext = Depends(get_request_context),
+    ):
+        try:
+            result = await app.state.memory.llm_request_by_host(
+                bank_id, request_context=request_context, operation=operation, period=period
+            )
+            if result is None:
+                raise HTTPException(status_code=404, detail=f"Bank '{bank_id}' not found")
+            return result
+        except OperationValidationError as e:
+            raise HTTPException(status_code=e.status_code, detail=e.reason)
+        except (AuthenticationError, HTTPException):
+            raise
+        except Exception as e:
+            import traceback
+
+            logger.error(f"Error getting LLM request by host: {traceback.format_exc()}")
             raise HTTPException(status_code=500, detail=str(e))
 
     @app.get(
