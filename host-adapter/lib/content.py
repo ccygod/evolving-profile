@@ -30,6 +30,8 @@ import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 from pathlib import PureWindowsPath
 
+from . import host_block_strip as _host_block_strip
+
 # Maximum length for tool output content in JSON format.
 _MAX_TOOL_OUTPUT_CHARS = 2000
 
@@ -39,14 +41,24 @@ _MAX_TOOL_OUTPUT_CHARS = 2000
 # ---------------------------------------------------------------------------
 
 
-def strip_memory_tags(content: str) -> str:
-    """Remove <evolving_profile_memories> and <relevant_memories> blocks.
+# These two carry their own schema check (strip_ambient_context / task metadata): a block with unknown
+# fields or meaningful text is user content and must survive, so the generic EP strip leaves them alone.
+_TASK_METADATA_TAGS = ("evolving_profile_midtask_journal", "evolving_profile_checkpoint")
 
-    Prevents retain feedback loop — these were injected during recall and
-    should not be re-stored.
+
+def strip_memory_tags(content: str) -> str:
+    """Remove EP-injected blocks so recall output is never re-stored.
+
+    Prevents the retain feedback loop. Besides the legacy <evolving_profile_memories> and
+    <relevant_memories> pairs, every EP 7.0 block (ep_* / evolving_profile*: paired, self-closing
+    dedup markers, with attributes, nested, at any line start) is removed with the same
+    recognition the desktop rollout converter uses (lib/host_block_strip.py). A tag that is only
+    mentioned inline, or quoted inside a fenced code block, is user text and stays.
     """
     content = re.sub(r"<evolving_profile_memories>[\s\S]*?</evolving_profile_memories>", "", content)
     content = re.sub(r"<relevant_memories>[\s\S]*?</relevant_memories>", "", content)
+    if "<ep_" in content or "<evolving_profile" in content:
+        content = _host_block_strip.strip_ep_blocks(content, skip=_TASK_METADATA_TAGS)
     return content
 
 
@@ -72,6 +84,19 @@ def strip_ambient_context(content: str) -> str:
     return value
 
 
+def _guard_user_drop(raw: str, cleaned: str) -> None:
+    """Invariant: a user message must not vanish when text remains after removing EP blocks.
+
+    Only EP blocks and the known ambient blocks may be removed; if the result is empty while an
+    independent recomputation still finds user text, record a warning (lengths only, no text).
+    """
+    if str(cleaned or "").strip():
+        return
+    residue = strip_ambient_context(_host_block_strip.strip_ep_blocks(skip=_TASK_METADATA_TAGS, text=
+        re.sub(r"<relevant_memories>[\s\S]*?</relevant_memories>", "", str(raw or ""))))
+    _host_block_strip.note_drop("codex_content", raw, cleaned, residue)
+
+
 _CLAUDE_LEADING_REMINDER = re.compile(r"^\s*<system-reminder>[\s\S]*?</system-reminder>")
 _CLAUDE_HOST_EVENT = re.compile(
     r"^\s*(?:\[SYSTEM NOTIFICATION[^\]]*\][\s\S]*?)?"
@@ -94,6 +119,9 @@ def strip_claude_host_envelopes(content: str) -> str:
         return ""
     while (match := _CLAUDE_LEADING_REMINDER.match(value)):
         value = value[match.end():]
+    if "<system-reminder" in value:
+        # Mid-message / trailing reminder blocks at a line start (same rule as the desktop converter).
+        value = _host_block_strip.strip_host_blocks(value)
     return value
 
 
@@ -932,9 +960,11 @@ def _prepare_text_transcript(messages: list, allowed_roles: set, max_assistant_c
         content = msg.get("content", "")
         if not isinstance(content, str):
             content = str(content)
+        raw_content = content
         content = strip_memory_tags(content).strip()
         if role == "user":
             content = strip_ambient_context(content).strip()
+            _guard_user_drop(raw_content, content)
         elif role == "assistant" and max_assistant_chars:
             content = _truncate_assistant_text(content, max_assistant_chars)
 
@@ -964,6 +994,7 @@ def _strip_memory_tags_from_blocks(content, strip_ambient: bool = False) -> list
         cleaned = strip_memory_tags(content).strip()
         if strip_ambient:
             cleaned = strip_ambient_context(cleaned).strip()
+            _guard_user_drop(content, cleaned)
         return [{"type": "text", "text": cleaned}] if cleaned else []
 
     if not isinstance(content, list):
@@ -979,6 +1010,7 @@ def _strip_memory_tags_from_blocks(content, strip_ambient: bool = False) -> list
             text = strip_memory_tags(block.get("text", "")).strip()
             if strip_ambient:
                 text = strip_ambient_context(text).strip()
+                _guard_user_drop(block.get("text", ""), text)
             if text:
                 blocks.append({"type": "text", "text": text})
         elif block_type in ("tool_use", "tool_result"):

@@ -10,6 +10,34 @@ from envelope import tool_target
 
 _SYS_REMINDER_RE = re.compile(r"<system-reminder\b[^>]*>.*?</system-reminder>", re.DOTALL | re.I)
 
+
+def _load_block_strip():
+    """Load host-adapter/lib/host_block_strip.py by path (events/ is installed apart from host-adapter/).
+
+    One recognition of EP injection blocks for Claude desktop, Codex and WorkBuddy. If the file is not
+    installed the adapter degrades to the system-reminder-only behaviour it had before (never raises).
+    """
+    import importlib.util
+    here = os.path.dirname(os.path.abspath(__file__))
+    candidates = (
+        os.path.join(here, "..", "..", "host-adapter", "lib", "host_block_strip.py"),      # source tree
+        os.path.join(here, "..", "..", "runtime", "host-adapter", "lib", "host_block_strip.py"),  # installed state root
+        os.path.expanduser("~/.evolving-profile/runtime/host-adapter/lib/host_block_strip.py"),
+    )
+    for path in candidates:
+        if os.path.isfile(path):
+            try:
+                spec = importlib.util.spec_from_file_location("ep_host_block_strip", path)
+                module = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(module)
+                return module
+            except Exception:  # noqa: BLE001
+                continue
+    return None
+
+
+_BLOCK_STRIP = _load_block_strip()
+
 _IGNORED_TYPES = frozenset({
     "session-meta",
     "ai-title",
@@ -62,7 +90,18 @@ def _extract_text(content, strip_reminders=False):
     joined = "\n".join(parts)
     if strip_reminders:
         joined = _SYS_REMINDER_RE.sub("", joined)
+        if _BLOCK_STRIP is not None and ("<ep_" in joined or "<evolving_profile" in joined):
+            joined = _BLOCK_STRIP.strip_ep_blocks(joined)
     return joined.strip()
+
+
+def _user_text_survives_strip(content):
+    """Independent recomputation (other removal order): True if user text remains after only the known blocks go."""
+    if _BLOCK_STRIP is None:
+        return False
+    raw = _extract_text(content, strip_reminders=False)
+    residue = _USER_QUERY_TAG_RE.sub("", _SYS_REMINDER_RE.sub("", _BLOCK_STRIP.strip_ep_blocks(raw))).strip()
+    return bool(residue) and not _HOST_INJECTED_RE.match(residue)
 
 
 def _session_id_from_path(path):
@@ -155,6 +194,9 @@ def parse(path, stats=None):
                 yield make("user_message", "user", text)
             else:
                 count(stats["ignored"], "workbuddy/empty_user_message")
+                if _user_text_survives_strip(d.get("content")):
+                    # invariant: nothing but EP / reminder blocks may be removed; never silent
+                    count(stats["ignored"], "workbuddy/WARN_user_message_dropped_with_residue")
         elif stype == "message" and role == "assistant":
             text = _extract_text(d.get("content"), strip_reminders=False)
             if text:
