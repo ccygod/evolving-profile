@@ -8,7 +8,20 @@
 # 本脚本只是样例，不会自动安装。需要时由你自己在目标仓库里安装，例如：
 #   cp scripts/hooks/pre-commit-eval-gate.sh .git/hooks/pre-commit && chmod +x .git/hooks/pre-commit
 #   cp scripts/hooks/pre-commit-eval-gate.sh .git/hooks/pre-merge-commit && chmod +x .git/hooks/pre-merge-commit
-# 卸载：删除上面两个文件即可。
+# 卸载：
+#   rm -f "$(git rev-parse --git-common-dir)/hooks/pre-commit" "$(git rev-parse --git-common-dir)/hooks/pre-merge-commit"
+#   （若设过 core.hooksPath，则删该目录下的同名文件）
+#
+# 注意（共享）：钩子目录属于主仓库的 .git（git rev-parse --git-common-dir），用 git worktree 建出的所有工作树共享同一个
+# hooks 目录。装一次，所有工作树里的提交都会触发；并行有多个工作树在提交时先别装，或接受它们都会跑评测
+# （约 1 分钟、需要线上 API 可用）。安装请用上面的 --git-common-dir 路径，而不是某个工作树里的 .git 文件。
+#
+# 生效范围：钩子只对受保护路径生效——提交没触及 config/eval-gate.json 的 protected_paths 就秒过、不跑评测。
+# protected_paths 与 ignore_paths 都可在该配置里增删（支持 * 通配，路径相对仓库根）；每个工作树读的是它自己检出的
+# config/eval-gate.json。查看某些文件是否受保护：
+#   python3 scripts/eval-gate.py paths --files host-adapter/recall.py
+# 已知长期未过的锚点题登记在同一配置的 known_failing_anchors（带登记日期与原因，上限 known_failing_anchors_max），
+# 只在上一次基线里它就是失败时不拦；名单外的锚点题未过照拦。
 #
 # 可用的环境变量：
 #   EP_EVAL_GATE_PYTHON  运行门禁的 Python（默认 python3；评测要能导入 host-adapter 的依赖，

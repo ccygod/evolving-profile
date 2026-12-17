@@ -179,3 +179,83 @@ def test_full_mode_selects_every_group_without_sampling():
     assert {q["id"] for q in chosen} == {q["id"] for q in qs}
     assert ev["repeats"] == 1 and gate.full_evaluation(CONFIG["evaluation"], qs)["repeats"] == CONFIG["evaluation"]["repeats"]
     assert len(gate.select_gate_questions(qs, CONFIG["evaluation"])) < len(qs)   # 默认模式仍是锚点加小抽样
+
+
+# ---------------------------------------------------------------- known_failing_anchors
+
+def _known(*ids, **kw):
+    cfg = {**CONFIG, "known_failing_anchors": [{"id": i, "registered": "2026-12-17", "reason": "虚构原因"} for i in ids]}
+    cfg.update(kw)
+    return cfg
+
+
+def test_known_failing_anchor_does_not_block_when_baseline_also_failed():
+    before = _result({"a1": False, "a2": True, "d1": True}, anchors_failed=["a1"])
+    after = _result({"a1": False, "a2": True, "d1": True}, anchors_failed=["a1"])
+    v = gate.decide(before, after, config=_known("a1"), compare=_compare)
+    assert v["decision"] == gate.ALLOW and not v["blocked"]
+    assert any("a1" in w and "已知失败" in w for w in v["warnings"])
+
+
+def test_anchor_not_in_list_still_blocks_as_new_regression():
+    before = _result({"a1": False, "a2": True}, anchors_failed=["a1"])
+    after = _result({"a1": False, "a2": False}, anchors_failed=["a1", "a2"])
+    v = gate.decide(before, after, config=_known("a1"), compare=_compare)
+    assert v["decision"] == gate.REJECT
+    assert any("a2" in r and "a1" not in r for r in v["reasons"])
+
+
+def test_listed_anchor_that_passed_in_baseline_blocks_when_it_fails_again():
+    before = _result({"a1": True}, anchors_failed=[])
+    after = _result({"a1": False}, anchors_failed=["a1"])
+    v = gate.decide(before, after, config=_known("a1"), compare=_compare)
+    assert v["decision"] == gate.REJECT
+
+
+def test_listed_anchor_without_baseline_is_not_exempt():
+    after = _result({"a1": False}, anchors_failed=["a1"])
+    assert gate.decide(None, after, config=_known("a1"), compare=_compare)["decision"] == gate.REJECT
+
+
+def test_passing_listed_anchor_hints_removal():
+    before = _result({"a1": False, "d1": True}, anchors_failed=["a1"])
+    after = _result({"a1": True, "d1": True})
+    v = gate.decide(before, after, config=_known("a1"), compare=_compare)
+    assert v["decision"] == gate.ALLOW
+    assert any("可从" in w and "移除" in w for w in v["warnings"])
+
+
+def test_baseline_failure_derived_from_question_outcomes_when_summary_lacks_it():
+    before = _result({"a1": False, "d1": True})  # summary.anchors_failed 为空，但题目结果是未过
+    after = _result({"a1": False, "d1": True}, anchors_failed=["a1"])
+    assert gate.decide(before, after, config=_known("a1"), compare=_compare)["decision"] == gate.ALLOW
+
+
+def test_known_list_is_capped_and_needs_date_and_reason(tmp_path):
+    def load(cfg):
+        path = tmp_path / "c.json"
+        path.write_text(json.dumps(cfg))
+        return gate.load_config(path)
+
+    ok = [{"id": f"a{i}", "registered": "2026-12-17", "reason": "r"} for i in range(5)]
+    assert len(load({"known_failing_anchors": ok})["known_failing_anchors"]) == 5
+    with pytest.raises(ValueError, match="超过上限"):
+        load({"known_failing_anchors": ok + [{"id": "a9", "registered": "2026-12-17", "reason": "r"}]})
+    assert len(load({"known_failing_anchors": ok + [{"id": "a9", "registered": "2026-12-17", "reason": "r"}],
+                     "known_failing_anchors_max": 6})["known_failing_anchors"]) == 6
+    with pytest.raises(ValueError, match="登记日期"):
+        load({"known_failing_anchors": [{"id": "a1", "reason": "r"}]})
+    with pytest.raises(ValueError, match="原因"):
+        load({"known_failing_anchors": [{"id": "a1", "registered": "2026-12-17"}]})
+    with pytest.raises(ValueError, match="重复"):
+        load({"known_failing_anchors": ok[:1] + ok[:1]})
+
+
+def test_default_config_has_empty_list_and_shipped_config_is_valid():
+    assert gate.load_config(None)["known_failing_anchors"] == []
+    assert len(CONFIG["known_failing_anchors"]) <= CONFIG["known_failing_anchors_max"]
+
+
+def test_hook_script_documents_shared_hooks_and_uninstall():
+    text = (HERE / "hooks" / "pre-commit-eval-gate.sh").read_text(encoding="utf-8")
+    assert "共享" in text and "git-common-dir" in text and "卸载" in text and "protected_paths" in text

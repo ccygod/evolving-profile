@@ -23,6 +23,7 @@ import fnmatch
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -36,6 +37,10 @@ DEFAULT_CONFIG = {
                    "repeats": 3, "baseline_label_prefer": "baseline", "allow_read_errors": 0},
     "mechanical": {"require_valid_bank": True, "require_anchor_questions": True, "tests": []},
     "insufficient_evidence": "warn",
+    # 已知长期未过的锚点题：[{"id": "题号", "registered": "YYYY-MM-DD", "reason": "原因"}]。
+    # 仅当"上一次基线里它就是失败"时才不拦；名单外的锚点题未过照拦（新回归）。
+    "known_failing_anchors": [],
+    "known_failing_anchors_max": 5,
 }
 
 
@@ -63,7 +68,41 @@ def load_config(path: Path | None) -> dict:
             config[key] = value
     if config["insufficient_evidence"] not in ("warn", "block"):
         raise ValueError("insufficient_evidence 只能是 warn 或 block")
+    validate_known_failing(config)
     return config
+
+
+def validate_known_failing(config: dict) -> None:
+    """名单必须带登记日期与原因，且不得超过上限，防止它变成垃圾桶。"""
+    entries = config.get("known_failing_anchors") or []
+    limit = config.get("known_failing_anchors_max", 5)
+    if not isinstance(limit, int) or isinstance(limit, bool) or limit < 0:
+        raise ValueError("known_failing_anchors_max 必须是非负整数")
+    if not isinstance(entries, list):
+        raise ValueError("known_failing_anchors 必须是列表")
+    if len(entries) > limit:
+        raise ValueError(f"known_failing_anchors 有 {len(entries)} 项，超过上限 {limit}：先修题或移除已通过的，不要把名单当垃圾桶")
+    seen = set()
+    for item in entries:
+        if not isinstance(item, dict) or not str(item.get("id") or "").strip():
+            raise ValueError("known_failing_anchors 每项必须是带 id 的对象")
+        qid = str(item["id"]).strip()
+        if qid in seen:
+            raise ValueError(f"known_failing_anchors 里 {qid} 重复")
+        seen.add(qid)
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(item.get("registered") or "")):
+            raise ValueError(f"known_failing_anchors[{qid}] 缺登记日期 registered（YYYY-MM-DD）")
+        if not str(item.get("reason") or "").strip():
+            raise ValueError(f"known_failing_anchors[{qid}] 缺原因 reason")
+
+
+def _failed_anchor_ids(result: dict | None) -> set:
+    """一份评测结果里未过的锚点题：summary.anchors_failed，加上 group=anchor 且 outcome 为 False 的题。"""
+    if not result:
+        return set()
+    failed = set((result.get("summary") or {}).get("anchors_failed") or [])
+    failed |= {q["id"] for q in result.get("questions") or [] if q.get("group") == "anchor" and q.get("outcome") is False}
+    return failed
 
 
 def protected_hits(files, config: dict) -> list[str]:
@@ -154,8 +193,21 @@ def decide(before: dict | None, after: dict, *, config: dict, mechanical: list[d
     failed_checks = [m for m in mechanical if m.get("status") == "fail"]
     if failed_checks:
         reasons += [f"机械检查失败：{m['name']}" for m in failed_checks]
-    if summary.get("anchors_failed"):
-        reasons.append("锚点题未过：" + "、".join(summary["anchors_failed"]))
+    known = {str(k["id"]).strip(): k for k in (config.get("known_failing_anchors") or [])}
+    baseline_failed = _failed_anchor_ids(before)
+    new_failures, tolerated = [], []
+    for qid in summary.get("anchors_failed") or []:
+        # 只有上一次基线里它就是失败才算"已知失败"；基线缺失或基线里它是通过的，都按新回归拦
+        (tolerated if qid in known and qid in baseline_failed else new_failures).append(qid)
+    if new_failures:
+        reasons.append("锚点题未过：" + "、".join(new_failures))
+    for qid in tolerated:
+        k = known[qid]
+        warnings.append(f"已知失败锚点 {qid} 仍未过，不拦（登记于 {k['registered']}：{k['reason']}）")
+    outcomes_after = _outcomes(after)
+    for qid, k in known.items():
+        if outcomes_after.get(qid) is True:
+            warnings.append(f"已知失败锚点 {qid} 本次已通过，可从 known_failing_anchors 名单移除；移除前它再失败不拦，移除后再失败按回归拦")
     if reasons:
         return _verdict(REJECT, reasons, warnings, config, mechanical=mechanical)
 
