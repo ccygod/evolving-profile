@@ -118,3 +118,48 @@ class LayeredWithAdapterLedger(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DesktopSessionModel(unittest.TestCase):
+    """桌面端 UserPromptSubmit 不带 model：第一个提问时没有工具事件，也没有助手消息，只剩桌面端自己的会话记录可用。"""
+
+    def setUp(self):
+        self.t = tempfile.TemporaryDirectory()
+        self.root = Path(self.t.name) / "claude-code-sessions"
+        d = self.root / "acct" / "proj"
+        d.mkdir(parents=True)
+        self.sid = "cli-" + uuid.uuid4().hex[:8]
+        (d / "local_a.json").write_text(json.dumps({"cliSessionId": self.sid, "model": "claude-fable-5-2", "lastActivityAt": 5}))
+        (d / "local_b.json").write_text(json.dumps({"cliSessionId": "other", "model": "claude-haiku-5-5", "lastActivityAt": 9}))
+        (d / "local_c.json").write_text("not json")
+        self.old_base, self.old_agent = hb.BASE, hb.AGENT
+        hb.BASE = Path(self.t.name) / "base"
+        hb.MODEL_DIR = hb.BASE / "session-model"
+        os.environ[hb.DESKTOP_SESSIONS_ENV] = str(self.root)
+
+    def tearDown(self):
+        os.environ.pop(hb.DESKTOP_SESSIONS_ENV, None)
+        hb.BASE, hb.AGENT = self.old_base, self.old_agent
+        hb.MODEL_DIR = hb.BASE / "session-model"
+        self.t.cleanup()
+
+    def test_lookup_by_cli_session_id(self):
+        self.assertEqual(hb.model_from_desktop_session(self.sid), "claude-fable-5-2")
+        self.assertEqual(hb.model_from_desktop_session("missing"), "")
+
+    def test_missing_directory_is_empty(self):
+        self.assertEqual(hb.model_from_desktop_session(self.sid, root=Path(self.t.name) / "nope"), "")
+
+    def test_first_prompt_without_cache_or_transcript_uses_desktop_record_then_caches(self):
+        hb.AGENT = "claude-desktop"
+        model, src = hb.session_model("recall", {"prompt": "你好", "transcript_path": ""}, self.sid)
+        self.assertEqual((model, src), ("claude-fable-5-2", "desktop_session"))
+        self.assertEqual(hb.session_model("recall", {"prompt": "再来"}, self.sid)[1], "session_cache")
+
+    def test_other_hosts_do_not_read_the_desktop_record(self):
+        hb.AGENT = "claude-code"
+        self.assertEqual(hb.session_model("recall", {"prompt": "x", "transcript_path": ""}, self.sid), ("", "none"))
+
+    def test_subagent_never_takes_the_session_model(self):
+        hb.AGENT = "claude-desktop"
+        self.assertEqual(hb.session_model("recall", {"agent_id": "sub"}, self.sid), ("", "subagent_no_model"))

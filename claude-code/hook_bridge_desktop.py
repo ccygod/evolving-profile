@@ -153,6 +153,48 @@ def _host_identity():
     return None
 
 
+DESKTOP_SESSIONS_ENV = 'EP_DESKTOP_SESSIONS_DIR'
+
+
+def desktop_session_dir():
+    """Claude 桌面端自己的会话记录目录（每个会话一个 local_*.json，里面有 cliSessionId 与当前 model）。
+    只读；目录或格式不对就当没有。"""
+    given = os.environ.get(DESKTOP_SESSIONS_ENV)
+    if given:
+        return Path(given)
+    return Path.home() / 'Library' / 'Application Support' / 'Claude' / 'claude-code-sessions'
+
+
+def model_from_desktop_session(session_id, root=None):
+    """UserPromptSubmit 的输入没有 model，会话里第一个提问时还没有工具事件、转录里也没有助手消息；
+    桌面端的会话记录在建会话时就写了 model，用 cliSessionId 对上钩子的 session_id 即可取到。"""
+    try:
+        root = Path(root) if root else desktop_session_dir()
+        if not session_id or not root.is_dir():
+            return ''
+        best, best_at = '', -1.0
+        for path in root.glob('*/*/local_*.json'):
+            try:
+                if path.stat().st_size > 2_000_000:
+                    continue
+                record = json.loads(path.read_text(encoding='utf-8'))
+            except Exception:
+                continue
+            if not isinstance(record, dict) or str(record.get('cliSessionId') or '') != str(session_id):
+                continue
+            model = record.get('model')
+            at = float(record.get('lastActivityAt') or 0)
+            if isinstance(model, str) and model.strip() and at >= best_at:
+                best, best_at = model.strip(), at
+        hid = _host_identity()
+        if best and hid is not None:
+            best = hid.resolve_model_id('bridge', {'model': best}, {})
+            best = '' if hid.is_unidentified(best) else best
+        return best
+    except Exception:
+        return ''
+
+
 def session_model(event, incoming, session_id, now=None):
     """主代理这一轮用的模型。UserPromptSubmit 的输入不带 model（近 30 天桌面端 97% 的提问回执因此没有模型），
     所以任何带 model 的主代理事件都把它记进会话缓存，提问事件从缓存取；缓存没有再读转录尾部。
@@ -174,6 +216,11 @@ def session_model(event, incoming, session_id, now=None):
     cached = _read_json(cache).get('model')
     if cached:
         return str(cached), 'session_cache'
+    if AGENT == 'claude-desktop':
+        found = model_from_desktop_session(session_id)
+        if found:
+            _write_json(cache, {'model': found, 'at': time.time(), 'event': 'desktop_session'})
+            return found, 'desktop_session'
     if hid is not None:
         found = hid.model_from_transcript(incoming.get('transcript_path'))
         if found:
