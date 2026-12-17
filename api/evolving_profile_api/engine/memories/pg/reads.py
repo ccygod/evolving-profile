@@ -271,13 +271,22 @@ async def scan_memories(
     return ScanPage(memories=memories, next_page_token=next_token)
 
 
-async def count_memories(*, conn, fq_table: Callable[[str], str], bank_id: str) -> dict[str, int]:
-    """Live memory count per fact_type. The bank-stats node counts."""
+async def count_memories(
+    *, conn, fq_table: Callable[[str], str], bank_id: str, exclude_retired_observations: bool = False
+) -> dict[str, int]:
+    """Live memory count per fact_type. The bank-stats node counts.
+
+    ``exclude_retired_observations`` leaves out retired / superseded observations (only effective
+    with the derived-layer lifecycle filter on); bookkeeping callers keep the default.
+    """
+    from ..lifecycle import retired_observation_clause
+
+    extra = retired_observation_clause("", force_hide=True) if exclude_retired_observations else ""
     rows = await conn.fetch(
         f"""
         SELECT fact_type, COUNT(*) as count
         FROM {fq_table("memory_units")}
-        WHERE bank_id = $1
+        WHERE bank_id = $1{extra}
         GROUP BY fact_type
         """,
         bank_id,

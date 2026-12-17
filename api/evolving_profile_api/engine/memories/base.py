@@ -1039,8 +1039,10 @@ class MemoriesExtension(Extension, ABC):
         """
 
     @abstractmethod
-    async def count_memories(self, *, conn, fq_table, bank_id: str) -> dict[str, int]:
-        """Live memory count per fact_type."""
+    async def count_memories(
+        self, *, conn, fq_table, bank_id: str, exclude_retired_observations: bool = False
+    ) -> dict[str, int]:
+        """Live memory count per fact_type (optionally without retired / superseded observations)."""
 
     @abstractmethod
     async def list_tags(

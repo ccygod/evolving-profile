@@ -1141,6 +1141,9 @@ class LLMProvider:
             set_response_usage,
         )
 
+        from .llm_sampling import effective_temperature
+
+        temperature = effective_temperature(self.model, temperature)
         call_start = time.monotonic()
         request_token = set_request_context(
             _request_params(
@@ -1289,6 +1292,9 @@ class LLMProvider:
             set_response_usage,
         )
 
+        from .llm_sampling import effective_temperature
+
+        temperature = effective_temperature(self.model, temperature)
         call_start = time.monotonic()
         request_token = set_request_context(
             _request_params(

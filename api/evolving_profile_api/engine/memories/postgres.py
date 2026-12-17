@@ -366,8 +366,15 @@ class PostgresMemories(MemoriesExtension):
             include_edges=include_edges,
         )
 
-    async def count_memories(self, *, conn, fq_table, bank_id: str) -> dict[str, int]:
-        return await reads.count_memories(conn=conn, fq_table=fq_table, bank_id=bank_id)
+    async def count_memories(
+        self, *, conn, fq_table, bank_id: str, exclude_retired_observations: bool = False
+    ) -> dict[str, int]:
+        return await reads.count_memories(
+            conn=conn,
+            fq_table=fq_table,
+            bank_id=bank_id,
+            exclude_retired_observations=exclude_retired_observations,
+        )
 
     async def list_tags(
         self,

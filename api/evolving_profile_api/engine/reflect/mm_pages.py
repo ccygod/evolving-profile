@@ -305,7 +305,66 @@ def render_page(doc: StructuredDocument, number: int, max_chars: int = PAGE_MAX_
     return pages[number - 1] if 1 <= number <= len(pages) else None
 
 
+# --------------------------------------------------------------------------- reflect reads
+#
+# reflect's ``search_mental_models`` used to hand over whole documents (the largest is ~100k
+# characters). With ``EVOLVING_PROFILE_API_REFLECT_MM_PAGED`` on it returns a table of contents with
+# a short summary per page and the pages that best match the query; the model then asks for a page
+# (``mental_model_id`` + ``page``). Whole-document reads stay available as ``full=true``.
+
+ENV_REFLECT_PAGED = "EVOLVING_PROFILE_API_REFLECT_MM_PAGED"
+SUMMARY_CHARS = 120
+HIT_PAGES = 2
+
+
+def reflect_paged_enabled() -> bool:
+    return os.environ.get(ENV_REFLECT_PAGED, "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def _first_line(text: str) -> str:
+    for line in text.splitlines():
+        line = line.strip().lstrip("#-*+ ").strip()
+        if line:
+            return line
+    return ""
+
+
+def page_summaries(doc: StructuredDocument, pages: list[Page] | None = None) -> list[dict[str, Any]]:
+    """One entry per page: number, size, headings and a short preview of the page's first line."""
+    pages = pages if pages is not None else paginate(doc)
+    out = []
+    for p in pages:
+        body_lines = [ln for ln in p.markdown.splitlines() if ln.strip() and not ln.lstrip().startswith("#")]
+        preview = _first_line(body_lines[0]) if body_lines else ""
+        out.append(
+            {
+                "page": p.number,
+                "chars": p.chars,
+                "headings": [h or "(intro)" for h in p.headings],
+                "summary": preview[:SUMMARY_CHARS],
+            }
+        )
+    return out
+
+
+def hit_pages(pages: list[Page], query: str, limit: int = HIT_PAGES) -> list[int]:
+    """Page numbers whose text overlaps the query most (character bigrams), best first; ties by page."""
+    q = _bigrams(query)
+    if not q:
+        return []
+    scored = []
+    for p in pages:
+        overlap = len(q & _bigrams(p.markdown))
+        if overlap:
+            scored.append((-overlap / len(q), p.number))
+    scored.sort()
+    return [number for _, number in scored[:limit]]
+
+
 __all__ = [
+    "reflect_paged_enabled",
+    "page_summaries",
+    "hit_pages",
     "PAGE_MAX_CHARS",
     "Page",
     "paginate",

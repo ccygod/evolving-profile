@@ -93,6 +93,13 @@ _current_schema: contextvars.ContextVar[str | None] = contextvars.ContextVar("cu
 # Set by the engine wherever it learns the bank (recall/retain/batch/reflect/task execution) so
 # downstream provider calls can attribute spend per bank — e.g. tagging the OpenAI `user`
 # field for cost gateways. None outside a bank-scoped operation.
+def _stamp_task_origin(payload: dict[str, Any]) -> None:
+    """Carry the submitting request's host / synthetic marker into an async task payload."""
+    from .request_origin import stamp_payload
+
+    stamp_payload(payload)
+
+
 _current_bank_id: contextvars.ContextVar[str | None] = contextvars.ContextVar("current_bank_id", default=None)
 
 
@@ -2776,6 +2783,7 @@ class MemoryEngine(MemoryEngineInterface):
             "bank_id": bank_id,
             **retain_task_payload,
         }
+        _stamp_task_origin(full_retain_payload)
         payload_json = json.dumps(full_retain_payload, default=_json_default)
 
         backend = await self._get_backend()
@@ -2865,14 +2873,26 @@ class MemoryEngine(MemoryEngineInterface):
             api_key_id=task_dict.get("_api_key_id"),
             retry_count=task_dict.get("_retry_count", 0),
         )
-        result = await run_consolidation_job(
-            memory_engine=self,
-            bank_id=bank_id,
-            request_context=internal_context,
-            operation_id=task_dict.get("operation_id"),
-            observation_scopes=task_dict.get("observation_scopes"),
-            pending_refresh_tags=task_dict.get("pending_refresh_tags"),
-        )
+        from .search import embedding_guard as _embedding_guard
+
+        _write_guard_token = None
+        if _embedding_guard.retain_guard_enabled():
+            async with acquire_with_retry(self._backend) as _guard_conn:
+                _write_guard_token = await _embedding_guard.enter_write_guard(
+                    _guard_conn, fq_table("banks"), bank_id, self.embeddings
+                )
+        try:
+            result = await run_consolidation_job(
+                memory_engine=self,
+                bank_id=bank_id,
+                request_context=internal_context,
+                operation_id=task_dict.get("operation_id"),
+                observation_scopes=task_dict.get("observation_scopes"),
+                pending_refresh_tags=task_dict.get("pending_refresh_tags"),
+            )
+        finally:
+            if _write_guard_token is not None:
+                _embedding_guard.reset_write_vectors_disabled(_write_guard_token)
 
         logger.info(f"[CONSOLIDATION] bank={bank_id} completed: {result.get('memories_processed', 0)} processed")
 
@@ -3179,6 +3199,13 @@ class MemoryEngine(MemoryEngineInterface):
 
     @_bind_bank_id("task_dict", key="bank_id")
     async def execute_task(self, task_dict: dict[str, Any]):
+        """Execute a task with the origin (host / synthetic marker) of its submitter bound."""
+        from .request_origin import bind_for_task
+
+        with bind_for_task(task_dict, task_dict.get("type")):
+            return await self._execute_task_bound(task_dict)
+
+    async def _execute_task_bound(self, task_dict: dict[str, Any]):
         """
         Execute a task by routing it to the appropriate handler.
 
@@ -5721,8 +5748,20 @@ class MemoryEngine(MemoryEngineInterface):
         if effective_strategy:
             resolved_config = apply_strategy(resolved_config, effective_strategy)
 
+        # Write-side embedding-model guard (off by default): a stamped bank whose stamp differs
+        # from the running model gets its new memories without vectors.
+        from .search import embedding_guard as _embedding_guard
+
+        _write_guard_token = None
+        if _embedding_guard.retain_guard_enabled():
+            async with acquire_with_retry(self._backend) as _guard_conn:
+                _write_guard_token = await _embedding_guard.enter_write_guard(
+                    _guard_conn, fq_table("banks"), bank_id, self.embeddings
+                )
+
         # Create parent span for retain operation
-        with create_operation_span("retain", bank_id):
+        try:
+          with create_operation_span("retain", bank_id):
             retain_llm = self._retain_llm_config.with_config(resolved_config, bank_id=bank_id, operation="retain")
             result = await self._retain_batch_with_append_retry(
                 pool=self._backend,
@@ -5760,6 +5799,9 @@ class MemoryEngine(MemoryEngineInterface):
             # never adds latency to the retain response.
             self._llm_recorder.attach_memory_ids(trace_context_of(retain_llm), created=created_ids)
             return result
+        finally:
+            if _write_guard_token is not None:
+                _embedding_guard.reset_write_vectors_disabled(_write_guard_token)
 
     # How many times an append re-reads the document and redoes itself after
     # losing the race to a concurrent append. Contention this deep means the
@@ -8383,9 +8425,12 @@ class MemoryEngine(MemoryEngineInterface):
         backend = await self._get_backend()
         async with acquire_with_retry(backend) as conn:
             obs_match = self._observations_via_source_match_sql("document_id", source_placeholder=1, bank_placeholder=2)
+            from .memories.lifecycle import retired_observation_clause
+
             observation_count_sql = (
                 f"(SELECT COUNT(*) FROM {fq_table('memory_units')} "
-                f"WHERE bank_id = $2 AND fact_type = 'observation' AND {obs_match})"
+                f"WHERE bank_id = $2 AND fact_type = 'observation' AND {obs_match}"
+                f"{retired_observation_clause('', force_hide=True)})"
             )
 
             from .memories import get_memories
@@ -10450,10 +10495,14 @@ class MemoryEngine(MemoryEngineInterface):
         tags_match: str = "all_strict",
         document_id: str | None = None,
         chunk_id: str | None = None,
+        include_superseded: bool = False,
         request_context: "RequestContext",
     ):
         """
         Get graph data for visualization.
+
+        ``include_superseded``: with the derived-layer lifecycle filter on, retired / superseded
+        observations are left out of the graph unless this is true.
 
         Args:
             bank_id: Filter by bank ID
@@ -10484,18 +10533,24 @@ class MemoryEngine(MemoryEngineInterface):
         async with acquire_with_retry(backend) as conn:
             # The nodes, and how many match the filters, come from the store — it
             # is the one that knows where the memories live and how to page them.
-            page = await store.graph_units(
-                conn=conn,
-                fq_table=fq_table,
-                bank_id=bank_id,
-                fact_type=fact_type,
-                search_query=q,
-                document_id=document_id,
-                chunk_id=chunk_id,
-                tags=tags,
-                tags_match=tags_match,
-                limit=limit,
-            )
+            from .memories.lifecycle import reset_derived_include_retired, set_derived_include_retired
+
+            _lc_token = set_derived_include_retired(include_superseded)
+            try:
+                page = await store.graph_units(
+                    conn=conn,
+                    fq_table=fq_table,
+                    bank_id=bank_id,
+                    fact_type=fact_type,
+                    search_query=q,
+                    document_id=document_id,
+                    chunk_id=chunk_id,
+                    tags=tags,
+                    tags_match=tags_match,
+                    limit=limit,
+                )
+            finally:
+                reset_derived_include_retired(_lc_token)
             units = page["units"]
             total_count = page["total"]
 
@@ -10873,10 +10928,14 @@ class MemoryEngine(MemoryEngineInterface):
         created_before: datetime | None = None,
         limit: int = 100,
         offset: int = 0,
+        include_superseded: bool = False,
         request_context: "RequestContext",
     ):
         """
         List memory units for table view with optional full-text search.
+
+        ``include_superseded``: with the derived-layer lifecycle filter on, retired / superseded
+        observations are hidden unless this is true. No effect with the filter off.
 
         Args:
             bank_id: Filter by bank ID
@@ -10925,8 +10984,12 @@ class MemoryEngine(MemoryEngineInterface):
             await self._validate_operation(self._operation_validator.validate_bank_read(ctx))
         from .memories import get_memories
 
+        from .memories.lifecycle import reset_derived_include_retired, set_derived_include_retired
+
         backend = await self._get_backend()
-        async with acquire_with_retry(backend) as conn:
+        _lc_token = set_derived_include_retired(include_superseded)
+        try:
+          async with acquire_with_retry(backend) as conn:
             # The memories store owns the list — same page shape wherever the
             # memories live. `state` still selects the live vs invalidated view;
             # the store validates and resolves it.
@@ -10947,6 +11010,8 @@ class MemoryEngine(MemoryEngineInterface):
                 limit=limit,
                 offset=offset,
             )
+        finally:
+            reset_derived_include_retired(_lc_token)
 
     async def get_memory_unit(
         self,
@@ -11967,6 +12032,72 @@ class MemoryEngine(MemoryEngineInterface):
             ],
         )
 
+    async def llm_request_by_host(
+        self,
+        bank_id: str,
+        *,
+        request_context: "RequestContext",
+        operation: str | None = None,
+        period: str = "7d",
+    ) -> dict[str, Any] | None:
+        """LLM request counts and token sums grouped by the host / host model that triggered them.
+
+        Reads ``metadata.host_id`` / ``metadata.host_model_id`` (host attribution); rows written
+        before attribution existed fall under ``host_id = null``. Read-only.
+        """
+        if await self.get_bank_profile(bank_id, request_context=request_context, create_if_missing=False) is None:
+            return None
+        now = datetime.now(timezone.utc)
+        days = {"1d": 1, "30d": 30}.get(period, 7)
+        start = now - timedelta(days=days)
+
+        from .schema import _is_oracle  # noqa: PLC0415
+
+        if _is_oracle():
+            return {"bank_id": bank_id, "period": period, "start": start.isoformat(), "groups": []}
+
+        where = ["bank_id = $1", "started_at >= $2"]
+        params: list[Any] = [bank_id, start]
+        if operation:
+            where.append("operation = $3")
+            params.append(operation)
+        table = fq_table("llm_requests")
+        backend = await self._get_backend()
+        async with acquire_with_retry(backend) as conn:
+            rows = await conn.fetch(
+                f"""
+                SELECT metadata->>'host_id' AS host_id,
+                       metadata->>'host_model_id' AS host_model_id,
+                       COUNT(*) AS count,
+                       COUNT(*) FILTER (WHERE status = 'error') AS errors,
+                       COALESCE(SUM(input_tokens), 0) AS input_tokens,
+                       COALESCE(SUM(output_tokens), 0) AS output_tokens,
+                       COALESCE(SUM(total_tokens), 0) AS total_tokens
+                FROM {table}
+                WHERE {" AND ".join(where)}
+                GROUP BY 1, 2
+                ORDER BY total_tokens DESC, count DESC
+                """,
+                *params,
+            )
+        return {
+            "bank_id": bank_id,
+            "period": period,
+            "start": start.isoformat(),
+            "groups": [
+                {
+                    "host_id": r["host_id"],
+                    "host_model_id": r["host_model_id"],
+                    "count": int(r["count"]),
+                    "errors": int(r["errors"]),
+                    "input_tokens": int(r["input_tokens"]),
+                    "output_tokens": int(r["output_tokens"]),
+                    "total_tokens": int(r["total_tokens"]),
+                }
+                for r in rows
+            ],
+        }
+
     # ==================== Audit log read methods ====================
 
     async def list_audit_logs(
@@ -11980,8 +12111,11 @@ class MemoryEngine(MemoryEngineInterface):
         end_date: datetime | None = None,
         limit: int = 50,
         offset: int = 0,
+        synthetic: str | None = None,
     ) -> "AuditLogListResponse | None":
         """List audit log entries for a bank, newest first.
+
+        ``synthetic``: ``exclude`` hides evaluation / probe rows, ``only`` shows just them; unset keeps all.
 
         Returns None when the bank does not exist (the HTTP layer maps this to a
         404). Authentication and tenant-schema resolution happen inside
@@ -12009,6 +12143,11 @@ class MemoryEngine(MemoryEngineInterface):
             where_clauses.append(f"started_at < ${idx}")
             params.append(end_date)
             idx += 1
+
+        if synthetic == "exclude":
+            where_clauses.append("NOT (COALESCE(metadata, '{}'::jsonb) ? 'synthetic')")
+        elif synthetic == "only":
+            where_clauses.append("COALESCE(metadata, '{}'::jsonb) ? 'synthetic'")
 
         where_sql = " AND ".join(where_clauses)
         table = fq_table("audit_log")
@@ -12970,11 +13109,11 @@ class MemoryEngine(MemoryEngineInterface):
         # Create tool callbacks that acquire connections only when needed
         from .retain import embedding_utils
 
-        async def search_mental_models_fn(q: str, max_results: int = 5) -> dict[str, Any]:
+        async def search_mental_models_fn(q: str, max_results: int = 5, **paged_args: Any) -> dict[str, Any]:
             # Generate embedding for the query
             embeddings = await embedding_utils.generate_embeddings_batch(
                 self.embeddings,
-                [q],
+                [q or " "],
                 input_type="query",
             )
             query_embedding = embeddings[0]
@@ -12991,6 +13130,7 @@ class MemoryEngine(MemoryEngineInterface):
                     tag_groups=tag_groups,
                     exclude_ids=exclude_mental_model_ids,
                     last_memory_write_at=last_memory_write_at,
+                    **paged_args,
                 )
 
         # Get reflect source facts config (hierarchical: env → tenant → bank)
@@ -13747,7 +13887,14 @@ class MemoryEngine(MemoryEngineInterface):
         async with acquire_with_retry(backend) as conn:
             # Node counts per fact_type come from the store — one metadata read
             # for a store that keeps a live count, the same GROUP BY for Postgres.
-            node_counts = await store.count_memories(conn=conn, fq_table=fq_table, bank_id=bank_id)
+            from .memories.lifecycle import derived_filter_enabled
+
+            if derived_filter_enabled():
+                node_counts = await store.count_memories(
+                    conn=conn, fq_table=fq_table, bank_id=bank_id, exclude_retired_observations=True
+                )
+            else:
+                node_counts = await store.count_memories(conn=conn, fq_table=fq_table, bank_id=bank_id)
 
             # Link counts come from the store, like node_counts — a store keeps its links in
             # its own shape (Postgres in memory_links + unit_entities; another store may keep
@@ -18883,6 +19030,7 @@ class MemoryEngine(MemoryEngineInterface):
             "bank_id": bank_id,
             **task_payload,
         }
+        _stamp_task_origin(full_payload)
 
         from evolving_profile_api.extensions.operation_validator import OperationValidationError
 
@@ -19315,6 +19463,7 @@ class MemoryEngine(MemoryEngineInterface):
                             "bank_id": bank_id,
                             **task_payload,
                         }
+                        _stamp_task_origin(full_payload)
 
                         await conn.execute(
                             f"""

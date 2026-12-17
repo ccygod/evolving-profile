@@ -222,6 +222,12 @@ async def graph_units(
         # all. (Other modes treat empty tags as "no filter".)
         conditions.append("(tags IS NULL OR tags = '{}')")
 
+    from ..lifecycle import retired_observation_clause
+
+    _retired = retired_observation_clause("").removeprefix(" AND ")
+    if _retired:
+        conditions.append(_retired)
+
     where_clause = "WHERE " + " AND ".join(conditions) if conditions else ""
 
     total_row = await conn.fetchrow(

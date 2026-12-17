@@ -49,6 +49,21 @@ from ..llm_wrapper import sanitize_llm_output
 from ..memories import FactRecord, get_memories
 from ..memory_engine import Budget, fq_table
 from ..retain import embedding_utils
+from ..memories import warm_tier as _warm_tier
+
+
+def _guard_vector(embedding_literal: str | None) -> str | None:
+    """None instead of a vector while the write-side embedding guard is tripped (see search/embedding_guard)."""
+    from ..search.embedding_guard import write_vectors_disabled
+
+    return None if write_vectors_disabled() else embedding_literal
+
+
+def _embedding_assignment() -> str:
+    """``embedding = ...`` for the observation UPDATE: a warm unit keeps its NULL vector (PostgreSQL only)."""
+    from ..schema import _is_oracle
+
+    return "$2::vector" if _is_oracle() else _warm_tier.embedding_assignment("$2")
 from .prompts import (
     build_consolidation_input,
     build_consolidation_system_prompt,
@@ -1297,6 +1312,7 @@ async def _reconcile_merge_via_store(
     authority_metadata = _derived_observation_metadata(sources, merged_sources, getattr(cur, "metadata", None))
     merged_bounds = _TemporalBounds.of(cur).merged_with(add_bounds)
     embeddings = await embedding_utils.generate_embeddings_batch(memory_engine.embeddings, [merged_text])
+    embedding_str_merged = _guard_vector(str(embeddings[0]) if embeddings else None)
     await store.upsert_observation(
         conn=conn,
         bank_id=bank_id,
@@ -1304,7 +1320,7 @@ async def _reconcile_merge_via_store(
         record=FactRecord(
             unit_id=observation_id,
             text=merged_text,
-            embedding=str(embeddings[0]) if embeddings else None,
+            embedding=embedding_str_merged,
             fact_type="observation",
             tags=list(cur.tags or []),
             proof_count=len(merged_sources),
@@ -2911,7 +2927,7 @@ async def _execute_update_action(
     # any DB state, so the (slow) embedder runs before we touch the pool.
     t0 = time.time()
     embeddings = await embedding_utils.generate_embeddings_batch(memory_engine.embeddings, [new_text])
-    embedding_str = str(embeddings[0]) if embeddings else None
+    embedding_str = _guard_vector(str(embeddings[0]) if embeddings else None)
     if perf:
         perf.record_timing("embedding", time.time() - t0)
 
@@ -2983,7 +2999,7 @@ async def _execute_update_action(
                     f"""
                     UPDATE {fq_table("memory_units")}
                     SET text = $1,
-                        embedding = $2::vector,
+                        embedding = {_embedding_assignment()},
                         source_memory_ids = $3,
                         proof_count = $4,
                         metadata = $11::jsonb,
@@ -3020,6 +3036,8 @@ async def _execute_update_action(
                         "(deleted/invalidated concurrently); not appending history"
                     )
                     return None
+                # A warm unit keeps its NULL vector (see memories/warm_tier); its warm copy gets the new one.
+                await _warm_tier.refresh_warm_copy(conn, fq_table, uuid.UUID(observation_id), embedding_str)
             else:
                 # Upsert overwrites the whole observation, so start from its current state (fetched
                 # from the store) and apply the same merge the SQL does — LEAST/GREATEST on the
@@ -3814,7 +3832,7 @@ async def _create_observation_directly(
     # acquiring a connection so the embedder never holds a pooled connection.
     t0 = time.time()
     embeddings = await embedding_utils.generate_embeddings_batch(memory_engine.embeddings, [observation_text])
-    embedding_str = str(embeddings[0]) if embeddings else None
+    embedding_str = _guard_vector(str(embeddings[0]) if embeddings else None)
     if perf:
         perf.record_timing("embedding", time.time() - t0)
 
@@ -3843,6 +3861,10 @@ async def _create_observation_directly(
                 conn=conn, fq_table=fq_table, bank_id=bank_id, unit_ids=[str(s) for s in source_memory_ids]
             )
             authority_metadata = _derived_observation_metadata(source_records, source_memory_ids)
+            from ..search import embedding_guard as _eg
+
+            if _eg.write_vectors_disabled():
+                authority_metadata = {**authority_metadata, _eg.SKIPPED_METADATA_KEY: _eg.SKIPPED_METADATA_VALUE}
 
             t0 = time.time()
             if store.writes_memory_rows_in_sql_for(bank_id):

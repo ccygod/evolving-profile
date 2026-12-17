@@ -22,6 +22,7 @@ from datetime import datetime
 from typing import Any
 
 from ...search.tags import build_tags_where_clause
+from ..lifecycle import retired_observation_clause
 
 
 def _entity_rows_for_units_sql(*, ops, fq_table, unit_ids_placeholder: int) -> str:
@@ -216,6 +217,11 @@ async def list_memory_units(
         param_count += 1
         query_conditions.append(f"created_at < ${param_count}")
         query_params.append(created_before)
+
+    # Retired observations are hidden by default when the derived-layer filter is on.
+    _retired = retired_observation_clause("").removeprefix(" AND ")
+    if _retired:
+        query_conditions.append(_retired)
 
     where_clause = "WHERE " + " AND ".join(query_conditions) if query_conditions else ""
 

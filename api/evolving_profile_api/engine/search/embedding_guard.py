@@ -63,6 +63,57 @@ def reset_semantic_disabled(token) -> None:
     _semantic_disabled.reset(token)
 
 
+# ---- write side (retain / consolidation) ----------------------------------------------------
+#
+# The mirror of the recall guard: with ``EVOLVING_PROFILE_API_RETAIN_EMBEDDING_GUARD`` on and a
+# stamped bank whose stamp differs from the running model, new memories are stored WITHOUT a
+# vector (a NULL embedding is a valid state: warm-tier rows have one, and the keyword arms, graph
+# links by entity, ``read_source`` and exhaustive search all work without it). The semantic links
+# that compare a new vector with stored ones are skipped too. Rows written this way carry
+# ``metadata.ep_embedding_skipped = "model_mismatch"`` so the rebuild can find them. An unstamped
+# bank behaves exactly as before.
+
+ENV_RETAIN_GUARD = "EVOLVING_PROFILE_API_RETAIN_EMBEDDING_GUARD"
+SKIPPED_METADATA_KEY = "ep_embedding_skipped"
+SKIPPED_METADATA_VALUE = "model_mismatch"
+
+_write_vectors_disabled: ContextVar[bool] = ContextVar("ep_write_vectors_disabled", default=False)
+
+
+def retain_guard_enabled() -> bool:
+    return os.environ.get(ENV_RETAIN_GUARD, "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def write_vectors_disabled() -> bool:
+    """True while a write runs against a bank whose stamped model differs from the running one."""
+    return _write_vectors_disabled.get()
+
+
+def set_write_vectors_disabled(value: bool):
+    return _write_vectors_disabled.set(value)
+
+
+def reset_write_vectors_disabled(token) -> None:
+    _write_vectors_disabled.reset(token)
+
+
+async def enter_write_guard(conn, fq_banks: str, bank_id: str, embeddings: Any):
+    """Decide once per write batch. Returns a ContextVar token to reset, or None (nothing changed).
+
+    Fail-open: ``unstamped`` / ``error`` / ``match`` all write vectors as before.
+    """
+    if not retain_guard_enabled():
+        return None
+    state = await check(conn, fq_banks, bank_id, embeddings)
+    if state.status != "mismatch":
+        return None
+    logger.warning(
+        "embedding model %s differs from the stamp %s of bank %s: writing memories without vectors",
+        state.current, state.stored, bank_id,
+    )
+    return set_write_vectors_disabled(True)
+
+
 def describe(embeddings: Any) -> dict[str, Any]:
     """The facts that make one embeddings configuration comparable only with itself."""
     info: dict[str, Any] = {"provider": str(getattr(embeddings, "provider_name", type(embeddings).__name__))}

@@ -72,11 +72,21 @@ async def insert_facts(
     observation_scopes_list = []
     text_signals_list = []
 
+    from ...search import embedding_guard
+
+    skip_vectors = embedding_guard.write_vectors_disabled()
+    if skip_vectors:
+        from ....metrics import get_metrics_collector
+
+        get_metrics_collector().record_embedding_write_skipped(bank_id, len(facts))
+
     for fact in facts:
         fact_texts.append(_sanitize_text(fact.fact_text))
         # Convert embedding to the pgvector literal asyncpg binds to `vector`. Retain
         # carries it packed (`array("f")`), whose `str()` is a repr, not a literal.
-        embeddings.append(embedding_to_pgvector(fact.embedding))
+        # With the write-side embedding guard tripped (stamped model != running model) the row
+        # is stored without a vector instead of one that is incomparable with the rest.
+        embeddings.append(None if skip_vectors else embedding_to_pgvector(fact.embedding))
         # event_date: Use occurred_start if available, otherwise use mentioned_at
         # This maintains backward compatibility while handling None occurred_start
         event_dates.append(fact.occurred_start if fact.occurred_start is not None else fact.mentioned_at)
@@ -85,7 +95,11 @@ async def insert_facts(
         mentioned_ats.append(fact.mentioned_at)
         contexts.append(_sanitize_text(fact.context))
         fact_types.append(fact.fact_type)
-        metadata_jsons.append(json.dumps(fact.metadata))
+        metadata_jsons.append(
+            json.dumps({**(fact.metadata or {}), embedding_guard.SKIPPED_METADATA_KEY: embedding_guard.SKIPPED_METADATA_VALUE})
+            if skip_vectors
+            else json.dumps(fact.metadata)
+        )
         chunk_ids.append(fact.chunk_id)
         # Use per-fact document_id if available, otherwise fallback to batch-level document_id
         document_ids.append(fact.document_id if fact.document_id else document_id)

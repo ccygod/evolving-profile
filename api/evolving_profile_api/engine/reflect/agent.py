@@ -1578,6 +1578,20 @@ async def _execute_tool(
         return {"error": f"Tool '{tool_name}' is not available. Use only the tools provided to you."}
 
     if tool_name == "search_mental_models":
+        from .mm_pages import reflect_paged_enabled
+
+        if reflect_paged_enabled() and args.get("mental_model_id"):
+            # Step two of the paged read: one page (or the whole document with full=true).
+            page, error = _parse_tool_int_arg_or_error(args, "page", default=0)
+            if error:
+                return {"error": error}
+            return await search_mental_models_fn(
+                str(args.get("query") or ""),
+                1,
+                mental_model_id=str(args["mental_model_id"]),
+                page=page or None,
+                full=bool(args.get("full")),
+            )
         query = args.get("query")
         if not query:
             return {"error": "search_mental_models requires a query parameter"}

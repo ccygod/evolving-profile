@@ -97,9 +97,17 @@ async def tool_search_mental_models(
     tag_groups: "list | None" = None,
     exclude_ids: list[str] | None = None,
     last_memory_write_at: datetime | None = None,
+    mental_model_id: str | None = None,
+    page: int | None = None,
+    full: bool = False,
 ) -> dict[str, Any]:
     """
     Search user-curated mental models by semantic similarity.
+
+    With ``EVOLVING_PROFILE_API_REFLECT_MM_PAGED`` on, a model longer than one page comes back as a
+    table of contents (per-page summaries, the pages that match the query) instead of its whole
+    content; ``mental_model_id`` + ``page`` then reads one page and ``full=True`` the whole
+    document. With the switch off nothing here changes.
 
     Mental models are high-quality, manually created summaries about specific topics.
     They should be searched FIRST as they represent the most reliable synthesized knowledge.
@@ -121,6 +129,9 @@ async def tool_search_mental_models(
     """
     from ..memory_engine import _mental_model_stale_scope_from_row, fq_table
     from ..search.tags import build_tag_groups_where_clause, build_tags_where_clause
+    from .mm_pages import reflect_paged_enabled
+
+    paged = reflect_paged_enabled()
 
     # Build filters dynamically
     filters = ""
@@ -144,6 +155,21 @@ async def tool_search_mental_models(
         filters += f" AND id != ALL(${next_param}::text[])"
         params.append(exclude_ids)
         next_param += 1
+
+    if paged and mental_model_id:
+        # Page read: only a model this reflect could have found (same tag scope, not excluded).
+        visible = await conn.fetchval(
+            f"""
+            SELECT 1 FROM {fq_table("mental_models")}
+            WHERE bank_id = $1 AND embedding IS NOT NULL {filters}
+              AND $2::vector IS NOT NULL AND $3::int > 0 AND id = ${next_param}
+            """,
+            *params,
+            mental_model_id,
+        )
+        if not visible:
+            return {"error": f"mental model '{mental_model_id}' not found", "count": 0, "mental_models": []}
+        return await _read_mental_model_page(conn, bank_id, mental_model_id, page, full)
 
     # Search mental models by embedding similarity
     rows = await conn.fetch(
@@ -183,23 +209,121 @@ async def tool_search_mental_models(
         is_stale = staleness[str(row["id"])]
         staleness_reason = "new in-scope memories ingested since last refresh" if is_stale else None
 
-        mental_models.append(
-            {
-                "id": str(row["id"]),
-                "name": row["name"],
-                "content": row["content"],
-                "tags": row["tags"] or [],
-                "relevance": round(row["relevance"], 4),
-                "updated_at": last_refreshed_at.isoformat() if last_refreshed_at else None,
-                "is_stale": is_stale,
-                "staleness_reason": staleness_reason,
-            }
-        )
+        entry = {
+            "id": str(row["id"]),
+            "name": row["name"],
+            "content": row["content"],
+            "tags": row["tags"] or [],
+            "relevance": round(row["relevance"], 4),
+            "updated_at": last_refreshed_at.isoformat() if last_refreshed_at else None,
+            "is_stale": is_stale,
+            "staleness_reason": staleness_reason,
+        }
+        if paged:
+            entry = await _to_paged_entry(conn, bank_id, entry, query, fq_table)
+        mental_models.append(entry)
 
     return {
         "query": query,
         "count": len(mental_models),
         "mental_models": mental_models,
+    }
+
+
+async def _load_document(conn: "Connection", bank_id: str, model_id: str, fq_table):
+    """The structured document of a mental model (stored structure, or rebuilt from its markdown)."""
+    import json as _json
+
+    from .structured_doc import structured_document_from_stored
+
+    row = await conn.fetchrow(
+        f"SELECT name, content, structured_content FROM {fq_table('mental_models')} WHERE bank_id = $1 AND id = $2",
+        bank_id,
+        model_id,
+    )
+    if row is None:
+        return None, None, None
+    stored = row["structured_content"]
+    if isinstance(stored, str):
+        try:
+            stored = _json.loads(stored)
+        except _json.JSONDecodeError:
+            stored = None
+    markdown = row["content"] or ""
+    return row["name"], markdown, structured_document_from_stored(stored, markdown)
+
+
+async def _to_paged_entry(conn: "Connection", bank_id: str, entry: dict[str, Any], query: str, fq_table) -> dict[str, Any]:
+    """Replace the whole content of a multi-page mental model with a table of contents."""
+    from .mm_pages import hit_pages, page_summaries, paginate
+
+    content = entry.get("content") or ""
+    from .mm_pages import PAGE_MAX_CHARS
+
+    if len(content) <= PAGE_MAX_CHARS:
+        return entry  # one page: nothing to gain from two steps
+    _name, markdown, doc = await _load_document(conn, bank_id, entry["id"], fq_table)
+    if doc is None:
+        return entry
+    pages = paginate(doc)
+    if len(pages) <= 1:
+        return entry
+    paged = dict(entry)
+    paged["content"] = ""
+    paged["paged"] = True
+    paged["total_pages"] = len(pages)
+    paged["total_chars"] = len(content)
+    paged["toc"] = page_summaries(doc, pages)
+    paged["hit_pages"] = hit_pages(pages, query)
+    paged["how_to_read"] = (
+        "Content is paged. Call search_mental_models with mental_model_id and page to read a page "
+        "(start with hit_pages), or full=true for the whole document."
+    )
+    return paged
+
+
+async def _read_mental_model_page(
+    conn: "Connection", bank_id: str, model_id: str, page: int | None, full: bool
+) -> dict[str, Any]:
+    from ..memory_engine import fq_table
+    from .mm_pages import page_summaries, paginate
+
+    name, markdown, doc = await _load_document(conn, bank_id, model_id, fq_table)
+    if doc is None:
+        return {"error": f"mental model '{model_id}' not found", "count": 0, "mental_models": []}
+    if full:
+        return {"count": 1, "mental_models": [{"id": model_id, "name": name, "content": markdown, "paged": False}]}
+    pages = paginate(doc)
+    if page is None:
+        return {
+            "count": 1,
+            "mental_models": [
+                {
+                    "id": model_id,
+                    "name": name,
+                    "content": "",
+                    "paged": True,
+                    "total_pages": len(pages),
+                    "toc": page_summaries(doc, pages),
+                }
+            ],
+        }
+    if not 1 <= page <= len(pages):
+        return {"error": f"page {page} out of range 1..{len(pages)}", "count": 0, "mental_models": []}
+    chosen = pages[page - 1]
+    return {
+        "count": 1,
+        "mental_models": [
+            {
+                "id": model_id,
+                "name": name,
+                "paged": True,
+                "page": page,
+                "total_pages": len(pages),
+                "content": chosen.markdown,
+                "continued": chosen.continued,
+            }
+        ],
     }
 
 
