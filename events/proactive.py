@@ -23,7 +23,7 @@ from datetime import datetime, timedelta
 
 TIERS = ("silent", "preload", "brief", "interrupt")
 BRIEF_CAP = 3
-DEFAULT_LOG = "~/.evolving-profile/proactive/decisions.jsonl"
+DEFAULT_LOG = "~/.evolving-profile/proactive/decisions.jsonl"  # 仅作文档；实际默认路径跟随 EVOLVING_PROFILE_STATE_ROOT
 
 
 def mode() -> str:
@@ -36,7 +36,11 @@ def interrupt_enabled() -> bool:
 
 
 def log_path() -> str:
-    return os.path.expanduser(os.environ.get("EP_PROACTIVE_LOG") or DEFAULT_LOG)
+    explicit = os.environ.get("EP_PROACTIVE_LOG")
+    if explicit:
+        return os.path.expanduser(explicit)
+    root = os.path.expanduser(os.environ.get("EVOLVING_PROFILE_STATE_ROOT") or "~/.evolving-profile")
+    return os.path.join(root, "proactive", "decisions.jsonl")
 
 
 def cooldown() -> timedelta:
@@ -68,17 +72,8 @@ def classify(c: dict, now: datetime) -> tuple[str, str]:
     return "silent", "只记账"
 
 
-def decide(candidates: list[dict], now: datetime, recent: list[dict] | None = None, *, log_file: str | None = None) -> dict:
-    """对一批候选逐条定档，并把每个决定（含不说）追加落盘。
-
-    返回 {"mode", "decisions":[...], "brief":[spoken 的 ≤3 条], "deliver": bool}。
-    off 模式：不判断不写盘，返回空。shadow：delivered 全为 false。
-    recent：近期已发过的决策行（带 dedupe_key、at、spoken），用于冷却。
-    """
-    m = mode()
-    if m == "off":
-        return {"mode": "off", "decisions": [], "brief": [], "deliver": False}
-    recent = recent or []
+def _tier_rows(candidates: list[dict], now: datetime, recent: list[dict], m: str) -> list[dict]:
+    """逐条定档 + 冷却 + 简报条数上限，返回决策行（未落盘）。纯函数。"""
     cd = cooldown()
     decisions = []
     for c in candidates:
@@ -104,7 +99,24 @@ def decide(candidates: list[dict], now: datetime, recent: list[dict] | None = No
         rows.append({"at": now.isoformat(), "mode": m, "tier": d["tier"], "spoken": d["spoken"],
                      "delivered": bool(d["spoken"] and m == "live"), "reason": d["reason"],
                      "downgraded_from": d["downgraded_from"], "kind": c.get("kind"), "dedupe_key": c.get("dedupe_key"),
-                     "confidence": c.get("confidence"), "source_ids": c.get("source_ids") or []})
+                     "confidence": c.get("confidence"), "source_ids": c.get("source_ids") or [], "_text": c.get("text")})
+    return rows
+
+
+def decide(candidates: list[dict], now: datetime, recent: list[dict] | None = None, *, log_file: str | None = None) -> dict:
+    """对一批候选逐条定档，并把每个决定（含不说）追加落盘（每个候选一行）。
+
+    返回 {"mode", "decisions":[...], "brief":[spoken 的 ≤3 条], "deliver": bool}。
+    off 模式：不判断不写盘，返回空。shadow：delivered 全为 false。
+    recent：近期已发过的决策行（带 dedupe_key、at、spoken），用于冷却。
+    读路径注入时请用 decide_turn（一次调用一行日志，异常不外泄）。
+    """
+    m = mode()
+    if m == "off":
+        return {"mode": "off", "decisions": [], "brief": [], "deliver": False}
+    rows = _tier_rows(candidates, now, recent or [], m)
+    for r in rows:
+        r.pop("_text", None)
     append_log(rows, log_file)
     brief = [r for r in rows if r["tier"] in ("brief", "interrupt") and r["delivered"]]
     return {"mode": m, "decisions": rows, "brief": brief, "deliver": bool(brief)}
@@ -142,3 +154,113 @@ def candidates_from_intents(due: list[dict]) -> list[dict]:
                     "dedupe_key": "intent:" + d["intent_id"], "source_ids": d.get("source_ids") or [],
                     "due_reason": d.get("due_reason"), "overdue_hours": d.get("overdue_hours")})
     return out
+
+
+# ------------------------------------------------------------------ 读路径的稳定接口
+_NEG = ("不要", "不许", "禁止", "别", "不能", "不得", "严禁", "不准", "千万别", "切勿", "勿")
+_TIER_RANK = {"silent": 0, "preload": 1, "brief": 2, "interrupt": 3}
+
+
+def _bg(s: str) -> set:
+    s = "".join((s or "").split())
+    return {s[i:i + 2] for i in range(len(s) - 1)}
+
+
+def _forbidden_phrase(prohibition: str) -> str:
+    t = prohibition
+    for w in sorted(_NEG, key=len, reverse=True):
+        t = t.replace(w, "")
+    return t.strip("，。；：、！? ")
+
+
+def build_candidates(question: str, session: str, due: list[dict] | None, handoff: dict | None, event: str = "prompt") -> list[dict]:
+    """把"本轮提问 + 到期意图 + 交接卡摘要"变成候选。纯规则，不调模型。
+
+    - 到期意图：每条一个 intent_due（用户明说的触发）。
+    - 断点：只在 session_start / post_compact 时由交接卡的"进行中"条目产生 stale_in_progress（旧格式/原始事件拼的卡置信度降低，只预加载）。
+    - 禁令风险：提问里的 2 字片段与某条禁令的被禁行为重合度 >= 0.6 且 >= 3 个片段，且提问本身不含否定词（用户在重申禁令不算）。
+    """
+    out = candidates_from_intents(due or [])
+    for c, d in zip(out, due or []):
+        c["text"] = d.get("text")
+    card = handoff if isinstance(handoff, dict) and handoff.get("found") else None
+    if card:
+        weak = bool(card.get("degraded"))
+        if event in ("session_start", "post_compact"):
+            for p in card.get("progress") or []:
+                if str(p).startswith("进行中："):
+                    out.append({"kind": "stale_in_progress", "confidence": 0.5 if weak else 0.75, "text": str(p)[4:],
+                                "dedupe_key": "stale:%s:%s" % (session, str(p)[4:40]), "source_ids": list(card.get("source_ids") or [])[:3]})
+        q = question or ""
+        if q and not any(w in q for w in _NEG):
+            qb = _bg(q)
+            for pr in card.get("prohibitions") or []:
+                fb = _bg(_forbidden_phrase(pr))
+                if len(fb) < 3:
+                    continue
+                shared = len(fb & qb)
+                ratio = shared / len(fb)
+                if shared >= 3 and ratio >= 0.6:
+                    out.append({"kind": "prohibition_at_risk", "confidence": round(0.4 + 0.6 * ratio, 2), "text": pr,
+                                "dedupe_key": "prohib:%s:%s" % (session, pr[:30]), "source_ids": list(card.get("source_ids") or [])[:3]})
+    return out
+
+
+def _recent_from_log(path: str, tail_bytes: int = 65536) -> list[dict]:
+    """读日志尾部，取最近"说过"的 dedupe_key（兼容逐候选行与逐调用行两种格式）。"""
+    try:
+        with open(path, "rb") as fh:
+            fh.seek(0, os.SEEK_END)
+            size = fh.tell()
+            fh.seek(max(0, size - tail_bytes))
+            lines = fh.read().decode("utf-8", "ignore").splitlines()[1 if size > tail_bytes else 0:]
+    except OSError:
+        return []
+    out = []
+    for l in lines:
+        try:
+            r = json.loads(l)
+        except ValueError:
+            continue
+        for c in r.get("cands") or [r]:
+            if c.get("spoken") and c.get("dedupe_key"):
+                out.append({"dedupe_key": c["dedupe_key"], "at": r["at"], "spoken": True})
+    return out
+
+
+def decide_turn(question: str = "", session: str = "", due: list[dict] | None = None, handoff: dict | None = None, *,
+                event: str = "prompt", now: datetime | None = None, log_file: str | None = None) -> dict:
+    """读路径注入时的一行调用。输入：本轮提问、会话键（host:session_id）、到期意图（intents.due_for 的返回）、
+    交接卡（handoff.handoff_card 的返回）、event（prompt|session_start|post_compact）。
+
+    返回（键固定）：{"tier": silent|preload|brief|interrupt, "reason": str, "mode": off|shadow|live,
+                    "delivered": bool, "brief": [{"kind","text","source_ids"}...]（仅 live 且 delivered 才非空）, "n_candidates": int}
+    保证：
+      off     —— 读一次环境变量即返回，不构造候选、不读文件、不写盘；
+      shadow  —— 每次调用恰好追加一行 JSON 日志（含"决定不说"），delivered 恒为 false，brief 恒为空；
+      任何异常都被吞掉，返回 tier=silent、reason 以 "error:" 开头，绝不抛出。
+    日志路径：EP_PROACTIVE_LOG，否则 <EVOLVING_PROFILE_STATE_ROOT 或 ~/.evolving-profile>/proactive/decisions.jsonl。
+    """
+    m = mode()
+    if m == "off":
+        return {"tier": "silent", "reason": "off", "mode": "off", "delivered": False, "brief": [], "n_candidates": 0}
+    try:
+        now = now or datetime.now().astimezone()
+        path = log_file or log_path()
+        cands = build_candidates(question, session, due, handoff, event)
+        rows = _tier_rows(cands, now, _recent_from_log(path) if cands else [], m)
+        top = max(rows, key=lambda r: (_TIER_RANK[r["tier"]], float(r.get("confidence") or 0)), default=None)
+        tier = top["tier"] if top else "silent"
+        reason = top["reason"] if top else "没有候选，保持静默"
+        brief = [{"kind": r["kind"], "text": r.pop("_text", None), "source_ids": r["source_ids"]}
+                 for r in rows if r["delivered"]] if m == "live" else []
+        for r in rows:
+            r.pop("_text", None)
+        delivered = bool(brief) and m == "live"
+        line = {"at": now.isoformat(), "mode": m, "session": session, "event": event, "tier": tier, "reason": reason,
+                "spoken": tier in ("brief", "interrupt"), "delivered": delivered, "n_candidates": len(rows),
+                "cands": [{k: r[k] for k in ("kind", "tier", "spoken", "reason", "dedupe_key", "confidence", "downgraded_from")} for r in rows]}
+        append_log([line], path)
+        return {"tier": tier, "reason": reason, "mode": m, "delivered": delivered, "brief": brief, "n_candidates": len(rows)}
+    except Exception as e:  # noqa: BLE001 - 注入路径上不允许因这里失败
+        return {"tier": "silent", "reason": "error:" + type(e).__name__, "mode": m, "delivered": False, "brief": [], "n_candidates": 0}
