@@ -13082,11 +13082,11 @@ class MemoryEngine(MemoryEngineInterface):
         # Create tool callbacks that acquire connections only when needed
         from .retain import embedding_utils
 
-        async def search_mental_models_fn(q: str, max_results: int = 5) -> dict[str, Any]:
+        async def search_mental_models_fn(q: str, max_results: int = 5, **paged_args: Any) -> dict[str, Any]:
             # Generate embedding for the query
             embeddings = await embedding_utils.generate_embeddings_batch(
                 self.embeddings,
-                [q],
+                [q or " "],
                 input_type="query",
             )
             query_embedding = embeddings[0]
@@ -13103,6 +13103,7 @@ class MemoryEngine(MemoryEngineInterface):
                     tag_groups=tag_groups,
                     exclude_ids=exclude_mental_model_ids,
                     last_memory_write_at=last_memory_write_at,
+                    **paged_args,
                 )
 
         # Get reflect source facts config (hierarchical: env → tenant → bank)

@@ -301,6 +301,23 @@ def _build_done_tool_with_directives(directive_rules: list[str]) -> dict:
     }
 
 
+def _paged_mental_models_tool() -> dict:
+    """search_mental_models with the two-step (table of contents -> page) read."""
+    tool = copy.deepcopy(TOOL_SEARCH_MENTAL_MODELS)
+    fn = tool["function"]
+    fn["description"] += (
+        " Long models come back as a table of contents (per-page summaries and hit_pages) instead of "
+        "their whole content: then call again with mental_model_id and page to read one page, or "
+        "full=true for the whole document."
+    )
+    props = fn["parameters"]["properties"]
+    props["mental_model_id"] = {"type": "string", "description": "Read this mental model (from an earlier result)"}
+    props["page"] = {"type": "integer", "description": "Page number to read (with mental_model_id)"}
+    props["full"] = {"type": "boolean", "description": "Read the whole document (with mental_model_id)"}
+    fn["parameters"]["required"] = ["reason"]
+    return tool
+
+
 def get_reflect_tools(
     directive_rules: list[str] | None = None,
     include_mental_models: bool = True,
@@ -337,7 +354,9 @@ def get_reflect_tools(
     tools = []
 
     if include_mental_models:
-        tools.append(TOOL_SEARCH_MENTAL_MODELS)
+        from .mm_pages import reflect_paged_enabled
+
+        tools.append(_paged_mental_models_tool() if reflect_paged_enabled() else TOOL_SEARCH_MENTAL_MODELS)
     if include_observations:
         tools.append(TOOL_SEARCH_OBSERVATIONS)
     if include_recall:
