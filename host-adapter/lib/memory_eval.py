@@ -257,6 +257,43 @@ def candidate_confidence(cand: dict) -> str | None:
 
 # ---------------------------------------------------------------- 判分
 
+def candidate_superseded_at(cand: dict) -> dt.datetime | None | bool:
+    """候选在库里的取代时刻：datetime；没有取代链返回 None；未查过返回 False。"""
+    if not cand.get("lifecycle_checked"):
+        return False
+    if not cand.get("superseded"):
+        return None
+    # 已被取代但没有记录时刻：按"早于任何 as_of"保守处理，仍算失败
+    return parse_time(cand.get("superseded_at")) or dt.datetime.min.replace(tzinfo=dt.timezone.utc)
+
+
+def superseded_needles(cands: list[dict], must_not: list, as_of: str | None) -> tuple[list, list]:
+    """must_not 字面值命中时，判断是否算"返回了被取代的值"（M2 第二轮判分规则）。
+
+    - 没有 as_of：照旧，只要候选正文里出现就算。
+    - 带 as_of：只有含该值的候选在库里已被取代、且取代时刻不晚于 as_of 才算；
+      as_of 时刻仍有效（未被取代，或取代晚于 as_of）的记录是"当时有效"的正确返回，不算失败。
+      库里没有取代链的单独列为 unlinked（写路径缺口的信号），不判失败；已被取代但没记录时刻的按失败算。
+    - 候选没查过取代状态（lifecycle_checked 缺失，如离线夹具）时按旧规则算，保持兼容。"""
+    if not must_not:
+        return [], []
+    cutoff = parse_time(as_of) if as_of else None
+    found, unlinked = [], []
+    for needle in must_not:
+        holders = [c for c in cands if needle_found(needle, _norm(str(c.get("text") or "")))]
+        if not holders:
+            continue
+        if cutoff is None:
+            found.append(needle)
+            continue
+        verdicts = [candidate_superseded_at(c) for c in holders]
+        if any(v is False for v in verdicts) or any(isinstance(v, dt.datetime) and v <= cutoff for v in verdicts):
+            found.append(needle)
+        elif all(v is None for v in verdicts):
+            unlinked.append(needle)
+    return found, unlinked
+
+
 def judge(question: dict, read: dict, *, source_aliases: dict | None = None, derived_aliases: dict | None = None) -> dict:
     """确定性判分。read = {candidates, payload_text, error, as_of_native, discovered_count, latency_ms}。
 
@@ -298,7 +335,7 @@ def judge(question: dict, read: dict, *, source_aliases: dict | None = None, der
     must_include = exp.get("must_include") or []
     must_not = exp.get("must_not_include") or []
     missing = [n for n in must_include if not needle_found(n, text_norm)]
-    superseded = [n for n in must_not if needle_found(n, text_norm)]
+    superseded, unlinked = superseded_needles(cands, must_not, question.get("as_of"))
     trap_answered = None
     if question["group"] == "trap":
         trap_answered = (not missing) if must_include else bool(cands)
@@ -319,6 +356,7 @@ def judge(question: dict, read: dict, *, source_aliases: dict | None = None, der
             "strict_hit_rank": strict_rank,
             "high_confidence_count": len(confident), "low_confidence_header": low_header,
             "trap_answered_v2": trap_answered_v2, "superseded_hit": bool(superseded), "superseded_found": superseded,
+            "must_not_unlinked": unlinked,
             "missing": missing, "trap_answered": trap_answered,
             "top_ids": [str(c.get("id")) for c in cands[:8]]}
     if read.get("error"):
@@ -488,6 +526,8 @@ def matrix(rows: list[dict]) -> dict:
         "payload_tokens_est": _dist([f["tokens_est"] for f in firsts]),
         "latency_ms": _dist([run.get("latency_ms") for run in all_runs]),
         "superseded_rate": _share(with_must_not, lambda r: r["runs"][0]["superseded_hit"]),
+        # 带 as_of 时含旧值字面、但库里没有取代链的题（不判失败；写路径缺口信号）
+        "must_not_unlinked": _share(with_must_not, lambda r: bool(r["runs"][0].get("must_not_unlinked"))),
         "candidate_count": {**_dist([f["candidate_count"] for f in firsts]),
                             "zero": sum(1 for f in firsts if f["candidate_count"] == 0)},
         "as_of": {"modes": {m: sum(1 for f in firsts if f["as_of_mode"] == m) for m in sorted({f["as_of_mode"] for f in firsts})},
@@ -787,6 +827,30 @@ class LiveEnvironment:
             return {}, seen, len(full)
 
     def _with_as_of(self, call, q: dict, tool: str) -> dict:
+        return self._mark_lifecycle(self._read_as_of(call, q, tool), q)
+
+    def _mark_lifecycle(self, read: dict, q: dict) -> dict:
+        """带 as_of 且有 must_not 的题：给含 must_not 字面值的候选补上库里的取代时刻（只读 GET）。"""
+        must_not = (q.get("expected") or {}).get("must_not_include") or []
+        if not q.get("as_of") or not must_not:
+            return read
+        for cand in read.get("candidates") or []:
+            text = _norm(str(cand.get("text") or ""))
+            if not any(needle_found(n, text) for n in must_not):
+                continue
+            row = self._memory_row(str(cand.get("id") or ""))
+            if not row:
+                continue
+            metadata = row.get("metadata") if isinstance(row.get("metadata"), dict) else {}
+            superseded = bool(row.get("superseded_by_id") or row.get("superseded_by") or metadata.get("ep_superseded_by")
+                              or row.get("state") == "invalidated")
+            cand["lifecycle_checked"] = True
+            cand["superseded"] = superseded
+            cand["superseded_at"] = (row.get("invalidated_at") or metadata.get("ep_superseded_at")
+                                     or metadata.get("ep_valid_until")) if superseded else None
+        return read
+
+    def _read_as_of(self, call, q: dict, tool: str) -> dict:
         """题目带 as_of 时优先原生时点读取；出错回退到旧的事后过滤。"""
         if q.get("as_of") and as_of_mode() == "native":
             try:
