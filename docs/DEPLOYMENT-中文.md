@@ -376,14 +376,14 @@ PostgreSQL 单独用数据库客户端/DBA 或匹配版本的 `pg_dump` 备份�
 5. **逐项启用写路径与检索开关**（API 环境文件，改后重启 API 与 worker）：先 `EVOLVING_PROFILE_API_MEMORY_SUPERSESSION_ENABLED=true`，
    再按需 `EVOLVING_PROFILE_API_RECALL_CJK_BM25`、`..._RECALL_VALUE_CHANNEL`、`..._RECALL_SEMANTIC_EXACT`、`..._RECALL_FUSION_WEIGHTS`、`..._MENTAL_MODEL_ENTRIES`。
    每个开关的作用与关掉的后果见 [CONFIG-REFERENCE-中文.md](CONFIG-REFERENCE-中文.md)。检索类开关的收益是**离线估算**，上线后请用你自己的题库复测。
-   有几个开关需要先做准备才有意义：嵌入模型校验（先给 bank 盖戳）、`MENTAL_MODEL_ENTRIES`（先做一次分页）、`DERIVED_LIFECYCLE_FILTER`（与取代链开关一起开，并先让你自己的控制台或脚本在需要看历史的地方带上 `include_superseded=true`）、过程记忆日志写（安排每晚压实）。见[运维 7.0 新增的部分](#运维-70-新增的部分)。
+   有几个开关需要先做准备才有意义：嵌入模型校验（先给 bank 盖戳）、`MENTAL_MODEL_ENTRIES`（先做一次分页）、`DERIVED_LIFECYCLE_FILTER`（取代链开关打开时它自动生效；先让你自己的控制台或脚本在需要看历史的地方带上 `include_superseded=true`）、过程记忆日志写（安排每晚压实）。见[运维 7.0 新增的部分](#运维-70-新增的部分)。
 6. **存量回填是单独的、手动的步骤**：重复记忆的取代标记、冲突对的模型裁决、偏好存量清理、失败旧账清理都有命令行工具，**默认 dry-run，不加 `--apply` 不写库**，
    分批、可断点续跑、可按批回退。先看 dry-run 报告和预估 token，再决定要不要执行；它们会消耗后台模型预算（见统一入口与预算护栏）。
 7. **后台模型调用**：进程外的脚本现在一律走统一入口，预算触线时后台调用会被拒绝（退出码 75，重跑即续）。
    自己写的、直连模型接口的脚本会被守门测试发现；请改用 `guidance/llm_budget_guard.py` 的 `call_model`。
 8. **备份知识库**：`scripts/backup-kb-bundles.py` 把知识平面挂载的各个 git 仓库打成 bundle 放进日常备份；`ep-health-watch.py` 会检查它的状态文件。
 9. **回退**：关掉对应开关并重启；批量写入用各工具的 `--rollback <批号>`；`delivery` 段删掉即回 `legacy`。数据库迁移不需要回退（降级都不会删数据）。如果用过日志写或取代链，**退回 7.0 之前的代码**前还要在数据层做两步：用 `host-adapter/process-journal.py compact` 把过程记忆日志并回基线；把被撤回或被合并的观察（`supersession_scope IN ('retracted','merged')`）移走，因为旧代码没有生命周期过滤，会把它们当现行返回。`scripts/release-rollback-plan.py` 打印的回滚计划除文件部分外，还有一段数据层预处理，默认只打印（设 `ROLLBACK_DATA_PREP=1` 才会执行日志压实；导出并删除被撤回观察的 SQL 只打印给你自己执行，删除语句脚本从不执行）；它会先检查目标目录，并要求把上线记录的根目录作为明确输入给出（`EP_DEPLOY_MANIFESTS_ROOT` 或 `--manifests`）。
-10. 记忆侧评测的门禁钩子**不会自动安装**，需要时参考 [EVALUATION-中文.md](EVALUATION-中文.md) 第 7 节。
+10. 记忆侧评测的门禁钩子**不会自动安装**。需要时用 `python3 scripts/install-eval-gate-hook.py`：默认 dry-run，只显示目标路径与动作；`--apply` 才安装 `pre-push`，`--uninstall --apply` 移除，`--print-hook` 打印钩子内容。钩子只在门禁明确输出 `REJECT` 时拦住推送；超时（`EP_EVAL_GATE_TIMEOUT`，默认 180 秒）、评测服务连不上、输出读不懂、证据不足一律放行并打印提示；`EP_EVAL_GATE_SKIP=1` 跳过，`EP_EVAL_GATE_PYTHON` 指定解释器。钩子目录各工作树共享，已有别人装的 `pre-push` 不会被覆盖。详见 [EVALUATION-中文.md](EVALUATION-中文.md) 第 7 节。
 
 ## 计日时区
 
@@ -403,16 +403,19 @@ EP 统一按 Asia/Shanghai 计日（"今天/本周"、预算日切、注入模�
 
 ### 批处理工具
 
-下列工具**不加 `--apply` 一律 dry-run**，分批、可断点续跑，并记下改了什么，所以整批能撤回。只有表里标明的才花后台模型预算。会写库的请始终带 `--expect-db <库名>`（其中三个允许省略，不要依赖这一点）。
+下列工具**不加 `--apply` 一律 dry-run**，分批、可断点续跑，并记下改了什么，所以整批能撤回。只有表里标明的才花后台模型预算。会写库的请始终带 `--expect-db <库名>`（`supersession_backfill`、`failure_ledger`、`mental_model_paginate` 的写入模式不带会在连库之前直接退出）。
 
 | 工具 | 做什么 | 要模型 | 回退 |
 | --- | --- | --- | --- |
-| `api/tools/supersession_backfill.py` | 给重复记忆标取代（`--apply duplicates`）；让模型裁决数值互斥的配对（`--apply adjudicate`，有调用次数上限，并先筛掉不是同一属性的配对；非版本类的数值只标冲突不隐藏，对同一主体不合理的版本跨度也保留为冲突）。先看 dry-run 的配对数与词元估算 | 仅 `adjudicate` | `--rollback <批号>` |
-| `api/tools/failure_ledger.py` | 把旧的失败异步操作分类并标为已取消；加 `--deployed --api-url` 时还会让 API 把归并失败的单条记忆重新排队 | 否 | `--undo` |
-| `api/tools/mental_model_paginate.py` | 把心智模型重写成条目与分页（见 `MENTAL_MODEL_ENTRIES`） | 否 | `--restore <备份文件>` |
+| `api/tools/supersession_backfill.py` | 给重复记忆标取代（`--apply duplicates`）；让模型裁决数值互斥的配对（`--apply adjudicate`，有调用次数上限，并先筛掉不是同一属性的配对；非版本类的数值只标冲突不隐藏，对同一主体不合理的版本跨度也保留为冲突）；写入外部裁决文件（`--apply decisions`，同样过这些保护）。先看 dry-run 的配对数与词元估算。写库的模式（`--apply` 非 dry-run、`--rollback`）必须带 `--expect-db`，否则在连库前退出。详细用法见[存量修正工具](#存量修正工具) | 仅 `adjudicate` | `--rollback <批号>` |
+| `api/tools/supersession_dup_audit.py` | 只读：量出已应用的去重批次里有多少组会被判反、多少组跨标签合并、哪些批次该重做（只输出编号与计数，不输出正文） | 否 | 只读，无需回退 |
+| `api/tools/failure_ledger.py` | 把旧的失败异步操作分类并标为已取消；加 `--deployed --api-url` 时还会让 API 把归并失败的单条记忆重新排队。`--apply` 与 `--undo` 必须带 `--expect-db` | 否 | `--undo` |
+| `api/tools/mental_model_paginate.py` | 把心智模型重写成条目与分页（见 `MENTAL_MODEL_ENTRIES`）。`--apply` 与 `--restore` 必须带 `--expect-db` | 否 | `--restore <备份文件>` |
 | `api/tools/stamp_embedding_model.py` | 给 bank 盖嵌入模型戳记（嵌入模型校验需要）；不加 `--apply` 只报告 `match` / `mismatch` / `unstamped` | 否 | 从 bank 配置里移除 `ep_embedding_model` |
 | `api/tools/clean_warm_tier.py`、`api/tools/mine_entity_aliases.py` | 标记孤立的暖层行；挖掘实体别名（只作为资产写入，查询时的别名展开仍然关着） | 否 | 别名用 `--rollback <批号>` |
-| `api/tools/mark_host_generated_sources.py` | 找出从宿主**压缩摘要**抽出来的记忆（那是模型写的回顾，却被当成用户说的话入库）并打标：`ep_host_generated_source=true`、批号，以及在原等级排位更高时写入 `assistant_unconfirmed`（这些行不再能靠取代去替换用户的陈述；工具本身不删除、不取代任何东西）。候选来自清单文件和/或对原始会话的重新转换（`--selection list\|trace\|union`；`--drop-contradicted` 去掉证据在真实对话里逐字找得到的清单项）。写入要 `--apply --expect-db … --manifest <文件>`，清单先落盘，所以整批可撤回 | 否 | `--rollback <清单> --apply`，只还原仍带本批号的行 |
+| `api/tools/mark_host_generated_sources.py` | 找出不是用户说的话却被当用户陈述入库的记忆并打标：从宿主**压缩摘要**抽出来的（`--kind compact_summary`，默认）与账本桥接里助手的叙述（`--selection bridge_role`，默认 `--kind bridge_assistant`）。打标写入 `ep_host_generated_source=true`、`ep_host_generated_kind`、批号，以及在原等级排位更高时写入 `assistant_unconfirmed`；工具本身不删除、不取代任何东西。候选来自清单文件和/或对原始会话的重新转换（`--selection list\|trace\|union`；`--drop-contradicted` 去掉证据在真实对话里逐字找得到的清单项）。"是不是摘要"的判定与桌面转换器一致，并在运行时与转换器自己的计数对账。写入要 `--apply --expect-db … --manifest <文件>`，清单先落盘，所以整批可撤回。详细用法见[存量修正工具](#存量修正工具) | 否 | `--rollback <清单> --apply`，只还原仍带本批号的行；`--only-units <文件>` 只撤回其中列的单元 |
+| `events/backfill_is_automated.py` | 把已存的宿主生成的用户角色事件回填为 `is_automated=true`（只把 false 改成 true，只改这一列）。用法见[存量修正工具](#存量修正工具) | 否 | `--rollback <清单> --apply` |
+| `scripts/install-eval-gate-hook.py` | 安装或卸载评测门禁的 `pre-push` 钩子（见升级步骤第 10 条） | 否 | `--uninstall --apply` |
 | `guidance/preference_backfill.py` | 偏好的 `scope`、`adjudicate`、`classify`、`promote`、`rereview` 各步（见配置参考） | `--with-model` | `--rollback <批号>` |
 | `scripts/backfill-missing-user-turns.py` | 补录旧版桌面端转换器丢掉的用户消息：找到原始会话，用清单核对长度与哈希，每个会话一份文档（消息加同一轮最多 3 条助手回复），文档号是确定的，重跑只覆盖同一份 | 走常规 retain 抽取 | `--revert <回执文件> --apply` 删除这些文档 |
 | `scripts/retain_failed_queue.py` | 写入失败的可重放队列（见 `EVOLVING_PROFILE_RETAIN_FAILED_QUEUE`） | 否 | `abandon` 把条目移开 |
@@ -426,6 +429,108 @@ EP 统一按 Asia/Shanghai 计日（"今天/本周"、预算日切、注入模�
 - **恢复演练。** `api/tools/backup_drill.py` 在**测试**库里建一个临时 schema，经与管理命令同一份代码备份、恢复，再逐字段比对。它要求 `--expect-db` 等于所连的库，并拒绝看起来像生产库的名字。改了表清单之后用 `--tables covered` 跑一次。
 - **恢复之后重建派生物**：过程记忆检索视图（`process-search-view.py build`）与知识库索引；它们不在备份里。
 
+## 工具入口切换
+
+四个入口（`ep_find`、`ep_read`、`ep_status`、`ep_write`）与旧工具并存，由"暴露方式"决定宿主看到哪份工具清单：`legacy`（只列旧工具，**仓库默认**）、`both`（新旧都列，旧工具描述前加一行改用提示）、`facade`（只列四个入口）。旧名在任何模式下都照常可调，所以切换期间旧名调用零报错。取值优先级：环境变量 `EVOLVING_PROFILE_TOOL_SURFACE_MODE` > 状态目录里 `tool-surface.json`（路径可用 `EVOLVING_PROFILE_TOOL_SURFACE_CONFIG` 改）里该宿主的值 > 其 `default` > `legacy`；写错的值回落 `legacy`。配置文件形如 `{"default": "legacy", "hosts": {"某宿主": "both"}}`；改配置文件后宿主要开新会话或重连 MCP，环境变量要重启宿主。
+
+原则：**先 `both` 后 `facade`，一次只切一个宿主，每步验证，不对就退回。**
+
+1. **上线代码**：同步 host-adapter 的 `lib/tool_facade*.py` 与 `evolving_profile_controller_mcp.py`（适配器靠代码指纹热重载）、`config/mechanism-registry.json`；先跑 `python3 scripts/release-parity.py`。要看新的"工具用量"数据，还要同步并重启状态服务，并另行构建、替换控制台。
+2. **第一步（某宿主 → `both`）**：把该宿主设为 `both`，新开一个会话。验证：`python3 host-adapter/ep-cli.py tools --mode both` 列出新旧合计的工具；在会话里各调一次 `ep_find`、`ep_read` 和一个旧名；活动日志里出现主记录加 `facade_channel` 子记录，旧名调用行带 `via_alias`；控制台"工具用量"页合并与通道两栏有数。
+3. **观察一到两天**：看状态服务 `/api/ep7/tool-usage`（或控制台"工具用量"页）里的选错分析（先空后换）、各通道的超时比例（辅助通道超时率高于 5% 就把 `EVOLVING_PROFILE_FACADE_CHANNEL_TIMEOUTS` 的 `aux` 调到 6）、空返回。并发压力大时主通道偶发空返回而入口没有标 `partial`，观察时留意。
+4. **第二步（该宿主 → `facade`）**：验证同上，工具清单只剩四个入口加仍未映射的写类工具（`ep_write` 已并入全部写类工具，所以清单里基本只有四个）；跑一次开发集 `memory-eval.py run --via ep_find` 抽查。
+5. **第三步起**：按宿主逐个重复 2–4。受治理宿主的写权限仍以旧工具授权为准：没有授权的写类工具经 `ep_write` 调用会返回 `tool_not_authorized`，不放宽。
+6. **同步说明文件**：某个宿主进入 `facade` 之后，再把它读的全局说明文件（`CLAUDE.md`、`AGENTS.md`）里写着旧工具名的 EP 段落改成四入口的写法（每次调用带本轮 Hook 给的 `check_id`；返回 `outcome=partial` 时按 `next` 补查一次或如实说明覆盖不足）；钩子注入的使用说明在 `both`/`facade` 下会自动换成简短的四入口契约。
+7. **回退**：把该宿主改回 `legacy`（或删掉配置/环境变量），新开会话；`facade` 想退到过渡态就改 `both`。说明文件改过的要恢复原文。回退不涉及数据。
+
+## 存量修正工具
+
+下面的工具都是**手动运行、默认 dry-run、写入前先落清单、整批可回退**，路径相对仓库根。写库的一律带 `--expect-db <库名>`（库名要等于所连库的 `current_database()`，防止派生的连接串指到别的库）。数据库连接串用 `--dsn` 或环境变量 `EVOLVING_PROFILE_API_DATABASE_URL`。先备份、先 dry-run、先抽样看，再 `--apply`。
+
+### 1. 来源打标（`api/tools/mark_host_generated_sources.py`）
+
+做什么：给"不是用户说的话却被当作用户陈述入库"的记忆打标。`--selection bridge_role` 针对账本桥接（来源名以 `-ledger-bridge` 结尾）：
+
+- a 档：文档里完全没有用户块（必为助手来源）；
+- b 档：文档里有用户块，但单元正文以"助手 / 智能体 / Assistant"口吻起头，加 `--include-voice-prefix` 才选；
+- c 档：混合文档里其余的，**不动**（已存数据判定不了说话人，见[已知限制](KNOWN-LIMITATIONS-中文.md)）。
+
+写入的键：`ep_host_generated_source=true`、`ep_host_generated_kind=bridge_assistant`、`…_basis`（a 档 `no_user_block`，b 档 `text_prefix`）、`ep_source_authority=assistant_unconfirmed`、`ep_source_authority_basis`、`ep_host_generated_prior`。写入时若单元已有角色或已存等级则跳过。
+
+```bash
+cd api
+python3 tools/mark_host_generated_sources.py --selection bridge_role --bank-id <bank>                      # dry-run：各档计数与抽样单元号
+python3 tools/mark_host_generated_sources.py --selection bridge_role --bank-id <bank> \
+    --apply --expect-db <库名> --manifest <清单文件>                                                        # 先只做 a 档
+python3 tools/mark_host_generated_sources.py --selection bridge_role --include-voice-prefix --bank-id <bank> \
+    --apply --expect-db <库名> --manifest <另一份清单>                                                      # 再做 b 档（跳过已打标的）
+python3 tools/mark_host_generated_sources.py --rollback <清单> --expect-db <库名> --apply                  # 回退（不加 --apply 只数）
+```
+
+- **dry-run**：不加 `--apply`，会话强制只读，输出每档单元数、读时分类迁移、抽样单元号（只有编号，没有正文）。
+- **清单**：`--manifest` 指定的 JSONL，每行是单元号与打标前的各键值，先落盘再提交。
+- **回退**：`--rollback <清单> --apply` 只还原仍带本批号的行；`--only-units <文件>` 只撤回文件里列的单元（把原值写进 `<清单>.rolledback.jsonl`，位置可用 `--rollback-log` 改）；部分撤回后再整批回退，已撤的不重复动。
+- **复核旧批次**：`--compare-manifest <清单> [--revoke-out 文件]` 只读，用今天的规则重选一遍，报告有多少单元已不再被选中（`no_longer_selected`）；非零时用 `--revoke-out` 的文件配 `--rollback … --only-units` 撤标。用 `--kind` 可以换"这个标记表示什么"（`compact_summary`、`host_envelope`、`bridge_assistant`），清单每条记录带 `kind`。
+
+### 2. 事件自动条目回填（`events/backfill_is_automated.py`）
+
+做什么：适配器现在把宿主生成却以用户角色出现的条目标成 `is_automated=true`，但事件重放用 `ON CONFLICT DO NOTHING`，旧行不会更新。本工具用与适配器**同一批函数**重新判定每条存量 `user_message` 事件，只把 `false` 改成 `true`，只改这一列，不动正文。
+
+```bash
+cd events
+python3 backfill_is_automated.py                       # dry-run：按宿主、来源、类别计数，只列事件号
+python3 backfill_is_automated.py --host <宿主> ...     # 限定宿主分步做
+python3 backfill_is_automated.py --apply --expect-db <库名> --manifest <清单文件>
+python3 backfill_is_automated.py --rollback <清单> --expect-db <库名> --apply
+```
+
+- **dry-run**：只读会话；写完后再跑一次，`would_flag_total` 应为 0。
+- **清单**：每个事件键、宿主、类别、原值，先落盘再提交；分批事务（`--batch-size` 默认 500），可续跑，写入前对加锁后的行重判，不再命中就跳过。
+- **回退**：`--rollback <清单> --apply` 把原值还回去（只处理仍被标记的行）。
+- **要重算的下游**：交接卡实时查 `NOT is_automated`，回填后立即生效；`ledger-rollout-sync` 对 WorkBuddy 等宿主按 `NOT is_automated` 重写会话文件，字节变了就覆盖，之后若被留存管线当作新版本读取，留意是否重复入库；工作账本与纪要自己按前缀规则判，无需重算。
+- **做不到的**：Antigravity 的"来源不是 USER_EXPLICIT"规则（来源没存）、Claude Code 的"续接摘要前缀必须紧邻压缩边界"（存量事件没有边界信息，按通用规则标）不可由存量重算。
+
+### 3. 去重回退与重做（`api/tools/supersession_backfill.py` 加 `supersession_dup_audit.py`）
+
+做什么：修复之前用旧逻辑应用的去重批次，代表条没有"最后确认时间"、也没按标签分组。新代码保留代表条的首次提到时间，同权威、另一会话、时间更晚的副本记为"再次确认"，成组键加入标签集合，回退能清掉再次确认记录。
+
+```bash
+cd api
+# 1) 只读排查：受影响的批次
+python3 tools/supersession_dup_audit.py --bank-id <bank> --expect-db <库名> --out <报告.json>
+# 输出 reversal_risk_groups、cross_scope_groups、batches_to_redo、reversal_risk_by_batch；量出 0 组就不用重做
+# 2) 对 batches_to_redo 里的每个批次：先回退，再用新代码重做
+python3 tools/supersession_backfill.py --bank-id <bank> --expect-db <库名> --rollback <批号> --journal <回退日志>
+python3 tools/supersession_backfill.py --bank-id <bank> --expect-db <库名> --apply duplicates \
+    --checkpoint <新检查点> --journal <日志>
+```
+
+- **dry-run**：`supersession_dup_audit.py` 本身只读；`supersession_backfill.py` 不加 `--apply` 输出只读报告（`--dry-run --samples 30 --out 报告.json`）。
+- **清单**：`--journal` 逐条追加写入记录，`--checkpoint` 记续跑进度。
+- **回退**：`--rollback <批号>`（任何批次：duplicates、decisions、adjudicate），默认在一个事务里完成；被后续批次改过指针的行回退时跳过并在报告里列出。回退现在还会还原冲突理由、取代时间、检查标记与写入前的有效期。
+- **顺序**：先上线新代码，再回退重做，最后才跑存量裁决（`--apply adjudicate`）。
+- **复活的旧值**：修复之前被重叠批次重新写入的旧值（同会话、同文、已取代行之后又写入的现行行）不会自动消失；可以用只读 SQL 数一数（已取代行、同一会话的元数据、取代记录时间之后创建的现行行），决定是否处理。
+
+### 4. 裁决重放（`supersession_backfill.py --apply adjudicate` 与 `--apply decisions`）
+
+做什么：存量里互相矛盾的值，由模型（`adjudicate`，后台优先级、受每日预算管控，花词元）或外部裁决文件（`decisions`，每行 `{"old": ID, "new": ID, "verdict": "supersede|conflict|coexist", "reason": "..."}`）裁决。**三道存量保护两条路径都走**：同日顺序不可靠、版本跨度不合理、非版本值只标冲突；"同一天"按 Asia/Shanghai 判断；`decisions` 用完整正文判断。
+
+```bash
+cd api
+python3 tools/supersession_backfill.py --bank-id <bank> --apply adjudicate --dry-run \
+    --checkpoint adj.json --verdicts-out verdicts.jsonl --attribute price           # 只列要裁决的配对与词元估算，不调模型
+python3 tools/supersession_backfill.py --bank-id <bank> --expect-db <库名> --apply adjudicate --max-calls 40 \
+    --attribute price --checkpoint adj.json --journal adj-journal.jsonl --verdicts-out verdicts.jsonl   # 小批试跑
+python3 tools/supersession_backfill.py --bank-id <bank> --expect-db <库名> --apply decisions --decisions verdicts.jsonl
+python3 tools/supersession_backfill.py --bank-id <bank> --expect-db <库名> --rollback <批号>
+```
+
+- **dry-run**：`--dry-run` 与 `--apply adjudicate` 一起用只列配对与词元估算，不调模型、不写库。
+- **清单**：`--verdicts-out` 逐对追加（裁决、过完保护后的动作、原因）；`--journal` 记写入；`--checkpoint` 续跑，已有裁决的配对重跑时跳过。
+- **预算**：每日预算触线时（`--pause-at downgrade|hard_cap`，默认降档线）写下已有的、记入检查点、退出码 0，重置后同一条命令继续。
+- **回退**：`--rollback <批号>`；先看 `verdicts.jsonl`，不对就回退整批，再放大。
+- **重放同一份裁决日志**结果不变，因为日志里存的已经是过完保护后的裁决。
+
 ## 导出、导入与备份
 
 `export-bank` / `import-bank`（以及共用代码的文档子集导出 / 导入接口）从归档格式 **v2** 起带上 7.0 的生命周期状态：
@@ -435,6 +540,6 @@ EP 统一按 Asia/Shanghai 计日（"今天/本周"、预算日切、注入模�
 - 嵌入戳记随 bank 行一起走。导入后报告 `match`、`mismatch` 或 `unstamped`；`mismatch` 时该 bank 的稠密检索保持关闭（校验开着的话），直到你确认所有向量都来自新模型，并用 `stamp_embedding_model.py` 重新盖戳。
 - 兼容性：**v1 归档仍能导入**（一律现行，与以前相同）；**v2 归档旧代码会拒绝导入**，这是有意的，因为旧代码会悄悄丢掉链。`EVOLVING_PROFILE_API_TRANSFER_LIFECYCLE=0` 让导出写回 v1 布局、导入忽略生命周期字段。记忆存在 SQL 之外的 bank 只带存储对象上读得到的字段，导入跳过只适用于 SQL 的改写并写明原因。
 - 不带的：没有文档的事实（本来就不导出）；对应单元不在归档里的暖层记录。两者在导出日志里记数。
-- 遗留缺口：导入中途被打断时，已导入文档的取代指针可能没有恢复；请重新完整导入到一个新 bank。
+- 导入被打断后用 `skip` 方式重跑：被跳过的文档按同文档、去首尾空格后的原文和事实类型把源 id 对回已有单元（只认唯一匹配），补回仍为空的取代指针，报告里记为 `lifecycle.units_recovered_from_skipped`。目标 bank 本身要求不存在，所以整库导入中断后仍是删库重来。
 
 OpenAPI 规范由 `evolving-client/scripts/export-openapi.py` 导出，守门测试会在已提交的规范落后于代码时失败；TypeScript 客户端（`evolving-client`）由它重新生成（`getLlmRequestsByHost`、`listMemories({ includeSuperseded })`、心智模型分页读取、`as_of`、`coverage`）。拉取更新后请重建客户端的 `dist`（`npm run build -w @evolving-profile/client`）与控制台。
