@@ -9,6 +9,7 @@ import { RelevanceAuditDetails } from "./recall-policy-settings";
 import { NavigationTopicBrowser } from "@/components/navigation-topic-browser";
 import { CandidateAuditBrowser } from "@/components/candidate-audit-browser";
 import { useParams } from "next/navigation";
+import { bareToolName, ENTRY_LABELS, isEntryTool } from "@/lib/ep-tool-names";
 import {
   ArrowDown,
   BookOpen,
@@ -124,6 +125,8 @@ function displayEvidence(item: FlowEvidenceItem) {
 }
 
 function displayToolLabel(tool?: string) {
+  const entry = tool ? bareToolName(tool) : "";
+  if (isEntryTool(entry)) return ENTRY_LABELS[entry];
   if (tool?.includes("user_preference") || tool?.includes("get_preference") || tool?.includes("get_task_guidance")) return "User Preference";
   if (tool?.includes("user_recall")) return "User Recall";
   if (tool?.includes("user_research")) return "User Research";

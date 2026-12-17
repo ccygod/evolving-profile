@@ -5,6 +5,7 @@ import { epStatePath } from "@/lib/ep-state-paths";
 import { samePromptBinding } from "@/lib/prompt-binding";
 import { findSyntheticRow, observeHost } from "@/lib/host-adapters.server";
 import { findClaudeTranscript, indexClaudeTranscript } from "@/lib/claude-turn-index.server";
+import { isFacadeChannelRow } from "@/lib/ep-tool-names";
 
 export const dynamic = "force-dynamic";
 
@@ -38,9 +39,14 @@ function callShape(row: Json, binding?: string) {
   const ended = Date.parse(row.at);
   return {
     id: row.tool_call_id || row.occurrence_id || `${row.tool}:${row.at}`,
-    tool: row.tool, plane: row.plane ?? null, stage: row.stage ?? null,
+    // 四入口的通道子记录：tool 用旧实现名（节点按它点亮），channel_of 标明它是哪个入口调用的明细
+    tool: isFacadeChannelRow(row) ? String(row.channel_tool || String(row.tool).split(":").pop()) : row.tool,
+    channel_of: isFacadeChannelRow(row) ? (row.parent_tool ?? null) : null,
+    timed_out: isFacadeChannelRow(row) ? Boolean(row.timed_out) : null,
+    via_alias: row.via_alias ?? null, alias_of: row.alias_of ?? null, tool_surface: row.tool_surface ?? null,
+    plane: row.plane ?? null, stage: row.stage ?? null,
     query: row.query || "", started_at: row.invocation_started_at || row.at, ended_at: row.at,
-    duration_ms: Number.isNaN(started) || Number.isNaN(ended) ? null : Math.max(0, ended - started),
+    duration_ms: typeof row.latency_ms === "number" ? row.latency_ms : Number.isNaN(started) || Number.isNaN(ended) ? null : Math.max(0, ended - started),
     candidate_count: row.candidate_count ?? null, returned_count: row.returned_count ?? null,
     source_read_count: row.source_read_count ?? null, research_id: row.research_id ?? null,
     memory_ids: Array.isArray(row.memory_ids) ? row.memory_ids.length : (row.memory_id ? 1 : 0),

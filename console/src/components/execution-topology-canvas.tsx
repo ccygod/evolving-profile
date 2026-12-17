@@ -53,10 +53,10 @@ export function ExecutionTopologyCanvas({ promptId, promptText, english, audit, 
     const branches = new Map<string, TopologyBranchSummary>();
     const events = audit?.history?.routeReceipt?.tool_events ?? [];
     branches.set("user-memory-preference", audit?.guidance || guidanceFallback ? { status: guidanceItems.length ? (guidanceHostObserved ? "delivered" : "candidate_returned") : "not_observed", preparedCount:guidanceHostObserved?0:guidanceItems.length, counts: { candidates: audit?.guidance?.candidateCount ?? guidanceFallback?.candidateCount ?? guidanceItems.length, returned: guidanceItems.length, delivered: guidanceHostObserved ? guidanceItems.length : null, tokens: 0 }, receipts: [], items: guidanceItems } : emptyBranch());
-    branches.set("user-memory-recall", summarizeToolEvents(events, ["user_recall", "recall"], audit?.history, english));
+    branches.set("user-memory-recall", summarizeToolEvents(events, ["user_recall", "recall", "ep_find"], audit?.history, english));
     branches.set("user-memory-research", summarizeToolEvents(events, ["user_research", "research", "read_research"], audit?.history, english));
     branches.set("user-memory-scenario-summary", summarizeToolEvents(events, ["search_scenario_summary", "search_scenario_contexts", "read_scenario_summary", "read_context_summary", "scenario_gate"], audit?.history, english));
-    branches.set("user-memory-read-source", summarizeToolEvents(events, ["read_source", "find_sources"], audit?.history, english));
+    branches.set("user-memory-read-source", summarizeToolEvents(events, ["read_source", "find_sources", "ep_read"], audit?.history, english));
     const agentReceipts = apiLanes.find((lane) => lane.lane === "agent_process")?.receipts ?? [];
     const groups: Record<string, FlowReceipt[]> = { observe: [], capability: [], failure: [], repair: [], strategy: [], recall: [], research: [], scenario: [], migration: [], compatibility: [], guidance: [] };
     for (const receipt of agentReceipts) {

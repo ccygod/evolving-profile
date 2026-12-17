@@ -7,6 +7,7 @@ import { appendMemoryQualityEvents, readMemoryQualityEvents } from "@/lib/memory
 import { projectMemoryQualityEvents, type MemoryQualityEvent } from "@/lib/memory-quality-event";
 import type { FlowPrompt } from "@/lib/flow-projection";
 import { enrichHostToolReceipt, readReplayPrompts } from "@/lib/host-tool-replay.server";
+import { isFacadeChannelRow } from "@/lib/ep-tool-names";
 
 const PROMPT_INGRESS_PATH = process.env.EVOLVING_PROFILE_PROMPT_INGRESS_PATH || epStatePath("audit/prompt-ingress.jsonl");
 const MCP_ACTIVITY_PATH = process.env.EVOLVING_PROFILE_MCP_ACTIVITY_PATH || epStatePath("audit/mcp-tool-activity.jsonl");
@@ -14,7 +15,8 @@ const MCP_ACTIVITY_PATH = process.env.EVOLVING_PROFILE_MCP_ACTIVITY_PATH || epSt
 async function readJsonl(filePath: string, limit = 5000): Promise<any[]> {
   try {
     const lines = (await readFile(filePath, "utf8")).split("\n").filter(Boolean).slice(-limit);
-    return lines.flatMap((line) => { try { const value = JSON.parse(line); return value && typeof value === "object" ? [value] : []; } catch { return []; } });
+    // 四入口的通道子记录（record_type=facade_channel）是一次 ep_find 的明细，不算独立的工具事件
+    return lines.flatMap((line) => { try { const value = JSON.parse(line); return value && typeof value === "object" && !isFacadeChannelRow(value) ? [value] : []; } catch { return []; } });
   } catch { return []; }
 }
 
