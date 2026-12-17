@@ -26,6 +26,7 @@ from typing import Any
 from lib.recall_relevance import apply_relevance_policy, resolve_min_relevance
 from .memory_envelope import normalize_memory_envelope
 from .process_relevance_memo import memoized_classification
+from . import process_search_view as _psv
 
 
 _MUTATION_LOCKS = {}
@@ -291,20 +292,35 @@ class ProcessMemoryStore:
         return {"schema": SCHEMA_VERSION, "records": [], "profiles": {}, "updated_at": _now()}
 
     @serialized_mutation
-    def _write(self, value: dict[str, Any]) -> None:
+    def _write(self, value: dict[str, Any], *, appended: dict[str, Any] | None = None) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         value["updated_at"] = _now()
+        prev_stat = _psv._stat_of(self.path) if _psv.view_enabled() else None
         fd, temp = tempfile.mkstemp(prefix="process-memory-", suffix=".tmp", dir=str(self.path.parent))
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as handle:
                 json.dump(value, handle, ensure_ascii=False, indent=2)
                 handle.write("\n")
+                handle.flush()
+                os.fsync(handle.fileno())
             os.replace(temp, self.path)
         finally:
             try:
                 os.unlink(temp)
             except FileNotFoundError:
                 pass
+        if _psv.view_enabled():
+            self._view_after_write(value, appended, prev_stat)
+
+    def _view_after_write(self, value: dict[str, Any], appended: dict[str, Any] | None, prev_stat: tuple[int, int] | None) -> None:
+        """可检索视图随写入增量维护；任何失败都不影响写入，下次读取靠（大小，mtime）校验自愈。"""
+        try:
+            view = _psv.SearchView(_psv.view_path_for(self.path), self.path)
+            if appended is not None and view.append_one(appended, index=len(value["records"]) - 1, expected_prev=prev_stat):
+                return
+            view.rebuild(value["records"], value.get("profiles") or {})
+        except Exception:  # noqa: BLE001 - 视图是派生物，不能拖垮原始层写入
+            pass
 
     def all(self) -> list[dict[str, Any]]:
         projected = []
@@ -363,7 +379,7 @@ class ProcessMemoryStore:
     def _append(self, record: dict[str, Any]) -> dict[str, Any]:
         data = self._read()
         data["records"].append(record)
-        self._write(data)
+        self._write(data, appended=record)
         return record
 
     @serialized_mutation
@@ -567,14 +583,42 @@ class ProcessMemoryStore:
         })
         return self._append(value)
 
-    def _ranked_search_with_audit(self, query: str, *, compatibility: dict[str, Any] | None = None, task_archetype: str | None = None, primary_context: dict[str, Any] | None = None, experiment_id: str | None = None, include_unverified: bool = False, minimum_relevance: str | None = None, policy: dict[str, Any] | None = None, main_query: str | None = None) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    def _search_corpus(self) -> dict[str, Any]:
+        """检索候选来源：默认是全部原始记录；开关开启时是可检索视图（去掉纯工具回执噪声）。
+
+        视图任何失败都退回原始层，保证检索不因派生物出问题而不可用。
+        """
+        if _psv.view_enabled() and _psv._stat_of(self.path) is not None:
+            try:
+                view = _psv.SearchView(_psv.view_path_for(self.path), self.path)
+                if not view.is_current():
+                    with self.locked():
+                        if not view.is_current():
+                            data = self._read()
+                            view.rebuild(data.get("records") or [], data.get("profiles") or {})
+                loaded = view.load()
+                projected = []
+                for row in loaded["records"]:
+                    try:
+                        projected.append(normalize_record(row))
+                    except (TypeError, ValueError):
+                        projected.append(project_task_outcome(row))
+                return {"records": projected, "known_ids": loaded["all_ids"], "total": loaded["total"], "view_excluded": loaded["excluded"]}
+            except Exception:  # noqa: BLE001
+                pass
         records = self.all()
-        known_ids = self._source_id_index(records)
+        return {"records": records, "known_ids": self._source_id_index(records), "total": len(records), "view_excluded": None}
+
+    def _ranked_search_with_audit(self, query: str, *, compatibility: dict[str, Any] | None = None, task_archetype: str | None = None, primary_context: dict[str, Any] | None = None, experiment_id: str | None = None, include_unverified: bool = False, minimum_relevance: str | None = None, policy: dict[str, Any] | None = None, main_query: str | None = None) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+        corpus = self._search_corpus()
+        records, known_ids, total_records = corpus["records"], corpus["known_ids"], corpus["total"]
         candidates = []
         # Count only the first rejecting gate. This distinguishes an explicit
         # mature-only request from a content-relevance zero without exposing
         # excluded record bodies, contexts, or compatibility values.
         excluded_by_gate = dict.fromkeys(("diagnostic", "rollout", "status_or_drift", "maturity", "context", "compatibility"), 0)
+        if corpus["view_excluded"] is not None:
+            excluded_by_gate["search_view_noise"] = sum(corpus["view_excluded"].values())
         for record in records:
             if _is_diagnostic_process_record(record):
                 excluded_by_gate["diagnostic"] += 1
@@ -618,8 +662,8 @@ class ProcessMemoryStore:
         resolved = self._search_relevance_policy(policy, minimum_relevance)
         with memoized_classification():
             rows, audit = apply_relevance_policy(query, candidates, resolved, main_query=main_query)
-        audit.update({"eligible_candidate_count": len(candidates), "scope_or_maturity_excluded_count": len(records) - len(candidates),
-                      "eligibility_audit": {"include_unverified": bool(include_unverified), "total_record_count": len(records),
+        audit.update({"eligible_candidate_count": len(candidates), "scope_or_maturity_excluded_count": total_records - len(candidates),
+                      "eligibility_audit": {"include_unverified": bool(include_unverified), "total_record_count": total_records,
                                             "eligible_candidate_count": len(candidates), "excluded_by_gate": excluded_by_gate}})
         for row in rows:
             row["recall_match_audit"]["lexical_term_hits"] = len(row["relevance_match_signals"].get("matched_terms") or [])
@@ -708,4 +752,14 @@ class ProcessMemoryStore:
 
     def capability_profile(self, model_family: str, task_archetype: str, phase: str, model_version: str | None = None) -> dict[str, Any]:
         key = "|".join((str(model_family), str(task_archetype), str(phase))) + (f"|{model_version}" if model_version else "")
-        return dict(self._read().get("profiles", {}).get(key) or {"confidence": "unknown", "sample_count": 0, "success_count": 0, "failure_count": 0, "confidence_interval": [0.0, 1.0]})
+        profiles = None
+        if _psv.view_enabled():
+            try:
+                view = _psv.SearchView(_psv.view_path_for(self.path), self.path)
+                if view.is_current():
+                    profiles = view.profiles()
+            except Exception:  # noqa: BLE001
+                profiles = None
+        if profiles is None:
+            profiles = self._read().get("profiles", {})
+        return dict(profiles.get(key) or {"confidence": "unknown", "sample_count": 0, "success_count": 0, "failure_count": 0, "confidence_interval": [0.0, 1.0]})
