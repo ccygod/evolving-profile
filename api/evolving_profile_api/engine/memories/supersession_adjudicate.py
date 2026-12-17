@@ -159,6 +159,13 @@ async def pending_pairs(
     return out, skipped
 
 
+def _same_day(pair: CandidatePair) -> bool:
+    a, b = pair.old.known_at, pair.new.known_at
+    if a is None or b is None:
+        return True
+    return a.date() == b.date()
+
+
 async def adjudicate_backlog(
     pool: Any,
     fq_table,
@@ -196,6 +203,11 @@ async def adjudicate_backlog(
         async with pool.acquire() as conn:
             async with conn.transaction():
                 for vp, pair, verdict, reason in buffer:
+                    # Backlog only: legacy rows often carry day-level times, so within one calendar
+                    # day the order of two statements is not reliable. A wrong direction would hide
+                    # the current value, so a same-day supersede is recorded as a conflict for review.
+                    if verdict == "supersede" and _same_day(pair):
+                        verdict, reason = "conflict", f"same-day order uncertain; model said supersede: {reason}"
                     gated = decide(pair, verdict, reason)
                     action = await record_decision(
                         conn,
