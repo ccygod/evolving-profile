@@ -1,12 +1,9 @@
 """钩子侧调用前瞻意图（events/intents.due_intents）与主动记忆（events/proactive.decide）的位置（接口预留）。
 
-状态：只留调用点。events 侧的稳定接口由另一条线定稿，函数签名以那边最终实现为准。
-当前按 M4 报告里的现有签名写（待对齐，见下面 PENDING_ALIGNMENT）：
-- intents.due_intents(now, context, store, lead, record=True) -> list[dict]
-- proactive.decide(candidates, now, recent=None, *, log_file=None) -> {"mode","decisions","brief","deliver"}
-- proactive.candidates_from_intents(due) / proactive.read_log(path, limit)
-- intents.open_store()：取得存储对象的工厂（M4 没有这个函数，DbStore 要调用方给 cursor）。
-  没有它就无法取存储，本模块静默跳过——这是最需要对齐的一处。
+状态：已按 events 侧定稿签名对齐：
+- intents.due_for(*, session, project, now, text, store=None, lead, limit, max_ms, include_other_projects) -> list[dict]（只读，不写日志）
+- intents.mark_surfaced(intent_ids, now, ...)（存在则对真正注入的条目记账，尽力而为）
+- proactive.decide_turn(question, session, due, handoff, *, event, now) -> {"tier","reason","mode","delivered","brief":[{"kind","text","source_ids"}],"n_candidates"}
 
 开关与代价：
 - EP_FORWARD_INTENTS（默认关）、EP_PROACTIVE_MODE（默认 off）都关时，enabled() 只读两个环境变量，不加载任何模块，零开销。
@@ -28,10 +25,7 @@ ENV_PROACTIVE = "EP_PROACTIVE_MODE"
 TAG = "evolving_profile_due_intents"
 MAX_ITEMS = 3
 MAX_BLOCK_CHARS = 700
-PENDING_ALIGNMENT = (
-    "intents.due_intents 参数 (now, context, store, lead)、intents.open_store() 工厂（尚不存在）、"
-    "proactive.decide(candidates, now, recent) 返回结构、候选字段 dedupe_key/source_ids/due_reason/overdue_hours",
-)
+PENDING_ALIGNMENT = ()  # 已按 events 侧定稿签名对齐（intents.due_for / proactive.decide_turn）
 _MODULES: dict = {}
 
 
@@ -103,42 +97,41 @@ def _render(rows: list[dict]) -> str:
     return text[:MAX_BLOCK_CHARS - len(TAG) - 4] + f"\n</{TAG}>" if len(text) > MAX_BLOCK_CHARS else text
 
 
-def due_block(session_id: str, prompt: str, *, project: str = "", now: datetime | None = None, env=None,
-              loader=None) -> tuple[str, dict]:
-    """(注入块, 回执)。开关全关、取不到模块或存储、抛异常时返回空块；shadow 只记日志，块恒为空。"""
+def due_block(session_id: str, prompt: str, *, project: str = "", host: str = "", event: str = "prompt",
+              now: datetime | None = None, env=None, loader=None) -> tuple[str, dict]:
+    """(注入块, 回执)。开关全关、取不到模块、抛异常时返回空块；shadow 只调 decide_turn 记日志，块恒为空；
+    live 且 decide_turn 判交付时，块里放它给出的简报条目；只开 EP_FORWARD_INTENTS 时放到期意图本身。"""
     env = os.environ if env is None else env
     receipt = {"forward": forward_enabled(env), "proactive": proactive_mode(env), "due": 0, "injected": False}
     if not enabled(env):
         return "", receipt
     now = now or datetime.now(timezone.utc)
     load = loader or (lambda name: load_events_module(name, env))
+    skey = f"{host}:{session_id}" if host else str(session_id or "")
     try:
-        due = []
-        intents = load("intents") if receipt["forward"] else None
-        if intents is not None:
-            open_store = getattr(intents, "open_store", None)
-            store = open_store() if callable(open_store) else None
-            if store is None:
-                receipt["skipped"] = "no_store_factory"  # 待对齐
-            else:
-                due = list(intents.due_intents(now, {"text": prompt, "project": project}, store, timedelta(hours=1)) or [])
+        due, intents = [], None
+        if receipt["forward"]:
+            intents = load("intents")
+            if intents is not None:
+                due = list(intents.due_for(session=skey, project=project or None, now=now, text=prompt, lead=timedelta(hours=1)) or [])
         receipt["due"] = len(due)
-        shown = due
         mode = receipt["proactive"]
+        shown = due
         if mode != "off":
             proactive = load("proactive")
-            if proactive is not None:
-                candidates = proactive.candidates_from_intents(due) if due else []
-                recent = proactive.read_log(limit=200) if hasattr(proactive, "read_log") else []
-                result = proactive.decide(candidates, now, recent) or {}
-                receipt["proactive_decisions"] = len(result.get("decisions") or [])
-                if mode == "live" and result.get("deliver"):
-                    keys = {(item.get("cand") or item).get("dedupe_key") for item in result.get("brief") or []}
-                    shown = [row for row in due if "intent:" + str(row.get("intent_id")) in keys] or []
-                else:
-                    shown = []  # shadow 只记日志；live 但 decide 判不交付时也不说
-        text = _render(shown) if shown and not (mode == "shadow") else ""
+            result = proactive.decide_turn(prompt, skey, due, None, event=event, now=now) if proactive is not None else {}
+            receipt["proactive_tier"] = result.get("tier")
+            if mode == "live" and result.get("delivered"):
+                shown = [{"text": b.get("text"), "source_ids": b.get("source_ids"), "due_reason": b.get("kind")} for b in result.get("brief") or []]
+            else:
+                shown = []  # shadow 只记日志；live 但不交付时也不说
+        text = _render(shown) if shown else ""
         receipt["injected"] = bool(text)
+        if text and intents is not None and callable(getattr(intents, "mark_surfaced", None)):
+            try:
+                intents.mark_surfaced([r.get("intent_id") for r in shown if r.get("intent_id")], now)
+            except Exception:  # noqa: BLE001
+                pass
         return text, receipt
     except Exception as error:  # noqa: BLE001 — 静默跳过，不影响注入
         receipt["error"] = type(error).__name__

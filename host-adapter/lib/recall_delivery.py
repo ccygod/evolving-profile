@@ -225,6 +225,8 @@ def lifecycle_notes(metadata: dict | None, *, superseded_by: Any = None) -> list
         notes.append("与另一条记录冲突，两条都保留：" + "、".join(conflicts[:3]))
     if str(meta.get("ep_needs_review") or "").strip().casefold() == "true":
         notes.append("它所依据的原始记录已被取代，这条归纳待复核")
+    if str(meta.get("ep_host_generated_source") or "").strip().casefold() in ("true", "1"):
+        notes.append("来源是宿主压缩摘要（模型写的回顾），不是用户原话")
     return notes
 
 

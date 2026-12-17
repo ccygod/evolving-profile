@@ -18,11 +18,8 @@ class FakeIntents:
     def __init__(self, rows, store="store"):
         self.rows, self.store, self.calls = rows, store, []
 
-    def open_store(self):
-        return self.store
-
-    def due_intents(self, now, context, store, lead):
-        self.calls.append((context, store))
+    def due_for(self, *, session=None, project=None, now=None, text="", lead=None, **kw):
+        self.calls.append({"text": text, "project": project, "session": session})
         return list(self.rows)
 
 
@@ -30,16 +27,10 @@ class FakeProactive:
     def __init__(self, deliver=True):
         self.deliver, self.decided = deliver, []
 
-    def candidates_from_intents(self, due):
-        return [{"dedupe_key": "intent:" + d["intent_id"]} for d in due]
-
-    def read_log(self, path=None, limit=500):
-        return []
-
-    def decide(self, candidates, now, recent=None, *, log_file=None):
-        self.decided.append(candidates)
-        brief = [{"cand": c} for c in candidates] if self.deliver else []
-        return {"mode": "x", "decisions": [{}] * len(candidates), "brief": brief, "deliver": self.deliver and bool(candidates)}
+    def decide_turn(self, question, session, due, handoff, *, event="prompt", now=None):
+        self.decided.append((question, session, list(due or []), event))
+        brief = [{"kind": "intent_due", "text": d["quote"], "source_ids": d["source_ids"]} for d in due or []] if self.deliver else []
+        return {"tier": "brief" if brief else "silent", "reason": "x", "mode": "live", "delivered": bool(brief), "brief": brief, "n_candidates": len(due or [])}
 
 
 def loader(intents=None, proactive=None):
@@ -61,15 +52,13 @@ def test_due_block_has_source_basis_and_cap():
     assert text.startswith("<evolving_profile_due_intents>") and text.endswith("</evolving_profile_due_intents>")
     assert text.count("\n- ") == fe.MAX_ITEMS
     assert "依据：到点" in text and "已逾期 25.0 小时" in text and "sess-a#3" in text and "下周三要把合同发出去" in text
-    assert receipt["due"] == 5 and receipt["injected"] and intents.calls[0][0]["text"] == "合同"
+    assert receipt["due"] == 5 and receipt["injected"] and intents.calls[0]["text"] == "合同"
     assert len(text) <= fe.MAX_BLOCK_CHARS
 
 
-def test_missing_module_store_or_exception_is_silent():
+def test_missing_module_or_exception_is_silent():
     env = {"EP_FORWARD_INTENTS": "1"}
     assert fe.due_block("s", "p", env=env, loader=loader())[0] == ""
-    text, receipt = fe.due_block("s", "p", env=env, loader=loader(FakeIntents([ROW], store=None)))
-    assert text == "" and receipt["skipped"] == "no_store_factory"
 
     def raising(_name):
         raise RuntimeError("x")
@@ -80,14 +69,14 @@ def test_missing_module_store_or_exception_is_silent():
 def test_shadow_only_calls_decide_and_never_changes_injection():
     proactive = FakeProactive()
     env = {"EP_FORWARD_INTENTS": "1", "EP_PROACTIVE_MODE": "shadow"}
-    text, receipt = fe.due_block("s", "p", env=env, now=NOW, loader=loader(FakeIntents([ROW]), proactive))
-    assert text == "" and len(proactive.decided) == 1 and receipt["proactive_decisions"] == 1
+    text, receipt = fe.due_block("s", "p", host="claude-desktop", env=env, now=NOW, loader=loader(FakeIntents([ROW]), proactive))
+    assert text == "" and len(proactive.decided) == 1 and proactive.decided[0][1] == "claude-desktop:s"
 
 
 def test_live_uses_decide_brief_and_respects_no_deliver():
     env = {"EP_FORWARD_INTENTS": "1", "EP_PROACTIVE_MODE": "live"}
     text, _ = fe.due_block("s", "p", env=env, now=NOW, loader=loader(FakeIntents([ROW]), FakeProactive(True)))
-    assert "fi-1" not in text and "下周三要把合同发出去" in text
+    assert "下周三要把合同发出去" in text
     text, _ = fe.due_block("s", "p", env=env, now=NOW, loader=loader(FakeIntents([ROW]), FakeProactive(False)))
     assert text == ""
 

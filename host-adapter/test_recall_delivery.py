@@ -235,3 +235,12 @@ def test_compact_rows_switch_off_keeps_previous_projection(tmp_path, monkeypatch
     projected = project("user_recall", value)
     assert "row_defaults" not in projected["confidence_summary"] and "delivery_compact_rows" not in projected
     assert all("confidence" in row for row in projected["memories"])
+
+
+def test_host_generated_source_note():
+    from lib.recall_delivery import lifecycle_notes
+    note = "来源是宿主压缩摘要（模型写的回顾），不是用户原话"
+    assert note in lifecycle_notes({"ep_host_generated_source": "true"})
+    assert note in lifecycle_notes({"ep_host_generated_source": True})
+    assert note not in lifecycle_notes({"ep_host_generated_source": "false"})
+    assert lifecycle_notes({}) == []

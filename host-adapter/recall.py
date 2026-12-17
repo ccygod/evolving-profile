@@ -3044,7 +3044,7 @@ def main():
             if os.environ.get('EP_FORWARD_INTENTS') or os.environ.get('EP_PROACTIVE_MODE'):
               from lib import forward_entry as _forward
               if _forward.enabled():
-                _due_text, _ = _forward.due_block(str(session_id or ''), prompt, project=str(hook_input.get('cwd') or ''))
+                _due_text, _ = _forward.due_block(str(session_id or ''), prompt, project=str(hook_input.get('project_key') or ''), host=str(resolve_host_id('recall', hook_input) or ''))
                 if _due_text:
                     ENTRY_GUIDANCE_CONTEXT += '\n' + _due_text
         except Exception:
