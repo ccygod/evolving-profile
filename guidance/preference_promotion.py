@@ -1,0 +1,99 @@
+"""情境层偏好的升级路径（EP 7.0.0 PRD F9 的后半句：出现第二个独立信号再升级；不弹确认）。
+
+发布时拿不准的偏好先落情境层（``governance.tier=situational``）。这里提供“再来一个独立信号就升稳定层”的确定性判定：
+用该偏好的用户原话证据（同一宿主同一天只算一次，跨宿主加权，规则同 ``preference_write_guards.independence``）；
+开关 ``signal_affects_promotion`` 打开时，再把结果信号表里来源会话的信号也算进来。
+升级只改 ``governance.tier``（派生修订，旧修订保留，按批日志可回退）；任何一步都不向用户提问、不阻塞。
+任务局部（``task_local``）的偏好不升级。
+"""
+from __future__ import annotations
+
+import datetime as dt
+
+from preference_governance import coerce_list, load_config, switch
+from preference_write_guards import independence, signals_from_locators
+
+PROMOTABLE_BASES = {"write_guard", "single_source_project", "legacy_project_scoped"}
+
+
+def _host_from_path(path: str | None) -> str | None:
+    value = str(path or "")
+    for marker, host in (("/.codex/", "codex"), ("/.claude/", "claude-code"), ("antigravity", "antigravity"), (".gemini", "antigravity")):
+        if marker in value:
+            return host
+    return None
+
+
+def evidence_locators(unit: dict) -> list[dict]:
+    """从偏好自带的证据引用里取（宿主，日期）：用户原话才算。"""
+    out = []
+    for ref in coerce_list(unit.get("evidence_refs")):
+        if not isinstance(ref, dict) or ref.get("stored_role") not in (None, "user"):
+            continue
+        record = ref.get("source_record") if isinstance(ref.get("source_record"), dict) else {}
+        host = ref.get("host") or _host_from_path(record.get("transcript_path") or ref.get("origin_witness_ref"))
+        stamp = record.get("recorded_at") or ref.get("event_at") or ref.get("stored_at")
+        out.append({"locatable": True, "role": "user", "host": host, "day": str(stamp)[:10] if stamp not in (None, "", "unknown") else None,
+                    "memory_id": ref.get("memory_id") or ref.get("document_id")})
+    return out
+
+
+def plan_promotions(units: list[dict], *, extra_signals: dict[str, list[dict]] | None = None, config: dict | None = None) -> list[dict]:
+    """情境层条目里，现在已有第二个独立信号的，给出升级计划。``extra_signals``：条目 id → 额外信号（结果信号）。"""
+    config = config or load_config()
+    plan = []
+    for unit in units:
+        gov = unit.get("governance") if isinstance(unit.get("governance"), dict) else {}
+        if gov.get("tier") != "situational" or gov.get("tier_basis") not in PROMOTABLE_BASES or unit.get("nature") == "task_local":
+            continue
+        explicit = unit.get("nature") in {"explicit_requirement", "declared_preference"}
+        signals = signals_from_locators(evidence_locators(unit), explicit) + list((extra_signals or {}).get(unit["id"], []))
+        verdict = independence(signals, config)
+        plan.append({"id": unit["id"], "revision": unit["revision"], "promote": verdict["promote"], "score": verdict["score"],
+                     "groups": verdict["groups"], "hosts": verdict["hosts"], "anchored": verdict["anchored"],
+                     "from_basis": gov.get("tier_basis")})
+    return plan
+
+
+def apply_promotions(repo, units_by_id: dict, plan: list[dict], work, *, batch_size: int = 20) -> dict:
+    """只升级 ``promote`` 为真的条目：写派生修订，tier=stable，旧层级留在 ``tier_history``。"""
+    state = work.load()
+    done = set(state["done"])
+    todo = [row for row in plan if row["promote"] and row["id"] not in done]
+    applied = []
+    for index in range(0, len(todo), batch_size):
+        batch = todo[index:index + batch_size]
+        batch_id = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%S%fZ") + f"-promote-{index // batch_size:03d}"
+        records = []
+        for row in batch:
+            unit = units_by_id[row["id"]]
+            payload = {k: v for k, v in unit.items() if not k.startswith("_")}
+            gov = dict(payload.get("governance") or {})
+            gov["tier_history"] = list(gov.get("tier_history") or []) + [{"tier": gov.get("tier"), "basis": gov.get("tier_basis"),
+                                                                           "until": dt.datetime.now(dt.timezone.utc).isoformat()}]
+            gov.update(tier="stable", tier_basis="second_independent_signal", promotion={"score": row["score"], "groups": row["groups"], "hosts": row["hosts"]})
+            payload["governance"] = gov
+            receipt = repo.write_derived_revision(row["id"], row["revision"], payload, reason="f9_promote_second_signal")
+            records.append({"kind": "revision", **receipt})
+            done.add(row["id"])
+        work.log_batch(batch_id, records)
+        state["done"] = sorted(done)
+        work.save(state)
+        applied.append({"batch_id": batch_id, "count": len(records)})
+    return {"applied_batches": applied}
+
+
+def outcome_extra_signals(units: list[dict], config: dict | None = None) -> dict[str, list[dict]]:
+    """开关 ``signal_affects_promotion`` 打开时：来源会话在结果信号表里的信号也算独立信号。关着返回空。"""
+    config = config or load_config()
+    if not switch("signal_affects_promotion", config):
+        return {}
+    import preference_signals as outcome
+
+    out = {}
+    for unit in units:
+        found = outcome.read_signals(outcome.session_ids_from_refs(unit.get("evidence_refs")))
+        extra = outcome.signals_for_guard(found, config)
+        if extra:
+            out[unit["id"]] = extra
+    return out

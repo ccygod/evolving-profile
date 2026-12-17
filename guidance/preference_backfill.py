@@ -5,6 +5,7 @@
   (b) adjudicate 待复核条目的自动裁决（通过 / 不过并给原因 / 合并到已有条目）；
   (d) classify  F8 维度归类（八类）的单独执行入口：只用确定性规则，默认 dry-run 列出将改判的条目（编号与新旧维度），
                 ``--apply`` 只对改判的条目写派生修订（governance.dimension），按批日志可 ``--rollback``。
+  (e) promote   F9 情境层偏好出现第二个独立信号后升稳定层（不提问）：默认 dry-run 列出可升级的，``--apply`` 写派生修订，可 ``--rollback``。
   (c) rereview  用新评审规则重评旧发布评审里证据可定位的候选——统计在这里做，真正的重评由发布链路在
                 打开 ``EP_PREF_REVIEW_MODE_SCORED=1`` 后完成（它还负责回读原文与发布），见报告的上线步骤。
                 试跑：``--sample N --seed S`` 分层抽 N 条（默认只输出结构与词元估算，不发模型；``--dry-run-prompts`` 同义；
@@ -585,7 +586,7 @@ def sample(plan: list[dict], n: int = 30) -> list[dict]:
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description="存量偏好清理（默认 dry-run）")
     parser.add_argument("--config", required=True, help="guidance-v1.json（取 db 路径与 bank_id）")
-    parser.add_argument("--step", choices=("scope", "adjudicate", "rereview", "classify"), default="scope")
+    parser.add_argument("--step", choices=("scope", "adjudicate", "rereview", "classify", "promote"), default="scope")
     parser.add_argument("--apply", action="store_true", help="写入（分批、带断点与批日志）")
     parser.add_argument("--with-model", action="store_true", help="对需要模型的条目发起后台模型调用（--apply 时才真正发出）")
     parser.add_argument("--batch-size", type=int, default=20)
@@ -666,6 +667,13 @@ def main(argv=None) -> int:
         plan = plan_classify(units, governance)
         items = []
         out = {"step": "classify", "dry_run": not args.apply, "wal_pending": wal_pending(db_path), "summary": summarize_classify(plan, governance)}
+    elif args.step == "promote":
+        import preference_promotion as promotion
+        plan = promotion.plan_promotions(units, extra_signals=promotion.outcome_extra_signals(units, governance), config=governance)
+        items = []
+        out = {"step": "promote", "dry_run": not args.apply,
+               "summary": {"situational_candidates": len(plan), "promotable": sum(1 for r in plan if r["promote"])},
+               "promotable": [{k: r[k] for k in ("id", "score", "groups", "hosts", "from_basis")} for r in plan if r["promote"]]}
     else:
         plan = plan_adjudication(units)
         items = adjudication_items(units_by_id, plan)
@@ -701,7 +709,10 @@ def main(argv=None) -> int:
                 print(json.dumps({"status": "paused_budget", "model_results": len(state["model_results"])}, ensure_ascii=False))
                 return EX_TEMPFAIL
         results = state["model_results"]
-        if args.step == "classify":
+        if args.step == "promote":
+            import preference_promotion as promotion
+            out["applied"] = promotion.apply_promotions(repo, units_by_id, plan, work, batch_size=args.batch_size)
+        elif args.step == "classify":
             out["applied"] = apply_classify(repo, units_by_id, plan, work, batch_size=args.batch_size, config=governance,
                                             max_batches=args.max_batches)
         elif args.step == "scope":
