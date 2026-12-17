@@ -841,6 +841,10 @@ ENV_RECALL_BUDGET_MAX = "EVOLVING_PROFILE_API_RECALL_BUDGET_MAX"
 ENV_BM25_MIN_SCORE = "EVOLVING_PROFILE_API_BM25_MIN_SCORE"
 ENV_BM25_MAX_QUERY_TERMS = "EVOLVING_PROFILE_API_BM25_MAX_QUERY_TERMS"
 ENV_BM25_SELECTIVE_TERMS = "EVOLVING_PROFILE_API_BM25_SELECTIVE_TERMS"
+# EP 7.0 M2 (workflow E): memory lifecycle — supersession chain, as_of reads, source
+# authority annotation, exact-duplicate retain guard. Off by default; with it off the
+# read and write paths are unchanged.
+ENV_MEMORY_SUPERSESSION_ENABLED = "EVOLVING_PROFILE_API_MEMORY_SUPERSESSION_ENABLED"
 ENV_RECALL_MAX_CANDIDATES_PER_SOURCE = "EVOLVING_PROFILE_API_RECALL_MAX_CANDIDATES_PER_SOURCE"
 # Per-strategy recall boost. Prioritises specific retrieval arms (semantic,
 # bm25, graph, temporal) on recall via a human priority level — e.g.
@@ -1047,6 +1051,7 @@ DEFAULT_BM25_MAX_QUERY_TERMS = 16
 # better for recall at no extra cost when stats exist; set False to opt out of
 # the catalog read and cap by position instead. Ignored when the cap is 0.
 DEFAULT_BM25_SELECTIVE_TERMS = True
+DEFAULT_MEMORY_SUPERSESSION_ENABLED = False
 # Per-source candidate cap applied to each retrieval arm (semantic, BM25, graph,
 # temporal) before RRF, so a single over-expanding backend cannot fill the
 # reranker's global candidate budget on its own. 0 disables the cap.
@@ -2803,6 +2808,7 @@ class HindsightConfig:
     reranker_members: list[RerankerMemberConfig] = field(default_factory=list)
     bm25_max_query_terms: int = DEFAULT_BM25_MAX_QUERY_TERMS
     bm25_selective_terms: bool = DEFAULT_BM25_SELECTIVE_TERMS
+    memory_supersession_enabled: bool = DEFAULT_MEMORY_SUPERSESSION_ENABLED
 
     # Webhook SSRF hardening (static, server-level only — deliberately NOT
     # per-bank configurable: a tenant must not be able to re-open the private
@@ -3663,6 +3669,9 @@ class HindsightConfig:
                 DEFAULT_BM25_MAX_QUERY_TERMS,
             ),
             bm25_selective_terms=_parse_boolean_env(ENV_BM25_SELECTIVE_TERMS, DEFAULT_BM25_SELECTIVE_TERMS),
+            memory_supersession_enabled=_parse_boolean_env(
+                ENV_MEMORY_SUPERSESSION_ENABLED, DEFAULT_MEMORY_SUPERSESSION_ENABLED
+            ),
             recall_max_candidates_per_source=int(
                 os.getenv(ENV_RECALL_MAX_CANDIDATES_PER_SOURCE, str(DEFAULT_RECALL_MAX_CANDIDATES_PER_SOURCE))
             ),
