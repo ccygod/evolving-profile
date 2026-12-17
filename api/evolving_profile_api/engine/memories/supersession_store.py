@@ -49,6 +49,22 @@ META_CONFLICT_LOG = "ep_conflict_log"  # "other_id@batch,..."
 META_NEEDS_REVIEW_BATCH = "ep_needs_review_batch"
 META_PROOF_MERGE_LOG = "ep_proof_merge_log"  # "batch:before_count,..." on a duplicate keeper
 META_SUPERSESSION_CHECKED_AT = "ep_supersession_checked_at"
+#: B8 (review 2026-12-17): per-entry side records, so a rollback can rebuild the derived keys
+#: from what is left instead of leaving the rolled-back batch's values behind. Each is a JSON
+#: object (stored as a string: metadata values are flat strings) keyed by the log entry
+#: (``other_id@batch``).
+META_CONFLICT_REASONS = "ep_conflict_reasons"
+META_SUPERSEDES_TIMES = "ep_supersedes_times"
+#: B8: a value of ``ep_valid_to`` that was on the row before this module superseded it.
+META_VALID_TO_PREV = "ep_valid_to_prev"
+#: A2: on a duplicate keeper, the latest time an equally authoritative copy from another
+#: session restated it (``batch|copy_id|iso`` entries, newest wins). Readers that order values
+#: by "when known" use it (see :func:`.supersession_rules.effective_known_at`).
+META_LAST_AFFIRMED_AT = "ep_last_affirmed_at"
+META_AFFIRMED_LOG = "ep_affirmed_log"
+#: B4: an unconsolidated raw fact the consolidator skipped because it was superseded; the value
+#: is the supersession batch. A rollback of that batch makes the fact consolidatable again.
+META_CONSOLIDATION_SKIPPED = "ep_consolidation_skipped_superseded"
 #: "other_id@batch,..." — a model looked at this pair and found both values true (backlog
 #: adjudication only; it is what makes a re-run skip the pair without another model call).
 META_COEXIST_LOG = "ep_coexist_log"
@@ -95,6 +111,22 @@ def _meta(value: Any) -> dict[str, Any]:
 
 def _split(value: Any) -> list[str]:
     return [p for p in str(value or "").split(",") if p]
+
+
+def _json_map(value: Any) -> dict[str, str]:
+    if isinstance(value, dict):
+        return {str(k): str(v) for k, v in value.items()}
+    if isinstance(value, str) and value:
+        try:
+            parsed = json.loads(value)
+        except ValueError:
+            return {}
+        return {str(k): str(v) for k, v in parsed.items()} if isinstance(parsed, dict) else {}
+    return {}
+
+
+def _dump_map(value: dict[str, str]) -> str:
+    return json.dumps(value, ensure_ascii=False, sort_keys=True)
 
 
 def _log_ids(log: list[str]) -> str:
@@ -185,6 +217,7 @@ async def apply_supersession(
         new_id = tail
     when = iso_or_none(new_known_at) or datetime.now(UTC).isoformat()
     now = datetime.now(UTC).isoformat()
+    old_meta = _meta(old["metadata"])
     await conn.execute(
         f"UPDATE {fq_table('memory_units')} SET superseded_by_id = $3, supersession_scope = $4 "
         f"WHERE bank_id = $1 AND id = $2 AND superseded_by_id IS NULL",
@@ -208,11 +241,20 @@ async def apply_supersession(
             META_SUPERSESSION_BATCH: batch_id,
             META_SUPERSESSION_RECORDED_AT: now,
             META_SUPERSESSION_SCOPE: scope,
+            **({META_VALID_TO_PREV: str(old_meta[META_VALID_TO])} if old_meta.get(META_VALID_TO) else {}),
         },
     )
     new_meta = _meta(new["metadata"])
-    log = _split(new_meta.get(META_SUPERSEDES_LOG)) + [f"{old_id}@{batch_id}"]
-    patch = {META_SUPERSEDES_LOG: ",".join(log), META_SUPERSEDES: _log_ids(log), META_SUPERSEDES_AT: when}
+    entry = f"{old_id}@{batch_id}"
+    log = _split(new_meta.get(META_SUPERSEDES_LOG)) + [entry]
+    times = _json_map(new_meta.get(META_SUPERSEDES_TIMES))
+    times[entry] = when
+    patch = {
+        META_SUPERSEDES_LOG: ",".join(log),
+        META_SUPERSEDES: _log_ids(log),
+        META_SUPERSEDES_AT: when,
+        META_SUPERSEDES_TIMES: _dump_map(times),
+    }
     if merge_proof in ("max", "sum"):
         before = int(new["proof_count"] or 1)
         add = int(old["proof_count"] or 1)
@@ -284,13 +326,21 @@ async def apply_conflict(
         if any(e.split("@", 1)[0] == other for e in log):
             continue
         wrote = True
-        log.append(f"{other}@{batch_id}")
+        entry = f"{other}@{batch_id}"
+        log.append(entry)
+        reasons = _json_map(meta.get(META_CONFLICT_REASONS))
+        reasons[entry] = reason[:500]
         await _merge_meta(
             conn,
             fq_table,
             bank_id,
             me,
-            {META_CONFLICT_LOG: ",".join(log), META_CONFLICT_WITH: _log_ids(log), META_CONFLICT_REASON: reason[:500]},
+            {
+                META_CONFLICT_LOG: ",".join(log),
+                META_CONFLICT_WITH: _log_ids(log),
+                META_CONFLICT_REASON: reason[:500],
+                META_CONFLICT_REASONS: _dump_map(reasons),
+            },
         )
     if not wrote:
         return WriteResult(False, "already_conflicting")
@@ -525,7 +575,11 @@ async def rollback_batch(conn, fq_table, *, bank_id: str, batch_id: str) -> Roll
             bank_id,
             row["id"],
         )
-        await _merge_meta(conn, fq_table, bank_id, str(row["id"]), {}, remove=list(_SUPERSESSION_KEYS))
+        restore: dict[str, Any] = {}
+        if meta.get(META_VALID_TO_PREV):  # B8: a validity end that predates this batch comes back
+            restore[META_VALID_TO] = meta[META_VALID_TO_PREV]
+        remove = [*_SUPERSESSION_KEYS, META_VALID_TO_PREV, META_SUPERSESSION_CHECKED_AT]
+        await _merge_meta(conn, fq_table, bank_id, str(row["id"]), restore, remove=remove)
         rep.unsuperseded += 1
     # 2. newer rows that recorded "supersedes" entries / proof merges in this batch
     tag = f"@{batch_id}"
@@ -540,12 +594,21 @@ async def rollback_batch(conn, fq_table, *, bank_id: str, batch_id: str) -> Roll
         meta = _meta(row["metadata"])
         log = [e for e in _split(meta.get(META_SUPERSEDES_LOG)) if not e.endswith(tag)]
         patch: dict[str, Any] = {}
-        remove: list[str] = []
+        remove: list[str] = [META_SUPERSESSION_CHECKED_AT]
+        times = {k: v for k, v in _json_map(meta.get(META_SUPERSEDES_TIMES)).items() if not k.endswith(tag)}
         if log:
             patch[META_SUPERSEDES_LOG] = ",".join(log)
             patch[META_SUPERSEDES] = _log_ids(log)
+            # B8: the "supersedes at" of the entry that is now last (older entries have no time
+            # recorded; then the current value stays, as before).
+            if times.get(log[-1]):
+                patch[META_SUPERSEDES_AT] = times[log[-1]]
         else:
             remove += [META_SUPERSEDES_LOG, META_SUPERSEDES, META_SUPERSEDES_AT]
+        if times:
+            patch[META_SUPERSEDES_TIMES] = _dump_map(times)
+        elif META_SUPERSEDES_TIMES in meta:
+            remove.append(META_SUPERSEDES_TIMES)
         plog = _split(meta.get(META_PROOF_MERGE_LOG))
         delta = 0
         kept = []
@@ -580,13 +643,27 @@ async def rollback_batch(conn, fq_table, *, bank_id: str, batch_id: str) -> Roll
     for row in confs:
         meta = _meta(row["metadata"])
         log = [e for e in _split(meta.get(META_CONFLICT_LOG)) if not e.endswith(tag)]
+        reasons = {k: v for k, v in _json_map(meta.get(META_CONFLICT_REASONS)).items() if not k.endswith(tag)}
         if log:
-            await _merge_meta(
-                conn, fq_table, bank_id, str(row["id"]), {META_CONFLICT_LOG: ",".join(log), META_CONFLICT_WITH: _log_ids(log)}
-            )
+            patch = {META_CONFLICT_LOG: ",".join(log), META_CONFLICT_WITH: _log_ids(log)}
+            remove = [META_SUPERSESSION_CHECKED_AT]
+            # B8: the reason of the entry that is now last (entries written before reasons were
+            # recorded keep the current reason, as before).
+            if reasons.get(log[-1]):
+                patch[META_CONFLICT_REASON] = reasons[log[-1]]
+            if reasons:
+                patch[META_CONFLICT_REASONS] = _dump_map(reasons)
+            elif META_CONFLICT_REASONS in meta:
+                remove.append(META_CONFLICT_REASONS)
+            await _merge_meta(conn, fq_table, bank_id, str(row["id"]), patch, remove=remove)
         else:
             await _merge_meta(
-                conn, fq_table, bank_id, str(row["id"]), {}, remove=[META_CONFLICT_LOG, META_CONFLICT_WITH, META_CONFLICT_REASON]
+                conn,
+                fq_table,
+                bank_id,
+                str(row["id"]),
+                {},
+                remove=[META_CONFLICT_LOG, META_CONFLICT_WITH, META_CONFLICT_REASON, META_CONFLICT_REASONS, META_SUPERSESSION_CHECKED_AT],
             )
         rep.conflicts_cleaned += 1
     # 3b. coexist records (backlog adjudication)
@@ -598,9 +675,11 @@ async def rollback_batch(conn, fq_table, *, bank_id: str, batch_id: str) -> Roll
     for row in coex:
         log = [e for e in _split(_meta(row["metadata"]).get(META_COEXIST_LOG)) if not e.endswith(tag)]
         if log:
-            await _merge_meta(conn, fq_table, bank_id, str(row["id"]), {META_COEXIST_LOG: ",".join(log)})
+            await _merge_meta(
+                conn, fq_table, bank_id, str(row["id"]), {META_COEXIST_LOG: ",".join(log)}, remove=[META_SUPERSESSION_CHECKED_AT]
+            )
         else:
-            await _merge_meta(conn, fq_table, bank_id, str(row["id"]), {}, remove=[META_COEXIST_LOG])
+            await _merge_meta(conn, fq_table, bank_id, str(row["id"]), {}, remove=[META_COEXIST_LOG, META_SUPERSESSION_CHECKED_AT])
         rep.coexist_cleaned += 1
     # 4. review marks
     res = await conn.fetch(
