@@ -107,6 +107,8 @@ class EmitPathTests(unittest.TestCase):
             self.assertFalse((Path(home) / '.evolving-profile/audit/host-fit.jsonl').exists())
             return recall._with_entry_guidance('', record=True)
 
+    # 本用例校验 legacy 注入排布（绑定行在最前、候选不按相关度筛）；annotate 档见 test_injection_layout.py
+    @patch.dict(os.environ, {'EVOLVING_PROFILE_INJECTION_MODE': 'legacy'})
     def test_claude_output_fits_with_the_binding_line_counted(self):
         with tempfile.TemporaryDirectory() as home:
             self.assertGreater(len(oversize()), 9000)
