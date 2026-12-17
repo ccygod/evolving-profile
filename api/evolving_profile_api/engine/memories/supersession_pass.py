@@ -84,6 +84,8 @@ Answer:
 - "coexist" if they are about different subjects, different attributes, if B merely adds
   detail, or if each was true at its own time (separate events, history, plans vs. outcomes).
 - "conflict" if they clash but you cannot tell which one is current.
+If A also contains other information that B does not cover and that is still valid (another
+attribute, another item, more context), answer "coexist": replacing A would hide that part.
 Return JSON with "verdict" and a one-sentence "reason"."""
 
 
