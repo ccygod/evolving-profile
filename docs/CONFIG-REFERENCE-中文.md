@@ -28,6 +28,13 @@ python3 host-adapter/mechanism-registry.py check     # 找"有开关没登记 / 
 | `RECALL_STABLE_ORDERING` | **开** | 分数相等时按 id 打破并列（SQL、Python 排序、融合、图臂预算截断） | 并列项次序可能随运行变化，同一查询两次结果可能不同 |
 | `RECALL_FUSION_WEIGHTS` | 空（= 原 RRF） | 按臂加权的融合，如 `graph:0.5,value:1`；臂名限 `semantic,bm25,graph,temporal,value`；写错的项被忽略并告警，权重 0 表示丢弃该臂的票 | 恢复等权 RRF |
 | `RECALL_COVERAGE_REPORT` | 关 | 召回响应里附 `coverage`：范围总数、各臂候选数、饱和臂、各截断点、是否穷尽 | 响应不带覆盖信息 |
+| `RECALL_ALIAS_EXPANSION` | 关 | 查询时别名展开：查询里提到的实体名或别名，把它的其他名称并入关键词臂与数值臂（`RECALL_ALIAS_MAX_TERMS`，默认 12，限制并入的词数）。作者本机题库离线对比净效果为负，没有测过就不要开 | 不做别名展开 |
+| `RECALL_QUERY_REWRITE` | 关 | 首轮检索偏弱时（语义臂最高分低于 `RECALL_QUERY_REWRITE_MIN_TOP_SCORE` 0.89，或语义臂与关键词臂的共同候选少于 `RECALL_QUERY_REWRITE_MIN_AGREEMENT` 1 条，或候选总数少于 `RECALL_QUERY_REWRITE_MIN_CANDIDATES` 5 条）让模型给 `RECALL_QUERY_REWRITE_VARIANTS`（3）个改写并合并；`RECALL_QUERY_REWRITE_TIMEOUT` 8 秒，`RECALL_QUERY_REWRITE_DAILY_CALLS` 每进程每天 300 次；任何失败都只是没有变体 | 不改写，不调模型 |
+| `RECALL_POOL_FOLLOWS_BUDGET` | 关 | 重排器为透传型时，候选池跟随调用方的 token 预算，不用固定的配置值 | 候选池大小固定 |
+| `RECALL_EMBEDDING_GUARD` | 关 | 检索前比较 bank 戳记的嵌入模型标识与运行中的模型；不一致时跳过稠密类检索臂（语义、图、时间）并在响应里写明；未戳记的 bank 行为不变。戳记是显式运维动作（`api/tools/stamp_embedding_model.py`） | 不校验 |
+| `RECALL_SUFFICIENCY_SIGNAL` | 关 | 响应里附 `signals.sufficiency`（`sufficient`/`partial`/`insufficient`/`not_applicable`）：数值、时间、版本问点与多对象问句里每个对象是否出现在返回候选里。只标注 | 没有该信号 |
+| `RECALL_CROSS_LAYER_CHECK` | 关 | 对前 10 条结果附 `signals.cross_layer`：事实、观察、原文三层一致（`consistent`）、冲突（`conflict`）或只有一层（`single_layer`）。只标注 | 没有该信号 |
+| `EMBEDDING_MODEL_TAG` | 空 | 手动设置、混进嵌入模型标识的标签，用于同名模型权重被替换的情况 | — |
 
 调用方参数（不是开关，是每次调用可传）：`include_superseded`（布尔，默认 false）与 `as_of`（ISO 时间，只写日期时按当天 23:59:59+08:00）。
 
@@ -41,6 +48,8 @@ python3 host-adapter/mechanism-registry.py check     # 找"有开关没登记 / 
 | `delivery.annotate.char_budget` | 24000 | 整包字符预算；超出时每条压到不少于 `min_item_chars`，不删条目 | — |
 | `delivery.annotate.preview_chars` | 1200 | 单条预览长度；过长时保留关键句而不是只截开头 | — |
 | `delivery.annotate.min_item_chars` | 240 | 压缩时单条最少保留字符 | — |
+| `delivery.annotate.compact_rows` | 随附配置为 `true` | 过半行取值相同的字段提到包头 `row_defaults`；重复的文档 id 与项目名换短别名（全名放包头）；时间只留日期 | 每行重复全部字段，体积约增三分之一 |
+| `delivery.annotate.low_confidence_preview_chars` | 120 | 低置信候选只给命中词附近的关键句，最多这么多字符（120 是作者本机开发集上"不掉命中的最短值"） | 低置信候选用完整的 `preview_chars` |
 | `delivery.model_tiers` | 空数组 | 按规范化后的模型标识覆盖投递档，如 `[{"match": "正则", "mode": "legacy"}]`，先匹配先用 | 全部走 `delivery.mode` |
 | `delivery.injection.mode` | 随附配置 `annotate`；缺省 `legacy` | 每轮注入排布：固定前缀跨轮不变、已送达固定块去重、候选偏好按相关度展开 | `legacy`：6.2 的注入方式 |
 | 环境变量 `EVOLVING_PROFILE_RECALL_DELIVERY_MODE` | 未设 | 临时覆盖 `delivery.mode`（评测 A/B 用） | — |
@@ -181,3 +190,15 @@ python3 host-adapter/mechanism-registry.py check     # 找"有开关没登记 / 
 | `api/evolving_profile_api/alembic/versions/a7c1d2e3f4b5_supersession_columns_in_alembic.py` | 建议；对已有取代列的库是空操作 | 把 6.2.3 用独立 SQL 加的取代列纳入 alembic 链；幂等；降级是空操作 |
 | `events/ddl/002_forward_intents.sql` | 仅启用 `EP_FORWARD_INTENTS` 时 | 前瞻意图表 |
 | `events/ddl/003_proactive_decisions.sql` | 仅把主动决策日志写进库时（可选） | 默认写追加文件 |
+
+## 14. 工具暴露、宿主身份与发版工具
+
+| 名称 | 默认 | 作用 | 关掉的后果 |
+| --- | --- | --- | --- |
+| `EVOLVING_PROFILE_TOOL_SURFACE_MODE` | 未设（= `legacy`） | 宿主看到哪份 MCP 工具清单：`legacy`（原有工具）、`both`（新旧都列，旧工具描述指向新入口）、`facade`（四个入口 `ep_find`、`ep_read`、`ep_status`、`ep_write` 加未映射的写类工具）。旧名在任何模式下都能调用。优先级：本变量 > `tool-surface.json` 里该宿主的值 > 其 `default` > `legacy`；非法值回落 `legacy` | `legacy`：原有工具清单 |
+| `EVOLVING_PROFILE_TOOL_SURFACE_CONFIG` | 状态根目录下的 `tool-surface.json` | 按宿主选暴露方式的文件路径，如 `{"default": "legacy", "hosts": {"codex": "both"}}` | — |
+| `EVOLVING_PROFILE_TOOL_ROUTER_MODE` | `auto` | `auto`：内部路由器决定 `ep_find` 查哪几类记忆；`all`：不判别，五类主来源全查 | — |
+| `EVOLVING_PROFILE_POST_COMPACT`、`EVOLVING_PROFILE_COMPACT_SEQ` | 由 Claude 桥接设置 | 压缩后第一次提问时设为 `1` 与递增序号；读路径可据此拼交接卡 | 不设：没有压缩后信号 |
+| `EVOLVING_PROFILE_AGENT_NAME` | 未设 | 只用于归因的调用方名称（不触发宿主命名空间绑定） | 归因回落到 `unidentified:<入口名>` |
+| `config/trace-retention.json`（状态根目录，可选） | 内置默认 | 覆盖 `scripts/ep-trace-lifecycle.py` 的保留策略：回执轨迹 180 天后压缩（不删）；评测结果保留；worker 运行归档超过 90 天只列删除候选，加 `--enable-delete` 才放行 | 用默认 |
+| `benchmarks/run_7_0.py` | dry-run | 打印命令、API 开关组合与预估词元；只有同时给 `--execute --budget-tokens N --api-started-with 组合` 才会运行，一次一个组合，对独立的 API 实例 | 不运行 |
