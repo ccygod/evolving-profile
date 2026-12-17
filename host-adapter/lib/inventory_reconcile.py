@@ -27,7 +27,7 @@ except ImportError:  # 作为顶层模块加载（测试）
     import coverage_intent  # type: ignore
 
 SWITCH_ENV = "EP_RESEARCH_INVENTORY_RECONCILE"
-DEFAULT_ENABLED = False  # 由量出来的数据决定，见 log/D8-盘点对账报告.md
+DEFAULT_ENABLED = True  # 量出来：dev 154/169 不降、盘点漏项 41.1% 到 26.4%、P90 约 1.3 倍（D8 报告）
 UNIT_PAGE = 200            # 单页最多取多少条记忆行
 UNIT_MAX_CHARS = 60000
 ENTITY_LIMIT = 300         # 实体清单最多多少个名字
