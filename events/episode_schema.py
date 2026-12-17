@@ -131,6 +131,21 @@ def problems_text(v: dict, limit: int = 8) -> str:
     return "\n".join(lines)
 
 
+def turn_ref(turn_times: dict, default: datetime | None):
+    """条目级参照时间：相对时间（"下周三"）按**条目所属回合**的时间换算，不是会话最后一回合。
+
+    条目的锚点（[T:宿主/会话前8位/回合号]）若在 turn_times 里，取其中最早的回合时间（话是那时说的）；
+    都不在则退回 default（会话最后一回合）。返回的可调用对象可作为 normalize/apply_ops 的 ref。"""
+    def ref(item: dict):
+        times = [turn_times[a] for a in item_anchors(item) if a in turn_times]
+        return min(times) if times else default
+    return ref
+
+
+def _ref_for(ref, item: dict):
+    return ref(item) if callable(ref) else ref
+
+
 def normalize(doc: dict, now: datetime, ref: datetime | None = None) -> dict:
     """补默认值：条目 id、status、updated_at；绝对时间由确定性代码填（G4）。不改原话。"""
     import timeparse
@@ -148,8 +163,9 @@ def normalize(doc: dict, now: datetime, ref: datetime | None = None) -> dict:
                 it["anchors"] = item_anchors(it)
             if col == "timeline":
                 it.setdefault("state", "in_progress")
-            if ref is not None and it.get("when_raw"):
-                timeparse.annotate_when(it, ref)
+            item_ref = _ref_for(ref, it)
+            if item_ref is not None and it.get("when_raw"):
+                timeparse.annotate_when(it, item_ref)
     return doc
 
 
@@ -370,8 +386,9 @@ def apply_ops(doc: dict, ops: list, allowed: set[str], now: datetime, ref: datet
         import timeparse
         for col in touched:
             for it in doc[col]:
-                if it.get("when_raw"):
-                    timeparse.annotate_when(it, ref)
+                item_ref = _ref_for(ref, it)
+                if it.get("when_raw") and item_ref is not None:
+                    timeparse.annotate_when(it, item_ref)
     return {"doc": doc, "applied": applied, "rejected": rejected, "touched_columns": sorted(touched)}
 
 

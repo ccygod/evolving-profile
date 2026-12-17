@@ -132,8 +132,43 @@ def render_card(card: dict) -> str:
 
 
 # ------------------------------------------------------------------ 按会话 id 取纪要
-def find_summary_file(session_id: str, root: str | None = None) -> str | None:
+def _db_path_lookup(session_id: str) -> str | None:
+    """用 summaries 表里的路径定位（按 key 取，不扫目录）。连库失败或没有行时返回 None，由调用方退回扫描。"""
+    try:
+        import summarize as sm
+        conn = sm._open_readonly()
+    except Exception:  # noqa: BLE001 - 读路径不能因库不可用而失败
+        return None
+    try:
+        want = session_id.split(":", 1)[-1]
+        cur = conn.cursor()
+        cur.execute("SELECT path FROM ep_events.summaries WHERE level = 'session' AND (key = %s OR key = split_part(key, ':', 1) || ':' || %s "
+                    "OR split_part(key, ':', 2) LIKE %s || '%%') AND status <> 'rejected' ORDER BY (key = %s) DESC, generated_at DESC LIMIT 1",
+                    (session_id, want, want, session_id))
+        row = cur.fetchone()
+        return row[0] if row else None
+    except Exception:  # noqa: BLE001
+        return None
+    finally:
+        try:
+            conn.rollback()
+            conn.close()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def find_summary_file(session_id: str, root: str | None = None, path_lookup=None) -> str | None:
+    """先按 summaries 表的路径定位；用默认根目录时才连库（给了 root 的调用方如测试不连库），
+    库里没有再退回线性扫描。path_lookup(session_id) 可注入（返回相对 root 的路径）。"""
+    use_default_root = root is None
     root = root or SUMMARY_ROOT
+    lookup = path_lookup if path_lookup is not None else (_db_path_lookup if use_default_root else None)
+    if lookup is not None:
+        rel = lookup(session_id)
+        if rel:
+            full = rel if os.path.isabs(rel) else os.path.join(root, rel)
+            if os.path.isfile(full):
+                return full
     base = os.path.join(root, "session")
     if not os.path.isdir(base):
         return None
@@ -158,8 +193,8 @@ def find_summary_file(session_id: str, root: str | None = None) -> str | None:
     return (exact or hits)[0][0]
 
 
-def handoff_card(session_id: str, root: str | None = None, max_chars: int | None = None) -> dict:
-    p = find_summary_file(session_id, root)
+def handoff_card(session_id: str, root: str | None = None, max_chars: int | None = None, path_lookup=None) -> dict:
+    p = find_summary_file(session_id, root, path_lookup)
     if not p:
         return {"found": False, "session_key": session_id}
     with open(p, encoding="utf-8") as fh:
