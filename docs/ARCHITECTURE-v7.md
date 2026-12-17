@@ -122,7 +122,7 @@ the routing guard last. A stable block already delivered in this session and unc
 
 **Capability tiers** (`config/model-tiers.json`, `host-adapter/lib/model_tiers.py`): strong / medium / weak define the item count, preview length, whether low-confidence candidates are expanded, length of the usage note,
 how many preferences are expanded, and whether the routing advice is a suggestion or a requirement. The deciding order is local comparison > manual override > static tier of a known model > leaderboard prior > default
-(default and unidentified models land on medium, whose values equal today's `annotate`). **Note: tier configuration and resolution are implemented, but the read path does not yet take its parameters from the tier.**
+(default and unidentified models land on medium, whose values equal today's `annotate`). **The read path takes its parameters from the tier only when `EVOLVING_PROFILE_MODEL_TIER_DELIVERY` is on (default off); the weak tier's retrieval parameters equal the medium tier's, only the presentation differs.** The tier used is recorded in the turn trace.
 
 ## 4. Receipts, signals and evaluation (workstream B)
 
@@ -136,7 +136,7 @@ how many preferences are expanded, and whether the routing advice is a suggestio
 ## 5. Utility and flywheel (workstreams K and J)
 
 - **Utility loop** (`host-adapter/lib/utility_*.py`): nightly paired replay (with / without memory), cross-family blind judging, root-cause triage, five-level credits kept per host family, demotion suggestions and a dashboard.
-  Dry-run by default; posterior sampling, policy routing and the local arbiter are off. **Not yet wired into the read path.**
+  Dry-run by default; posterior sampling, policy routing and the local arbiter are off. The only read-path connection is an annotation: when a credit store exists each candidate gets a compact `utility_hint` (no filtering, no re-ordering; no store, no cost).
 - **Flywheel** (`host-adapter/lib/flywheel_*.py`): rule cards (rationale, conditions, review date), frozen-snapshot and three-state replay, a mechanical veto, batching with anti-flip-flop, a rule dependency graph with bisection,
   sunset, and a skeleton of a model-swap pipeline. Switches that change behaviour are off by default.
 
@@ -161,9 +161,28 @@ The guard test `guidance/test_llm_single_entry.py` fails when any file spells ou
 ## 8. Knowledge plane, episode summaries and process memory
 
 - **Knowledge-base governance** (`host-adapter/lib/kb_governance.py`): four-branch routing with an undoable merge ledger, proposal self-check, dependency and drift checks, zero-result triage, review cadence, contradiction scan.
-- **Episode summaries** (`events/`): six-column summaries, entry-level increments, deterministic time parsing, structured handoff cards; forward intents and proactive actions stop at the shadow layer.
-- **Process memory**: memoised relevance classification for `agent_recall` (on by default, output byte-identical); the distillation gate, load policy, three-layer provenance and conflict order are implemented, off by default and not wired in.
+- **Episode summaries** (`events/`): six-column summaries, entry-level increments, deterministic time parsing, structured handoff cards, a scheduler (`summarize_pending.py`), deterministic day / week / project roll-ups, a forward-intent store with a due-intent lookup, and a proactive decision function. Everything except the handoff card stops short of the read path: the hook delivers a card after a compaction, but does not call the due-intent lookup or the proactive decision in this release.
+- **Process memory**: memoised relevance classification for `agent_recall` (on by default, output byte-identical); an optional derived search view that keeps raw tool receipts out of retrieval; an append-only journal for writes; stale temporary files are quarantined; the distillation gate, load policy, version fields, trust routing and conflict order are connected to their write or read points but off by default.
 
 ## 9. Relation to v6
 
 The v6 document stays: [ARCHITECTURE-v6.md](ARCHITECTURE-v6.md). The v6 model router, scheduler, event bus and code/data separation remain the foundation of 7.0 and are not described again here.
+
+## 10. Hosts: fit, signals, stripping and attribution
+
+- **Capability matrix** (`config/host-capabilities.v1.json`, machine-readable): per host the injection limit (`limits.inline_context_chars`), which hooks and signals exist, what is verified and what is a known gap. `host-adapter/lib/host_fit.py` reads the limits; a host not in the matrix gets the conservative default (see `EVOLVING_PROFILE_HOST_FIT_UNKNOWN_LIMIT`).
+- **Fit to the limit** (`host_fit.fit_injection`): an over-long injection is shrunk in a fixed order (delivered stable blocks to markers, older four steps, task-state values, low-confidence previews, preferences to ids, fewer candidates, hard cut last). The binding header, the handoff card and the routing tail are never dropped, and the result is guaranteed not to exceed the limit.
+- **After a compaction** the Claude bridge marks the first prompt (`EVOLVING_PROFILE_POST_COMPACT`, a counter) and clears its delivered-block bookkeeping; Codex reports `source=compact`; the read path then injects a handoff card (`lib/handoff_entry.py` → `events/handoff.py`). A user message that is itself a compaction-continuation summary is dropped from capture, in the shared desktop converter and in its degraded fallback.
+- **One stripper for host-inserted blocks** (`host-adapter/lib/host_block_strip.py`, standard library only): removes EP's own injected blocks (paired, self-closing deduplication markers, with attributes, nested) and `system-reminder` blocks from what is recorded as the user's words: leading blocks always, middle and trailing EP blocks only when they match this session's delivery record, so a sample the user pasted is kept. The Codex reader, the WorkBuddy reader and the Claude desktop converter share it; text inside code fences is kept. Codex puts injections in the `developer` role, which capture never reads, so the stripper is a second line of defence there.
+- **Attribution.** `lib/host_identity.py` normalises host aliases and model ids (the thinking-level suffix is removed; `<synthetic>` placeholders are filtered); the shared client and the controller send `X-EP-Host` / `X-EP-Host-Model` (and `X-EP-Synthetic` for evaluation or probe traffic); the API records them in LLM-trace and audit metadata (`HOST_ATTRIBUTION`, `AUDIT_SYNTHETIC_MARK`) and offers `GET …/llm-requests/by-host`. An unidentifiable caller is recorded as `unidentified:<entry name>`, never as a guessed host.
+- **Probes** (`host-adapter/lib/host_integration/probes.py`, `scripts/ep-injection-probe.py`): generate the exact command to run per host and run the hook chain end to end; whether a host is *verified* still needs a human to send one message in it.
+
+## 11. Preferences, second round
+
+The write side has three guards (one-off requests are not made stable, "for now" is not made permanent, an inferred preference needs independent signals or lands in the situational layer; the vocabulary is configurable and negation-aware). Publication can pre-screen a new candidate against live preferences and ask the model to judge only the few pairs that look contradictory (coexist, supersede, pending; every landing is journaled and reversible), merge outcome-signal evidence (weighted by repair cost: the user rewriting a draft is the strongest, silent acceptance the weakest) into the confidence inputs, and, in scored review, require a floor of user-authored evidence. Back-fill steps (scope, dimension, promotion, sample re-review) are dry-run batch tools with per-record journals. A read-only effectiveness report relates each preference's injections to later corrections but draws no conclusion without a control group. Read-side governance fields and "hard predicates" are off by default.
+
+## 12. Lifecycle across export, import and backup
+
+The supersession chain, the warm tier, the retired-memory archive and the claim tombstones travel with a bank export (archive v2) and are restored by the importer with identifiers re-mapped; the admin backup lists the two extra tables; the OpenAPI document and the TypeScript client are regenerated from the code and guarded by a test. See [DEPLOYMENT.md](DEPLOYMENT.md#export-import-and-backup).
+
+Known gaps of all of the above are on one page: [KNOWN-LIMITATIONS.md](KNOWN-LIMITATIONS.md).

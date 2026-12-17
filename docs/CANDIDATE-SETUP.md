@@ -1,5 +1,7 @@
 # Install this candidate, not an older remote branch / 候选包安装入口
 
+> **Status note (7.0 documentation round) / 状态说明：** this page records the **5.1.4 candidate** and is kept as history; its version numbers, branch names and commands are not the current ones. For the current installation and upgrade path read [DEPLOYMENT.md](DEPLOYMENT.md) and its ["Upgrading to 7.0"](DEPLOYMENT.md#upgrading-to-70) section; for the current release state read [RELEASE-LEDGER.md](RELEASE-LEDGER.md). 本页记录的是 5.1.4 候选版，作为历史保留；其中的版本号、分支名与命令不是当前的。当前安装与升级请看 [DEPLOYMENT-中文.md](DEPLOYMENT-中文.md) 的"升级到 7.0"一节，发布状态看 [RELEASE-LEDGER.md](RELEASE-LEDGER.md)。
+
 [English overview](../README.md) · [中文介绍](../README-中文.md) · [Agent usage](AGENT-USAGE.md)
 
 Use the current **release/5.1.4** branch or a named verified archive. The immutable

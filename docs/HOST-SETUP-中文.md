@@ -166,6 +166,16 @@ macOS 通常在 `~/Library/Application Support/Claude/` 下；先备份再合并
 
 完整验收见[部署指南](DEPLOYMENT-中文.md#7-验收和排错)。宿主行为、协议结果和业务回执分开记录。
 
+## 7.0：宿主侧有什么变化
+
+- **机器可读的能力矩阵**：`config/host-capabilities.v1.json` 记录每个宿主的注入上限、钩子与信号、哪些验证过、哪些是已知缺口。请把你在用的每个宿主的真实上限填进去：矩阵里没有的宿主会被裁到保守默认（9000 字符，除非用 `EVOLVING_PROFILE_HOST_FIT_UNKNOWN_LIMIT` 另设）。
+- **只有 Claude 系宿主报告压缩信号。** Claude 桥接给压缩后的第一条提问打标记，读路径据此注入交接卡；Codex 报 `source=compact`；其他宿主没有地方承载它，所以压缩后不会出现交接卡。
+- **Codex、WorkBuddy、Claude 桌面端记录的用户文字用同一套清理**：EP 自己的块与宿主的 `system-reminder` 块被剥掉（消息中段与结尾的块只在能对上本会话送达记录时才剥；`EP_STRIP_REMINDER_REQUIRES_DELIVERY` 把这一条也用到 `system-reminder`）；代码围栏里的文字保留；本身就是压缩续接摘要的用户消息不记录。Codex 的注入落在 `developer` 角色，捕获从不读它。
+- **宿主身份**：共用客户端与控制器带 `X-EP-Host`、`X-EP-Host-Model`；MCP 的 `clientInfo` 只记录、不用来猜宿主，除非设 `EVOLVING_PROFILE_MCP_CLIENTINFO_HOST=on`。认不出的调用方是 `unidentified:<入口名>`。
+- **验证仍然是每个宿主手动做。** `host-adapter/lib/host_integration/probes.py` 为每个宿主打印要执行的命令；只有一个人在该宿主里发了一句话、并且回执出现，才算验证过。豆包、Antigravity、Trae 用的辅助脚本在本仓库之外：它们的归因与剥离行为不在本版覆盖范围内，Antigravity 的第一次注入是否留在后续调用的上下文里没有验证。观察期内 Claude Code CLI 没有流量，实际上应当视为未验证。
+- **从宿主压缩摘要抽出来的记忆**（宿主模型写的回顾，曾被当成用户说的话入库）现在不再被捕获，存量可以用 `api/tools/mark_host_generated_sources.py` 打标；标记会存在这类行上，但读路径目前还没有任何地方把它显示出来。
+- **Windows 与其他宿主**：不变，见 [host-integrations](host-integrations/README-中文.md)。
+
 ## 官方参考（2026-10-17 核对）
 
 - [Codex MCP](https://developers.openai.com/codex/mcp)、[Hooks](https://developers.openai.com/codex/hooks)
