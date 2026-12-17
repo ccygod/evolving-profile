@@ -9,7 +9,7 @@ from pathlib import Path
 SCHEMA='evolving-profile.data-sidecars.v1'
 FILES=(
  'process-memory/records.json',
- 'guidance-v1/guidance.sqlite3','guidance-v1/worker-state.json','retention/worker-state.json',
+ 'guidance-v1/guidance.sqlite3','guidance-v1/worker-state.json','guidance-v1/worker-baseline.json','retention/worker-state.json',
  'memory-os/state.sqlite3',
  'context/context-index.json','context/context-bank-associations.json','context/context-incremental.sqlite',
  'control-plane/semantic-directives.jsonl','control-plane/verified-actions.jsonl',

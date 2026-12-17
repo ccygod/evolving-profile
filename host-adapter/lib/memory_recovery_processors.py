@@ -422,6 +422,9 @@ class ProcessorAdapter:
             rows=observation.fetch_inputs()
             fingerprints={str(r['id']):observation.observation_fingerprint(r) for r in rows}
             worker=read_json(self.e.state_root/'guidance-v1/worker-state.json',{})
+            # The worker keeps its confirmed baseline in its own file; the status file may lack it.
+            baseline=read_json(self.e.state_root/'guidance-v1/worker-baseline.json',{})
+            if isinstance(baseline.get('seen_observation_fingerprints'),dict): worker=baseline
             completed=read_json(self.e.root/'guidance-fingerprints'/f'{fingerprint(job["bank_id"])}.json',{})
             from guidance_worker import changed_observation_ids
             # Respect automatic worker success watermark; own watermark is
