@@ -71,6 +71,117 @@ def dedupe_instruction(event, session_id, context):
         return context, 0
 
 
+COMPACT_DIR = BASE / 'compact-state'
+MODEL_DIR = BASE / 'session-model'
+COMPACT_FIRST_PROMPT_MAX_AGE = 24 * 3600   # 压缩标记超过一天没等到下一轮提问就作废，避免很久以后的提问被误当成"压缩后首轮"
+
+
+def _safe_key(session_id, agent_id=''):
+    key = ''.join(c for c in str(session_id) if c.isalnum() or c in '-_')[:120] or 'unknown'
+    agent = ''.join(c for c in str(agent_id or '') if c.isalnum() or c in '-_')[:60]
+    return f'{key}.{agent}' if agent else key
+
+
+def _read_json(path):
+    try:
+        return json.loads(Path(path).read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return {}
+
+
+def _write_json(path, value):
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(path.name + '.tmp')
+        tmp.write_text(json.dumps(value, ensure_ascii=False), encoding='utf-8')
+        os.replace(tmp, path)
+    except OSError:
+        pass
+
+
+def _host_identity():
+    """lib/host_identity 在运行副本的 host-adapter 里；仓库里跑测试时在相邻目录。取不到就退回不带转录回退的最小行为。"""
+    for root in (ADAPTERS, Path(__file__).resolve().parent.parent / 'host-adapter'):
+        if (root / 'lib' / 'host_identity.py').is_file():
+            if str(root) not in sys.path:
+                sys.path.insert(0, str(root))
+            try:
+                from lib import host_identity
+                return host_identity
+            except Exception:
+                return None
+    return None
+
+
+def session_model(event, incoming, session_id, now=None):
+    """主代理这一轮用的模型。UserPromptSubmit 的输入不带 model（近 30 天桌面端 97% 的提问回执因此没有模型），
+    所以任何带 model 的主代理事件都把它记进会话缓存，提问事件从缓存取；缓存没有再读转录尾部。
+    子代理（有 agent_id）可能用别的模型，不写缓存。返回 (模型或空串, 来源)。"""
+    hid = _host_identity()
+    cache = MODEL_DIR / (_safe_key(session_id) + '.json')
+    given = ''
+    if hid is not None:
+        given = hid.resolve_model_id('bridge', {'model': incoming.get('model')}, {})
+        given = '' if hid.is_unidentified(given) else given
+    elif isinstance(incoming.get('model'), str):
+        given = incoming['model'].strip()
+    if given:
+        if not incoming.get('agent_id'):
+            _write_json(cache, {'model': given, 'at': time.time(), 'event': event})
+        return given, 'input'
+    if incoming.get('agent_id'):
+        return '', 'subagent_no_model'
+    cached = _read_json(cache).get('model')
+    if cached:
+        return str(cached), 'session_cache'
+    if hid is not None:
+        found = hid.model_from_transcript(incoming.get('transcript_path'))
+        if found:
+            _write_json(cache, {'model': found, 'at': time.time(), 'event': 'transcript'})
+            return found, 'transcript'
+    return '', 'none'
+
+
+def compact_signal(event, incoming, session_id, now=None):
+    """压缩后首轮的标志（PRD C5 宿主侧）。Claude Code 的事件顺序：PreCompact（输入带 trigger）-> 压缩 ->
+    SessionStart（source=compact）-> 下一次 UserPromptSubmit。这里把"这是压缩后首轮"可靠地传给适配器：
+    SessionStart(compact) 与压缩后的第一次提问各带一次 ep_post_compact，其余事件不带。
+    重新注入交接卡由读路径做，本函数只给信号。子代理自己的压缩只记在自己的键下，不影响主会话。
+    返回 None 或 {'post_compact': True, 'phase', 'trigger', 'seq'}。"""
+    now = time.time() if now is None else now
+    agent = str(incoming.get('agent_id') or '')
+    path = COMPACT_DIR / (_safe_key(session_id, agent) + '.json')
+    state = _read_json(path)
+    if event == 'precompact':
+        state = {'seq': int(state.get('seq') or 0) + 1, 'trigger': str(incoming.get('trigger') or ''), 'precompact_at': now,
+                 'phase': 'pending'}
+        _write_json(path, state)
+        return {'pre_compact': True, 'trigger': state['trigger'], 'seq': state['seq']}
+    if event == 'session' and str(incoming.get('source') or '') == 'compact':
+        if state.get('phase') not in ('pending', 'session_start_sent') or now - float(state.get('precompact_at') or 0) > COMPACT_FIRST_PROMPT_MAX_AGE:
+            # 没见到对应的 PreCompact（钩子没装或被跳过）：仍按压缩后处理，序号接着往后
+            state = {'seq': int(state.get('seq') or 0) + 1, 'trigger': 'unknown', 'precompact_at': now, 'precompact_missing': True}
+        state['phase'] = 'session_start_sent'
+        _write_json(path, state)
+        return {'post_compact': True, 'phase': 'session_start', 'trigger': state.get('trigger', ''), 'seq': state['seq']}
+    if event == 'recall' and not agent and state.get('phase') in ('pending', 'session_start_sent'):
+        if now - float(state.get('precompact_at') or 0) <= COMPACT_FIRST_PROMPT_MAX_AGE:
+            state['phase'] = 'first_prompt_sent'
+            _write_json(path, state)
+            return {'post_compact': True, 'phase': 'first_prompt', 'trigger': state.get('trigger', ''), 'seq': int(state.get('seq') or 0)}
+        state['phase'] = 'expired'
+        _write_json(path, state)
+    return None
+
+
+def forget_instruction_marker(session_id):
+    """压缩把会话开头送达的使用说明挤出了上下文，之后再送"见本会话开头"的替身就指向一段已不存在的文字。"""
+    try:
+        _marker(session_id).unlink()
+    except OSError:
+        pass
+
+
 EVENTS = {  # event -> (adapter script, timeout seconds, claude hookEventName, may inject context)
     'session':    ('session_start.py',  8,  'SessionStart',     True),
     'recall':     ('recall.py',         60, 'UserPromptSubmit', True),
@@ -197,6 +308,12 @@ def run_adapter(script, payload, timeout):
     env = os.environ.copy()
     env['HINDSIGHT_AGENT_NAME'] = AGENT
     env['EVOLVING_PROFILE_AGENT_NAME'] = AGENT
+    if payload.get('model'):
+        env['EVOLVING_PROFILE_MODEL_ID'] = str(payload['model'])[:120]
+    signal = payload.get('ep_post_compact')
+    if isinstance(signal, dict) and signal.get('post_compact'):
+        env['EVOLVING_PROFILE_POST_COMPACT'] = '1'
+        env['EVOLVING_PROFILE_COMPACT_SEQ'] = str(signal.get('seq') or '')
     py = HOME / '.evolving-profile' / 'runtime' / 'python-3.11' / 'bin' / 'python'
     p = subprocess.run([str(py if py.exists() else sys.executable), str(ADAPTERS / script)],
                        input=json.dumps(payload, ensure_ascii=False), text=True,
@@ -223,6 +340,17 @@ def main():
     payload = dict(incoming)
     payload['session_id'] = session_id
     payload.setdefault('hook_event_name', hook_name)
+    # 宿主与模型标识：带进每个适配器的输入，识别不出的才由适配器记 unidentified:<入口>
+    payload['host_id'] = AGENT
+    model, model_src = session_model(event, incoming, session_id)
+    if model:
+        payload['model'] = model
+    compact = compact_signal(event, incoming, session_id)
+    if compact and compact.get('pre_compact'):
+        forget_instruction_marker(session_id)
+        payload['ep_pre_compact'] = compact
+    elif compact:
+        payload['ep_post_compact'] = compact
     tstate, nrec = 'n/a', None
     if event in ('session', 'recall', 'retain', 'precompact', 'posttool'):
         path, nrec, tstate = normalize_transcript(incoming.get('transcript_path') or '', session_id)
@@ -264,7 +392,7 @@ def main():
         print(json.dumps({'hookSpecificOutput': {'hookEventName': hook_name, 'additionalContext': context}}, ensure_ascii=False))
     log(event, host=AGENT, entrypoint=os.environ.get('CLAUDE_CODE_ENTRYPOINT', ''), session=session_id[:12], sid_full=session_id, transcript_stem=Path(incoming.get('transcript_path') or '').stem, payload_keys=sorted(incoming.keys()), transcript=tstate, transcript_records=nrec,
         adapter_rc=rc, out_chars=len(out), injected_chars=len(context) if may_inject else 0, dedup_saved=saved,
-        adapter_wanted_decision=decision_seen, stderr_head=(err[:160] if rc != 0 else ''), ms=round((time.time() - t0) * 1000), **extra)
+        adapter_wanted_decision=decision_seen, model=model, model_src=model_src, compact=compact, stderr_head=(err[:160] if rc != 0 else ''), ms=round((time.time() - t0) * 1000), **extra)
 
 
 if __name__ == '__main__':

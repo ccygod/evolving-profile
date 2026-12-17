@@ -1,0 +1,241 @@
+{
+  "schema": "ep.config-contract.v7",
+  "revision": "2026-12-17.1",
+  "note": "EP 7.0 配置契约：每个配置文件的 schema 版本、7.0 新增的键与默认值、从 6.2 升上来缺省时的行为。校验与迁移脚本 host-adapter/lib/host_integration/config_contract.py 读它；默认只报告，--write-missing 才补缺的段（先备份）。位置前缀：runtime: = <状态根>/runtime/，state: = <状态根>/。default_from=shipped 表示默认值取随附配置文件（config/ 下同名文件）里同路径的值，避免在这里重复整段。",
+  "files": [
+    {
+      "id": "recall-policy",
+      "location": "runtime:config/recall-policy.json",
+      "shipped": "recall-policy.json",
+      "schema": "evolving-profile.recall-policy.v1",
+      "required": true,
+      "changes": [
+        {"path": "delivery", "kind": "section", "default_from": "shipped", "absent_behavior": "读路径按 legacy：相关度闸门拒绝低相关候选、首页 6 条、6.2 的注入方式，与 6.2 逐字节相同"},
+        {"path": "delivery.mode", "kind": "key", "default": "annotate", "absent_behavior": "代码默认 legacy；随附配置为 annotate（标注不拒绝）"},
+        {"path": "delivery.annotate.max_results", "kind": "key", "default": 60, "absent_behavior": "annotate 档用代码内置的 60"},
+        {"path": "delivery.annotate.api_max_tokens", "kind": "key", "default": 6000, "absent_behavior": "同上"},
+        {"path": "delivery.annotate.char_budget", "kind": "key", "default": 24000, "absent_behavior": "同上"},
+        {"path": "delivery.annotate.preview_chars", "kind": "key", "default": 1200, "absent_behavior": "同上"},
+        {"path": "delivery.annotate.min_item_chars", "kind": "key", "default": 240, "absent_behavior": "同上"},
+        {"path": "delivery.model_tiers", "kind": "key", "default": [], "absent_behavior": "全部模型走 delivery.mode"},
+        {"path": "delivery.injection.mode", "kind": "key", "default": "annotate", "absent_behavior": "每轮注入按 legacy 排布（6.2 方式）"}
+      ]
+    },
+    {
+      "id": "model-tiers",
+      "location": "runtime:config/model-tiers.json",
+      "shipped": "model-tiers.json",
+      "schema": "evolving-profile.model-tiers.v1",
+      "required": false,
+      "new_file": true,
+      "changes": [
+        {"path": "defaults.unidentified", "kind": "key", "default": "medium", "absent_behavior": "认不出的模型按 medium"},
+        {"path": "defaults.unseen", "kind": "key", "default": "medium", "absent_behavior": "没见过的新模型按 medium"},
+        {"path": "prior.enabled", "kind": "key", "default": false, "absent_behavior": "不抓榜单"},
+        {"path": "review.auto_apply", "kind": "key", "default": false, "absent_behavior": "调档建议只出报告，不自动写入"},
+        {"path": "review.interval_days", "kind": "key", "default": 30, "absent_behavior": "每 30 天复核"}
+      ],
+      "absent_file_behavior": "model_tiers.load_config 返回内置最小配置：所有模型 medium，不抓榜单，投递参数不分档"
+    },
+    {
+      "id": "mechanism-registry",
+      "location": "runtime:config/mechanism-registry.json",
+      "shipped": "mechanism-registry.json",
+      "schema": "evolving-profile.mechanism-registry.v1",
+      "required": false,
+      "new_file": true,
+      "changes": [
+        {"path": "sunset.review_days", "kind": "key", "default": 90, "absent_behavior": "90 天未复验的 model_workaround 类机制建议休眠"},
+        {"path": "sunset.auto_dormant", "kind": "key", "default": false, "absent_behavior": "到期只出清单，不自动关闭机制"}
+      ],
+      "absent_file_behavior": "mechanism-registry.py list/check 无登记可查；各机制开关照常工作，只是没有登记与日落清单"
+    },
+    {
+      "id": "utility",
+      "location": "runtime:config/utility.json",
+      "shipped": "utility.json",
+      "schema": "ep.utility.v1",
+      "required": false,
+      "new_file": true,
+      "changes": [
+        {"path": "replay.nightly_max_turns", "kind": "key", "default": 12, "absent_behavior": "模块内置默认"},
+        {"path": "replay.nightly_max_tokens", "kind": "key", "default": 400000, "absent_behavior": "模块内置默认"},
+        {"path": "replay.high_leverage_fraction", "kind": "key", "default": 0.12, "absent_behavior": "模块内置默认"},
+        {"path": "replay.control_fraction", "kind": "key", "default": 0.05, "absent_behavior": "模块内置默认"},
+        {"path": "replay.first_delivery_leverage", "kind": "key", "default": false, "absent_behavior": "不把首次送达算高杠杆"},
+        {"path": "judge.require_different_family", "kind": "key", "default": true, "absent_behavior": "裁判须与执行模型不同家族"},
+        {"path": "judge.swap_positions", "kind": "key", "default": true, "absent_behavior": "A/B 位置互换各判一次"},
+        {"path": "demotion.suggest_enabled", "kind": "key", "default": true, "absent_behavior": "出降级建议清单"},
+        {"path": "demotion.apply_enabled", "kind": "key", "default": false, "absent_behavior": "不真的降级"},
+        {"path": "thompson_ranking.enabled", "kind": "key", "default": false, "absent_behavior": "排序不变（数据门，默认关）"},
+        {"path": "policy_router.enabled", "kind": "key", "default": false, "absent_behavior": "不路由（影子，默认关）"},
+        {"path": "arbiter.enabled", "kind": "key", "default": false, "absent_behavior": "不使用仲裁器（数据门，默认关）"}
+      ],
+      "absent_file_behavior": "效用闭环各模块用内置默认；所有数据门与影子保持关闭"
+    },
+    {
+      "id": "eval-gate",
+      "location": "runtime:config/eval-gate.json",
+      "shipped": "eval-gate.json",
+      "schema": "ep.eval-gate.v1",
+      "required": false,
+      "new_file": true,
+      "changes": [
+        {"path": "protected_paths", "kind": "section", "default_from": "shipped", "absent_behavior": "没有受保护路径，门禁不拦任何提交"},
+        {"path": "insufficient_evidence", "kind": "key", "default": "warn", "absent_behavior": "证据不足只警告"}
+      ],
+      "absent_file_behavior": "硬门禁不生效（B9 未接入）"
+    },
+    {
+      "id": "host-integrations",
+      "location": "runtime:config/host-integrations.v1.json",
+      "shipped": "host-integrations.v1.json",
+      "schema": "ep.host-registry.v1",
+      "required": true,
+      "changes": [
+        {"path": "revision", "kind": "key", "default_from": "shipped", "absent_behavior": "revision 不同只说明注册表版本不同；档案内容以文件为准"}
+      ]
+    },
+    {
+      "id": "host-capabilities",
+      "location": "runtime:config/host-capabilities.v1.json",
+      "shipped": "host-capabilities.v1.json",
+      "schema": "ep.host-capabilities.v1",
+      "required": false,
+      "new_file": true,
+      "changes": [],
+      "absent_file_behavior": "宿主能力表缺失：注入限长退回 lib/host_fit.DEFAULT_HOST_LIMITS（只有 Claude 三种宿主 9000），其余宿主不限长；C6 探针清单无法按宿主生成"
+    },
+    {
+      "id": "preference-governance",
+      "location": "runtime:guidance/preference_governance.json",
+      "shipped": null,
+      "schema": "ep.preference-governance.v1",
+      "required": false,
+      "new_file": true,
+      "changes": [
+        {"path": "switches.review_provider_error_as_unreviewed", "kind": "key", "default": true, "absent_behavior": "代码默认开"},
+        {"path": "switches.review_mode_scored", "kind": "key", "default": false, "absent_behavior": "沿用旧的六项全真才过"},
+        {"path": "switches.review_recheck_queue", "kind": "key", "default": true, "absent_behavior": "代码默认开"},
+        {"path": "switches.write_guards", "kind": "key", "default": true, "absent_behavior": "代码默认开"},
+        {"path": "switches.conflict_auto_supersede", "kind": "key", "default": false, "absent_behavior": "关"},
+        {"path": "switches.governance_view_fields", "kind": "key", "default": false, "absent_behavior": "读取结果没有 governance 字段"},
+        {"path": "switches.hard_predicates_always", "kind": "key", "default": false, "absent_behavior": "没有 hard_predicates 字段"},
+        {"path": "switches.assistant_compensation_filter", "kind": "key", "default": false, "absent_behavior": "补偿规则对所有宿主可见"},
+        {"path": "review.pass_line", "kind": "key", "default": 0.7, "absent_behavior": "代码默认 0.7"}
+      ],
+      "absent_file_behavior": "全部开关取代码默认（与上表默认一致）"
+    },
+    {
+      "id": "knowledge-plane",
+      "location": "state:knowledge-plane/config.json",
+      "shipped": null,
+      "schema": "evolving-profile.knowledge-plane",
+      "schema_match": "prefix",
+      "required": true,
+      "changes": [
+        {
+          "path": "governance",
+          "kind": "section",
+          "default": {"route_enabled": false, "dedupe_enabled": false, "dedupe_containment": 0.9, "dedupe_min_chars": 40, "signals_enabled": true, "reports_enabled": true, "cadence_enabled": false, "contradiction_enabled": false, "contradiction_max_calls": 20},
+          "absent_behavior": "整段缺省全取默认（与这里的默认一致）：提案按原流程写入，不做重复驳回，不出复核节奏清单"
+        },
+        {
+          "path": "flywheel",
+          "kind": "section",
+          "default": {"card_enabled": true, "reports_enabled": true, "sunset_list_enabled": true, "resident_list_enabled": true, "replay_snapshot_enabled": true, "replay_runs": 3, "gate_enabled": false, "gate_rule_budget": 40, "gate_run_tests": false, "gate_separation_enabled": false, "batch_enabled": false, "batch_min_signals": 5, "batch_max_signals": 10, "cooldown_days": 7, "structural_review_patches": 3, "structural_review_window_days": 30, "auto_dormant_enabled": false, "sunset_days": 90, "discover_enabled": false, "discover_reask_hours": 48, "inject_audit_enabled": false, "judge_deterministic_first": true, "judge_exclude_executor_family": true, "judge_rotation_days": 7, "judge_candidates": ["codex-default"], "niche_profile_enabled": false, "coalition_prune_enabled": false},
+          "absent_behavior": "整段缺省全取默认（与这里的默认一致）：规则卡与只读报告开，自动改动类（门禁、攒批、自动休眠、夜间自发现）全部关"
+        }
+      ]
+    },
+    {
+      "id": "guidance-settings",
+      "location": "state:config/guidance-settings.json",
+      "shipped": null,
+      "schema": "evolving-profile.guidance-settings",
+      "schema_match": "prefix",
+      "required": false,
+      "changes": [],
+      "note": "7.0 没有新增键；host_inline_limits 若存在，覆盖 lib/host_fit 的默认限长"
+    },
+    {
+      "id": "release-manifest",
+      "location": "runtime:config/release-manifest.json",
+      "shipped": "release-manifest.json",
+      "schema": null,
+      "required": false,
+      "changes": [],
+      "note": "U6 要求随 7.0 升级；7.0 的键由发布清单（U11）接管，这里只核对能解析"
+    },
+    {
+      "id": "route-registry",
+      "location": "runtime:config/route-registry.json",
+      "shipped": "route-registry.json",
+      "schema": null,
+      "required": false,
+      "changes": [],
+      "note": "同上"
+    },
+    {
+      "id": "scenario-coverage-contract",
+      "location": "runtime:config/scenario-coverage-contract.json",
+      "shipped": "scenario-coverage-contract.json",
+      "schema": "segment_coverage.v1",
+      "required": false,
+      "changes": []
+    },
+    {
+      "id": "guidance-v1",
+      "location": "state:guidance-v1/guidance-v1.json",
+      "shipped": null,
+      "schema": null,
+      "required": true,
+      "changes": [],
+      "note": "含主库 bank id，只核对能解析"
+    }
+  ],
+  "env": [
+    {
+      "scope": "api",
+      "file": "state:profiles/evolving-profile-api.env",
+      "prefix": "EVOLVING_PROFILE_API_",
+      "vars": [
+        {"name": "MEMORY_SUPERSESSION_ENABLED", "default": "false"},
+        {"name": "MENTAL_MODEL_ENTRIES", "default": "false"},
+        {"name": "RECALL_CJK_BM25", "default": "false"},
+        {"name": "NATIVE_CJK_BANKS", "default": ""},
+        {"name": "RECALL_CJK_BM25_COLUMN", "default": "search_vector_cjk_v1"},
+        {"name": "RECALL_VALUE_CHANNEL", "default": "false"},
+        {"name": "RECALL_VALUE_CHANNEL_LIMIT", "default": "200"},
+        {"name": "RECALL_SEMANTIC_EXACT", "default": "false"},
+        {"name": "RECALL_STABLE_ORDERING", "default": "true"},
+        {"name": "RECALL_FUSION_WEIGHTS", "default": ""},
+        {"name": "RECALL_COVERAGE_REPORT", "default": "false"}
+      ]
+    },
+    {
+      "scope": "host-adapter",
+      "file": null,
+      "prefix": "",
+      "vars": [
+        {"name": "EVOLVING_PROFILE_RECALL_DELIVERY_MODE", "default": ""},
+        {"name": "EVOLVING_PROFILE_INJECTION_MODE", "default": ""},
+        {"name": "EVOLVING_PROFILE_TURN_TRACE", "default": "1"},
+        {"name": "EVOLVING_PROFILE_TZ", "default": "Asia/Shanghai"},
+        {"name": "EVOLVING_PROFILE_HOST_ID", "default": ""},
+        {"name": "EVOLVING_PROFILE_MODEL_ID", "default": ""},
+        {"name": "EVOLVING_PROFILE_POST_COMPACT", "default": ""},
+        {"name": "EP_HANDOFF_MAX_CHARS", "default": "1200"},
+        {"name": "EP_EPISODE_SIX_COLUMN", "default": "0"},
+        {"name": "EP_FORWARD_INTENTS", "default": "0"},
+        {"name": "EP_PROACTIVE_MODE", "default": "off"},
+        {"name": "EVOLVING_PROFILE_PROCESS_RELEVANCE_MEMO", "default": "1"}
+      ]
+    }
+  ],
+  "headers": {
+    "note": "7.0 A6：调 API 与控制器的请求统一带的两个头，由 lib/host_identity.attribution_headers 生成",
+    "host": "X-EP-Host",
+    "host_model": "X-EP-Host-Model"
+  }
+}

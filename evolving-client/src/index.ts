@@ -340,6 +340,10 @@ export class EvolvingProfileClient {
       tagGroups?: Array<TagGroupLeaf | TagGroupAndInput | TagGroupOrInput | TagGroupNotInput>;
       /** Optional per-stage score floors, e.g. {semantic: 0.2, final: 0.5}. 'semantic' and 'keyword' are retrieval-level cutoffs; 'reranker' and 'final' are applied to the scored results after reranking. Any omitted stage imposes no floor. */
       minScores?: MinScores;
+      /** EP 7.0 D/E: also return results that a newer memory superseded (default: only current ones). Each result's metadata then carries ep_superseded_by / ep_superseded_at. */
+      includeSuperseded?: boolean;
+      /** EP 7.0 E: recall the state of the bank as of this moment (ISO 8601); memories valid at that time, including ones superseded later. */
+      asOf?: string | Date;
       signal?: AbortSignal;
     }
   ): Promise<RecallResponse> {
@@ -372,6 +376,8 @@ export class EvolvingProfileClient {
         tags_match: options?.tagsMatch,
         tag_groups: options?.tagGroups,
         min_scores: options?.minScores,
+        include_superseded: options?.includeSuperseded,
+        as_of: options?.asOf instanceof Date ? options.asOf.toISOString() : options?.asOf,
       },
       signal: options?.signal,
     });
@@ -966,6 +972,26 @@ export class EvolvingProfileClient {
   }
 
   /**
+   * Read a mental model as pages of at most 10 000 characters (EP 7.0 E4).
+   * Without `page` the result carries the table of contents (`toc`); with `page` it carries
+   * that page's markdown and its entries (`page_entries`). A page out of range is a 404.
+   */
+  async getMentalModelPages(
+    bankId: string,
+    mentalModelId: string,
+    options?: { page?: number; signal?: AbortSignal }
+  ): Promise<MentalModelPagesResult> {
+    const response = await sdk.getMentalModelPages({
+      client: this.client,
+      path: { bank_id: bankId, mental_model_id: mentalModelId },
+      query: options?.page === undefined ? undefined : { page: options.page },
+      signal: options?.signal,
+    });
+
+    return this.validateResponse(response, "getMentalModelPages") as MentalModelPagesResult;
+  }
+
+  /**
    * Get a document by ID. Returns null if not found.
    */
   async getDocument(
@@ -1083,6 +1109,75 @@ export function recallResponseToPromptString(response: RecallResponse): string {
   }
 
   return sections.join("\n\n");
+}
+
+/** One page entry in a mental model table of contents. */
+export interface MentalModelTocEntry {
+  page: number;
+  chars: number;
+  sections: Array<{ id: string; heading: string | null }>;
+  continued: boolean;
+}
+
+/** One entry (block) of a mental-model page, with where it came from. */
+export interface MentalModelPageEntry {
+  section_id: string;
+  id: string;
+  sources: unknown;
+  confirmed_at: string | null;
+  review: unknown;
+}
+
+/** Response of GET /mental-models/{id}/pages (the OpenAPI spec leaves the body untyped, so it is typed here). */
+export interface MentalModelPagesResult {
+  id: string;
+  name?: string | null;
+  total_pages: number;
+  total_chars: number;
+  entries: { sections: number; entries: number; list_items: number };
+  /** Present when no page was requested. */
+  toc?: MentalModelTocEntry[];
+  /** Present when a page was requested. */
+  page?: number;
+  markdown?: string;
+  continued?: boolean;
+  page_entries?: MentalModelPageEntry[];
+}
+
+/**
+ * Lifecycle and source-authority keys the API puts in a recall result's `metadata` (EP 7.0).
+ * All values are strings in the wire format; absent keys mean "not set".
+ */
+export interface EpResultMetadata {
+  ep_superseded_by?: string;
+  ep_superseded_at?: string;
+  ep_supersedes?: string;
+  ep_valid_from?: string;
+  ep_valid_to?: string;
+  ep_needs_review?: string;
+  ep_needs_review_reason?: string;
+  ep_conflict_with?: string;
+  ep_conflict_reason?: string;
+  ep_retired_reason?: string;
+  ep_source_authority?: string;
+  ep_source_authority_basis?: string;
+  ep_lifecycle_view?: string;
+}
+
+/** The `ep_*` keys of a recall result's metadata, typed; other keys are dropped. */
+export function epMetadata(result: { metadata?: { [key: string]: unknown } | null }): EpResultMetadata {
+  const out: { [key: string]: string } = {};
+  for (const [key, value] of Object.entries(result.metadata ?? {})) {
+    if (key.startsWith("ep_") && value !== undefined && value !== null) {
+      out[key] = typeof value === "string" ? value : JSON.stringify(value);
+    }
+  }
+  return out as EpResultMetadata;
+}
+
+/** True when the recall result was superseded by a newer memory (only seen with includeSuperseded or asOf). */
+export function isSuperseded(result: { metadata?: { [key: string]: unknown } | null }): boolean {
+  return Boolean(epMetadata(result).ep_superseded_by);
 }
 
 // Re-export types for convenience

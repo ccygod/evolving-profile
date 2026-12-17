@@ -36,7 +36,12 @@ AUTOMATED_PREFIX = ('<scheduled-task', '[SCHEDULED TASK - AUTOMATED FIRING')
 # The desktop host puts its own context blocks in front of what the person typed, in the
 # same user entry ("<system-reminder>…</system-reminder>\n继续"). Skipping the entry by its
 # first characters dropped the person's words with them, so leading blocks are removed first.
-LEADING_HOST_BLOCK = re.compile(r'^\s*<(system-reminder|ep_[\w-]*|evolving_profile[\w-]*)\b[^>]*>[\s\S]*?</\1>\s*')
+# EP 7.0 的注入有两种形态都要认得：成对块（<tag ...>…</tag>）和去重换成的一行标记（<tag ... deduped="…"/>，自闭合）。
+# 只认成对块时，自闭合标记会挡住后面的剥离，整条用户消息被当成 EP 注入丢掉（用户原话进不了转录），
+# 或者让 EP 自己的注入文字进入被记忆的对话（自我污染）。自闭合那支必须排在成对那支前面。
+_HOST_TAG = r'(?:system-reminder|ep_[\w-]*|evolving_profile[\w-]*)'
+LEADING_HOST_BLOCK = re.compile(
+    r'^\s*(?:<' + _HOST_TAG + r'\b[^>]*?/>|<(?P<tag>' + _HOST_TAG + r')\b[^>]*(?<!/)>[\s\S]*?</(?P=tag)>)\s*')
 HOST_EVENT_PREFIX = ('<side-sessions-event', '<ci-monitor-event', '<task-notification>')
 
 

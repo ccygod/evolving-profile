@@ -15,8 +15,21 @@ READ_TOOLS=frozenset({'memory_check','user_preference','refresh_runtime_guidance
 INBOX_WRITE_TOOLS=frozenset({'kb_propose','kb_note','kb_ledger','ep_write'})  # ep_write 只转调左边三个  # kb_note / kb_ledger 只追加信号、标签与案例，不改规则正文
 
 
+def host_declared():
+    """进程是否声明了宿主（环境变量 EVOLVING_PROFILE_HOST_ID）。没声明的是历史上的 stdio 直连入口。"""
+    return (os.environ.get('EVOLVING_PROFILE_HOST_ID') or '').strip().lower()
+
+
 def governed_mode():
-    return os.environ.get('EVOLVING_PROFILE_ACCESS_MODE')=='read-only' or os.environ.get('EVOLVING_PROFILE_HOST_ID','codex')!='codex'
+    """显式声明为非 codex 的宿主、或只读模式，走受限工具集。
+
+    没有声明宿主（空）的进程保持原行为：不受治理。这是有意保留的，不是"默认当成 codex"：豆包的桥接脚本
+    （doubao/ep.py）为了不触发命名空间绑定而清掉全部宿主变量，并依赖这条路径；线上 MCP 由启动脚本绑定宿主，
+    只有绕过启动脚本直接起模块的进程才会走到这里。要收紧它，先让豆包桥接改用 EVOLVING_PROFILE_AGENT_NAME
+    声明归属（该变量只影响归因，不触发命名空间），再把这里改成"未声明即受治理"，见 U 报告。"""
+    if os.environ.get('EVOLVING_PROFILE_ACCESS_MODE')=='read-only':return True
+    declared=host_declared()
+    return bool(declared) and declared!='codex'
 
 
 def allowed_tool_names(profile,authorization):

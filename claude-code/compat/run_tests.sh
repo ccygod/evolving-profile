@@ -18,8 +18,8 @@ for d in config controller guidance ham-os status console; do [[ -e ${LIVE:h}/$d
 cp -R $LIVE $S/host-adapter 2>/dev/null
 rc=0
 
-echo "== 1. are the patches intact in the staged copy of the live files?"
-$PY -I $CC/compat/desktop_compat_patches.py check --adapter $S/host-adapter || rc=1
+echo "== 1. compat patches: retired in 7.0 (now built into host-adapter); nothing to check"
+[[ -f $S/host-adapter/lib/host_identity.py ]] || { echo "   FAIL: lib/host_identity.py missing in the staged host-adapter"; rc=1; }
 
 echo "== 2. compat tests (patcher, origin_agent, desktop roots + discovery, settle period, host_id label)"
 out=$(HOME=$S/home PYTHONPATH=$S/host-adapter:$CC:${EP_API_SRC:-${CC:h}/api} $PY -m unittest discover -s $CC/compat/tests -p 'test_*.py' 2>&1); st=$?

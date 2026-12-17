@@ -1,5 +1,13 @@
 #!/usr/bin/env python3
-"""Idempotent re-apply of the Claude Desktop compatibility patches to EP's host-adapter.
+"""【已退役，EP 7.0】本脚本不再改任何文件：`check` / `apply` 都只打印"已退役"并以 0 退出。
+
+退役原因：它要打的四处补丁，7.0 的 host-adapter 已经内置（retain.py / retention_worker.py 用 lib/host_identity 记 origin_agent，
+recall.py 的收据 host_id 同理，session_paths 由 scenario_source_roots 给出桌面端转录目录）。补丁里写死的
+`or 'codex'` 默认值正是 A6 要去掉的：识别不出宿主时现在记 `unidentified:<入口>`。
+目前没有任何调用方还依赖它改文件（install.sh、run_tests.sh、ep_desktop_health 已改为不再调用）。
+文件保留以便老安装包的 `apply` 不报"找不到文件"；下面的原说明留作历史。
+
+Idempotent re-apply of the Claude Desktop compatibility patches to EP's host-adapter.
 
 Why this exists: EP releases keep copies of host-adapter under runtime/releases/. If an EP upgrade overwrites the live
 files, desktop compatibility silently disappears (no error, data is just mislabelled / invisible to scenario summaries).
@@ -120,13 +128,14 @@ def cmd_apply(adapter, dry):
     return rc
 
 
+RETIRED_MESSAGE = ("desktop_compat_patches.py 已退役（EP 7.0）：补丁内容已并入 host-adapter，不再需要，也不会修改任何文件。"
+                   "宿主识别见 host-adapter/lib/host_identity.py。")
+
+
 def main(argv=None):
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("command", choices=["check", "apply"])
-    ap.add_argument("--adapter", default=str(DEFAULT_ADAPTER))
-    ap.add_argument("--dry-run", action="store_true")
-    a = ap.parse_args(argv)
-    return cmd_check(a.adapter) if a.command == "check" else cmd_apply(a.adapter, a.dry_run)
+    """退役：不解析参数，不碰文件。"""
+    print(RETIRED_MESSAGE)
+    return 0
 
 
 if __name__ == "__main__":

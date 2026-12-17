@@ -2,7 +2,7 @@ import json, os, tempfile, unittest, uuid, sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from lib.session_paths import session_roots
+from lib.session_paths import scenario_source_roots, session_roots
 from lib.context_incremental import ContextIncremental
 
 
@@ -14,10 +14,12 @@ class DesktopRootTest(unittest.TestCase):
     def tearDown(self):
         self.t.cleanup()
 
-    def test_real_codex_layout_includes_desktop_rollouts(self):
-        roots = session_roots(self.home / ".codex" / "sessions")
-        self.assertEqual(roots, [self.home / ".codex" / "sessions", self.home / ".codex" / "archived_sessions",
-                                 self.home / ".evolving-profile" / "claude-code" / "rollouts"])
+    def test_scenario_source_roots_include_desktop_rollouts(self):
+        # 7.0：桌面端转换后的转录目录由 scenario_source_roots 统一给出，不再靠补丁往 session_roots 里塞
+        roots = scenario_source_roots(self.home / ".evolving-profile")
+        self.assertIn(self.home / ".evolving-profile" / "claude-code" / "rollouts", roots)
+        self.assertEqual(session_roots(self.home / ".codex" / "sessions"),
+                         [self.home / ".codex" / "sessions", self.home / ".codex" / "archived_sessions"])
 
     def test_other_roots_are_untouched(self):
         self.assertEqual(session_roots(self.home / "sessions"), [self.home / "sessions", self.home / "archived_sessions"])
@@ -37,7 +39,7 @@ class DesktopRootTest(unittest.TestCase):
             {"role": "user", "content": "桌面端的一句话", "timestamp": "2026-10-23T14:06:00Z"},
             {"role": "assistant", "content": "桌面端的回答", "timestamp": "2026-10-23T14:06:05Z"}]) + "\n")
         self.assertEqual(dr.write_rollout(ds, str(tp), "/private/var/empty")["rollout"], "written")
-        w = ContextIncremental(str(self.home / "state"), str(self.home / ".codex" / "sessions"), debounce=0,
+        w = ContextIncremental(str(self.home / "state"), [str(self.home / ".codex" / "sessions"), str(dr.ROOT)], debounce=0,
                                bank_id="test-bank", session_ids=None, new_after=None)
         d = w.discover(limit=64)
         self.assertEqual(d["source_sessions"], 2)

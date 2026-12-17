@@ -16,6 +16,7 @@
     "build": "tsup",
     "clean": "rm -rf dist",
     "generate": "npx @hey-api/openapi-ts",
+    "generate:spec": "cd .. && env -u EVOLVING_PROFILE_API_DATABASE_URL PYTHONPATH=api python3 evolving-client/scripts/export-openapi.py evolving-client/openapi/evolving-profile-api.json",
     "prepublishOnly": "npm run build",
     "test": "jest",
     "test:deno": "deno test --no-check --allow-env --allow-net --unstable-sloppy-imports --preload=tests/deno_setup.ts tests/main_operations.test.ts"
