@@ -240,6 +240,18 @@
             }
           },
           {
+            "name": "include_superseded",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "description": "Also show retired / superseded observations (only matters with the derived-layer filter on)",
+              "default": false,
+              "title": "Include Superseded"
+            },
+            "description": "Also show retired / superseded observations (only matters with the derived-layer filter on)"
+          },
+          {
             "name": "authorization",
             "in": "header",
             "required": false,
@@ -451,6 +463,18 @@
               "default": 0,
               "title": "Offset"
             }
+          },
+          {
+            "name": "include_superseded",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "description": "Also list retired / superseded observations (only matters with the derived-layer filter on)",
+              "default": false,
+              "title": "Include Superseded"
+            },
+            "description": "Also list retired / superseded observations (only matters with the derived-layer filter on)"
           },
           {
             "name": "authorization",
@@ -2014,7 +2038,9 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/MentalModelPagesResponse"
+                }
               }
             }
           },
@@ -6705,6 +6731,24 @@
             "description": "Offset for pagination"
           },
           {
+            "name": "synthetic",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "exclude: hide eval/probe rows; only: show just them",
+              "title": "Synthetic"
+            },
+            "description": "exclude: hide eval/probe rows; only: show just them"
+          },
+          {
             "name": "authorization",
             "in": "header",
             "required": false,
@@ -7190,6 +7234,95 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/LLMRequestStatsResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/default/banks/{bank_id}/llm-requests/by-host": {
+      "get": {
+        "tags": [
+          "LLM Traces"
+        ],
+        "summary": "LLM request usage grouped by host",
+        "description": "Read-only: LLM request counts and token sums grouped by the host and host model that triggered them (X-EP-Host / X-EP-Host-Model; background work is labelled background:<type>).",
+        "operationId": "llm_request_by_host",
+        "parameters": [
+          {
+            "name": "bank_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Bank Id"
+            }
+          },
+          {
+            "name": "operation",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Filter by operation",
+              "title": "Operation"
+            },
+            "description": "Filter by operation"
+          },
+          {
+            "name": "period",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "description": "Time period: 1d, 7d, or 30d",
+              "default": "7d",
+              "title": "Period"
+            },
+            "description": "Time period: 1d, 7d, or 30d"
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LLMRequestByHostResponse"
                 }
               }
             }
@@ -11225,6 +11358,95 @@
         "title": "LLMCallTrace",
         "description": "A single LLM call made during reflect."
       },
+      "LLMRequestByHostGroup": {
+        "properties": {
+          "host_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Host Id",
+            "description": "X-EP-Host, 'background:<type>', or null for old rows"
+          },
+          "host_model_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Host Model Id"
+          },
+          "count": {
+            "type": "integer",
+            "title": "Count"
+          },
+          "errors": {
+            "type": "integer",
+            "title": "Errors"
+          },
+          "input_tokens": {
+            "type": "integer",
+            "title": "Input Tokens"
+          },
+          "output_tokens": {
+            "type": "integer",
+            "title": "Output Tokens"
+          },
+          "total_tokens": {
+            "type": "integer",
+            "title": "Total Tokens"
+          }
+        },
+        "type": "object",
+        "required": [
+          "count",
+          "errors",
+          "input_tokens",
+          "output_tokens",
+          "total_tokens"
+        ],
+        "title": "LLMRequestByHostGroup",
+        "description": "LLM usage of one (host, host model) pair."
+      },
+      "LLMRequestByHostResponse": {
+        "properties": {
+          "bank_id": {
+            "type": "string",
+            "title": "Bank Id"
+          },
+          "period": {
+            "type": "string",
+            "title": "Period"
+          },
+          "start": {
+            "type": "string",
+            "title": "Start"
+          },
+          "groups": {
+            "items": {
+              "$ref": "#/components/schemas/LLMRequestByHostGroup"
+            },
+            "type": "array",
+            "title": "Groups"
+          }
+        },
+        "type": "object",
+        "required": [
+          "bank_id",
+          "period",
+          "start",
+          "groups"
+        ],
+        "title": "LLMRequestByHostResponse",
+        "description": "GET /llm-requests/by-host: LLM request counts and token sums grouped by triggering host."
+      },
       "LLMRequestEntry": {
         "properties": {
           "id": {
@@ -12550,6 +12772,40 @@
           "would_persist": true
         }
       },
+      "MentalModelEntryCounts": {
+        "properties": {
+          "sections": {
+            "type": "integer",
+            "title": "Sections"
+          },
+          "entries": {
+            "type": "integer",
+            "title": "Entries"
+          },
+          "list_items": {
+            "type": "integer",
+            "title": "List Items"
+          },
+          "with_sources": {
+            "type": "integer",
+            "title": "With Sources",
+            "default": 0
+          },
+          "needs_review": {
+            "type": "integer",
+            "title": "Needs Review",
+            "default": 0
+          }
+        },
+        "type": "object",
+        "required": [
+          "sections",
+          "entries",
+          "list_items"
+        ],
+        "title": "MentalModelEntryCounts",
+        "description": "Entry statistics of a whole mental model."
+      },
       "MentalModelFactCounts": {
         "properties": {
           "retrieved": {
@@ -12607,6 +12863,181 @@
         ],
         "title": "MentalModelListResponse",
         "description": "Response model for listing mental models."
+      },
+      "MentalModelPageEntry": {
+        "properties": {
+          "section_id": {
+            "type": "string",
+            "title": "Section Id"
+          },
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "sources": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Sources",
+            "description": "Memory ids the entry rests on"
+          },
+          "confirmed_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Confirmed At"
+          },
+          "review": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Review",
+            "description": "Set ('reason@batch') when a source was superseded"
+          }
+        },
+        "type": "object",
+        "required": [
+          "section_id",
+          "id"
+        ],
+        "title": "MentalModelPageEntry",
+        "description": "One entry (block) on a mental-model page and where it came from."
+      },
+      "MentalModelPageSection": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "heading": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Heading"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id"
+        ],
+        "title": "MentalModelPageSection",
+        "description": "A section heading listed in a page of the mental-model table of contents."
+      },
+      "MentalModelPagesResponse": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "total_pages": {
+            "type": "integer",
+            "title": "Total Pages"
+          },
+          "total_chars": {
+            "type": "integer",
+            "title": "Total Chars"
+          },
+          "entries": {
+            "$ref": "#/components/schemas/MentalModelEntryCounts"
+          },
+          "toc": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/MentalModelTocEntry"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Toc"
+          },
+          "page": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Page"
+          },
+          "markdown": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Markdown"
+          },
+          "continued": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Continued"
+          },
+          "page_entries": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/MentalModelPageEntry"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Page Entries"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "total_pages",
+          "total_chars",
+          "entries"
+        ],
+        "title": "MentalModelPagesResponse",
+        "description": "GET /mental-models/{id}/pages: the table of contents, or one page with its entries.\n\n``toc`` is present when no ``page`` was requested; ``page``, ``markdown``, ``continued`` and\n``page_entries`` are present when one was (the response omits the other group)."
       },
       "MentalModelRefreshScope": {
         "properties": {
@@ -13049,6 +13480,41 @@
         ],
         "title": "MentalModelRetraction",
         "description": "Facts the document cited that no longer exist, and what was done about them.\n\nA retraction is the one refresh input that is *invisible* in every other\nreport: the fact is gone from the bank, so it appears in no recall, no tool\ncall, and no supporting-fact list. Without this, a refresh that quietly\ndeleted a paragraph — or quietly declined to — leaves no evidence of why."
+      },
+      "MentalModelTocEntry": {
+        "properties": {
+          "page": {
+            "type": "integer",
+            "title": "Page",
+            "description": "1-based page number"
+          },
+          "chars": {
+            "type": "integer",
+            "title": "Chars",
+            "description": "Characters of markdown on the page"
+          },
+          "sections": {
+            "items": {
+              "$ref": "#/components/schemas/MentalModelPageSection"
+            },
+            "type": "array",
+            "title": "Sections"
+          },
+          "continued": {
+            "type": "boolean",
+            "title": "Continued",
+            "description": "True when the page starts in the middle of a section"
+          }
+        },
+        "type": "object",
+        "required": [
+          "page",
+          "chars",
+          "sections",
+          "continued"
+        ],
+        "title": "MentalModelTocEntry",
+        "description": "One page of a mental model's table of contents."
       },
       "MentalModelTraceToolCall": {
         "properties": {
@@ -14173,6 +14639,18 @@
             "title": "Query Timestamp",
             "description": "ISO format date string (e.g., '2023-05-30T23:40:00'). Used as the query-time anchor for relative temporal expressions and recency scoring."
           },
+          "scoring_now": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scoring Now",
+            "description": "ISO timestamp used as 'now' for recency scoring only (replaying an old query with the scores it had then). Does not affect temporal-expression parsing. Defaults to query_timestamp when given, else the current time."
+          },
           "include": {
             "$ref": "#/components/schemas/IncludeOptions",
             "description": "Options for including additional data (entities are included by default)",
@@ -14397,6 +14875,19 @@
             ],
             "title": "Coverage",
             "description": "How much the recall looked at: scope size, per-arm candidate counts, cut points, and whether it was exhaustive (EP 7.0 M3, D8). Present only when the server enables EVOLVING_PROFILE_API_RECALL_COVERAGE_REPORT."
+          },
+          "signals": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Signals",
+            "description": "Retrieval labels (EP 7.0 M3 round 2): rewrite / alias expansion / embedding-model guard / evidence sufficiency / cross-layer agreement. Each key appears only when its server switch is on. They annotate results; nothing is removed because of them."
           }
         },
         "type": "object",
