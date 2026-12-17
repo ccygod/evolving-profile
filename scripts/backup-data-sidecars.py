@@ -281,6 +281,9 @@ def permitted_archive_path(name):
  if '..' in Path(relative).parts:return False
  if relative in FILES or relative in {'memory-os/capture/capture-replay-baseline.json','restore-metadata/pg-source-dependencies.json'}:return True
  if relative.startswith(ep7.CONFIG_ARCHIVE_DIR+'/'):return relative.count('/')==1 and relative.split('/',1)[1] in set(ep7.CONFIG_NAMES)|set(ep7.LOCAL_CONFIG_NAMES)
+ flat=ep7.BACKUP_FLAT_DIRS.get(str(Path(relative).parent))
+ if flat and Path(relative).suffix in flat:
+  return not any(part.startswith('.') or any(marker in part for marker in ('.pre-','.bak','.tmp')) for part in Path(relative).parts)
  for tree,suffixes in ep7.BACKUP_TREES.items():
   if relative.startswith(tree+'/') and Path(relative).suffix in suffixes:
    return not any(part.startswith('.') or any(marker in part for marker in ('.pre-','.bak','.tmp')) for part in Path(relative).parts)
@@ -596,6 +599,12 @@ def build(state_root,home_root,output,report_path,*,capture_snapshot=None,core_s
      source=Path(directory)/filename
      if source.suffix in ep7.BACKUP_TREES[name] and not any(marker in filename for marker in ('.pre-','.bak','.tmp')):
       add(source,'ep/'+str(source.relative_to(state_root)),'ep7_state',scan_refs=False);ep7_included.append(str(source.relative_to(state_root)))
+  for name,suffixes in ep7.BACKUP_FLAT_DIRS.items():
+   root=state_root/name
+   if not root.is_dir() or root.is_symlink():continue
+   for source in sorted(root.iterdir()):
+    if source.is_file() and not source.is_symlink() and source.suffix in suffixes and not source.name.startswith('.') and not any(marker in source.name for marker in ('.pre-','.bak','.tmp')):
+     add(source,'ep/'+str(source.relative_to(state_root)),'ep7_state',scan_refs=False);ep7_included.append(str(source.relative_to(state_root)))
   for filename in ep7.CONFIG_NAMES+ep7.LOCAL_CONFIG_NAMES:
    source=state_root/('config' if filename in ep7.LOCAL_CONFIG_NAMES else 'runtime/config')/filename
    if not source.is_file():continue

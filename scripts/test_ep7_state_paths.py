@@ -96,3 +96,15 @@ def test_process_memory_journal_and_other_70_state_files_are_backed_up_and_scann
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(body)
     assert ep7.uncovered(state) == ["intents/new-store.sqlite"]  # 新增而没登记的文件会被报出来
+
+
+def test_golden_directory_top_level_files_are_backed_up_but_scratch_subdirs_are_not(tmp_path):
+    assert ep7.is_backed_up("eval/memory-golden/staged-v2.jsonl") and ep7.is_backed_up("eval/memory-golden/fixes-pending.json")
+    assert not ep7.is_backed_up("eval/memory-golden/work/draft.json")          # 子目录里的草稿不算
+    assert not ep7.is_backed_up("eval/memory-golden/validate.py")
+    state = tmp_path / "state"
+    for rel in ("eval/memory-golden/staged-v2.jsonl", "eval/memory-golden/work/draft.json", "eval/memory-golden/results/r.json"):
+        path = state / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("{}")
+    assert ep7.uncovered(state) == []

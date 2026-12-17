@@ -49,7 +49,7 @@ PLACEHOLDER_TOKENS = ("[[待发版补" + "：", "[[TBD-AT-" + "RELEASE:")
 PLACEHOLDER_SKIP = {"scripts/release-check.py", "scripts/test_release_check.py"}
 
 UNIT_DIRS = ("host-adapter", "guidance", "controller", "status", "events", "scripts", "api")
-PYTEST_ARGS = ["-q", "-p", "no:cacheprovider", "-o", "asyncio_default_fixture_loop_scope=function", "-rf", "--no-header"]
+PYTEST_ARGS = ["-q", "-p", "no:cacheprovider", "-o", "asyncio_default_fixture_loop_scope=function", "-rfE", "--no-header"]
 
 # 已知既有失败（通用约定列出的，与 7.0 改动无关）。(目录, 节点号片段, 原因)
 KNOWN_FAILURES = (
@@ -57,6 +57,7 @@ KNOWN_FAILURES = (
     ("controller", "test_short_two_character_chinese_subjects_are_valid_graph_anchors", "既有：两字中文主体图谱锚点"),
     ("api", "tests/test_retain.py", "既有：本机没配模型密钥"),
     ("api", "tests/test_mental_models.py", "既有：本机没配模型密钥"),
+    ("api", "tests/test_llm_trace.py::test_real_llm_retain_and_consolidation_traced", "既有：真实模型调用测试，本机没配模型密钥"),
     ("host-adapter", "test_rollback_drill.py", "既有：运行副本里的旧版硬编码了已被清理的 Codex 日期目录，源码仓版本已改为可选跳过"),
 )
 API_FALLBACK_TESTS = ("tests/test_alembic_dag.py", "tests/test_m3_retrieval.py")

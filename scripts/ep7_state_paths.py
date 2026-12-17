@@ -64,6 +64,12 @@ BACKUP_TREES = {
     "retain-failed": {".json"},                                # 写入失败的待重试队列（含负载，可能有用户原话；只进加密备份）
 }
 
+# 目录下"直接放着的"文件（不递归，子目录如临时草稿目录不算）-> 允许的后缀。
+# 题库目录里整理阶段产生的候选、待定修复、盘点等中间文件放在目录第一层，丢了要重新整理。
+BACKUP_FLAT_DIRS = {
+    "eval/memory-golden": {".json", ".jsonl"},
+}
+
 # ---------------------------------------------------------------- 备份：配置（来源 runtime/config，归档名 ep/config-7/<名>）
 # 这些是 7.0 新增或被调过的契约配置；密钥类字段命中时整份跳过并在报告里列出。
 CONFIG_NAMES = (
@@ -153,6 +159,9 @@ def is_backed_up(relative: str) -> bool:
     if rel in BACKUP_FILES or rel in BACKED_UP_ELSEWHERE:
         return True
     suffix = Path(rel).suffix
+    parent = str(Path(rel).parent).replace("\\", "/")
+    if parent in BACKUP_FLAT_DIRS and suffix in BACKUP_FLAT_DIRS[parent]:
+        return True
     for tree, suffixes in BACKUP_TREES.items():
         if rel.startswith(tree + "/") and suffix in suffixes:
             return True
