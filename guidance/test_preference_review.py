@@ -112,7 +112,7 @@ def pub(tmp_path, monkeypatch):
         assert all("scored_item" in item and item["scored_item"]["evidence"] for item in batch)
         return [{"id": item["candidate"]["id"], **behaviour["row"]} for item in batch]
 
-    def fake_payload(candidate, source_map, bank_id):
+    def fake_payload(candidate, source_map, bank_id, with_memory=False):
         sources = [] if candidate["id"] == "c-unreadable" else [
             {"memory_id": mid, "document_id": "d", "chunk_id": "k", "source_text": "用户：以后都这样做事",
              "event_at": "2026-01-01T00:00:00Z", "memory_metadata": _memory(quote="以后都这样做事")["metadata"]}
@@ -213,3 +213,42 @@ def test_replay_counts_without_network():
     assert out["legacy_buckets"] == {"model_partial": 1, "provider_error": 1, "model_unsupported": 1}
     assert out["new_rule"] == {"model_review_user_confirmed": 1, "assistant_only": 1, "hard_fail_evidence": 1}
     assert out["model_judged"] == 2
+
+
+def test_user_authored_has_its_own_floor():
+    # 另两项满分时 user_authored=0.25 恰好 0.7 过线；单独设门槛后不再放行
+    row = {"evidence_ok": True, "user_authored": 0.25, "generalizable": 1, "clear_with_conditions": 1}
+    assert r.verdict(row, _check())["status"] == r.NOT_PASSED
+    assert r.verdict({**row, "user_authored": 0.5}, _check())["status"] == r.PASSED
+    loose = {"review": {**r.load_config()["review"], "min_user_authored": 0.0}}
+    assert r.verdict(row, _check(), loose)["status"] == r.PASSED
+
+
+def test_scored_payload_wiring_uses_memory_text_chunk_text_and_real_state(monkeypatch):
+    """chunk 全文只作 chunk_text，记忆自己的正文作 text，状态取真实值：角色才能从 chunk 里认出来，引文不在 chunk 里也能被发现。"""
+    chunk = json.dumps([{"role": "assistant", "content": "我建议以后所有表格都统一使用三线表风格"},
+                        {"role": "user", "content": "报告里的图表颜色请统一使用蓝灰色系，不要红绿"}], ensure_ascii=False)
+    memories = {"m1": {"state": "valid", "document_id": "d", "chunk_id": "k", "text": "报告里的图表颜色请统一使用蓝灰色系",
+                       "metadata": {}, "tags": ["host:codex"], "mentioned_at": "2026-01-02T00:00:00Z"},
+                "m2": {"state": "valid", "document_id": "d", "chunk_id": "k", "text": "以后所有表格都统一使用三线表风格",
+                       "metadata": {}, "mentioned_at": "2026-01-02T00:00:00Z"},
+                "m3": {"state": "valid", "document_id": "d", "chunk_id": "k", "text": "x",
+                       "metadata": {"source_quote": "不在原文里的引文不在原文里的引文"}, "mentioned_at": "2026-01-02T00:00:00Z"}}
+
+    def fake_get(path, timeout=30):
+        if "/chunks/" in path:
+            return {"document_id": "d", "chunk_text": chunk}
+        return memories[path.rsplit("/", 1)[1]]
+
+    monkeypatch.setattr(p, "get", fake_get)
+    payload = p.source_payload({"id": "c", "evidence_ids": ["m1", "m2", "m3"]}, {}, "b", with_memory=True)
+    by = {s["memory_id"]: s for s in payload["sources"]}
+    assert by["m1"]["memory_text"] == memories["m1"]["text"] and by["m1"]["source_text"] == chunk
+    plain = p.source_payload({"id": "c", "evidence_ids": ["m1"]}, {}, "b")
+    assert "memory_text" not in plain["sources"][0]  # 旧评审路径的载荷形状不变
+    rows = {m: r.source_locator(m, r.locator_memory(by[m]), by[m]["source_text"]) for m in by}
+    assert rows["m1"]["role"] == "user" and rows["m1"]["memory_text"].startswith("报告里")
+    assert rows["m2"]["role"] == "assistant"  # 靠 chunk_text 认出来；改前永远是 unknown
+    assert rows["m3"]["problem"] == "quote_not_in_source" and not rows["m3"]["locatable"]
+    item = r.review_item({"id": "c"}, [rows["m1"]], payload["sources"], with_meta=True)
+    assert item["evidence"][0]["window_kind"] == "user_segment" and "蓝灰色" in item["evidence"][0]["context"]

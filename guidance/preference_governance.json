@@ -30,6 +30,7 @@
   "review": {
     "pass_line": 0.7,
     "min_publish_sources": 2,
+    "min_user_authored": 0.5,
     "provider_error_retry_runs": 6,
     "weights": {
       "user_authored": 0.4,
