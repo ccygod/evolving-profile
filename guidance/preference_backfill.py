@@ -5,6 +5,8 @@
   (b) adjudicate 待复核条目的自动裁决（通过 / 不过并给原因 / 合并到已有条目）；
   (c) rereview  用新评审规则重评旧发布评审里证据可定位的候选——统计在这里做，真正的重评由发布链路在
                 打开 ``EP_PREF_REVIEW_MODE_SCORED=1`` 后完成（它还负责回读原文与发布），见报告的上线步骤。
+                试跑：``--sample N --seed S`` 分层抽 N 条（默认只输出结构与词元估算，不发模型；``--dry-run-prompts`` 同义；
+                加 ``--with-model`` 才发，结果只写 ``--report`` 文件，不写偏好库）。
 
 确定性规则能做的先做掉、不调模型；需要模型的条目（判不准的补偿规则、模糊维度、待复核裁决）走
 ``call_model(..., caller="preference_backfill", priority="background")``，预算触线（BudgetPaused）时保存断点、
@@ -248,6 +250,135 @@ def apply_scope_model(row: dict, result: dict, config: dict) -> dict:
     return {**row, "governance": gov, "needs_model": [], "model_reason": str(result.get("reason") or "")[:200]}
 
 
+# ---- (c') 重评试跑：分层抽样 + 提示词结构 + 小样本真跑 ------------------------------------------------------
+
+STATE_GUIDANCE = STATE_ROOT / "guidance-v1"
+STRATA = ("model_partial", "model_unsupported", "provider_error", "model_supported")
+PASS_BAND = (0.15, 0.85)   # 试跑通过率的“合理区间”：低于下限查提示词/通过线，高于上限查是否放得太松
+
+
+def load_rereview_inputs(run_dir: str | None, review_cache: str | None = None, result_cache: str | None = None) -> tuple[dict, dict]:
+    """旧评审结果与候选正文。优先用运行目录；运行目录已被清理时用跨轮缓存
+    （``publication-review-cache.json`` 的评审＋``observation-result-cache.json`` 的候选行）。"""
+    if run_dir:
+        run = Path(run_dir)
+        state = json.loads((run / "observation-publication" / "state.json").read_text(encoding="utf-8"))
+        dispositions = json.loads((run / "observation-rebuild" / "observation-dispositions.json").read_text(encoding="utf-8"))
+        candidates = {r["id"]: r for r in dispositions.get("results", []) if r.get("disposition") == "guidance_candidate"}
+        return state.get("reviews") or {}, candidates
+    reviews_raw = json.loads(Path(review_cache or STATE_GUIDANCE / "publication-review-cache.json").read_text(encoding="utf-8")).get("entries") or {}
+    rows = json.loads(Path(result_cache or STATE_GUIDANCE / "observation-result-cache.json").read_text(encoding="utf-8")).get("entries") or {}
+    reviews = {cid: entry["review"] for cid, entry in reviews_raw.items() if cid in rows and entry.get("review")}
+    candidates = {cid: rows[cid]["row"] for cid in reviews if rows[cid].get("row", {}).get("disposition") == "guidance_candidate"}
+    return {cid: r for cid, r in reviews.items() if cid in candidates}, candidates
+
+
+def stratified_sample(reviews: dict, n: int, seed: str) -> dict:
+    """按旧规则下的结论分层（partial / unsupported / 网关失败 / supported），层间轮流取、层内按 (seed,id) 哈希序。空层跳过并记下。"""
+    import preference_review as scored
+
+    strata: dict[str, list[str]] = {name: [] for name in STRATA}
+    for cid, review in reviews.items():
+        bucket = scored.classify_legacy_review(review)["bucket"]
+        strata.setdefault(bucket, []).append(cid)
+    for name in strata:
+        strata[name].sort(key=lambda cid: sha256(f"{seed}:{cid}".encode()).hexdigest())
+    picked, cursor = [], {name: 0 for name in strata}
+    while len(picked) < n and any(cursor[name] < len(strata[name]) for name in strata):
+        for name in STRATA:
+            if len(picked) < n and cursor.get(name, 0) < len(strata.get(name, [])):
+                picked.append((name, strata[name][cursor[name]]))
+                cursor[name] += 1
+    return {"picked": picked, "strata_sizes": {name: len(ids) for name, ids in strata.items()},
+            "empty_strata": [name for name in STRATA if not strata.get(name)]}
+
+
+def build_sample_items(picked: list[tuple[str, str]], candidates: dict, fetch) -> dict:
+    """对抽中的候选做确定性预检并组装评审项。``fetch(memory_id) -> (memory, chunk_text)``（本机 API 只读）。"""
+    import preference_review as scored
+
+    prechecked, items = [], []
+    for stratum, cid in picked:
+        candidate = candidates.get(cid) or {"id": cid, "evidence_ids": []}
+        locators, sources = [], []
+        for memory_id in [str(v) for v in candidate.get("evidence_ids") or []]:
+            memory, chunk_text = fetch(memory_id)
+            locators.append(scored.source_locator(memory_id, memory, chunk_text))
+            if chunk_text:
+                sources.append({"memory_id": memory_id, "source_text": chunk_text[:30000]})
+        check = scored.precheck(candidate, locators)
+        row = {"id": cid, "stratum": stratum, "check": check}
+        if check["hard_fail"] or check["assistant_only"]:
+            row["verdict"] = scored.verdict(None if check["hard_fail"] else {}, check)
+            prechecked.append(row)
+            continue
+        item = scored.review_item(candidate, locators, sources, with_meta=True)
+        row["item"] = item
+        items.append(row)
+    return {"prechecked": prechecked, "to_model": items}
+
+
+def prompt_structure(rows: list[dict], batch_size: int = 4) -> dict:
+    """将要发给模型的提示词的长度与结构（不含正文）。"""
+    import preference_review as scored
+    from collections import Counter
+
+    batches, kinds = [], Counter()
+    for index in range(0, len(rows), batch_size):
+        group = rows[index:index + batch_size]
+        clean = [{**row["item"], "evidence": [{k: v for k, v in e.items() if k != "window_kind"} for e in row["item"]["evidence"]]} for row in group]
+        prompt = scored.scored_review_prompt(clean)
+        for row in group:
+            for evidence in row["item"]["evidence"]:
+                kinds[evidence["window_kind"]] += 1
+        batches.append({"items": len(group), "prompt_chars": len(prompt), "prompt_tokens_est": int(len(prompt) / CHARS_PER_TOKEN),
+                        "evidence_per_item": [len(row["item"]["evidence"]) for row in group],
+                        "context_chars_per_item": [sum(len(e["context"]) for e in row["item"]["evidence"]) for row in group]})
+    prompt_tokens = sum(b["prompt_tokens_est"] for b in batches)
+    output_tokens = OUTPUT_TOKENS_PER_ITEM * len(rows)
+    return {"batches": batches, "window_kinds": dict(kinds), "prompt_tokens": prompt_tokens, "output_tokens": output_tokens,
+            "total_tokens": prompt_tokens + output_tokens}
+
+
+def judge_sample(rows: list[dict], cfg: dict, *, batch_size: int = 4, call=None) -> list[dict]:
+    """小样本真跑：评审提示词发给模型（后台优先级、受预算护栏），按新规则合成结论。``BudgetPaused`` 原样抛出。"""
+    import preference_review as scored
+
+    out = []
+    for index in range(0, len(rows), batch_size):
+        group = rows[index:index + batch_size]
+        clean = [{**row["item"], "evidence": [{k: v for k, v in e.items() if k != "window_kind"} for e in row["item"]["evidence"]]} for row in group]
+        results = {r["id"]: r for r in run_model(scored.scored_review_prompt(clean), {i["candidate"]["id"] for i in clean}, cfg, call=call)}
+        for row in group:
+            out.append({**row, "verdict": scored.verdict(results[row["id"]], row["check"])})
+    return out
+
+
+def sample_report(rows: list[dict], seed: str, n: int) -> dict:
+    """试跑结果汇总：通过率（总与分层）、三项分均值、缺什么的归类。只含 id 与分数，不含偏好原文。"""
+    from collections import Counter
+
+    verdicts = [{"id": r["id"], "stratum": r["stratum"], "model_reviewed": r["verdict"].get("model_reviewed", False),
+                 "status": r["verdict"]["status"], "score": r["verdict"]["score"], "scores": r["verdict"].get("scores") or {},
+                 "missing": r["verdict"].get("missing") or [], "reasons": r["verdict"].get("reasons") or [],
+                 "window_kinds": sorted({e["window_kind"] for e in (r.get("item") or {}).get("evidence", [])})} for r in rows]
+    judged = [v for v in verdicts if v["model_reviewed"]]
+    by_stratum = {}
+    for v in verdicts:
+        slot = by_stratum.setdefault(v["stratum"], {"n": 0, "passed": 0})
+        slot["n"] += 1
+        slot["passed"] += v["status"] == "passed"
+    means = {k: round(sum(v["scores"].get(k, 0) for v in judged) / len(judged), 3) for k in ("user_authored", "generalizable", "clear_with_conditions")} if judged else {}
+    rate = sum(v["status"] == "passed" for v in verdicts) / len(verdicts) if verdicts else None
+    low, high = PASS_BAND
+    band = "unknown" if rate is None else ("too_low" if rate < low else "too_high" if rate > high else "reasonable")
+    return {"seed": seed, "n": n, "sampled": len(verdicts), "model_judged": len(judged), "passed": sum(v["status"] == "passed" for v in verdicts),
+            "pass_rate": None if rate is None else round(rate, 3), "reasonable_band": list(PASS_BAND), "band": band,
+            "by_stratum": by_stratum, "mean_scores": means,
+            "missing_kinds": dict(Counter(m[:30] for v in verdicts for m in v["missing"]).most_common(8)),
+            "verdicts": verdicts}
+
+
 # ---- 断点、批日志、写入与回退 ---------------------------------------------------------------------
 
 class Workdir:
@@ -396,7 +527,10 @@ def main(argv=None) -> int:
     parser.add_argument("--workdir", default=str(DEFAULT_WORKDIR))
     parser.add_argument("--rollback", metavar="BATCH_ID")
     parser.add_argument("--no-sources", action="store_true", help="不读来源记忆（不推项目与宿主）")
-    parser.add_argument("--run-dir", help="rereview：旧发布评审所在的运行目录")
+    parser.add_argument("--run-dir", help="rereview：旧发布评审所在的运行目录（缺省时用跨轮缓存 publication-review-cache.json）")
+    parser.add_argument("--sample", type=int, metavar="N", help="rereview：分层抽 N 条在新规则下试跑（默认不发模型；加 --with-model 才发）")
+    parser.add_argument("--seed", default="1", help="rereview 抽样种子")
+    parser.add_argument("--dry-run-prompts", action="store_true", help="rereview 抽样：只输出将发给模型的提示词长度与结构，不发送")
     parser.add_argument("--report", help="把完整 dry-run 结果写到这个文件（请写到状态目录之外）")
     args = parser.parse_args(argv)
     cfg_path = Path(args.config)
@@ -411,13 +545,35 @@ def main(argv=None) -> int:
         print(json.dumps(rollback(load_repository(str(cfg_path)), work, args.rollback), ensure_ascii=False))
         return 0
 
+    if args.step == "rereview" and args.sample:
+        import replay_review_precheck as replay
+        reviews, candidates = load_rereview_inputs(args.run_dir)
+        picked = stratified_sample(reviews, args.sample, args.seed)
+        built = build_sample_items(picked["picked"], candidates, replay.make_fetcher(config_json["bank_id"]))
+        structure = prompt_structure(built["to_model"])
+        out = {"step": "rereview-sample", "seed": args.seed, "requested": args.sample, "sampled": len(picked["picked"]),
+               "strata_sizes": picked["strata_sizes"], "empty_strata": picked["empty_strata"],
+               "decided_without_model": len(built["prechecked"]), "to_model": len(built["to_model"]),
+               "prompt_structure": structure, "will_send": bool(args.with_model and not args.dry_run_prompts)}
+        if out["will_send"]:
+            from llm_budget_guard import BudgetPaused
+            from observation_rebuild import load_env
+            try:
+                judged = judge_sample(built["to_model"], load_env())
+            except BudgetPaused:
+                print(json.dumps({**out, "status": "paused_budget"}, ensure_ascii=False, indent=1))
+                return EX_TEMPFAIL
+            out["report"] = sample_report(built["prechecked"] + judged, args.seed, args.sample)
+        print(json.dumps({k: v for k, v in out.items() if k != "report"} | ({"report": {k: v for k, v in out["report"].items() if k != "verdicts"}} if "report" in out else {}),
+                         ensure_ascii=False, indent=1))
+        if args.report:
+            Path(args.report).write_text(json.dumps(out, ensure_ascii=False, indent=1, default=str), encoding="utf-8")
+        return 0
+
     if args.step == "rereview":
         import replay_review_precheck as replay
-        run = Path(args.run_dir)
-        state = json.loads((run / "observation-publication" / "state.json").read_text(encoding="utf-8"))
-        dispositions = json.loads((run / "observation-rebuild" / "observation-dispositions.json").read_text(encoding="utf-8"))
-        candidates = {r["id"]: r for r in dispositions.get("results", []) if r.get("disposition") == "guidance_candidate"}
-        result = replay.replay(state.get("reviews") or {}, candidates, replay.make_fetcher(config_json["bank_id"]))
+        reviews, candidates = load_rereview_inputs(args.run_dir)
+        result = replay.replay(reviews, candidates, replay.make_fetcher(config_json["bank_id"]))
         to_model = [row for row in result["rows"] if row["decision"].startswith("model_review")]
         import preference_review as scored
         # 估算：每项给评审的是定位信息与原文片段（每条来源 ≤ 1200 字）
