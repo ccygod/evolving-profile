@@ -53,6 +53,10 @@
       {
         "pattern": "^EP_PROACTIVE_(LOG|COOLDOWN_H)$",
         "reason": "proactive_four_tier 的子参数，已作为该机制的别名登记"
+      },
+      {
+        "pattern": "^EP_(EVENTS_DIR|STATUS_EXPECT_DB)$",
+        "reason": "路径与目标库断言（events 模块所在目录、状态面板期望的数据库名），不是机制开关"
       }
     ],
     "config_key_ignore": [
@@ -226,7 +230,8 @@
       "legacy_delivery": {
         "compensates": "每轮注入与本轮无关的偏好会稀释注意力",
         "kind": "替模型做判断",
-        "switch": "delivery.injection.mode=legacy 关闭"
+        "switch": "delivery.injection.mode=legacy 关闭",
+        "signals": "词面相关度（classify_candidate）或作用范围信号（偏好 scope 的 domains/media/project_ids 与任务交集，或 applies_when 条件实词出现在提问/任务目标里，命中≥2 且≥条件实词的 25%）任一命中即展开；已知短板：同义、语义相关的条件仍会漏判（真实样本人工复核约 1/4 漏判），留给语义判定统一解决。"
       }
     },
     {
@@ -283,9 +288,11 @@
       "kind": "model_workaround",
       "judgement": "替模型做判断",
       "switch": {
-        "type": "none",
-        "planned": "config/model-tiers.json delivery.<tier>.injection.route_enforcement=advisory|required",
-        "note": "措辞里已有 agent_may_override；按档切换措辞的接线待调度者做"
+        "type": "config",
+        "file": "config/model-tiers.json",
+        "key": "delivery.strong.injection.route_enforcement",
+        "off": "把对应档的 route_enforcement 设为 advisory（strong 档已是 advisory）",
+        "note": "C 统一接线：recall.format_memory_route_context 读当前档 route_enforcement"
       },
       "default_on_tiers": [
         "medium",
@@ -294,7 +301,7 @@
       "tier_note": "strong 档改成 advisory：只给目录探针与建议路线，不写'必须'",
       "origin": "路由护栏与 check_id 绑定（memory-use v2.x）；T2 内部路由器将沿用本登记",
       "last_verified": "2026-12-17",
-      "verified_basis": "初次盘点"
+      "verified_basis": "C 统一接线登记"
     },
     {
       "id": "fixed_usage_instruction",
@@ -315,9 +322,11 @@
       "kind": "model_workaround",
       "judgement": "固定流程",
       "switch": {
-        "type": "none",
-        "planned": "config/model-tiers.json delivery.<tier>.injection.usage_note=brief|standard|stepwise",
-        "note": "固定块已按字节去重（DEDUPABLE），但长短尚不能按档切换"
+        "type": "config",
+        "file": "config/model-tiers.json",
+        "key": "delivery.strong.injection.usage_note",
+        "off": "usage_note=brief 用一两句简版；工具暴露方式为 both/facade 时换成四入口契约",
+        "note": "C 统一接线：instruction_entry.instruction_block 按档与暴露方式选说明"
       },
       "default_on_tiers": [
         "medium",
@@ -326,7 +335,7 @@
       "tier_note": "strong 档用一两句简版",
       "origin": "memory-use 指令版本（见 MCP 服务器说明里的版本戳）",
       "last_verified": "2026-12-17",
-      "verified_basis": "初次盘点"
+      "verified_basis": "C 统一接线登记"
     },
     {
       "id": "guidance_candidate_selection",
@@ -1662,6 +1671,409 @@
       "origin": "PRD T5/T6",
       "last_verified": "2026-12-17",
       "verified_basis": "初次登记"
+    },
+    {
+      "id": "host_fit_degrade",
+      "name": "宿主上限有序降级",
+      "category": "注入路径",
+      "kind": "resource_limit",
+      "judgement": "限制",
+      "compensates": "宿主单次注入上限（Claude 1 万字）超出后整块被落盘、模型只看到 2KB 预览",
+      "does": "超限时按固定顺序降级：已送达固定块换标记→旧四步→任务状态值→低置信预览→偏好改编号→丢低置信候选→硬截断；头部绑定与尾部路由永不丢，末尾加一行说明",
+      "locations": [
+        {
+          "file": "host-adapter/lib/host_fit.py",
+          "symbol": "fit_injection"
+        },
+        {
+          "file": "host-adapter/recall.py",
+          "symbol": "_fit"
+        }
+      ],
+      "switch": {
+        "type": "env",
+        "key": "EVOLVING_PROFILE_HOST_FIT_DEGRADE",
+        "aliases": [
+          "EVOLVING_PROFILE_HOST_FIT_UNKNOWN_LIMIT"
+        ],
+        "off": "设 0 回到旧四步压缩（不保证不超限）；UNKNOWN_LIMIT=0 时未知宿主不设上限"
+      },
+      "default_on_tiers": [
+        "strong",
+        "medium",
+        "weak"
+      ],
+      "tier_note": "上限按宿主不按档",
+      "origin": "PRD C 统一接线第 1 项",
+      "last_verified": "2026-12-17",
+      "verified_basis": "C 统一接线登记"
+    },
+    {
+      "id": "model_tier_delivery",
+      "name": "按模型档投递（J15）",
+      "category": "注入路径",
+      "kind": "model_workaround",
+      "judgement": "限制",
+      "compensates": "不同能力档的模型对注入量与措辞的承受度不同",
+      "does": "按归一后的宿主模型定档（强/中/弱，认不出按中），决定召回页大小、预算、低置信预览长度、使用说明长短、偏好展开条数与路由措辞；回合记录写 delivery_tier 与依据",
+      "locations": [
+        {
+          "file": "host-adapter/lib/recall_delivery.py",
+          "symbol": "tier_delivery"
+        },
+        {
+          "file": "host-adapter/lib/turn_trace.py",
+          "symbol": "delivery_tier_state"
+        }
+      ],
+      "switch": {
+        "type": "env",
+        "key": "EVOLVING_PROFILE_MODEL_TIER_DELIVERY",
+        "aliases": [
+          "EVOLVING_PROFILE_MODEL_TIER_FORCE",
+          "EVOLVING_PROFILE_RECALL_POLICY_PATH"
+        ],
+        "off": "默认关（走 live annotate 基线）；FORCE=strong|medium|weak 强制某档并视为开"
+      },
+      "default_on_tiers": [
+        "strong",
+        "medium",
+        "weak"
+      ],
+      "tier_note": "中档与现行 annotate 等价",
+      "origin": "PRD J15",
+      "last_verified": "2026-12-17",
+      "verified_basis": "C 统一接线登记"
+    },
+    {
+      "id": "post_compact_handoff",
+      "name": "压缩后交接卡",
+      "category": "注入路径",
+      "kind": "model_workaround",
+      "judgement": "给信息",
+      "compensates": "上下文压缩后模型丢失任务现场",
+      "does": "压缩后的首个 SessionStart / UserPromptSubmit 把交接卡（目标、进展、待办、未决）放在固定前缀之后的锚点位",
+      "locations": [
+        {
+          "file": "host-adapter/lib/handoff_entry.py",
+          "symbol": "on_post_compact"
+        },
+        {
+          "file": "host-adapter/session_start.py",
+          "symbol": "card_block"
+        }
+      ],
+      "switch": {
+        "type": "env",
+        "key": "EVOLVING_PROFILE_POST_COMPACT_HANDOFF",
+        "aliases": [
+          "EVOLVING_PROFILE_POST_COMPACT"
+        ],
+        "off": "设 0 不注入交接卡"
+      },
+      "default_on_tiers": [
+        "strong",
+        "medium",
+        "weak"
+      ],
+      "tier_note": "各档都给；卡片长度由 EP_HANDOFF_MAX_CHARS 管",
+      "origin": "PRD C5",
+      "last_verified": "2026-12-17",
+      "verified_basis": "C 统一接线登记"
+    },
+    {
+      "id": "mcp_attribution_headers",
+      "name": "宿主归因请求头与 clientInfo 推宿主",
+      "category": "工具入口",
+      "kind": "data_contract",
+      "judgement": "给信息",
+      "compensates": "统计与评测分不清请求来自哪个宿主、哪个模型、是否合成流量",
+      "does": "客户端与控制器直连 API 的请求带 X-EP-Host / X-EP-Host-Model（合成流量加 X-EP-Synthetic）；控制器宿主兜底改为 unidentified:mcp_controller，initialize.clientInfo 先只记录",
+      "locations": [
+        {
+          "file": "host-adapter/lib/client.py",
+          "symbol": "attribution_request_headers"
+        },
+        {
+          "file": "host-adapter/evolving_profile_controller_mcp.py",
+          "symbol": "_resolve_host_id"
+        }
+      ],
+      "switch": {
+        "type": "env",
+        "key": "EVOLVING_PROFILE_MCP_CLIENTINFO_HOST",
+        "off": "默认关：clientInfo 只记录不用于推宿主"
+      },
+      "default_on_tiers": [],
+      "tier_note": "与模型档无关",
+      "origin": "PRD A6",
+      "last_verified": "2026-12-17",
+      "verified_basis": "C 统一接线登记"
+    },
+    {
+      "id": "utility_annotate_read",
+      "name": "读路径历史效用标注（K4）",
+      "category": "注入路径",
+      "kind": "product_feature",
+      "judgement": "给信息",
+      "compensates": "模型看不到某条记忆以往是帮了忙还是误导",
+      "does": "annotate 档每页候选按信用库加 utility_hint（只标注、不过滤、不改序）；信用库不存在时不建连接",
+      "locations": [
+        {
+          "file": "host-adapter/lib/recall_delivery.py",
+          "symbol": "annotate_utility"
+        },
+        {
+          "file": "host-adapter/evidence_workspace.py",
+          "symbol": "annotate_utility"
+        }
+      ],
+      "switch": {
+        "type": "env",
+        "key": "EP_UTILITY_ANNOTATE",
+        "off": "设 0 不标注"
+      },
+      "default_on_tiers": [
+        "strong",
+        "medium",
+        "weak"
+      ],
+      "tier_note": "只标注，各档一样",
+      "origin": "PRD K4",
+      "last_verified": "2026-12-17",
+      "verified_basis": "C 统一接线登记"
+    },
+    {
+      "id": "process_load_policy",
+      "name": "过程经验加载时机（H3）",
+      "category": "注入路径",
+      "kind": "model_workaround",
+      "judgement": "替模型做判断",
+      "compensates": "常驻排障经验占上下文、且在没有故障时误导",
+      "does": "prepare_agent_process_context：任务开始只给成功经验，phase=recover/diagnose 时按故障特征挑排障经验；报出挑掉的条数",
+      "locations": [
+        {
+          "file": "host-adapter/lib/process_load_policy.py",
+          "symbol": "select_for_load"
+        },
+        {
+          "file": "host-adapter/evolving_profile_controller_mcp.py",
+          "symbol": "_process_load_and_order"
+        }
+      ],
+      "switch": {
+        "type": "env",
+        "key": "EVOLVING_PROFILE_PROCESS_LOAD_POLICY",
+        "off": "默认关，回包不变"
+      },
+      "default_on_tiers": [],
+      "tier_note": "默认关，待分档对照",
+      "origin": "PRD H3",
+      "last_verified": "2026-12-17",
+      "verified_basis": "C 统一接线登记"
+    },
+    {
+      "id": "process_conflict_order",
+      "name": "多源冲突裁决顺序（H9）",
+      "category": "注入路径",
+      "kind": "model_workaround",
+      "judgement": "替模型做判断",
+      "compensates": "模型在多源冲突时按出现顺序或文字多少取舍",
+      "does": "当前指令 > 安全与遗忘 > 环境实测 > 技能与偏好 > 背景；过程经验提示标 source_class 并附顺序，落败方不删",
+      "locations": [
+        {
+          "file": "host-adapter/lib/process_conflict.py",
+          "symbol": "resolve_conflicts"
+        },
+        {
+          "file": "host-adapter/evolving_profile_controller_mcp.py",
+          "symbol": "_process_load_and_order"
+        }
+      ],
+      "switch": {
+        "type": "env",
+        "key": "EVOLVING_PROFILE_PROCESS_CONFLICT_ORDER",
+        "off": "默认关，回包不变"
+      },
+      "default_on_tiers": [],
+      "tier_note": "默认关，待分档对照",
+      "origin": "PRD H9",
+      "last_verified": "2026-12-17",
+      "verified_basis": "C 统一接线登记"
+    },
+    {
+      "id": "process_distill_gate",
+      "name": "技能层提炼门槛（H2）",
+      "category": "写入路径",
+      "kind": "data_contract",
+      "judgement": "限制",
+      "compensates": "模型把一次偶然技巧当规律写进技能层",
+      "does": "进技能层要同时满足：意外度、两次独立实例、失败到成功对照；没过的留整理层，不删",
+      "locations": [
+        {
+          "file": "host-adapter/lib/process_distill_gate.py",
+          "symbol": "gate_enabled"
+        }
+      ],
+      "switch": {
+        "type": "env",
+        "key": "EVOLVING_PROFILE_PROCESS_DISTILL_GATE",
+        "aliases": [
+          "EVOLVING_PROFILE_PROCESS_LAYER_FIELDS"
+        ],
+        "off": "默认关"
+      },
+      "default_on_tiers": [],
+      "tier_note": "写入侧门槛，不随宿主模型档",
+      "origin": "PRD H2",
+      "last_verified": "2026-12-17",
+      "verified_basis": "C 统一接线登记"
+    },
+    {
+      "id": "process_relevance_memo",
+      "name": "过程记忆相关度备忘",
+      "category": "注入路径",
+      "kind": "resource_limit",
+      "judgement": "限制",
+      "compensates": "同一查询重复判过程记忆相关度的开销",
+      "does": "缓存过程记忆相关度判断结果",
+      "locations": [
+        {
+          "file": "host-adapter/lib/process_relevance_memo.py",
+          "symbol": "EVOLVING_PROFILE_PROCESS_RELEVANCE_MEMO"
+        }
+      ],
+      "switch": {
+        "type": "env",
+        "key": "EVOLVING_PROFILE_PROCESS_RELEVANCE_MEMO",
+        "off": "设 0 关闭缓存"
+      },
+      "default_on_tiers": [
+        "strong",
+        "medium",
+        "weak"
+      ],
+      "tier_note": "性能类，各档一样",
+      "origin": "过程记忆读路径",
+      "last_verified": "2026-12-17",
+      "verified_basis": "C 统一接线登记"
+    },
+    {
+      "id": "status_projection_text",
+      "name": "状态投影附摘要句",
+      "category": "状态面板",
+      "kind": "product_feature",
+      "judgement": "给信息",
+      "compensates": "只看 id 的状态投影不可读",
+      "does": "EP 7 状态投影每项附截断的一句话",
+      "locations": [
+        {
+          "file": "status/ep7_projection.py",
+          "symbol": "EP_STATUS_PROJECTION_TEXT"
+        }
+      ],
+      "switch": {
+        "type": "env",
+        "key": "EP_STATUS_PROJECTION_TEXT",
+        "aliases": [
+          "EP_STATUS_PROJECTION_MAX_BYTES"
+        ],
+        "off": "设 off 只剩 id"
+      },
+      "default_on_tiers": [],
+      "tier_note": "不进模型上下文",
+      "origin": "状态面板",
+      "last_verified": "2026-12-17",
+      "verified_basis": "C 统一接线登记"
+    },
+    {
+      "id": "api_recall_retrieval_switches",
+      "name": "API 召回管线开关组（M3）",
+      "category": "检索管线",
+      "kind": "product_feature",
+      "judgement": "给信息",
+      "compensates": "召回漏检：别名、改写、候选池、嵌入一致性、充分性与跨层核对",
+      "does": "别名扩展、查询改写、候选池跟随预算、嵌入模型校验、充分性信号、跨层核对等，全部默认关，按评测开",
+      "locations": [
+        {
+          "file": "api/evolving_profile_api/config.py",
+          "symbol": "ENV_RECALL_QUERY_REWRITE"
+        }
+      ],
+      "switch": {
+        "type": "env",
+        "key": "EVOLVING_PROFILE_API_RECALL_QUERY_REWRITE",
+        "aliases": [
+          "EVOLVING_PROFILE_API_RECALL_ALIAS_EXPANSION",
+          "EVOLVING_PROFILE_API_RECALL_POOL_FOLLOWS_BUDGET",
+          "EVOLVING_PROFILE_API_RECALL_EMBEDDING_GUARD",
+          "EVOLVING_PROFILE_API_RECALL_SUFFICIENCY_SIGNAL",
+          "EVOLVING_PROFILE_API_RECALL_CROSS_LAYER_CHECK"
+        ],
+        "off": "默认全关"
+      },
+      "default_on_tiers": [],
+      "tier_note": "检索质量类，不随宿主模型档",
+      "origin": "PRD M3",
+      "last_verified": "2026-12-17",
+      "verified_basis": "C 统一接线登记"
+    },
+    {
+      "id": "hook_route_align",
+      "name": "钩子点名与内部路由器对齐（C9）",
+      "category": "注入路径",
+      "kind": "model_workaround",
+      "judgement": "替模型做判断",
+      "compensates": "钩子把偏好询问、Agent 过程经验问题一律点名 user_recall，模型照着点名查错通道",
+      "does": "钩子判为 recall/research 时复用 lib/tool_router 的偏好/过程信号，改点 user_preference 或 agent_recall；回包保留 probe_route 原判",
+      "locations": [
+        {
+          "file": "host-adapter/recall.py",
+          "symbol": "_aligned_route"
+        }
+      ],
+      "switch": {
+        "type": "env",
+        "key": "EVOLVING_PROFILE_HOOK_ROUTE_ALIGN",
+        "off": "设 0 回到原点名"
+      },
+      "default_on_tiers": [
+        "medium",
+        "weak"
+      ],
+      "tier_note": "强档路由措辞本身是 advisory；点名内容各档一致",
+      "origin": "PRD C9",
+      "last_verified": "2026-12-17",
+      "verified_basis": "C 统一接线登记"
+    },
+    {
+      "id": "prefix_turn_split",
+      "name": "逐轮变化行移出固定前缀（C8）",
+      "category": "注入路径",
+      "kind": "resource_limit",
+      "judgement": "限制",
+      "compensates": "固定前缀里逐轮变化的计数与提示让宿主前缀缓存失效",
+      "does": "知识平面\"本轮…\"提示行与导航地图计数行移到中段，信息不删",
+      "locations": [
+        {
+          "file": "host-adapter/lib/injection_layout.py",
+          "symbol": "split_turn_lines"
+        }
+      ],
+      "switch": {
+        "type": "env",
+        "key": "EVOLVING_PROFILE_PREFIX_TURN_SPLIT",
+        "off": "设 0 不拆"
+      },
+      "default_on_tiers": [
+        "strong",
+        "medium",
+        "weak"
+      ],
+      "tier_note": "缓存类，各档一样",
+      "origin": "PRD C8/C1",
+      "last_verified": "2026-12-17",
+      "verified_basis": "C 统一接线登记"
     }
   ]
 }

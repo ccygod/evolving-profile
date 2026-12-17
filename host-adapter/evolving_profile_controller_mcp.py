@@ -441,6 +441,9 @@ def prepare_agent_process_context(args: dict) -> dict:
         policy = {**policy, 'required_scope': dict(args['primary_context'])}
     page = store.search_page(str(args.get('query') or ''), policy=policy, compatibility=compatibility, task_archetype=args.get('task_archetype'), primary_context=args.get('primary_context'), include_unverified=bool(args.get('include_unverified', True)), offset=int(args.get('offset') or 0), limit=int(args.get('limit') or 3))
     rows = page['records']
+    extra = _process_load_and_order(rows, args)
+    if extra:
+        rows = extra.pop('rows')
     profile = store.capability_profile(str(args.get('model_family') or 'unknown'), str(args.get('task_archetype') or 'other'), str(args.get('phase') or 'observe'), args.get('model_version'))
     intervention = compute_intervention(profile, {'complexity': args.get('complexity', 'normal')})
     hints = [{
@@ -448,8 +451,33 @@ def prepare_agent_process_context(args: dict) -> dict:
         'applicable_when': row.get('preconditions', []), 'avoid_when': row.get('counterevidence', []),
         'suggested_checks': row.get('verification_evidence', []), 'evidence_links': row.get('source_trace_ids', []),
         'confidence': row.get('maturity'), 'intervention_level': row.get('intervention_level', intervention['intervention_level']),
+        **{key: row[key] for key in ('load_class', 'fault_match', 'source_class') if key in row},
     } for row in rows]
-    return _process_reply({'schema': 'evolving-profile.agent-process-context.v1', 'status': 'prepared' if hints else 'no_candidate', 'returned_count': len(hints), 'hints': hints, 'total_count': page['total_count'], 'offset': page['offset'], 'page_size': page['page_size'], 'next_offset': page['next_offset'], 'relevance_audit': page['relevance_audit'], 'capability_profile': profile, 'intervention': intervention, 'automatic_injection': False, 'source': 'agent_process_memory'}, args)
+    reply = {'schema': 'evolving-profile.agent-process-context.v1', 'status': 'prepared' if hints else 'no_candidate', 'returned_count': len(hints), 'hints': hints, 'total_count': page['total_count'], 'offset': page['offset'], 'page_size': page['page_size'], 'next_offset': page['next_offset'], 'relevance_audit': page['relevance_audit'], 'capability_profile': profile, 'intervention': intervention, 'automatic_injection': False, 'source': 'agent_process_memory'}
+    reply.update(extra)
+    return _process_reply(reply, args)
+
+
+def _process_load_and_order(rows, args):
+    """H3 加载策略 + H9 冲突裁决顺序接进过程经验提示包。两个开关都关（默认）时返回 {}，回包逐字节不变。
+    H3：phase 为 recover/diagnose 时按故障时机挑排障经验（query 当故障现象），否则只给成功经验；被挑掉的条数如实报出。
+    H9：每条提示标 source_class（过程经验属 skill_preference），回包附裁决顺序，取舍仍交给模型。"""
+    from lib.process_load_policy import load_policy_enabled, select_for_load
+    from lib.process_conflict import conflict_order_enabled, ORDER
+    load_on, order_on = load_policy_enabled(), conflict_order_enabled()
+    if not (load_on or order_on):
+        return {}
+    out = {'rows': list(rows)}
+    if load_on:
+        moment = 'fault' if str(args.get('phase') or '') in {'recover', 'diagnose'} else 'task_start'
+        chosen = select_for_load(out['rows'], moment=moment, error_text=str(args.get('query') or ''), enabled=True)
+        out['load_policy'] = {'moment': moment, 'kept': len(chosen), 'held_back': len(out['rows']) - len(chosen),
+                              'note': '排障经验只在故障时给、成功经验在任务开始时给；被挑掉的仍可用 agent_recall 查到'}
+        out['rows'] = chosen
+    if order_on:
+        out['rows'] = [{**row, 'source_class': 'skill_preference'} for row in out['rows']]
+        out['conflict_order'] = {'order': list(ORDER), 'note': '与当前指令、安全/遗忘要求或本机实测冲突时，以排在前面的为准'}
+    return out
 
 
 def revalidate_agent_process_memory(args: dict) -> dict:
@@ -1312,12 +1340,45 @@ def _begin_tool_call(params, message_id, *, started_at=None, bind_prompt=True):
             'caller_context':{key:meta[key] for key in ('session_id','turn_id') if isinstance(meta.get(key),str)},
             'binding_at_start':_prompt_binding_for_check_id(args.get('check_id'),started_at) if bind_prompt else {'state':'unbound_invalid_arguments'}}
 
+CLIENT_INFO: dict = {}
+
+
 def _resolve_host_id():
+    """环境变量 > （开关开时）initialize.clientInfo 推断 > unidentified:mcp_controller（原来是字面量 unknown）。
+    clientInfo 的真实名字还没有日志佐证，默认只记录不判断（EVOLVING_PROFILE_MCP_CLIENTINFO_HOST=on 才用它推宿主）。"""
     for key in ("EVOLVING_PROFILE_HOST_ID", "HOST_ID", "EP_HOST_ID"):
         val = str(os.environ.get(key) or "").strip()
         if val:
             return val
-    return "unknown"
+    try:
+        from lib.host_identity import host_from_client_info, unidentified
+        if str(os.environ.get('EVOLVING_PROFILE_MCP_CLIENTINFO_HOST') or '').strip().casefold() in ('1', 'on', 'true', 'yes'):
+            guessed = host_from_client_info(CLIENT_INFO)
+            if guessed:
+                return guessed
+        return unidentified('mcp_controller')
+    except Exception:
+        return "unknown"
+
+
+def _attribution_headers():
+    """A6：控制器直连 API 的请求也带宿主归因头；宿主取 _resolve_host_id()。"""
+    try:
+        from lib.client import attribution_request_headers
+        from lib.host_identity import HEADER_HOST
+        headers = attribution_request_headers('mcp_controller')
+        headers[HEADER_HOST] = re.sub(r'[^A-Za-z0-9._:@+/<>-]', '', _resolve_host_id())[:120] or headers.get(HEADER_HOST, '')
+        return headers
+    except Exception:
+        return {}
+
+
+def _record_client_info(params):
+    """只记下 initialize 的 clientInfo（名字与版本，截断），随 mcp_initialize_prepared 回执一起落盘，供以后核对宿主名映射。"""
+    global CLIENT_INFO
+    info = (params or {}).get('clientInfo') if isinstance(params, dict) else None
+    CLIENT_INFO = {k: str(v)[:80] for k, v in (info or {}).items() if k in ('name', 'version', 'title')} if isinstance(info, dict) else {}
+    return CLIENT_INFO
 
 
 def _record_failed_tool_call(tool, args, error, event_at):
@@ -1985,7 +2046,7 @@ def official_json(path,body=None,timeout=15):
         raise ValueError('source API must be the local trusted service')
     request=urllib.request.Request(upstream+path,
         data=json.dumps(body,ensure_ascii=False).encode() if body is not None else None,
-        headers={'Content-Type':'application/json','X-Memory-Client':'codex-evidence-workspace'},
+        headers={**_attribution_headers(),'Content-Type':'application/json','X-Memory-Client':'codex-evidence-workspace'},
         method='POST' if body is not None else 'GET')
     try:
         with urllib.request.urlopen(request,timeout=timeout) as response:payload=response.read(8*1024*1024+1)
@@ -2779,6 +2840,7 @@ def governed_recall(args):
         "X-Memory-Role": "codex",
         "X-Memory-Client": "codex-agent-mcp",
         "X-Memory-Prompt-Origin": "agent_tool_call",
+        **_attribution_headers(),
     }
     if args.get("force_deep"):
         headers["X-Memory-Force-Deep"] = "1"
@@ -3096,7 +3158,8 @@ for line in (_stdin_lines() if __name__ == "__main__" else ()):
         method = request.get("method")
         message_id = request.get("id")
         if method == "initialize":
-            try:record_instruction(Path.home()/'.evolving-profile/guidance-v1/instruction-receipts','mcp_initialize_prepared','mcp-server',{'pid':os.getpid()})
+            client_info = _record_client_info(request.get("params"))
+            try:record_instruction(Path.home()/'.evolving-profile/guidance-v1/instruction-receipts','mcp_initialize_prepared','mcp-server',{'pid':os.getpid(), **({'client_info':client_info} if client_info else {})})
             except Exception:pass
             reply(message_id, {"protocolVersion": "2024-11-05", "capabilities": {"tools": {}}, "serverInfo": {"name": "evolving-profile-controller-mcp", "version": VERSION}, "instructions": _surface_instructions()})
         elif method == "notifications/initialized":

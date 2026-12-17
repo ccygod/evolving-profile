@@ -22,7 +22,7 @@ import urllib.parse
 import uuid
 
 TTL_SECONDS=7*86400
-MAX_PAGE_SIZE=60
+MAX_PAGE_SIZE=100  # 强档（J15）每页 80 条；legacy 档仍限 20
 DEFAULT_ROOT=Path.home()/'.evolving-profile/memory-os/research'
 CANDIDATE_PREVIEW_CHARS=1200
 
@@ -419,6 +419,7 @@ def _annotate_page(state,memories,page_size):
     for row in memories:
         row.pop('_full_text',None)
         recall_delivery.lean_row(row)
+    recall_delivery.annotate_utility(memories,host=os.environ.get('EVOLVING_PROFILE_HOST_ID'))
     discovered=len(state.get('raw_memory_ids') or state.get('memory_ids') or [])
     header=recall_delivery.confidence_header(memories,discovered)
     header['authority']='每条都是未独立核验的来源陈述；记忆类型不代表说话人权威（source_authority 才是来源等级）。'

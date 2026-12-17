@@ -31,7 +31,10 @@ def test_registry_covers_required_mechanisms_and_fields():
 def test_real_registry_matches_real_code():
     result = mr.check(REG, today="2026-12-17")
     assert result["ok"], result["problems"]
-    assert {i["id"] for i in result["info"]["no_switch"]} >= {"forced_memory_route", "fixed_usage_instruction"}
+    # C 统一接线后，路由措辞与使用说明长短已按档接到 model-tiers.json，不再是"无开关"
+    assert not {i["id"] for i in result["info"]["no_switch"]} & {"forced_memory_route", "fixed_usage_instruction"}
+    by_id = {m["id"]: m for m in REG["mechanisms"]}
+    assert by_id["forced_memory_route"]["switch"]["type"] == by_id["fixed_usage_instruction"]["switch"]["type"] == "config"
     assert result["info"]["schema"] == []
 
 

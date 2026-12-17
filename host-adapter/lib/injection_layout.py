@@ -28,6 +28,8 @@ REDELIVER_AFTER_PROMPTS = 12
 STABLE_ORDER = ("evolving_profile_memory_use_instruction", "evolving_profile_guidance_entry:navigation",
                 "evolving_profile_navigation_map", "ep_knowledge_plane")
 DEDUPABLE = frozenset({"evolving_profile_guidance_entry:navigation", "evolving_profile_navigation_map", "ep_knowledge_plane"})
+# 会话锚点（固定前缀之后、候选之前）：压缩后的交接卡（C5）
+ANCHOR_ORDER = ("evolving_profile_handoff_card",)
 # 末尾的护栏与锚点
 TAIL_ORDER = ("evolving_profile_memory_route",)
 
@@ -87,6 +89,39 @@ def normalize_stable(name: str, body: str) -> str:
     return body
 
 
+# C8：逐轮变化的行移出固定前缀，原样放到中段（信息不丢，只是不再打破前缀缓存）
+TURN_LINES = {
+    # 知识平面："本轮涉及/本轮是…类请求/本轮像是…"
+    "ep_knowledge_plane": (re.compile(r"^- 本轮"), "ep_knowledge_plane_turn"),
+    # 导航地图：随入库变化的计数行（全库归组数、实体/主题数与核对状态、待整理条数）
+    "evolving_profile_navigation_map": (re.compile(r"^(全库导航：|Bank：|domain:pending｜)"), "evolving_profile_navigation_counts"),
+}
+TURN_TAG = "ep_knowledge_plane_turn"
+DOMAIN_COUNT = re.compile(r"^((domain:[^｜\s]+)｜.*)；(\d+条/\d+个L\d+)$")
+
+
+def split_turn_lines(name: str, body: str) -> tuple[str, str]:
+    """返回 (固定部分, 本轮部分)；本轮部分为空串表示没有。开关 EVOLVING_PROFILE_PREFIX_TURN_SPLIT=0 时不拆。"""
+    rule = TURN_LINES.get(name)
+    if not rule or os.environ.get("EVOLVING_PROFILE_PREFIX_TURN_SPLIT", "1").strip().casefold() in {"0", "off", "false", "no"}:
+        return body, ""
+    pattern, tag = rule
+    kept, turn = [], []
+    for line in body.split("\n"):
+        if pattern.match(line):
+            turn.append(line)
+            continue
+        counted = DOMAIN_COUNT.match(line) if name == "evolving_profile_navigation_map" else None
+        if counted:  # 主题域行：描述留在前缀，随入库变化的"N条/M个L2"挪到中段
+            kept.append(counted.group(1))
+            turn.append(counted.group(2) + "：" + counted.group(3))
+            continue
+        kept.append(line)
+    if not turn:
+        return body, ""
+    return "\n".join(kept), f"<{tag}>\n" + "\n".join(turn) + f"\n</{tag}>"
+
+
 def _marker(name: str) -> str:
     tag = name.split(":", 1)[0]
     mode = ' mode="navigation_plus_get_preference_candidate_packet"' if name.endswith(":navigation") else ""
@@ -98,7 +133,7 @@ class InjectionLedger:
 
     def __init__(self, root: Path | None, session_id: str | None):
         self.path = None
-        self.prompt_count, self.items = 0, {}
+        self.prompt_count, self.items, self.prior = 0, {}, {}
         if root is None or not session_id or session_id == "unknown":
             return
         self.path = Path(root) / (hashlib.sha256(str(session_id).encode()).hexdigest() + ".injection.json")
@@ -108,6 +143,7 @@ class InjectionLedger:
             self.items = dict(value.get("items") or {})
         except (OSError, ValueError, TypeError):
             pass
+        self.prior = {k: dict(v) for k, v in self.items.items() if isinstance(v, dict)}
         self.prompt_count += 1
 
     def seen(self, name: str, digest: str) -> bool:
@@ -118,6 +154,24 @@ class InjectionLedger:
     def mark(self, name: str, digest: str) -> None:
         if self.path:
             self.items[name] = {"sha": digest, "at_prompt": self.prompt_count}
+
+    def delivered_unchanged(self, text: str) -> set:
+        """本会话此前送达过、且与这次内容相同的固定块名（不看重送间隔），供宿主限长时换成标记。"""
+        out = set()
+        if not self.path:
+            return out
+        for name, body in split_blocks(text):
+            if name in DEDUPABLE and 'deduped=' not in body.split('>', 1)[0]:
+                digest = hashlib.sha256(split_turn_lines(name, normalize_stable(name, body))[0].encode()).hexdigest()
+                if (self.prior.get(name) or {}).get("sha") == digest:
+                    out.add(name)
+        return out
+
+    def keep_prior(self, names) -> None:
+        """限长时换成标记的块没有真正重送，送达记录退回到上一次。"""
+        for name in names or ():
+            if name in self.prior:
+                self.items[name] = dict(self.prior[name])
 
     def save(self) -> None:
         if not self.path:
@@ -131,6 +185,10 @@ class InjectionLedger:
             pass
 
 
+def markers() -> dict:
+    return {name: _marker(name) for name in DEDUPABLE}
+
+
 def reset(root: Path, session_id: str) -> None:
     try:
         (Path(root) / (hashlib.sha256(str(session_id).encode()).hexdigest() + ".injection.json")).unlink(missing_ok=True)
@@ -142,11 +200,14 @@ def arrange(context: str, *, ledger: InjectionLedger | None = None) -> tuple[str
     """annotate 档排布。返回 (前缀+中段, 末尾护栏与锚点, 统计)。末尾单独返回，便于宿主限长时先保它。
     账本只在内存里更新；真正写出时由调用方 ledger.save()。"""
     blocks = split_blocks(context)
-    stable, middle, tail = {}, [], {}
+    stable, middle, tail, anchor = {}, [], {}, {}
     deduped = []
     for name, body in blocks:
         if name in STABLE_ORDER and name not in stable:
             body = normalize_stable(name, body)
+            body, turn = split_turn_lines(name, body)
+            if turn:
+                middle.insert(0, turn)
             digest = hashlib.sha256(body.encode()).hexdigest()
             if ledger is not None and name in DEDUPABLE:
                 if ledger.seen(name, digest):
@@ -157,9 +218,11 @@ def arrange(context: str, *, ledger: InjectionLedger | None = None) -> tuple[str
             stable[name] = body
         elif name in TAIL_ORDER and name not in tail:
             tail[name] = body
+        elif name in ANCHOR_ORDER and name not in anchor:
+            anchor[name] = body
         else:
             middle.append(body)
-    head = [stable[n] for n in STABLE_ORDER if n in stable]
+    head = [stable[n] for n in STABLE_ORDER if n in stable] + [anchor[n] for n in ANCHOR_ORDER if n in anchor]
     end = [tail[n] for n in TAIL_ORDER if n in tail]
     stats = {"blocks": [n for n, _ in blocks], "deduped": deduped,
              "stable_prefix_chars": sum(len(b) + 1 for b in head), "middle_chars": sum(len(b) + 1 for b in middle),

@@ -245,6 +245,19 @@ def _identity(entry: str, hook_input: dict | None) -> dict:
         return {"host_id": None, "model_id": None}
 
 
+def delivery_tier_state(model_id: str | None) -> dict:
+    """本轮投递档与依据（J15）。分档开关关时记 baseline（被动统计按此归档）。"""
+    try:
+        from lib.recall_delivery import tier_delivery
+        tier = tier_delivery(model_id)
+    except Exception:  # noqa: BLE001
+        tier = None
+    if not tier:
+        return {"delivery_tier": "baseline", "tier_layer": None, "tier_basis": "分档投递开关关闭，按全局策略投递"}
+    return {"delivery_tier": tier["tier"], "tier_layer": tier.get("layer"), "tier_basis": tier.get("basis"),
+            "tier_model": tier.get("normalized")}
+
+
 def retrieval_state(payload: dict, *, hook_input: dict | None = None, config: dict | None = None,
                     entry: str = "recall_hook") -> dict:
     """注入回执的检索状态（加在 hook-output 回执的 ``retrieval_state`` 字段，并写入轨迹）。"""
@@ -264,6 +277,7 @@ def retrieval_state(payload: dict, *, hook_input: dict | None = None, config: di
         "code": code_version(),
         "bank_snapshot": bank_snapshot(candidates.get("max_mentioned_at")),
         "candidates": candidates,
+        **delivery_tier_state(ident.get("model_id")),
     }
 
 
@@ -341,6 +355,7 @@ def record_tool_call(event: dict, value: dict | None, *, args: dict | None = Non
             "candidates": tool_candidates(value or {}),
             "arguments_shape": {k: type(v).__name__ for k, v in (args or {}).items()},
         }
+        state.update(delivery_tier_state(state.get("model_id")))
         if event.get("host_id"):
             state["host_id"] = event["host_id"]
         keep = ("tool", "check_id", "session_id", "turn_id", "hook_invocation_id", "binding_state",

@@ -47,7 +47,7 @@ def _core_context(config, hook_input):
     CORE_REPORT = None
     protocol = ''
     agent_name=resolve_host_id('session_start', hook_input)
-    instructions = instruction_block(agent_name+'-session-start')
+    instructions = instruction_block(agent_name+'-session-start', hook_input=hook_input)
     if hook_input.get('session_id') in config.get('nativeDelegationSessions',[]):
         from memory_turn_check import NATIVE_PREFLIGHT_POLICY
         protocol = '<evolving_profile_native_preflight>\n'+NATIVE_PREFLIGHT_POLICY+'\n</evolving_profile_native_preflight>'
@@ -134,6 +134,15 @@ def main():
             debug_log(config, "Compact/resume uses local checkpoint only; skipped semantic recall")
         core = _core_context(config, hook_input)
         context = checkpoint
+        if source == "compact":
+            # C5：压缩后重新注入交接卡（events/handoff.py）；找不到时只用现有检查点
+            try:
+                from lib.handoff_entry import card_block
+                card, _card_receipt = card_block(session_id)
+                if card:
+                    context = card + ("\n" + context if context else "")
+            except Exception:
+                pass
         if memories:
             recall_prefix = "<evolving_profile_resume_recall>\n"
             recall_suffix = "\n</evolving_profile_resume_recall>"
@@ -152,7 +161,7 @@ def main():
         if profile_included:
             context = f"{core}\n{context}"
         else:
-            instructions=instruction_block(resolve_host_id('session_start', hook_input)+'-'+('compact' if source=='compact' else 'resume'))
+            instructions=instruction_block(resolve_host_id('session_start', hook_input)+'-'+('compact' if source=='compact' else 'resume'), hook_input=hook_input)
             context=f"{instructions}\n{context}"
         json.dump(
             {

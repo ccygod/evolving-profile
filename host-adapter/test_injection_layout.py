@@ -143,3 +143,31 @@ def test_render_entry_expands_preferences_matched_by_scope():
     _, rendered = guidance_entry.render_entry(result, '开工', include_instruction=False, relevance=True,
                                               context='做一组系列宣传视频')
     assert [r['id'] for r in rendered['included']] == ['pref-video'] and rendered['withheld_low_relevance'] == []
+
+
+def test_turn_lines_of_knowledge_plane_leave_the_fixed_prefix():
+    from lib import injection_layout as il
+    base = '<ep_knowledge_plane check_id="%s">\n知识库可查：虚构库。\n%s</ep_knowledge_plane>'
+    one = base % ("a" * 32, "- 本轮涉及「虚构库」（触发词：示例）。\n")
+    two = base % ("b" * 32, "")
+    h1, _, _ = il.arrange(one + "\n<evolving_profile_memory_route check_id=\"" + "a" * 32 + "\">r</evolving_profile_memory_route>")
+    h2, _, _ = il.arrange(two)
+    prefix1 = [b for n, b in il.split_blocks(h1) if n == "ep_knowledge_plane"]
+    prefix2 = [b for n, b in il.split_blocks(h2) if n == "ep_knowledge_plane"]
+    assert prefix1 == prefix2
+    assert "<ep_knowledge_plane_turn>\n- 本轮涉及「虚构库」" in h1
+    assert h1.index("</ep_knowledge_plane>") < h1.index("<ep_knowledge_plane_turn>")
+
+
+def test_changing_map_counts_leave_the_fixed_prefix():
+    from lib import injection_layout as il
+    def mp(n):
+        return ('<evolving_profile_navigation_map mode="local_index_before_agent_choice">\n轻量地图：导航线索。\n'
+                f'全库导航：{n}/{n + 5}条记录已归组，5条待整理。\nBank：{n} 个实体在轻量预览；3 个主题。已核对源版本。\n'
+                f'domain:abc123｜虚构主题：示例描述…；{n}条/2个L2\n</evolving_profile_navigation_map>')
+    h1, _, _ = il.arrange(mp(10))
+    h2, _, _ = il.arrange(mp(11))
+    p1 = [b for n, b in il.split_blocks(h1) if n == "evolving_profile_navigation_map"]
+    p2 = [b for n, b in il.split_blocks(h2) if n == "evolving_profile_navigation_map"]
+    assert p1 == p2 and "domain:abc123｜虚构主题：示例描述…" in p1[0]
+    assert "<evolving_profile_navigation_counts>" in h1 and "domain:abc123：10条/2个L2" in h1 and "全库导航：10/15" in h1

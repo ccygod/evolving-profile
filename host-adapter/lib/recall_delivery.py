@@ -88,9 +88,55 @@ def delivery_config(manifest: dict | None = None) -> dict:
     return {"mode": mode, "annotate": annotate, "model_tiers": tiers, "configured": bool(raw)}
 
 
-def mode_for_model(model_id: str | None, config: dict | None = None) -> str:
-    """按宿主/模型能力档覆盖投递档位。默认都走配置的 mode；弱模型档将来可在
-    delivery.model_tiers 里配回 legacy（更严的过滤），例如 {"match": "haiku-3", "mode": "legacy"}。"""
+# ---------------------------------------------------------------- J15 按模型能力分档
+
+ENV_TIER_DELIVERY = "EVOLVING_PROFILE_MODEL_TIER_DELIVERY"   # on|off，默认 off（不改线上行为）
+ENV_TIER_FORCE = "EVOLVING_PROFILE_MODEL_TIER_FORCE"         # 评测用：strong|medium|weak 强制某档
+TIER_ANNOTATE_KEYS = frozenset(DEFAULT_ANNOTATE)
+
+
+def tier_delivery_enabled(env=None) -> bool:
+    env = os.environ if env is None else env
+    if str(env.get(ENV_TIER_FORCE) or "").strip().casefold() in ("strong", "medium", "weak"):
+        return True
+    return str(env.get(ENV_TIER_DELIVERY) or "off").strip().casefold() in ("1", "on", "true", "yes")
+
+
+def current_model_id(hook_input: dict | None = None, entry: str = "mcp") -> str | None:
+    try:
+        from .host_identity import resolve_model_id
+        return resolve_model_id(entry, hook_input)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def tier_delivery(model_id: str | None = None, *, env=None, hook_input: dict | None = None, entry: str = "mcp") -> dict | None:
+    """本轮模型的分档投递（lib/model_tiers.delivery_for_model，先 normalize_model_id）。开关关时返回 None。
+    返回 {tier, layer, basis, decided_at, model_id, normalized, mode, annotate, injection}；未识别模型落中档。"""
+    env = os.environ if env is None else env
+    if not tier_delivery_enabled(env):
+        return None
+    try:
+        from . import model_tiers as mt
+        cfg = mt.load_config()
+        forced = str(env.get(ENV_TIER_FORCE) or "").strip().casefold()
+        if model_id is None:
+            model_id = current_model_id(hook_input, entry)
+        normalized = mt.normalize_model_id(model_id, cfg)
+        if forced in mt.TIERS:
+            verdict = {"tier": forced, "layer": "forced", "decided_at": None, "basis": f"环境变量 {ENV_TIER_FORCE}"}
+        else:
+            verdict = mt.tier_for(normalized, config=cfg)
+        body = mt.delivery_for_tier(verdict["tier"], cfg)
+        return {"tier": verdict["tier"], "layer": verdict.get("layer"), "basis": verdict.get("basis"),
+                "decided_at": verdict.get("decided_at"), "model_id": str(model_id or ""), "normalized": normalized, **body}
+    except Exception:  # noqa: BLE001 — 分档失败退回全局配置（等于中档）
+        return None
+
+
+def mode_for_model(model_id: str | None, config: dict | None = None, *, env=None) -> str:
+    """按宿主/模型能力档覆盖投递档位。策略文件 delivery.model_tiers 的显式行先匹配；
+    分档开关开着时再经 lib/model_tiers 取档（先 normalize_model_id）；都没有就用配置的 mode。"""
     config = config or delivery_config()
     value = str(model_id or "")
     for row in config.get("model_tiers") or []:
@@ -99,6 +145,9 @@ def mode_for_model(model_id: str | None, config: dict | None = None) -> str:
                 return row["mode"]
         except re.error:
             continue
+    tier = tier_delivery(value or None, env=env)
+    if tier and tier.get("mode") in MODES and config.get("configured"):
+        return tier["mode"]
     return config.get("mode", "legacy")
 
 
@@ -108,16 +157,24 @@ def resolve_delivery_mode(model_id: str | None = None, *, env=None, config: dict
     if forced in MODES:
         return forced
     if model_id is None:
-        try:
-            from .host_identity import resolve_model_id
-            model_id = resolve_model_id("mcp")
-        except Exception:  # noqa: BLE001
-            model_id = None
-    return mode_for_model(model_id, config)
+        model_id = current_model_id()
+    return mode_for_model(model_id, config, env=env)
 
 
-def annotate_settings(config: dict | None = None) -> dict:
-    return copy.deepcopy((config or delivery_config())["annotate"])
+def annotate_settings(config: dict | None = None, *, model_id: str | None = None, env=None) -> dict:
+    """annotate 档参数。分档开关开着时叠加本轮模型所在档的 annotate 段（中档与线上全局值逐项相等），
+    并按该档 injection.expand_low_confidence=false 把低置信预览压到 LOW_CONF_COLLAPSED 字（只留关键词与降级原因）。"""
+    settings = copy.deepcopy((config or delivery_config())["annotate"])
+    tier = tier_delivery(model_id, env=env)
+    if tier:
+        settings.update({k: v for k, v in (tier.get("annotate") or {}).items() if k in TIER_ANNOTATE_KEYS})
+        if (tier.get("injection") or {}).get("expand_low_confidence") is False:
+            current = settings.get("low_confidence_preview_chars") or settings.get("preview_chars")
+            settings["low_confidence_preview_chars"] = min(int(current), LOW_CONF_COLLAPSED)
+    return settings
+
+
+LOW_CONF_COLLAPSED = 40
 
 
 # ---------------------------------------------------------------- 逐条标注
@@ -329,3 +386,59 @@ def lean_row(row: dict) -> dict:
 
 def order_by_confidence(rows: list[dict]) -> list[dict]:
     return sorted(rows, key=lambda r: CONFIDENCE_RANK.get(r.get("confidence"), 2))
+
+
+# ---------------------------------------------------------------- K4 历史效用标注（只标注）
+
+ENV_UTILITY_ANNOTATE = "EP_UTILITY_ANNOTATE"
+_UTILITY_LOOKUP: dict = {}
+
+
+def utility_annotate_enabled(env=None) -> bool:
+    value = str((os.environ if env is None else env).get(ENV_UTILITY_ANNOTATE, "1")).strip().casefold()
+    return value not in {"0", "false", "off", "no"}
+
+
+def utility_lookup(env=None):
+    """信用库存在才建只读连接（按路径缓存）；不存在返回 None——读路径零开销。"""
+    if not utility_annotate_enabled(env):
+        return None
+    try:
+        from lib.utility_config import load_config, resolve_path
+        cfg = load_config()
+        path = resolve_path(cfg, "credits_db")
+    except Exception:  # noqa: BLE001
+        return None
+    if not path.exists():
+        return None
+    key = str(path)
+    if key not in _UTILITY_LOOKUP:
+        try:
+            from lib.utility_credits import UtilityLookup
+            _UTILITY_LOOKUP[key] = UtilityLookup(path, cfg)
+        except Exception:  # noqa: BLE001
+            return None
+    return _UTILITY_LOOKUP[key]
+
+
+def annotate_utility(rows: list, *, host: str | None = None, env=None, lookup=None) -> list:
+    """给候选加紧凑的 utility_hint（有历史效用数据才加）；条数、顺序、其余字段都不变。"""
+    lookup = lookup if lookup is not None else utility_lookup(env)
+    if lookup is None or not rows:
+        return rows
+    family = None
+    try:
+        from lib.utility_config import family_of_host
+        family = family_of_host(lookup.cfg, host) if host else None
+    except Exception:  # noqa: BLE001
+        family = None
+    for row in rows:
+        if not isinstance(row, dict) or not row.get("id"):
+            continue
+        try:
+            hint = lookup.annotation(str(row["id"]), family) or (lookup.annotation(str(row["id"])) if family else None)
+        except Exception:  # noqa: BLE001
+            hint = None
+        if hint:
+            row["utility_hint"] = f"{hint['label_zh']}（n={hint['n']}，仅供参考）"
+    return rows

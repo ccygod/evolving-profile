@@ -316,8 +316,10 @@ def qwen_full_prompt_fallback(prompt: str, messages: list[dict], *, timeout_ms: 
 
 
 def _host_inline_limit():
-    """Characters the calling host keeps inline from a Hook context, or None if unknown."""
-    from lib.host_fit import host_limit
+    """Characters the calling host keeps inline from a Hook context, or None if unknown.
+
+    有序降级开着时（默认）上限按 设置覆盖 > 宿主能力矩阵 > 内置表 > 未知宿主保守默认 取。"""
+    from lib.host_fit import host_limit, resolve_limit, degrade_enabled
     host = resolve_host_id("recall")
     overrides = None
     try:
@@ -325,7 +327,28 @@ def _host_inline_limit():
             overrides = json.load(stream).get("host_inline_limits")
     except (OSError, ValueError, AttributeError):
         pass
-    return host_limit(host, overrides if isinstance(overrides, dict) else None)
+    overrides = overrides if isinstance(overrides, dict) else None
+    if degrade_enabled():
+        return resolve_limit(host, overrides)
+    return host_limit(host, overrides)
+
+
+def _fit(text: str, limit, *, ledger=None):
+    """宿主限长：有序降级（lib/host_fit.fit_injection）或旧的四步压缩（开关关时）。"""
+    from lib.host_fit import fit_to_limit, fit_injection, degrade_enabled
+    if not degrade_enabled():
+        return fit_to_limit(text, limit)
+    delivered, marks = set(), None
+    if ledger is not None:
+        try:
+            from lib import injection_layout
+            delivered, marks = ledger.delivered_unchanged(text), injection_layout.markers()
+        except Exception:  # noqa: BLE001
+            delivered = set()
+    fitted, report = fit_injection(text, limit, delivered=delivered, markers=marks)
+    if ledger is not None and report.get("markered"):
+        ledger.keep_prior(report["markered"])
+    return fitted, report
 
 
 _ARRANGED: dict = {}
@@ -344,20 +367,20 @@ def _arranged_entry(combined: str, binding: str, *, record: bool) -> str:
             TASK_STATE_ROOT = None
         ledger = injection_layout.InjectionLedger(TASK_STATE_ROOT, session_id)
         head, tail, stats = injection_layout.arrange(combined, ledger=ledger)
-        _ARRANGED[key] = (head + ("\n" + tail if head and tail else tail), stats, ledger)
-    body, stats, ledger = _ARRANGED[key]
+        body = head + ("\n" + tail if head and tail else tail)
+        fit = None
+        try:
+            # 宿主限长时有序降级；check_id 绑定不参与（总在最前），路由护栏在尾且永不被挤掉。
+            limit = _host_inline_limit()
+            body, fit = _fit(body, limit - len(binding) - 1 if limit and binding else limit, ledger=ledger)
+        except Exception:
+            fit = None
+        _ARRANGED[key] = (body, stats, ledger, fit)
+    body, stats, ledger, fit = _ARRANGED[key]
     if record:
         ledger.save()
-    try:
-        # 宿主限长时压缩整段（含路由块的压缩步骤）；check_id 绑定不参与压缩，且总在最前，
-        # 宿主从尾部截断时也不会丢（锚点在首、路由护栏在尾）。
-        from lib.host_fit import fit_to_limit
-        limit = _host_inline_limit()
-        body, fit = fit_to_limit(body, limit - len(binding) - 1 if limit and binding else limit)
-        if record and (fit["steps"] or not fit["fits"]):
+        if fit and (fit["steps"] or not fit["fits"]):
             _record_host_fit(fit)
-    except Exception:
-        pass
     return (binding + "\n" if binding else "") + body
 
 
@@ -378,9 +401,8 @@ def _with_entry_guidance(context: str = "", *, record: bool = False) -> str:
     # A host that keeps only a preview of a long context loses the candidates and
     # route hint behind the navigation map, so arrive inside the limit instead.
     try:
-        from lib.host_fit import fit_to_limit
         limit = _host_inline_limit()
-        combined, fit = fit_to_limit(combined, limit - len(prefix) if limit else None)
+        combined, fit = _fit(combined, limit - len(prefix) if limit else None)
         # Receipts re-derive the delivered text; only the real emission is logged.
         if record and (fit["steps"] or not fit["fits"]):
             _record_host_fit(fit)
@@ -1652,6 +1674,12 @@ def format_memory_route_context(value: dict) -> str:
         payload['probe_route']=route
         payload['recommended_route']=route='exhaustive'
         payload['coverage_contract']={k:coverage.get(k) for k in ('window','inventory','time_zone')}
+    elif route in ('recall','research'):
+        aligned=_aligned_route(str(value.get('raw_prompt') or value.get('query') or ''))
+        if aligned:
+            payload['probe_route']=route
+            payload['recommended_route']=route=aligned
+            payload['route_aligned_by']='tool_router'
     route_instruction = (
         _coverage_instruction(coverage)
         if coverage else
@@ -1663,14 +1691,69 @@ def format_memory_route_context(value: dict) -> str:
         if route == "research" else
         "这是对用户已记录偏好、格式或协作习惯的询问；必须实际调用 user_preference，并按返回的适用条件和例外回答。"
         if route == "get_preference" else
+        "这是 Agent 过去如何执行、踩过什么坑、怎么修复的问题；必须实际调用 agent_recall（跨任务比较过程模式用 agent_research）；问到用户项目事实时再补 user_recall。"
+        if route == "agent_process" else
         "这是实时链路审计，优先调用 audit_thread_history（若当前宿主已挂载）并读取 Hook 回执和 MCP 活动记录，不查询普通历史 Bank。"
         if route == "live_audit" else
         "当前任务可先依据现有上下文处理；若发现证据缺口，再调用相应历史工具。"
     )
+    tail_rule = '目录只用于判断是否需要历史读取，不是事实证据；目录未命中不等于Bank不存在。空的 system_probe 只代表没有候选注入，不能代替实际 MCP 检索；此路线标为必需时，须先调用对应的 EP 工具，不能用本地 Codex Memory 作为无标记替代。'
+    if _route_enforcement() == 'advisory':
+        # J15 强档：路由只作提示，判断权在模型（措辞从“必须”改为“建议”，不删任何信息）
+        payload['route_enforcement'] = 'advisory'
+        route_instruction = _advisory(route_instruction)
+        tail_rule = '目录只用于判断是否需要历史读取，不是事实证据；目录未命中不等于Bank不存在。空的 system_probe 只代表没有候选注入，不等于已检索；以上路线只是提示，是否调用、调用哪个由你按证据缺口判断。'
+    try:
+        from lib.instruction_entry import surface_mode, route_tool_names
+        mode = surface_mode(hook_input=CURRENT_HOOK_INPUT)
+        if mode != 'legacy':
+            payload['tool_surface'] = mode
+            route_instruction, tail_rule = route_tool_names(route_instruction, mode), route_tool_names(tail_rule, mode)
+    except Exception:
+        pass
     return ('<evolving_profile_memory_route check_id="'+check_id+'">\n'
             '本轮已执行低成本目录探针：'+json.dumps(payload,ensure_ascii=False)+'\n'
-            + route_instruction + '目录只用于判断是否需要历史读取，不是事实证据；目录未命中不等于Bank不存在。空的 system_probe 只代表没有候选注入，不能代替实际 MCP 检索；此路线标为必需时，须先调用对应的 EP 工具，不能用本地 Codex Memory 作为无标记替代。'
+            + route_instruction + tail_rule +
             '\n</evolving_profile_memory_route>')
+
+
+ROUTE_ALIGN_ENV = 'EVOLVING_PROFILE_HOOK_ROUTE_ALIGN'
+
+
+def _aligned_route(query: str):
+    """C9：钩子判为 recall/research、但内部路由器（lib/tool_router，只读复用）判出偏好或过程经验信号时，
+    点名改为 user_preference（get_preference）或 agent_recall（agent_process）。返回 None 表示不改。
+    偏好优先于过程；过程只在过程提示为必需、或提问含排障/修复/执行过程字样时改。开关默认开，设 0 回到原点名。"""
+    if str(os.environ.get(ROUTE_ALIGN_ENV, '1')).strip().casefold() in {'0', 'off', 'false', 'no'} or not query.strip():
+        return None
+    try:
+        from lib import tool_router
+        signals = tool_router.hook_signals(query)
+        kinds = set(tool_router.route(query, signals=signals).get('kinds') or [])
+        if 'preference' in kinds and tool_router._PREFERENCE.search(query):
+            return 'get_preference'
+        if 'process' in kinds and ((signals.get('process') or {}).get('required') or tool_router._PROCESS.search(query)):
+            return 'agent_process'
+    except Exception:  # noqa: BLE001
+        return None
+    return None
+
+
+def _route_enforcement() -> str:
+    """分档投递开着时本轮模型档的 route_enforcement（advisory/required）；关着时 required（现状）。"""
+    try:
+        from lib.recall_delivery import tier_delivery
+        tier = tier_delivery(hook_input=CURRENT_HOOK_INPUT, entry='recall')
+    except Exception:  # noqa: BLE001
+        tier = None
+    return str(((tier or {}).get('injection') or {}).get('route_enforcement') or 'required')
+
+
+def _advisory(text: str) -> str:
+    for old, new in (('必须实际调用', '建议调用'), ('必须并行调用', '建议并行调用'), ('必须先调用', '建议先调用'),
+                     ('必须调用', '建议调用'), ('必须显式', '请显式'), ('必须像上面这样', '建议像上面这样'), ('必须', '建议')):
+        text = text.replace(old, new)
+    return text
 
 
 def feedback_turn_identity(prompt: str, hook_invocation_id: str, prompt_origin: str, *, turn_id=None) -> dict:
@@ -2832,11 +2915,21 @@ def main():
     # legacy mode still runs the guidance selector. Neither authorizes actions
     # or forces historical recall or long-term publication.
     global ENTRY_GUIDANCE_CONTEXT, ENTRY_GUIDANCE_RECEIPT
+    # C5：压缩后首轮先清去重状态（之前送达的内容模型已看不到），再把交接卡放进锚点位置
+    handoff_context = ""
+    try:
+        from lib.handoff_entry import post_compact_signal, on_post_compact
+        if post_compact_signal(hook_input, source=""):
+            handoff_context, _handoff_receipt = on_post_compact(session_id, hook_input)
+    except Exception:
+        handoff_context = ""
     try:
         entry = (prepare_agent_owned_entry if config.get('agentOwnedGuidance',True) else run_entry_check)(
             hook_input,prompt,memory_policy=memory_policy["guidance_memory_policy"])
         ENTRY_GUIDANCE_CONTEXT = entry.get("context") or ""
         ENTRY_GUIDANCE_RECEIPT = entry.get("receipt") or {}
+        if handoff_context:
+            ENTRY_GUIDANCE_CONTEXT = (ENTRY_GUIDANCE_CONTEXT + "\n" if ENTRY_GUIDANCE_CONTEXT else "") + handoff_context
     except Exception as entry_error:
         from lib.instruction_entry import instruction_block
         ENTRY_GUIDANCE_CONTEXT = instruction_block('user-prompt-submit-fallback') + '\n' + (
