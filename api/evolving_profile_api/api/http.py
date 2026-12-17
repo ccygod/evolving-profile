@@ -1703,6 +1703,82 @@ class ListMemoryUnitsResponse(BaseModel):
     offset: int
 
 
+class MentalModelPageSection(BaseModel):
+    """A section heading listed in a page of the mental-model table of contents."""
+
+    id: str
+    heading: str | None = None
+
+
+class MentalModelTocEntry(BaseModel):
+    """One page of a mental model's table of contents."""
+
+    page: int = Field(description="1-based page number")
+    chars: int = Field(description="Characters of markdown on the page")
+    sections: list[MentalModelPageSection]
+    continued: bool = Field(description="True when the page starts in the middle of a section")
+
+
+class MentalModelEntryCounts(BaseModel):
+    """Entry statistics of a whole mental model."""
+
+    sections: int
+    entries: int
+    list_items: int
+    with_sources: int = 0
+    needs_review: int = 0
+
+
+class MentalModelPageEntry(BaseModel):
+    """One entry (block) on a mental-model page and where it came from."""
+
+    section_id: str
+    id: str
+    sources: list[str] = Field(default_factory=list, description="Memory ids the entry rests on")
+    confirmed_at: str | None = None
+    review: str | None = Field(default=None, description="Set ('reason@batch') when a source was superseded")
+
+
+class MentalModelPagesResponse(BaseModel):
+    """GET /mental-models/{id}/pages: the table of contents, or one page with its entries.
+
+    ``toc`` is present when no ``page`` was requested; ``page``, ``markdown``, ``continued`` and
+    ``page_entries`` are present when one was (the response omits the other group).
+    """
+
+    id: str
+    name: str | None = None
+    total_pages: int
+    total_chars: int
+    entries: MentalModelEntryCounts
+    toc: list[MentalModelTocEntry] | None = None
+    page: int | None = None
+    markdown: str | None = None
+    continued: bool | None = None
+    page_entries: list[MentalModelPageEntry] | None = None
+
+
+class LLMRequestByHostGroup(BaseModel):
+    """LLM usage of one (host, host model) pair."""
+
+    host_id: str | None = Field(default=None, description="X-EP-Host, 'background:<type>', or null for old rows")
+    host_model_id: str | None = None
+    count: int
+    errors: int
+    input_tokens: int
+    output_tokens: int
+    total_tokens: int
+
+
+class LLMRequestByHostResponse(BaseModel):
+    """GET /llm-requests/by-host: LLM request counts and token sums grouped by triggering host."""
+
+    bank_id: str
+    period: str
+    start: str
+    groups: list[LLMRequestByHostGroup]
+
+
 class DryRunExtractRequest(BaseModel):
     """Request to run fact extraction ONLY (no resolution/links/embeddings/persistence).
 
@@ -5758,6 +5834,9 @@ def _register_routes(app: FastAPI):
         description="EP 7.0 E4: the mental model as pages of at most 10 000 characters; "
         "without `page` the table of contents, with `page` that page and its entries.",
         operation_id="get_mental_model_pages",
+        response_model=MentalModelPagesResponse,
+        # Absent groups stay absent (toc XOR page/markdown/page_entries), exactly as before the model.
+        response_model_exclude_unset=True,
         tags=["Mental Models"],
     )
     async def api_get_mental_model_pages(
@@ -9220,6 +9299,7 @@ def _register_routes(app: FastAPI):
         description="Read-only: LLM request counts and token sums grouped by the host and host model "
         "that triggered them (X-EP-Host / X-EP-Host-Model; background work is labelled background:<type>).",
         operation_id="llm_request_by_host",
+        response_model=LLMRequestByHostResponse,
         tags=["LLM Traces"],
     )
     async def api_llm_request_by_host(
