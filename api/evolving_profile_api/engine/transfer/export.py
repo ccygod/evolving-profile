@@ -29,6 +29,8 @@ from ..schema import fq_table
 from .schema import (
     CARRIED_HISTORY_TABLES,
     HISTORY_TABLES,
+    LEGACY_SCHEMA_VERSION,
+    LIFECYCLE_TABLES,
     SCHEMA_VERSION,
     BankRowsJSONEncoding,
     TransferCausalRelation,
@@ -39,6 +41,8 @@ from .schema import (
     TransferManifest,
     TransferObservation,
     TransferObservationSource,
+    TransferWarm,
+    transfer_lifecycle_enabled,
 )
 
 logger = logging.getLogger(__name__)
@@ -88,14 +92,20 @@ _SKIP_TABLES = frozenset(
         "graph_maintenance_queue",  # transient work queue; regenerated on import
         "entity_maintenance_queue",  # transient work queue; regenerated on import
         "file_storage",  # raw uploads; documents.original_text is already carried
-        # Curation archive of retired facts — local operational state, not part of
-        # the live knowledge the export replays. Its rows mirror memory_units (stale
-        # embedding) and snapshot source-bank entity ids that the import re-resolves
-        # to fresh ids, so carrying them would only produce dangling associations.
-        # Revert anything worth keeping on the source before migrating.
-        "invalidated_memory_units",
     }
 )
+# Lifecycle tables (schema version 2, see schema.LIFECYCLE_TABLES). Carried only while
+# ``transfer_lifecycle_enabled()``; with the switch off the pre-7.0 layout is written and these are
+# dropped as before. They are classified here (not in _SKIP_TABLES) so the coverage guard keeps
+# failing for a table nobody decided about:
+#   * invalidated_memory_units -- the retired-unit archive: rows carried (fresh ids, source-bank entity
+#     ids dropped, pointers remapped on import) because their supersession columns say what replaced
+#     them, and ``superseded_claim_tombstones`` / live pointers may refer to them;
+#   * superseded_claim_tombstones -- the reflux guard (an overturned claim must not come back through
+#     a later retain); carried verbatim except the two unit ids, which are remapped;
+#   * memory_unit_warm -- carried inline on each unit as ``warm`` (reason / merged_into / moved_at /
+#     links_removed); the vector is re-derived with the target model.
+_LIFECYCLE_TABLES = frozenset(LIFECYCLE_TABLES)
 # Derived columns dropped from carried rows so the target regenerates them with
 # its own embedding model / text-search backend.
 _DERIVED_COLUMNS = ("embedding", "search_vector")
@@ -158,6 +168,23 @@ def _as_jsonb(value: Any) -> Any:
     return value
 
 
+def _lifecycle_fields(unit_id: Any, superseded_by_id: Any, supersession_scope: Any) -> dict[str, Any]:
+    """The schema-version-2 identity/supersession fields of one unit (empty with the switch off).
+
+    ``source_id`` is the unit's id in the source bank: the only handle by which a pointer elsewhere in
+    the archive (``superseded_by_id``, ``warm.merged_into``, tombstones) can be re-aimed at the unit's
+    new id on import. Written for every unit, superseded or not, because a pointer INTO a current unit
+    needs it too.
+    """
+    if not transfer_lifecycle_enabled():
+        return {}
+    return {
+        "source_id": str(unit_id) if unit_id is not None else None,
+        "superseded_by_id": str(superseded_by_id) if superseded_by_id else None,
+        "supersession_scope": supersession_scope or None,
+    }
+
+
 def _chunk_index_from_chunk_id(chunk_id: str | None) -> int | None:
     """Recover the chunk ordinal from a ``{bank_id}_{document_id}_{index}`` chunk_id.
 
@@ -200,6 +227,80 @@ def _is_store_owned(memories: Any, bank_id: str) -> bool:
         return not memories.writes_memory_rows_in_sql_for(bank_id)
     except Exception:  # noqa: BLE001 - a store that cannot answer is treated as SQL-backed
         return False
+
+
+async def _table_exists(conn: Any, table: str) -> bool:
+    """Whether a bank-scoped table exists in the connection's schema (older installs lack some)."""
+    return await conn.fetchval("SELECT to_regclass($1) IS NOT NULL", fq_table(table)) is True
+
+
+async def _attach_warm_records(
+    conn: Any,
+    bank_id: str,
+    documents: list[TransferDocument],
+    observations: list[TransferObservation],
+) -> int:
+    """Hang each warm-tier record on the exported unit it belongs to; returns how many were attached.
+
+    A warm record whose unit is not part of the export (a fact without a document, an observation
+    whose sources were not exported, or an orphan left by a deleted unit) has nothing to attach to and
+    is not carried; the exporter logs the count rather than inventing a unit for it.
+    """
+    if not transfer_lifecycle_enabled() or not await _table_exists(conn, "memory_unit_warm"):
+        return 0
+    rows = await conn.fetch(
+        f"SELECT unit_id, reason, merged_into, moved_at, links_removed "
+        f"FROM {fq_table('memory_unit_warm')} WHERE bank_id = $1",
+        bank_id,
+    )
+    if not rows:
+        return 0
+    by_source: dict[str, TransferFact | TransferObservation] = {}
+    for document in documents:
+        for fact in document.facts:
+            if fact.source_id:
+                by_source[fact.source_id] = fact
+    for obs in observations:
+        if obs.source_id:
+            by_source[obs.source_id] = obs
+    attached = 0
+    for row in rows:
+        target = by_source.get(str(row["unit_id"]))
+        if target is None:
+            continue
+        target.warm = TransferWarm(
+            reason=row["reason"],
+            merged_into=str(row["merged_into"]) if row["merged_into"] else None,
+            moved_at=row["moved_at"],
+            links_removed=row["links_removed"] or 0,
+        )
+        attached += 1
+    if attached < len(rows):
+        logger.info(
+            "[transfer] %d warm-tier record(s) not carried (unit not in the export or orphaned)", len(rows) - attached
+        )
+    return attached
+
+
+def _lifecycle_counts(documents: list[TransferDocument], observations: list[TransferObservation]) -> tuple[int, int]:
+    """(units with a supersession pointer, units with a warm record) in the assembled export."""
+    units: list[TransferFact | TransferObservation] = [f for d in documents for f in d.facts]
+    units.extend(observations)
+    return (
+        sum(1 for u in units if u.superseded_by_id),
+        sum(1 for u in units if u.warm is not None),
+    )
+
+
+def _embedding_stamp_of(bank_rows: list[dict]) -> dict | None:
+    """The ``ep_embedding_model`` stamp inside the exported banks row's config, if any."""
+    from ..search.embedding_guard import STAMP_KEY
+
+    for row in bank_rows:
+        cfg = _as_jsonb(row.get("config"))
+        if isinstance(cfg, dict) and isinstance(cfg.get(STAMP_KEY), dict):
+            return dict(cfg[STAMP_KEY])
+    return None
 
 
 async def export_documents(
@@ -255,15 +356,21 @@ async def export_documents(
             loaded = await _load_documents(conn, bank_id, document_ids, include_lifecycle=include_observations)
             documents = loaded.documents
             observations = await _load_observations(conn, bank_id, loaded.unit_index) if include_observations else []
+            await _attach_warm_records(conn, bank_id, documents, observations)
 
     fact_total = sum(len(document.facts) for document in documents)
+    superseded_total, warm_total = _lifecycle_counts(documents, observations)
+    lifecycle = transfer_lifecycle_enabled()
     manifest = TransferManifest(
-        schema_version=SCHEMA_VERSION,
+        schema_version=SCHEMA_VERSION if lifecycle else LEGACY_SCHEMA_VERSION,
         source_bank_id=bank_id,
         exported_at=datetime.now(UTC),
         document_count=len(documents),
         fact_count=fact_total,
         observation_count=len(observations),
+        lifecycle_format=1 if lifecycle else 0,
+        superseded_count=superseded_total,
+        warm_count=warm_total,
     )
 
     # ZIP compression and per-document JSON serialisation are CPU-bound and, on a
@@ -433,6 +540,13 @@ async def export_bank(
     for table in CARRIED_HISTORY_TABLES:
         bank_rows[table] = await _dump_history_rows(conn, table, bank_id)
     knowledge_pages = await _load_knowledge_pages(conn, bank_id)
+    lifecycle = transfer_lifecycle_enabled()
+    lifecycle_rows: dict[str, list[dict]] = {}
+    if lifecycle:
+        await _attach_warm_records(conn, bank_id, documents, observations)
+        for table in ("invalidated_memory_units", "superseded_claim_tombstones"):
+            lifecycle_rows[table] = await _dump_bank_rows(conn, table, bank_id) if await _table_exists(conn, table) else []
+    superseded_total, warm_total = _lifecycle_counts(documents, observations)
     history_rows: dict[str, list[dict]] = {}
     if include_history:
         history_rows = {table: await _dump_bank_rows(conn, table, bank_id) for table in HISTORY_TABLES}
@@ -460,9 +574,11 @@ async def export_bank(
         )
         for table, rows in history_rows.items():
             zf.writestr(f"history/{table}.json", json.dumps(rows, indent=2, default=_row_json_default))
+        for table, rows in lifecycle_rows.items():
+            zf.writestr(f"lifecycle/{table}.json", json.dumps(rows, indent=2, default=_row_json_default))
 
         manifest = TransferManifest(
-            schema_version=SCHEMA_VERSION,
+            schema_version=SCHEMA_VERSION if lifecycle else LEGACY_SCHEMA_VERSION,
             source_bank_id=bank_id,
             exported_at=datetime.now(UTC),
             document_count=len(documents),
@@ -475,12 +591,19 @@ async def export_bank(
             webhook_count=len(bank_rows.get("webhooks", [])),
             includes_history=include_history,
             bank_rows_json_encoding=bank_rows_json_encoding,
+            lifecycle_format=1 if lifecycle else 0,
+            superseded_count=superseded_total,
+            warm_count=warm_total,
+            invalidated_count=len(lifecycle_rows.get("invalidated_memory_units", [])),
+            tombstone_count=len(lifecycle_rows.get("superseded_claim_tombstones", [])),
+            source_embedding_stamp=_embedding_stamp_of(bank_rows.get("banks", [])) if lifecycle else None,
         )
         zf.writestr("manifest.json", manifest.model_dump_json(indent=2))
 
     logger.info(
         "[transfer] Exported bank %s: %d document(s), %d fact(s), %d observation(s), "
-        "%d mental model(s), %d knowledge page(s), %d directive(s), %d webhook(s)%s",
+        "%d mental model(s), %d knowledge page(s), %d directive(s), %d webhook(s)%s "
+        "[lifecycle: %d superseded, %d warm, %d invalidated, %d tombstone(s)]",
         bank_id,
         len(documents),
         fact_total,
@@ -490,6 +613,10 @@ async def export_bank(
         len(bank_rows.get("directives", [])),
         len(bank_rows.get("webhooks", [])),
         " (with history)" if include_history else "",
+        superseded_total,
+        warm_total,
+        len(lifecycle_rows.get("invalidated_memory_units", [])),
+        len(lifecycle_rows.get("superseded_claim_tombstones", [])),
     )
     return archive.getvalue()
 
@@ -611,6 +738,11 @@ async def _load_facts_from_store(
                 created_at=memory.created_at if include_lifecycle else None,
                 consolidated_at=memory.consolidated_at if include_lifecycle else None,
                 consolidation_failed_at=None,
+                **_lifecycle_fields(
+                    memory.unit_id,
+                    getattr(memory, "superseded_by_id", None),
+                    getattr(memory, "supersession_scope", None),
+                ),
             )
         )
         loaded.unit_index[memory.unit_id] = _UnitLocation(document_id=memory.document_id, ordinal=ordinal)
@@ -688,6 +820,12 @@ async def _load_observations_from_store(
                     for loc in locations
                     if loc is not None
                 ],
+                metadata=as_string_metadata(memory.metadata) if transfer_lifecycle_enabled() else {},
+                **_lifecycle_fields(
+                    memory.unit_id,
+                    getattr(memory, "superseded_by_id", None),
+                    getattr(memory, "supersession_scope", None),
+                ),
             )
         )
     if skipped:
@@ -757,7 +895,8 @@ async def _load_observations(
     rows = await conn.fetch(
         f"""
         SELECT id, text, tags, event_date, occurred_start, occurred_end,
-               mentioned_at, observation_scopes, proof_count, source_memory_ids
+               mentioned_at, observation_scopes, proof_count, source_memory_ids,
+               metadata, superseded_by_id, supersession_scope
         FROM {fq_table("memory_units")}
         WHERE bank_id = $1 AND fact_type = 'observation'
         ORDER BY created_at, id
@@ -790,6 +929,8 @@ async def _load_observations(
                     for loc in locations
                     if loc is not None
                 ],
+                metadata=as_string_metadata(_as_jsonb(row["metadata"])) if transfer_lifecycle_enabled() else {},
+                **_lifecycle_fields(row["id"], row["superseded_by_id"], row["supersession_scope"]),
             )
         )
     if skipped:
@@ -831,7 +972,8 @@ async def _load_facts(conn: Any, bank_id: str, doc_ids: list[str], include_lifec
         SELECT id, document_id, text, fact_type, context, event_date,
                occurred_start, occurred_end, mentioned_at, metadata,
                chunk_id, tags, observation_scopes,
-               created_at, consolidated_at, consolidation_failed_at
+               created_at, consolidated_at, consolidation_failed_at,
+               superseded_by_id, supersession_scope
         FROM {fq_table("memory_units")}
         WHERE bank_id = $1
           AND document_id = ANY($2)
@@ -866,6 +1008,7 @@ async def _load_facts(conn: Any, bank_id: str, doc_ids: list[str], include_lifec
             created_at=row["created_at"] if include_lifecycle else None,
             consolidated_at=row["consolidated_at"] if include_lifecycle else None,
             consolidation_failed_at=row["consolidation_failed_at"] if include_lifecycle else None,
+            **_lifecycle_fields(row["id"], row["superseded_by_id"], row["supersession_scope"]),
         )
         bucket.append(fact)
         loaded.unit_index[row["id"]] = _UnitLocation(document_id=doc_id, ordinal=ordinal)

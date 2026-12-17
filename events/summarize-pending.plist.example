@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  纪要生成的每晚调度样例（仅样例，不要直接安装；先替换占位符）。
+  每日预算在北京时间零点重置，所以定在 00:25 之后跑；launchd 用本机时区，本机需为 Asia/Shanghai。
+  __HOME__ 在安装命令里用 sed 替换成真实家目录。
+  安装：
+    sed "s#__HOME__#$HOME#g" ~/.evolving-profile/events/summarize-pending.plist.example > ~/Library/LaunchAgents/com.evolving-profile.summarize-pending.plist
+    launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.evolving-profile.summarize-pending.plist
+  先手动跑一次：launchctl kickstart gui/$(id -u)/com.evolving-profile.summarize-pending
+  卸载：
+    launchctl bootout gui/$(id -u)/com.evolving-profile.summarize-pending
+    rm ~/Library/LaunchAgents/com.evolving-profile.summarize-pending.plist
+  退出码：0 正常；75 预算暂停或连续可重试失败（下次续跑）；3 连续不可重试失败（看日志里的状态码类别）。
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.evolving-profile.summarize-pending</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>__HOME__/.evolving-profile/runtime/python-3.11/bin/python</string>
+    <string>__HOME__/.evolving-profile/events/summarize_pending.py</string>
+    <string>--budget-tokens</string><string>150000</string>
+    <string>--max-sessions</string><string>40</string>
+  </array>
+  <key>WorkingDirectory</key><string>__HOME__/.evolving-profile/events</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>EP_EPISODE_SIX_COLUMN</key><string>0</string>
+    <key>EP_EPISODE_ROLLUP</key><string>0</string>
+    <key>EP_FORWARD_INTENTS</key><string>0</string>
+  </dict>
+  <key>StartCalendarInterval</key>
+  <dict><key>Hour</key><integer>0</integer><key>Minute</key><integer>25</integer></dict>
+  <key>StandardOutPath</key><string>__HOME__/.evolving-profile/logs/summarize-pending.log</string>
+  <key>StandardErrorPath</key><string>__HOME__/.evolving-profile/logs/summarize-pending.log</string>
+  <key>Nice</key><integer>10</integer>
+  <key>ProcessType</key><string>Background</string>
+</dict>
+</plist>

@@ -79,6 +79,18 @@
       {
         "pattern": "^EP_STATUS_LAUNCHAGENTS_DIR$",
         "reason": "状态服务读取 LaunchAgents 目录的路径键，不是机制开关"
+      },
+      {
+        "pattern": "^EP_FORWARD_INTENTS_FILE$",
+        "reason": "意图本地存储文件的路径键"
+      },
+      {
+        "pattern": "^EP_FORWARD_INTENTS_STORE$",
+        "reason": "意图存储后端选择（file 或 db），属部署配置不是机制开关"
+      },
+      {
+        "pattern": "^EP_SCHEDULE_STATE_DIR$",
+        "reason": "纪要调度状态目录的路径键"
       }
     ]
   },
@@ -2208,6 +2220,64 @@
       ],
       "tier_note": "作用对象是纪要生成模型而不是宿主模型，按纪要模型换代时复验",
       "origin": "G 纪要分层",
+      "last_verified": "2026-12-18",
+      "verified_basis": "初次盘点"
+    },
+    {
+      "id": "forward_intents_llm_extract",
+      "name": "前瞻意图的模型抽取",
+      "category": "纪要",
+      "locations": [
+        {
+          "file": "events/intents.py",
+          "symbol": "extract_and_store"
+        }
+      ],
+      "does": "纪要之后再用模型抽取事件触发类意图",
+      "compensates": "确定性规则只认带时间用语的条目",
+      "kind": "model_workaround",
+      "judgement": "限制",
+      "switch": {
+        "type": "env",
+        "key": "EP_FORWARD_INTENTS_LLM",
+        "off": "0（默认 0）"
+      },
+      "default_on_tiers": [
+        "strong",
+        "medium",
+        "weak"
+      ],
+      "tier_note": "作用对象是纪要生成模型而不是宿主模型，按纪要模型换代时复验",
+      "origin": "G 纪要调度与主动记忆",
+      "last_verified": "2026-12-18",
+      "verified_basis": "初次盘点"
+    },
+    {
+      "id": "handoff_raw_fallback",
+      "name": "无纪要时从原始事件拼交接卡",
+      "category": "纪要",
+      "locations": [
+        {
+          "file": "events/handoff.py",
+          "symbol": "handoff_card"
+        }
+      ],
+      "does": "没有纪要时从最近原始事件确定性拼出最小交接卡",
+      "compensates": "压缩后模型丢失近期目标与禁令",
+      "kind": "model_workaround",
+      "judgement": "限制",
+      "switch": {
+        "type": "env",
+        "key": "EP_HANDOFF_RAW_FALLBACK",
+        "off": "0"
+      },
+      "default_on_tiers": [
+        "strong",
+        "medium",
+        "weak"
+      ],
+      "tier_note": "作用对象是纪要生成模型而不是宿主模型，按纪要模型换代时复验",
+      "origin": "G 纪要调度与主动记忆",
       "last_verified": "2026-12-18",
       "verified_basis": "初次盘点"
     }

@@ -27,7 +27,7 @@ _GUIDANCE_SRC = os.environ.get("EVOLVING_PROFILE_GUIDANCE_SRC") or next(
     os.path.join(_PARENT, "guidance"))
 if _GUIDANCE_SRC not in sys.path:
     sys.path.insert(0, _GUIDANCE_SRC)
-from llm_budget_guard import call_model, chat_completions_url  # noqa: E402
+from llm_budget_guard import BudgetPaused, call_model, chat_completions_url  # noqa: E402
 
 TZ = ZoneInfo("Asia/Shanghai")
 ENV_FILE = os.path.expanduser("~/.evolving-profile/profiles/evolving-profile-api.env")
@@ -99,14 +99,39 @@ def build_request(cfg, system, user):
                  "User-Agent": "evolving-profile/1.0"}, body
 
 
+class LlmCallError(RuntimeError):
+    """Model call failed. `category` is one of budget/timeout/network/http_<code>; `retryable` says whether a later run may succeed.
+    The message never contains the URL, headers or credentials."""
+
+    def __init__(self, category, retryable, status=None):
+        super().__init__("llm call failed: %s" % category)
+        self.category, self.retryable, self.status = category, retryable, status
+
+
+def classify_llm_error(exc):
+    """(category, retryable, status) for an exception raised around call_model. 403/401/400/404 are not retryable
+    (gateway rejection, bad credentials or request); 408/429/5xx, timeouts and network errors are."""
+    status = getattr(exc, "code", None)
+    if isinstance(status, int):
+        return "http_%d" % status, status in (408, 425, 429) or status >= 500, status
+    name = type(exc).__name__
+    if "Timeout" in name or "timed out" in str(exc):
+        return "timeout", True, None
+    if name in ("URLError", "ConnectionError", "ConnectionResetError", "RemoteDisconnected", "OSError"):
+        return "network", True, None
+    return "error_" + name, False, None
+
+
 def call_llm(cfg, system, user, timeout=300):
     url, headers, body = build_request(cfg, system, user)
     req = urllib.request.Request(url, data=body, headers=headers, method="POST")
     try:
         with call_model(req, timeout=timeout, caller="events.summarize", priority="background") as resp:
             return json.loads(resp.read())["choices"][0]["message"]["content"]
+    except BudgetPaused:
+        raise  # a paused budget is not a failure: callers stop cleanly and resume next run
     except Exception as e:  # never echo request headers or url
-        raise RuntimeError("llm call failed: " + type(e).__name__)
+        raise LlmCallError(*classify_llm_error(e)) from None
 
 
 # ------------------------------------------------------------------ pure helpers
@@ -576,7 +601,9 @@ def _read_prompt(level):
         return fh.read()
 
 
-def run_session(conn, cfg, store, host, session_id, now):
+def run_session(conn, cfg, store, host, session_id, now, llm=None, hook=None):
+    """llm(system, user) -> str 可注入（调度入口用来计词元）；hook(ctx) 在写出成功后调用（如意图抽取），异常不影响纪要。"""
+    llm = llm or (lambda s, u: call_llm(cfg, s, u))
     cur = conn.cursor()
     cur.execute(SQL_SESSION_TURNS, (host, session_id))
     turns = cur.fetchall()
@@ -601,17 +628,33 @@ def run_session(conn, cfg, store, host, session_id, now):
     d0, d1 = first.date().isoformat(), turns[-1][6].astimezone(TZ).date().isoformat()
     if os.environ.get("EP_EPISODE_SIX_COLUMN", "0").strip().lower() in ("1", "true", "on", "yes"):
         import episode_six  # M4 G1/G2: 六栏纪要（默认关）
-        return episode_six.generate_six(
-            key="%s:%s" % (host, session_id), items=items, llm=lambda s, u: call_llm(cfg, s, u), store=store,
+        res = episode_six.generate_six(
+            key="%s:%s" % (host, session_id), items=items, llm=llm, store=store,
             root=SUMMARY_ROOT, rel_path=rel, model=cfg["model"], header=header, period=(d0, d1),
             project_keys=sorted(projects), now=now, ref=__import__("episode_schema").turn_ref(turn_times, turns[-1][6]))
-    return generate("session", "%s:%s" % (host, session_id), items,
-                    llm=lambda s, u: call_llm(cfg, s, u), store=store, root=SUMMARY_ROOT, rel_path=rel,
+        return _after_session(res, hook, host, session_id, items, rel, now, turn_times, turns[-1][6], sorted(projects))
+    res = generate("session", "%s:%s" % (host, session_id), items,
+                    llm=llm, store=store, root=SUMMARY_ROOT, rel_path=rel,
                     prompt=_read_prompt("session"), prompt_version=PROMPT_VERSION, model=cfg["model"], header=header,
                     period=(d0, d1), project_keys=sorted(projects), now=now)
+    return _after_session(res, hook, host, session_id, items, rel, now, turn_times, turns[-1][6], sorted(projects))
+
+
+def _after_session(res, hook, host, session_id, items, rel, now, turn_times, last_turn_at, projects):
+    if hook is not None and isinstance(res, dict) and res.get("action") == "written":
+        try:
+            res["hook"] = hook({"host": host, "session_id": session_id, "items": items, "rel_path": rel, "now": now,
+                                "turn_times": turn_times, "last_turn_at": last_turn_at, "projects": projects})
+        except BudgetPaused:
+            raise
+        except Exception as e:  # noqa: BLE001 - hook failure must not lose the written summary
+            res["hook"] = {"error": type(e).__name__}
+    return res
 
 
 def _is_throttle(exc):
+    if isinstance(exc, LlmCallError):
+        return exc.retryable
     s = "%s %s" % (type(exc).__name__, exc)
     return any(m in s for m in THROTTLE_MARKERS)
 

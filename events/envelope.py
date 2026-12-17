@@ -26,7 +26,7 @@ _ERROR_CLASSES = [
 ]
 
 
-def connect():
+def connect(connect_timeout=None, statement_timeout_ms=None):
     import psycopg2  # lazy: unit tests do not need a database driver
 
     dsn = None
@@ -37,9 +37,11 @@ def connect():
                 break
     if not dsn:
         raise RuntimeError("database url not found in env file")
-    conn = psycopg2.connect(dsn)
+    conn = psycopg2.connect(dsn, connect_timeout=connect_timeout) if connect_timeout else psycopg2.connect(dsn)
     with conn.cursor() as cur:
         cur.execute("SET search_path = ep_events")
+        if statement_timeout_ms:
+            cur.execute("SET statement_timeout = %d" % int(statement_timeout_ms))
     conn.commit()
     return conn
 
