@@ -582,6 +582,16 @@ def _referenced_paths(plist_dir, home):
     return found
 
 
+def _knowledge_paths(home):
+    """Knowledge-repo paths from the knowledge-plane config; unreadable config means no extra paths."""
+    try:
+        cfg = json.loads((home / ".evolving-profile" / "knowledge-plane" / "config.json").read_text(encoding="utf-8"))
+        return {str(Path(m["path"]).expanduser()): {"knowledge-plane"}
+                for m in cfg.get("mounts", []) if isinstance(m, dict) and m.get("path")}
+    except Exception:
+        return {}
+
+
 def check_protected_paths(plist_dir=None, manifest=None, home=None):
     """A path our own services depend on must not disappear.
 
@@ -593,6 +603,8 @@ def check_protected_paths(plist_dir=None, manifest=None, home=None):
     plist_dir = Path(plist_dir or home / "Library" / "LaunchAgents")
     manifest = Path(manifest or home / ".evolving-profile" / "state" / "protected-paths.json")
     referenced = _referenced_paths(plist_dir, home)
+    for path, owners in _knowledge_paths(home).items():
+        referenced.setdefault(path, set()).update(owners)
     try:
         known = json.loads(manifest.read_text(encoding="utf-8")).get("paths", {})
     except Exception:
@@ -671,6 +683,13 @@ def check_backup():
         alerts.append(alert("backup:stale", "critical", f"last successful backup was {round(age_h)} h ago"))
     elif age_h > limit_h * 1.5:
         alerts.append(alert("backup:stale", "warn", f"last successful backup was {round(age_h)} h ago (a run was missed)"))
+    try:
+        kb = json.loads((EP / "knowledge-plane" / "bundle-status.json").read_text(encoding="utf-8"))
+        if kb.get("failed"):
+            alerts.append(alert("backup:kb_bundles_failed", "warn",
+                                f"knowledge repos not bundled into the last backup: {', '.join(map(str, kb['failed']))[:160]}"))
+    except Exception:
+        pass
     return result(worst(alerts), alerts, last_status=last.get("status"), last_at=last.get("at"),
                   last_success_age_hours=age_h and round(age_h, 1))
 

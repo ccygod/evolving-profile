@@ -15,10 +15,17 @@ FILES=(
  'control-plane/semantic-directives.jsonl','control-plane/verified-actions.jsonl',
  'control-plane/guidance-source-review.json','control-plane/entity-resolution-state.json',
  'control-plane/project-current-state.json',
+ 'knowledge-plane/config.json','knowledge-plane/golden.json','knowledge-plane/audit.jsonl',
+ 'knowledge-plane/config-history.jsonl','knowledge-plane/golden-results.jsonl',
+ 'knowledge-plane/friction-candidates.jsonl','knowledge-plane/friction-verdicts.jsonl',
+ 'knowledge-plane/correction-candidates.jsonl','knowledge-plane/regression-candidates.jsonl',
+ 'knowledge-plane/replay-results.jsonl','knowledge-plane/review-state.json','knowledge-plane/source-checks.json',
+ 'knowledge-plane/bundle-status.json',
 )
 TREES={'context/coverage':{'.json','.sqlite','.sqlite3'},
        'claude-code/rollouts':{'.jsonl'},'claude-code/transcripts':{'.jsonl'},
-       'claude-code/rollouts-pending':{'.jsonl'}}
+       'claude-code/rollouts-pending':{'.jsonl'},
+       'knowledge-plane/bundles':{'.bundle'}}
 EXCLUDED={
  'audit/':'prior build/release copies and operational audits; original evidence retained via data stores and referenced sources',
  'runtime/,bin/,releases/,profiles/':'programs, installations, environments and credentials',
@@ -27,6 +34,7 @@ EXCLUDED={
  'logs/,codex/state/,task-state/,process-memory/workspaces/':'logs and reconstructable retrieval/TTL/session caches',
  'catalog/,control-plane/*cache*,guidance-v1/semantic-vectors.json':'rebuildable indexes and embeddings',
  'guidance-v1/worker-runs/,receipts/,instruction-receipts/':'operational delivery/run history, not active guidance records',
+ 'knowledge-plane/index.sqlite,knowledge-plane/friction-cache.json':'rebuildable search index and cache; the knowledge repos themselves travel as git bundles',
  'context/pilot-*/,context/summary-checkpoints/,*.pre-*,*.bak*,*.tmp,*.lock,SQLite WAL/SHM':'old drafts, backups, scratch and cache files',
 }
 PATH_KEYS={'transcript_path','source_path','source_files','raw_source_files','source_paths'}
@@ -271,6 +279,7 @@ def permitted_archive_path(name):
  if relative in FILES or relative in {'memory-os/capture/capture-replay-baseline.json','restore-metadata/pg-source-dependencies.json'}:return True
  if relative.startswith('context/coverage/') and Path(relative).suffix in {'.json','.sqlite','.sqlite3'}:
   return not any(part.startswith('.') or any(marker in part for marker in ('.pre-','.bak','.tmp')) for part in Path(relative).parts)
+ if re.fullmatch(r'knowledge-plane/bundles/[A-Za-z0-9._-]+[.]bundle',relative) and not relative.rsplit('/',1)[1].startswith('.'):return True
  match=re.fullmatch(r'memory-os/capture/tool-response-archive/objects/([a-f0-9]{2})/([a-f0-9]{64})[.]bin',relative)
  return bool(match and match[2].startswith(match[1]))
 
