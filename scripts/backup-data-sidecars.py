@@ -35,7 +35,7 @@ EXCLUDED={
  'config/,codex.json,host-integrations/,LaunchAgents,host client settings':'system and client configuration; reconfigure separately',
  'backups/,migration-archive/,eval/ (except the 7.0 eval state listed in ep7_state_paths)':'old backup sets, migration copies and test artifacts',
  'logs/,codex/state/,task-state/,process-memory/workspaces/':'logs and reconstructable retrieval/TTL/session caches',
- 'catalog/,control-plane/*cache*,guidance-v1/semantic-vectors.json':'rebuildable indexes and embeddings',
+ 'catalog/,control-plane/*cache*,guidance-v1/semantic-vectors.json,process-memory/records.search-view.sqlite':'rebuildable indexes and embeddings (process-memory view: process-search-view.py build)',
  'guidance-v1/worker-runs/,receipts/,instruction-receipts/':'operational delivery/run history, not active guidance records',
  'knowledge-plane/index.sqlite,knowledge-plane/friction-cache.json':'rebuildable search index and cache; the knowledge repos themselves travel as git bundles',
  'context/pilot-*/,context/summary-checkpoints/,*.pre-*,*.bak*,*.tmp,*.lock,SQLite WAL/SHM':'old drafts, backups, scratch and cache files',
@@ -707,6 +707,7 @@ def build(state_root,home_root,output,report_path,*,capture_snapshot=None,core_s
        'Apply explicit old-to-projected locator mappings through an owning source migration. Existing automatic native relocation does not accept arbitrary projection roots.',
        'Prepare a NEW capture restore copy with --replay-capture and the pre-PostgreSQL baseline; do not trust later delivered statuses. Preserve blocked rows and attempts/idempotency identities.',
        'Revalidate scope, permissions, source paths/revisions and accepted summaries before enabling workers.',
+       'Rebuild derived artifacts that are not in the archive: '+'; '.join(f'{k}: {v}' for k,v in ep7.REBUILD_AFTER_RESTORE.items())+'. PostgreSQL restore must come from the full pg_dump (it carries memory_units/invalidated_memory_units superseded_by_id and supersession_scope, superseded_claim_tombstones and memory_unit_warm); the hindsight-admin zip backup needs the table list from the 7.0 patch (see api tools backup_drill).',
        'EP 7.0 state: ep/eval/memory-golden (bank + results; contains personal data), ep/eval/outcome-signals and ep/eval/utility (SQLite snapshots, restore without WAL/SHM), ep/audit/turn-traces (append-only; restore before any new trace is written), ep/model-tiers, ep/mechanisms, ep/guidance-v1/preference-review-queue.json and ep/guidance-v1/preference-backfill, ep/knowledge-plane governance ledgers. Copy them back under EP_STATE_ROOT with the same relative path while workers are stopped; ep/config-7/* are reference copies of the release config files (compare with the installed config, do not overwrite blindly).'],
       'operational_credential_files_included':False,'encryption_key_included':False,
       'original_data_may_contain_sensitive_text':True,'programs_and_host_settings_included':False}}

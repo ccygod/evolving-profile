@@ -1,7 +1,7 @@
 """Claude 桌面端、Codex(content.py)、WorkBuddy 三处对同一组样例剥离结果一致（数据全为虚构）。
 
 以后任何一处单独改标签识别，这里就会红。三处在已知的、有意保留的地方不同，样例刻意避开：
-- 围栏代码块里的块：共享模块与 Codex/WorkBuddy 保留（用户原话），桌面端目前仍会剥（单独断言）。
+- 围栏代码块里的块：四处都保留（用户原话）；桌面端已改用共享模块。
 - Codex 旧正则对 <evolving_profile_memories> 不要求行首；WorkBuddy 旧正则对行内 system-reminder 也剥。
 """
 import importlib.util
@@ -99,11 +99,9 @@ def test_user_words_never_lost(name):
             assert out == text.strip()
 
 
-def test_fenced_quote_is_kept_by_codex_and_workbuddy():
+def test_fenced_quote_is_kept_by_all_hosts():
     text = f"贴一段样例：\n```xml\n{BIND}\n```\n{U}"
-    assert BIND in _codex(text) and BIND in _workbuddy(text) and BIND in _shared(text)
-    # 桌面端尚未采用围栏保护：这是已知差异，待 claude-code/ 的负责人改用共享模块后删掉本断言
-    assert BIND not in _desktop(text)
+    assert BIND in _codex(text) and BIND in _workbuddy(text) and BIND in _shared(text) and BIND in _desktop(text)
 
 
 def test_workbuddy_adapter_uses_the_shared_module():

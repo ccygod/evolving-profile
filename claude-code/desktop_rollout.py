@@ -43,6 +43,9 @@ _HOST_TAG = r'(?:system-reminder|ep_[\w-]*|evolving_profile[\w-]*)'
 LEADING_HOST_BLOCK = re.compile(
     r'^\s*(?:<' + _HOST_TAG + r'\b[^>]*?/>|<(?P<tag>' + _HOST_TAG + r')\b[^>]*(?<!/)>[\s\S]*?</(?P=tag)>)\s*')
 HOST_EVENT_PREFIX = ('<side-sessions-event', '<ci-monitor-event', '<task-notification>')
+# 压缩续接摘要：宿主在上下文用完后生成、以用户角色塞进转录的一段回顾。它是宿主（模型）写的衍生内容，
+# 不是用户原话；前半段真实对话本来就在转录里，摘要进库只会产生重复且被污染的记忆。与系统提醒一样整条跳过。
+COMPACT_SUMMARY_PREFIX = 'This session is being continued from a previous conversation'
 # 消息中间、结尾的注入块（块的起始标签在行首）。只在用户条目里按行首锚定剥离，行内引用的标签文字不动。
 _ANY_BLOCK = re.compile(
     r'(?m)^[ \t]*(?:<' + _HOST_TAG + r'\b[^>]*?/>|<(?P<tag>' + _HOST_TAG + r')\b[^>]*(?<!/)>[\s\S]*?</(?P=tag)>)[ \t]*\n?')
@@ -61,7 +64,41 @@ def _is_assistant_report(t):
             or (t.startswith('<agent-message ') and '[Subagent hand-back]' in t))
 
 
+def _load_shared_strip():
+    """加载 host-adapter/lib/host_block_strip.py（共享的注入块剥离，Codex、WorkBuddy 同用）。
+
+    本文件装在状态目录的 claude-code/，host-adapter 在 runtime/host-adapter 下，两者不在同一目录；
+    源码树里 host-adapter 是相邻目录。按路径加载（该模块只依赖标准库），拿不到就返回 None，
+    下面的内置实现（与共享模块同构的正则，无围栏保护）兜底，永不抛错。
+    """
+    import importlib.util
+    here = Path(__file__).resolve().parent
+    candidates = (here.parent / 'host-adapter' / 'lib' / 'host_block_strip.py',                 # 源码树
+                  here.parent / 'runtime' / 'host-adapter' / 'lib' / 'host_block_strip.py',     # 状态目录
+                  Path.home() / '.evolving-profile' / 'runtime' / 'host-adapter' / 'lib' / 'host_block_strip.py')
+    for path in candidates:
+        if path.is_file():
+            try:
+                spec = importlib.util.spec_from_file_location('ep_host_block_strip', path)
+                module = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(module)
+                if callable(getattr(module, 'strip_host_blocks', None)):
+                    return module
+            except Exception:
+                continue
+    return None
+
+
+_SHARED_STRIP = _load_shared_strip()
+
+
 def _strip_leading_host_blocks(t):
+    if _SHARED_STRIP is not None:
+        try:
+            leading = _SHARED_STRIP._patterns(True, ())[0]
+            return _SHARED_STRIP._strip_leading(str(t or ''), leading).strip()
+        except Exception:
+            pass
     while True:
         stripped = LEADING_HOST_BLOCK.sub('', t, count=1)
         if stripped == t:
@@ -70,7 +107,12 @@ def _strip_leading_host_blocks(t):
 
 
 def _strip_host_blocks_anywhere(t):
-    """先剥开头的块，再剥行首锚定的中间/结尾块。"""
+    """先剥开头的块，再剥行首锚定的中间/结尾块；优先用共享模块（含围栏代码块保护），否则内置实现。"""
+    if _SHARED_STRIP is not None:
+        try:
+            return _SHARED_STRIP.strip_host_blocks(t)
+        except Exception:
+            pass
     return _ANY_BLOCK.sub('', _strip_leading_host_blocks(t)).strip()
 
 
@@ -118,7 +160,7 @@ def _clip(t):
 
 def _note_drop(warnings, entry, original, stripped):
     """不变式：整条用户消息被丢弃，而它去掉 EP 块之后还有非空内容（不是宿主事件信封）-> 记告警，不静默。"""
-    residue = _ANY_BLOCK.sub('', _strip_leading_host_blocks(original)).strip()
+    residue = _strip_host_blocks_anywhere(original)
     if not residue or residue.startswith(HOST_EVENT_PREFIX + AUTOMATED_PREFIX):
         return
     warnings.append({'event': DROP_WARNING_EVENT, 'uuid': str(entry.get('uuid') or '')[:8],
@@ -131,6 +173,7 @@ def read_messages(transcript_path):
     automated_seen = False
     warnings = []
     read_messages.warnings = warnings
+    read_messages.compact_summaries_skipped = 0
     p = Path(transcript_path)
     now = _iso(p.stat().st_mtime, '1970-01-01T00:00:00.000Z')   # deterministic fallback: unchanged transcript -> identical rollout bytes
     for raw in p.read_text(encoding='utf-8', errors='replace').splitlines():
@@ -170,6 +213,9 @@ def read_messages(transcript_path):
             if not t or t.startswith(SKIP_PREFIX):
                 _note_drop(warnings, e, original, t)
         if not t or t.startswith(SKIP_PREFIX):
+            continue
+        if role == 'user' and (e.get('isCompactSummary') is True or t.startswith(COMPACT_SUMMARY_PREFIX)):
+            read_messages.compact_summaries_skipped += 1
             continue
         # Match Bank capture: Claude's user-role task-delivery envelopes are
         # assistant reports, not human requests or confirmations.

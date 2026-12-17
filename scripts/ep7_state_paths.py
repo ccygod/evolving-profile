@@ -42,6 +42,8 @@ BACKUP_TREES = {
     "audit/turn-traces": {".jsonl", ".gz"},                    # 只追加的轮次轨迹（含压缩归档）
     "model-tiers": {".json", ".jsonl"},                        # 校准、榜单先验、告警
     "guidance-v1/preference-backfill": {".json", ".jsonl"},    # 偏好回填工作目录（含按批回退所需的前像）
+    "eval/spot-check": {".json", ".jsonl"},                    # 人工抽检判断与随机抽审清单（只追加）
+    "retain-failed": {".json"},                                # 写入失败的待重试队列（含负载，可能有用户原话；只进加密备份）
 }
 
 # ---------------------------------------------------------------- 备份：配置（来源 runtime/config，归档名 ep/config-7/<名>）
@@ -77,6 +79,8 @@ PROTECTED = (
     "guidance-v1/preference-review-queue.json",
     "guidance-v1/publication-review-cache.json",
     "guidance-v1/preference-backfill",
+    "eval/spot-check",
+    "retain-failed",
 )
 
 # ---------------------------------------------------------------- 有意不备份的 7.0 状态（可重建或临时），登记以便覆盖检查不误报
@@ -93,8 +97,16 @@ NOT_BACKED_UP = {
 
 # 7.0 状态所在的顶层区域；覆盖检查只在这些区域里找"存在但没被备份"的文件。
 SCAN_ROOTS = ("eval/memory-golden", "eval/outcome-signals", "eval/utility", "audit/turn-traces", "model-tiers",
-              "mechanisms", "guidance-v1/preference-backfill")
+              "mechanisms", "guidance-v1/preference-backfill", "retain-failed", "eval/spot-check")
 SCAN_SKIP_MARKERS = (".pre-", ".bak", ".tmp", ".lock", "-wal", "-shm", ".DS_Store")
+
+
+# ---------------------------------------------------------------- 恢复后要重建的派生物（备份不含，或含了也该重建）
+# 相对状态目录的路径 -> 重建命令（命令在 runtime/host-adapter 下运行）。恢复演练和备份清单的"恢复顺序"都读这里。
+REBUILD_AFTER_RESTORE = {
+    "process-memory/records.search-view.sqlite": "python3 process-search-view.py build  （过程记忆检索视图，派生物；去重批次标记 dedupe_batch 在 records.json 里随原始层恢复）",
+    "knowledge-plane/index.sqlite": "kb 索引重建（既有流程，见知识库治理说明）",
+}
 
 
 def state_root() -> Path:

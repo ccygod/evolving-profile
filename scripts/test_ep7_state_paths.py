@@ -68,3 +68,10 @@ def test_scratch_prefix_pattern_covers_numbered_work_dirs(tmp_path):
     (state / "eval/memory-golden/other").mkdir()
     (state / "eval/memory-golden/other/y.bin").write_text("1")
     assert ep7.uncovered(state) == ["eval/memory-golden/other/y.bin"]
+
+
+def test_rebuild_after_restore_lists_derived_artifacts_not_in_backup():
+    assert "process-memory/records.search-view.sqlite" in ep7.REBUILD_AFTER_RESTORE
+    for rel in ep7.REBUILD_AFTER_RESTORE:
+        assert not ep7.is_backed_up(rel), rel  # 派生物不进备份，恢复后重建
+        assert not rel.startswith("/") and ".." not in rel.split("/")
