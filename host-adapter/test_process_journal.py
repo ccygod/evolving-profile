@@ -319,3 +319,89 @@ def test_search_view_stays_current_across_journal_appends(tmp_path, monkeypatch)
     assert not view.is_current() or view.total() == 6
     page = store.search_page("分页 过滤 偏移", include_unverified=True)
     assert "pm_trace_v_1" in [r["process_memory_id"] for r in page["records"]]
+
+
+_OBS = {"model_family": "fam", "task_archetype": "other", "phase": "observe", "outcome": "success",
+        "verifier_kind": "automated_test", "status": "passed"}
+
+
+def _old_code_rewrites_baseline(path, mutate):
+    """模拟不认识日志的旧副本：只读基线、改画像键、整文件重写基线（日志原样留着）。"""
+    data = json.loads(path.read_text(encoding="utf-8"))
+    mutate(data)
+    time.sleep(0.01)
+    path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+
+def _seed_base_then_journal(path, monkeypatch):
+    monkeypatch.delenv("EVOLVING_PROFILE_PROCESS_JOURNAL", raising=False)
+    store = _seed(path)
+    monkeypatch.setenv("EVOLVING_PROFILE_PROCESS_JOURNAL", "1")
+    return store
+
+
+def test_old_code_rewriting_base_wins_over_stale_journal_profile(tmp_path, monkeypatch):
+    path = tmp_path / "records.json"
+    store = _seed_base_then_journal(path, monkeypatch)
+    store.record_capability_observation(dict(_OBS, sample_id="s1"))  # 基线里没有该键，日志里 sample_count=1
+    key = "fam|other|observe"
+    time.sleep(0.01)
+
+    def mutate(data):
+        data.setdefault("profiles", {})[key] = {"sample_count": 7, "success_count": 7, "failure_count": 0,
+                                               "last_observed_at": "2999-01-01T00:00:00+00:00"}
+    _old_code_rewrites_baseline(path, mutate)
+    assert store.capability_profile("fam", "other", "observe")["sample_count"] == 7
+    store.compact_journal()  # 压实后仍是新值，不回退
+    assert json.loads(path.read_text(encoding="utf-8"))["profiles"][key]["sample_count"] == 7
+    assert store.capability_profile("fam", "other", "observe")["sample_count"] == 7
+
+
+def test_untouched_profile_keys_still_come_from_journal_after_old_rewrite(tmp_path, monkeypatch):
+    path = tmp_path / "records.json"
+    store = _seed_base_then_journal(path, monkeypatch)
+    store.record_capability_observation(dict(_OBS, sample_id="s1", task_archetype="alpha"))
+    _old_code_rewrites_baseline(path, lambda d: d.setdefault("profiles", {}).setdefault("other|key", {"sample_count": 1}))
+    assert store.capability_profile("fam", "alpha", "observe")["sample_count"] == 1  # 旧代码没碰这个键，日志里的仍然有效
+    # 之后的新提交（基线没再变）照常覆盖
+    store.record_capability_observation(dict(_OBS, sample_id="s2", task_archetype="alpha"))
+    assert store.capability_profile("fam", "alpha", "observe")["sample_count"] == 2
+
+
+def test_legacy_commit_without_base_stamp_keeps_overwrite_behaviour(tmp_path, monkeypatch):
+    path = tmp_path / "records.json"
+    _seed_base_then_journal(path, monkeypatch)
+    key = "k"
+    base = json.loads(path.read_text(encoding="utf-8"))
+    base["profiles"] = {key: {"sample_count": 9, "last_observed_at": "2999-01-01"}}
+    merged = pj.merge_into(base, [{"records": [], "profiles": {key: {"sample_count": 1}}}], base_mtime=10**30)
+    assert merged["profiles"][key]["sample_count"] == 1
+
+
+def test_journal_and_view_together_keep_profile_commit_incremental(tmp_path, monkeypatch):
+    monkeypatch.setenv("EVOLVING_PROFILE_PROCESS_SEARCH_VIEW", "1")
+    monkeypatch.delenv("EVOLVING_PROFILE_PROCESS_JOURNAL", raising=False)
+    path = tmp_path / "records.json"
+    store = _seed(path, 3)
+    view = psv.SearchView(psv.view_path_for(path), path)
+    assert view.is_current()
+    rebuilds = []
+    real_rebuild = psv.SearchView.rebuild
+    monkeypatch.setattr(psv.SearchView, "rebuild", lambda self, *a, **k: (rebuilds.append(1), real_rebuild(self, *a, **k))[1])
+    monkeypatch.setenv("EVOLVING_PROFILE_PROCESS_JOURNAL", "1")
+    store.record_capability_observation(dict(_OBS, sample_id="s1"))
+    assert view.is_current() and view.total() == 4 and not rebuilds  # 没有整库重建
+    assert view.profiles()["fam|other|observe"]["sample_count"] == 1
+    store.record_capability_observation(dict(_OBS, sample_id="s2"))
+    assert view.profiles()["fam|other|observe"]["sample_count"] == 2 and not rebuilds
+    assert store.capability_profile("fam", "other", "observe")["sample_count"] == 2
+
+
+def test_layer_rollback_refuses_unreadable_base(tmp_path):
+    from lib import process_layers
+    path = tmp_path / "records.json"
+    path.write_text("{not json", encoding="utf-8")
+    store = ProcessMemoryStore(path)
+    with pytest.raises(ValueError, match="process_memory_store_unreadable"):
+        process_layers.rollback_skill_lineage(store, "x", 1)
+    assert path.read_text(encoding="utf-8") == "{not json"

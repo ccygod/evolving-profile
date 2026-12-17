@@ -41,10 +41,12 @@ def main() -> int:
             "verification_evidence": [{"verifier_kind": "source_check", "status": "passed", "source": locator, "scope": "episode_existence_only"}],
             "transfer_scope": {"transfer_status": "unknown"}, "historical_candidate_id": cid, "rollout_state": "shadow",
         })
-        data = store._read()
-        stored = next(r for r in data["records"] if r.get("process_memory_id") == episode["process_memory_id"])
-        stored["rollout_state"] = "shadow"; stored["historical_candidate_id"] = cid
-        store._write(data); imported += 1
+        with store.locked():  # 读-改-写必须在锁内：日志开着时锁外 _read 再 _write 会丢掉这期间别的进程追加的记录
+            data = store._read_strict()
+            stored = next(r for r in data["records"] if r.get("process_memory_id") == episode["process_memory_id"])
+            stored["rollout_state"] = "shadow"; stored["historical_candidate_id"] = cid
+            store._write(data)
+        imported += 1
     print(json.dumps({"schema":"evolving-profile.historical-import.v1","imported":imported,"requested":len(candidates),"read_only_source":True,"default_retrieval":"excluded_until_verified"}, ensure_ascii=False))
     return 0
 
