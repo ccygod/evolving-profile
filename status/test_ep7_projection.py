@@ -1,0 +1,354 @@
+import json
+import os
+import sqlite3
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import ep7_projection as ep7  # noqa: E402
+
+
+def write(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+
+
+def eval_result(label, at, n=120, rate=0.7, anchors=None, kind="run"):
+    groups = {name: {"cases": 10, "pass": 7, "rate": rate, "ci95": [0.4, 0.9]} for name in ("dev", "holdout", "anchor")}
+    return {"schema": "ep.memory-eval.result.v1", "kind": kind, "at": at, "label": label,
+            "meta": {"commit": "a" * 40, "code_hash": "h"},
+            "questions": [{"id": f"q-{i}", "text": "不应出现的题面"} for i in range(n)],
+            "summary": {"conclusion": "blocked", "anchors_failed": anchors or [], "trap_alarms": ["t1"],
+                        "matrix": {"hit_rate": {"overall": {"cases": 30, "pass": 21, "rate": rate, "ci95": [0.5, 0.8]}, "by_group": groups},
+                                   "payload_chars": {"n": 5, "p50": 100, "p95": 200, "max": 300, "mean": 150, "min": 1},
+                                   "latency_ms": {"n": 5, "p50": 10, "p95": 20, "max": 30, "mean": 15},
+                                   "errors": 0},
+                        "baseline": {"system_rate": rate, "baseline_rate": 0.1, "net": 5, "paired": 30, "verdict": "pass",
+                                     "system_only": ["a"], "baseline_only": [], "per_question": [{"id": "q"}] * 500},
+                        "repeats": {"noise_floor": None}, "vs_previous": {"decision": "inconclusive", "b_fixed": 1, "c_broken": 0}}}
+
+
+class EvalProjectionTest(unittest.TestCase):
+    def test_runs_trend_and_failed_anchors_without_question_text(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            results = root / "eval/memory-golden/results"
+            write(results / "20261217T010000.json", json.dumps(eval_result("a", "2026-12-17T01:00:00", rate=0.6, anchors=["mg-1", "mg-2"])))
+            write(results / "20261217T020000.json", json.dumps(eval_result("b", "2026-12-17T02:00:00", rate=0.7, anchors=["mg-2"])))
+            write(results / "20261217T030000.json", json.dumps(eval_result("smoke", "2026-12-17T03:00:00", n=8)))
+            write(results / "20261217T040000.json", json.dumps(eval_result("noise", "2026-12-17T04:00:00", kind="noise")))
+            write(results / "results.jsonl", "{}\n")
+            out = ep7.eval_projection(root)
+            self.assertTrue(out["available"])
+            self.assertEqual([r["label"] for r in out["runs"]], ["a", "b", "smoke"])
+            self.assertEqual(out["latest"], "20261217T020000.json")
+            self.assertEqual(out["anchors_failed"], ["mg-2"])
+            self.assertEqual({r["id"]: r["runs"] for r in out["anchor_failure_runs"]}, {"mg-1": 1, "mg-2": 2})
+            self.assertFalse(out["runs"][2]["comparable"])
+            self.assertEqual(out["runs"][1]["groups"]["dev"]["rate"], 0.7)
+            self.assertNotIn("不应出现的题面", json.dumps(out, ensure_ascii=False))
+            self.assertEqual(out["runs"][1]["baseline"]["system_only"], 1)
+
+    def test_missing_directory_is_unavailable_not_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = ep7.eval_projection(Path(tmp))
+            self.assertFalse(out["available"])
+            self.assertIn("reason", out)
+
+
+class TraceAndOutcomeTest(unittest.TestCase):
+    def test_trace_counts_and_ids_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            rows = [
+                {"kind": "injection", "at": "2026-12-17T01:00:00Z", "check_id": "abcdef1234567890", "injected_ids": ["m1", "m2"],
+                 "prompt_origin": "user_direct", "retrieval_state": {"host_id": "h1", "model_id": "m", "memory_action": "focused_recall", "candidates": {"total": 10}}},
+                {"kind": "injection", "at": "2026-12-17T02:00:00Z", "check_id": "ffff", "injected_ids": [], "retrieval_state": {"host_id": "h1"}},
+                {"kind": "tool_call", "at": "2026-12-17T03:00:00Z"},
+            ]
+            write(root / "audit/turn-traces/2026-12-17.jsonl", "\n".join(json.dumps(r) for r in rows) + "\nnot json\n")
+            out = ep7.trace_projection(root)
+            self.assertEqual(out["totals"], {"injection": 2, "tool_call": 1})
+            self.assertEqual(out["by_host"], {"h1": 2})
+            self.assertEqual(out["injected_zero"], 1)
+            self.assertEqual(out["recent"][0]["check"], "ffff")
+            self.assertEqual(out["recent"][1]["check"], "abcdef12")
+
+    def test_trace_without_directory(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertFalse(ep7.trace_projection(Path(tmp))["available"])
+
+    def test_outcome_window_distribution(self):
+        import datetime as dt
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            db = root / "eval/outcome-signals/signals.sqlite"
+            db.parent.mkdir(parents=True)
+            conn = sqlite3.connect(db)
+            conn.execute("CREATE TABLE signals (id TEXT PRIMARY KEY, type TEXT, category TEXT, host TEXT, check_id TEXT, at TEXT, root_cause TEXT)")
+            now = dt.datetime.now(dt.timezone.utc)
+            conn.executemany("INSERT INTO signals VALUES (?,?,?,?,?,?,?)", [
+                ("1", "correction", "dialog", "codex", "c1", now.isoformat(), None),
+                ("2", "correction", "dialog", "codex", None, (now - dt.timedelta(days=3)).isoformat(), "not_followed"),
+                ("3", "test_failed", "coding", "claude", None, (now - dt.timedelta(days=90)).isoformat(), None),
+            ])
+            conn.commit()
+            conn.close()
+            out = ep7.outcome_projection(root)
+            self.assertEqual(out["total_all_time"], 3)
+            self.assertEqual(out["window_total"], 2)
+            self.assertEqual(out["by_type"], [{"type": "correction", "category": "dialog", "n": 2}])
+            self.assertEqual(out["with_check_id"], 1)
+            self.assertEqual(out["root_causes"], {"未标注": 1, "not_followed": 1})
+
+    def test_outcome_missing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertFalse(ep7.outcome_projection(Path(tmp))["available"])
+
+
+class FakeCursor:
+    def __init__(self, answers):
+        self.answers, self.last = answers, None
+
+    def execute(self, sql, params=None):
+        self.last = sql
+
+    def fetchone(self):
+        return ("evolving_profile",) if "current_database" in self.last else self.answers["flags"][0]
+
+    def fetchall(self):
+        for key, sql in ep7.SUPERSESSION_SQL.items():
+            if sql == self.last:
+                return self.answers[key]
+        raise AssertionError(self.last)
+
+
+class FakeConn:
+    def __init__(self, answers):
+        self.answers = answers
+
+    def set_session(self, **kw):
+        pass
+
+    def cursor(self):
+        return FakeCursor(self.answers)
+
+    def close(self):
+        pass
+
+
+class SupersessionTest(unittest.TestCase):
+    def test_counts_and_ids_only(self):
+        answers = {"scopes": [("(现行)", 90), ("duplicate", 7), ("value", 3)], "flags": [(2, 4, 90)],
+                   "roles": [("user", 5)], "obs_authority": [(True, 2), (False, 1)],
+                   "recent": [("abcd1234", "value", "2026-12-17T00:00:00", "batch-1")],
+                   "recent_conflicts": [("deadbeef", "cafebabe", "原因" * 40)], "review_reasons": [("x", 4)]}
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write(root / "profiles/evolving-profile-api.env", "EVOLVING_PROFILE_API_DATABASE_URL=postgresql://u:p@h/db\n")
+            write(root / "guidance-v1/guidance-v1.json", json.dumps({"bank_id": "b"}))
+            out = ep7.supersession_projection(root, connect=lambda dsn, connect_timeout: FakeConn(answers))
+        self.assertTrue(out["available"])
+        self.assertEqual((out["total"], out["active"], out["superseded"]), (100, 90, 10))
+        self.assertEqual([r["label"] for r in out["by_scope"]], ["(现行)", "重复", "数值取代"])
+        self.assertEqual((out["conflicts"], out["needs_review"]), (2, 4))
+        self.assertEqual(out["observation_authority"], {"独立用户来源": 2, "仅助手/转述来源": 1})
+        self.assertLessEqual(len(out["recent_conflicts"][0]["reason"]), 48)
+
+    def test_no_dsn_is_unavailable(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            old = os.environ.pop("EVOLVING_PROFILE_API_DATABASE_URL", None)
+            try:
+                self.assertFalse(ep7.supersession_projection(Path(tmp))["available"])
+            finally:
+                if old:
+                    os.environ["EVOLVING_PROFILE_API_DATABASE_URL"] = old
+
+    def test_connection_error_is_unavailable(self):
+        def boom(*a, **k):
+            raise OSError("down")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write(root / "profiles/evolving-profile-api.env", "EVOLVING_PROFILE_API_DATABASE_URL=postgresql://u:p@h/db\n")
+            write(root / "guidance-v1/guidance-v1.json", json.dumps({"bank_id": "b"}))
+            out = ep7.supersession_projection(root, connect=boom)
+        self.assertFalse(out["available"])
+        self.assertNotIn("postgresql://", json.dumps(out))
+
+
+class PreferenceTest(unittest.TestCase):
+    def units(self):
+        base = {"text": "不要用图片展示文字内容", "applies_when": ["做文档"], "exceptions": ["无"], "primary_category": "delivery"}
+        return [dict(base, id="u1", governance={"kind": "hard_predicate", "scope": {"domains": ["docs"], "media": [], "project_ids": []},
+                                                "tier": "stable", "dimension": "delivery",
+                                                "hard_predicate": {"type": "prohibition", "basis": "explicit_short_prohibition"},
+                                                "evidence_strength": {"level": "strong"}}),
+                dict(base, id="u2", text="喜欢先给结论", governance={"kind": "user_preference", "scope": {"domains": [], "media": ["ppt"], "project_ids": ["p1"]},
+                                                                   "tier": "situational", "dimension": "communication"})]
+
+    def test_coverage_hard_predicates_and_queue(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write(root / "guidance-v1/preference-review-queue.json", json.dumps({"updated_at": "t", "items": {
+                "a": {"status": "not_passed", "retryable": True}, "b": {"status": "unreviewed", "retryable": True}, "c": {"status": "not_passed", "retryable": False}}}))
+            write(root / "guidance-v1/codex-consolidation.json", json.dumps({"at": "t", "state_counts": {"needs_semantic_review": 7}}))
+            out = ep7.preference_projection(root, units=self.units())
+        self.assertEqual(out["units"], 2)
+        self.assertEqual(out["tiers"], {"stable": 1, "situational": 1})
+        self.assertEqual(out["coverage"]["domains"]["count"], 1)
+        self.assertEqual(out["coverage"]["media"]["count"], 1)
+        self.assertEqual(out["hard_predicate_count"], 1)
+        self.assertEqual(out["hard_predicates"][0]["id"], "u1")
+        self.assertEqual(out["review"]["queue_status"], {"not_passed": 2, "unreviewed": 1})
+        self.assertEqual(out["review"]["retryable"], 2)
+        self.assertEqual(out["review"]["unreviewed_candidates"], 7)
+
+    def test_text_switch_off_removes_statements(self):
+        os.environ["EP_STATUS_PROJECTION_TEXT"] = "off"
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                out = ep7.preference_projection(Path(tmp), units=self.units())
+            self.assertIsNone(out["hard_predicates"][0]["statement"])
+            self.assertNotIn("图片", json.dumps(out, ensure_ascii=False))
+        finally:
+            del os.environ["EP_STATUS_PROJECTION_TEXT"]
+
+    def test_text_is_truncated_when_on(self):
+        units = self.units()
+        units[0]["text"] = "禁" * 200
+        units[0].pop("governance")
+        with tempfile.TemporaryDirectory() as tmp:
+            out = ep7.preference_projection(Path(tmp), units=units)
+        for row in out["hard_predicates"]:
+            self.assertLessEqual(len(row["statement"] or ""), ep7.TEXT_LIMIT)
+
+
+class KbTest(unittest.TestCase):
+    class Gov:
+        def drift_check(self, kp):
+            return {"docs": 3, "retired": 1, "items": [{"path": "kb:机密标题.md", "line_no": 3, "token": "P1", "kind": "doc", "superseded_by": None,
+                                                         "text": "原文不应外带", "line": "原文不应外带"}]}
+
+        def dependency_review(self, kp, implicit=False):
+            return {"docs": 3, "edges": 1, "pending": [{"path": "kb:a.md", "reason": "upstream"}]}
+
+        def zero_triage(self, kp, days):
+            return {"counts": {"missing_alias": 1}, "missing_alias": [{"query": "一个很长的个人问题" * 10, "at": "t", "host": "h", "type": "hard", "how": "read",
+                                                                       "suggest_alias": {"path": "kb:x.md"}}], "missing_content": [], "soft_zero": []}
+
+        def merge_ledger(self, kp, limit):
+            return {"counts": {"merge": 1}, "undone": 0, "pending_routes": 0, "items": [{"id": "l1", "route": "merge", "undone": False, "text": "不外带"}]}
+
+        def review_cadence(self, kp):
+            return {"mode": "shadow", "levels": {"high": 1}, "unlabeled": 0, "overdue": 0, "top": []}
+
+        def method_quality(self, kp, days):
+            return {"window_days": 90, "rule_density": {"value": 0.9, "n": 5}}
+
+    class Kp:
+        def rule_ledger(self, days):
+            return {"window_days": 180, "counts": {"model_workaround": 1}, "workarounds": ["g-1"], "retire_candidates": [], "budget": {"limit": 40},
+                    "items": [{"rule": "g-1", "doc": "d", "kind": "model_workaround", "harmful": 2, "helpful": 0, "text": "规则原文"}]}
+
+    def test_projection_keeps_ids_and_counts(self):
+        out = ep7.kb_projection(modules=(self.Kp(), self.Gov()))
+        self.assertTrue(out["available"])
+        self.assertEqual(out["drift"]["count"], 1)
+        self.assertNotIn("原文不应外带", json.dumps(out, ensure_ascii=False))
+        self.assertNotIn("规则原文", json.dumps(out, ensure_ascii=False))
+        self.assertLessEqual(len(out["zero_triage"]["missing_alias"][0]["query"]), 40)
+        self.assertIn("merge_undo", out["merge_ledger"]["undo_note"])
+        self.assertEqual(out["rule_ledger"]["top_harmful"][0]["rule"], "g-1")
+
+    def test_text_off_hides_titles_and_queries(self):
+        os.environ["EP_STATUS_PROJECTION_TEXT"] = "off"
+        try:
+            out = ep7.kb_projection(modules=(self.Kp(), self.Gov()))
+            dump = json.dumps(out, ensure_ascii=False)
+            self.assertNotIn("机密标题", dump)
+            self.assertNotIn("个人问题", dump)
+            self.assertTrue(out["drift"]["items"][0]["path"].startswith("kb:"))
+        finally:
+            del os.environ["EP_STATUS_PROJECTION_TEXT"]
+
+    def test_partial_failure_is_reported(self):
+        class Broken(self.Gov):
+            def drift_check(self, kp):
+                raise RuntimeError("x")
+        out = ep7.kb_projection(modules=(self.Kp(), Broken()))
+        self.assertTrue(out["available"])
+        self.assertEqual(out["errors"], ["drift:RuntimeError"])
+
+
+class EvolutionBudgetEpisodeTest(unittest.TestCase):
+    def test_real_registry_projection(self):
+        out = ep7.evolution_projection(Path(tempfile.mkdtemp()))
+        if not out["available"]:
+            self.skipTest(out["reason"])
+        self.assertEqual(out["counts"]["total"], len(out["mechanisms"]))
+        self.assertTrue(all(m["class"] in ("补偿类", "不变类") for m in out["mechanisms"]))
+        self.assertTrue(all(m["compensates"] for m in out["mechanisms"] if m["kind"] == "model_workaround"))
+
+    def test_budget_by_caller_and_scope(self):
+        import datetime as dt
+        now = dt.datetime.now(dt.timezone.utc).isoformat()
+        old = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=60)).isoformat()
+        rows = [{"at": now, "caller": "guidance.worker", "model": "m", "status": "ok", "total_tokens": 100},
+                {"at": now, "scope": "legacy_scope", "model": "m", "status": "error", "total_tokens": 50},
+                {"at": old, "scope": "old", "total_tokens": 999}]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write(root / "state/offledger-llm-usage.jsonl", "\n".join(json.dumps(r) for r in rows))
+            out = ep7.budget_projection(root)
+        self.assertEqual(out["tokens"], 150)
+        self.assertEqual(out["failed"], 1)
+        self.assertEqual({c["caller"] for c in out["by_caller"]}, {"guidance.worker", "legacy_scope"})
+
+    def test_episode_fallback_counts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write(root / "summaries/session/a.md", "x" * 10)
+            write(root / "summaries/day/b.md", "y" * 20)
+            out = ep7.episode_projection(root)
+        self.assertTrue(out["available"])
+        self.assertEqual(out["levels"]["session"]["docs"], 1)
+
+    def test_utility_placeholder(self):
+        out = ep7.utility_projection()
+        self.assertFalse(out["available"])
+        self.assertIn("reason", out)
+
+
+class CapAndRouteTest(unittest.TestCase):
+    def test_cap_halves_longest_list_and_flags(self):
+        payload = {"a": [{"v": "x" * 200} for _ in range(400)], "b": [1, 2, 3]}
+        out = ep7.cap(payload, 8000)
+        self.assertLessEqual(ep7._size(out), 8000)
+        self.assertTrue(out["truncated"])
+        self.assertEqual(out["b"], [1, 2, 3])
+
+    def test_every_route_returns_bounded_json_with_availability(self):
+        ep7.clear_cache()
+        for path in ep7.ROUTES:
+            value = ep7.route(path)
+            self.assertIn("available", value, path)
+            self.assertLessEqual(ep7._size(value), ep7.MAX_BYTES, path)
+            if not value["available"]:
+                self.assertTrue(value.get("reason"), path)
+        self.assertIsNone(ep7.route("/api/ep7/nope"))
+
+    def test_builder_exception_becomes_unavailable(self):
+        ep7.clear_cache()
+        value = ep7.cached("boom", lambda: (_ for _ in ()).throw(ValueError("bad")))
+        self.assertFalse(value["available"])
+        ep7.clear_cache()
+
+    def test_status_server_registers_routes(self):
+        source = (Path(__file__).with_name("evolving_profile_status_server.py")).read_text(encoding="utf-8")
+        self.assertIn("ep7_projection.ROUTES", source)
+
+
+if __name__ == "__main__":
+    unittest.main()
