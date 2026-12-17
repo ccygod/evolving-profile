@@ -22,6 +22,7 @@ import { Button } from "@/components/ui/button";
 import { ActionButton } from "@/components/ui/action-button";
 import { ObservationHistoryView, type HistoryEntry } from "@/components/observation-history-view";
 import { InvalidateMemoryDialog } from "@/components/invalidate-memory-dialog";
+import { memoryProvenanceBadges } from "@/lib/memory-provenance";
 import { EditMemoryForm, type EditMemoryFields } from "@/components/edit-memory-form";
 
 interface SourceMemory {
@@ -51,7 +52,33 @@ interface MemoryDetail {
   invalidation_reason?: string | null;
   invalidated_at?: string | null;
   edited_at?: string | null;
+  metadata?: Record<string, unknown> | null;
+  superseded_by_id?: string | null;
+  supersession_scope?: string | null;
   source_memories?: SourceMemory[];
+}
+
+const BADGE_TONES: Record<string, string> = {
+  neutral: "bg-muted text-foreground",
+  info: "bg-sky-500/10 text-sky-700 dark:text-sky-300",
+  warn: "bg-amber-500/10 text-amber-700 dark:text-amber-400",
+  muted: "bg-muted text-muted-foreground",
+};
+
+/** 来源等级、宿主压缩摘要、已被取代 / 冲突（两条都保留）等标签；数据来自记忆元数据。 */
+function MemoryProvenanceRow({ memory }: { memory: MemoryDetail }) {
+  const badges = memoryProvenanceBadges(memory);
+  if (!badges.length) return null;
+  return (
+    <div className="mt-2 flex flex-wrap gap-1.5" data-testid="memory-provenance" data-i18n-ignore="true">
+      {badges.map((badge) => (
+        <span key={badge.key} title={badge.hint} data-badge={badge.key}
+          className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${BADGE_TONES[badge.tone] ?? BADGE_TONES.neutral}`}>
+          {badge.label}
+        </span>
+      ))}
+    </div>
+  );
 }
 
 interface MemoryDetailModalProps {
@@ -539,6 +566,7 @@ export function MemoryDetailModal({
                             )}
                           </div>
                           <p data-i18n-ignore="true" className="text-sm text-foreground leading-relaxed">{memory.text}</p>
+                          <MemoryProvenanceRow memory={memory} />
                         </div>
 
                         {/* Curation: invalidate / restore (raw facts only) */}

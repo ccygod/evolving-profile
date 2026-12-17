@@ -11,6 +11,7 @@ import { useBank } from "@/lib/bank-context";
 import { bankRoute } from "@/lib/bank-url";
 import { withBasePath } from "@/lib/base-path";
 import { client } from "@/lib/api";
+import { useProductVersion } from "@/lib/product-version";
 import { LanguageSwitcher } from "@/components/language-switcher";
 import { Button } from "@/components/ui/button";
 const BRAND_ALT = "Evolving Profile";
@@ -91,6 +92,7 @@ function formatTimeAgo(isoDate: string): string {
 }
 
 function BankSelectorInner() {
+  const productVersion = useProductVersion();
   const router = useRouter();
   const searchParams = useSearchParams();
   const tNav = useTranslations("nav");
@@ -487,7 +489,7 @@ function BankSelectorInner() {
               Evolving Profile
             </span>
             <span className="rounded-md bg-muted px-1.5 py-0.5 font-mono text-[10px] font-medium text-muted-foreground border border-border/70">
-              6.2
+              {productVersion ?? ""}
             </span>
           </div>
         </div>

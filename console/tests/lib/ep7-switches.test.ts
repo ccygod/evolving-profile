@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { describeHost, enableCommand, filterSwitches, gateLabel, rollbackCommand, sampleState, summarizeHostGroups, type DataGate, type SwitchRow } from "@/lib/ep7";
+import { describeHost, enableCommand, filterSwitches, gateLabel, isIneffectiveSwitch, mergeWiring, ratioText, rollbackCommand, sampleState, summarizeHostGroups, switchRows, EP7_RESOURCES, type DataGate, type SwitchRow } from "@/lib/ep7";
 
 const row = (extra: Partial<SwitchRow>): SwitchRow => ({
   mechanism: "m1", mechanism_name: "示例机制", category: "读路径", class: "补偿类", type: "env", name: "EP_DEMO_FLAG", file: null, current: null, default: "0",
@@ -89,5 +89,41 @@ describe("host attribution", () => {
     expect(summary.attributedShare).toBe(0.75);
     expect(summary.rows[1].share).toBeCloseTo(0.667, 2);
     expect(summarizeHostGroups([]).attributedShare).toBeNull();
+  });
+});
+
+describe("wiring status of switches", () => {
+  const registry = { mechanisms: [
+    { id: "m1", wiring: { status: "unwired" as const, effect_of_flipping: "无", note: "没有读取方" } },
+    { id: "m2", wiring: { status: "partial" as const, effect_of_flipping: "只有写路径生效" } },
+    { id: "m3", wiring: { status: "wired" as const } },
+    { id: "m4", wiring: { status: "bogus" as never } },
+  ] };
+  it("merges the registry wiring by mechanism id without overwriting what the status service sent", () => {
+    const rows = mergeWiring([row({ mechanism: "m1" }), row({ mechanism: "m2" }), row({ mechanism: "m4" }), row({ mechanism: "m5" }),
+      row({ mechanism: "m3", wiring: { status: "unwired" } })], registry);
+    expect(rows.map((r) => r.wiring?.status ?? null)).toEqual(["unwired", "partial", null, null, "unwired"]);
+    expect(mergeWiring([row({})], null)[0].wiring).toBeUndefined();
+  });
+  it("treats only unwired as ineffective, filters on it, and gives no enable command for it", () => {
+    const rows = mergeWiring([row({ mechanism: "m1" }), row({ mechanism: "m2" }), row({ mechanism: "m3" })], registry);
+    expect(rows.filter(isIneffectiveSwitch).map((r) => r.mechanism)).toEqual(["m1"]);
+    expect(filterSwitches(rows, "ineffective").map((r) => r.mechanism)).toEqual(["m1"]);
+    expect(enableCommand(rows[0])).toBeNull();
+    expect(enableCommand(rows[1])).toContain("EP_DEMO_FLAG");
+    expect(rollbackCommand(rows[0])).toContain("EP_DEMO_FLAG");
+  });
+});
+
+describe("tool usage helpers", () => {
+  it("is registered as a status resource", () => {
+    expect(EP7_RESOURCES).toContain("tool-usage");
+  });
+  it("formats ratios and ranks switch paths", () => {
+    expect(ratioText(0, 0)).toBe("—");
+    expect(ratioText(1, 3)).toBe("33%");
+    expect(ratioText(1, 40)).toBe("2.5%");
+    expect(switchRows({ "a→b": 2, "c→d": 5 })).toEqual([["c→d", 5], ["a→b", 2]]);
+    expect(switchRows(undefined)).toEqual([]);
   });
 });

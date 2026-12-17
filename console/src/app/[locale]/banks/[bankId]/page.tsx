@@ -32,6 +32,7 @@ import { KnowledgePlaneView } from "@/components/knowledge-plane-view";
 import { EvalView } from "@/components/eval-view";
 import { EvolutionView } from "@/components/evolution-view";
 import { SwitchesView } from "@/components/switches-view";
+import { ToolUsageView } from "@/components/tool-usage-view";
 import { MentalModelReader } from "@/components/mental-model-pages";
 import { Ep7ChainMap } from "@/components/ep7-chain-map";
 import { LifecyclePanel, PreferenceGovernancePanel } from "@/components/ep7-governance-panels";
@@ -74,7 +75,7 @@ import { LlmHealthDialog } from "@/components/llm-health-dialog";
 import { ExtractDialog } from "@/components/extract-dialog";
 
 import { inlineUiText, setInlineLocale } from "@/lib/inline-i18n";
-type NavItem = "recall" | "data" | "documents" | "agent-memory" | "flow" | "quality" | "knowledge" | "profile" | "eval" | "evolution" | "switches";
+type NavItem = "recall" | "data" | "documents" | "agent-memory" | "flow" | "quality" | "knowledge" | "profile" | "eval" | "evolution" | "switches" | "tool-usage";
 type BankConfigTab =
   | "general"
   | "data"
@@ -735,6 +736,7 @@ export default function BankPage() {
             {view === "eval" && <EvalView />}
             {view === "evolution" && <EvolutionView />}
             {view === "switches" && <SwitchesView />}
+            {view === "tool-usage" && <ToolUsageView />}
           </div>
         </main>
       </div>

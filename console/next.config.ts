@@ -1,5 +1,6 @@
 import type { NextConfig } from "next";
 import path from "path";
+import { readFileSync } from "fs";
 import createNextIntlPlugin from "next-intl/plugin";
 
 const withNextIntl = createNextIntlPlugin("./src/i18n/request.ts");
@@ -23,7 +24,12 @@ const maxUploadBodySize: SizeLimit = maxUploadEnv
   ? (/^\d+$/.test(maxUploadEnv) ? Number(maxUploadEnv) : (maxUploadEnv as SizeLimit))
   : '100mb';
 
+// 仓库根 VERSION 在构建时写入，供界面在运行态发布清单读不到时兜底显示；源码里不再写死任何版本号。
+let buildVersion = '';
+try { buildVersion = readFileSync(path.resolve(__dirname, '..', 'VERSION'), 'utf8').trim(); } catch { /* 没有 VERSION 就不显示 */ }
+
 const nextConfig: NextConfig = {
+  env: { NEXT_PUBLIC_EP_BUILD_VERSION: buildVersion },
   output: 'standalone',
   distDir,
   basePath: basePath,

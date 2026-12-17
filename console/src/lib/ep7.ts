@@ -1,7 +1,7 @@
 // EP 7.0 只读投影的前端侧：资源白名单、类型、取数 hook 和几个纯函数（便于单测）。
 export const EP7_RESOURCES = [
   "overview", "eval", "turn-traces", "outcome-signals", "supersession", "preference-governance",
-  "kb-governance", "evolution", "episodes", "budget", "utility", "switches",
+  "kb-governance", "evolution", "episodes", "budget", "utility", "switches", "tool-usage",
 ] as const;
 export type Ep7Resource = (typeof EP7_RESOURCES)[number];
 
@@ -84,9 +84,28 @@ export type SwitchRow = {
   name: string | null; file: string | null; current: string | null; default: string | null; is_set: boolean; source: string | null;
   aliases: string[]; how_off: string | null; note: string | null; does: string | null; compensates: string | null; restart: string | null;
   enable_value: string | null; name_in_use?: string; env_override?: string[] | null;
+  /** 登记表里的接线状态：wired 翻了生效；partial 只有一部分生效；unwired 没有任何读取方，翻了无效。缺省表示登记表没写。 */
+  wiring?: SwitchWiring | null;
 };
 
-export type SwitchFilter = "all" | "set" | "补偿类" | "不变类" | "env" | "config" | "code" | "none";
+export type SwitchWiring = { status: "wired" | "partial" | "unwired"; effect_of_flipping?: string | null; note?: string | null };
+
+export type SwitchFilter = "all" | "set" | "补偿类" | "不变类" | "env" | "config" | "code" | "none" | "ineffective";
+
+/** 翻了没有任何效果的开关：登记表明确标 unwired。 */
+export const isIneffectiveSwitch = (row: Pick<SwitchRow, "wiring">) => row.wiring?.status === "unwired";
+
+export const WIRING_LABELS: Record<string, string> = { wired: "已接线", partial: "部分接线", unwired: "翻了无效" };
+
+/** 把登记表的 wiring 按机制 id 并进开关行；状态服务已经给了的不覆盖。 */
+export function mergeWiring<T extends { mechanism: string; wiring?: SwitchWiring | null }>(rows: T[], registry: { mechanisms?: Array<{ id?: string; wiring?: SwitchWiring | null }> } | null | undefined): T[] {
+  const byId = new Map<string, SwitchWiring>();
+  for (const mechanism of registry?.mechanisms ?? []) {
+    const status = mechanism.wiring?.status;
+    if (mechanism.id && (status === "wired" || status === "partial" || status === "unwired")) byId.set(mechanism.id, mechanism.wiring as SwitchWiring);
+  }
+  return rows.map((row) => (row.wiring || !byId.has(row.mechanism) ? row : { ...row, wiring: byId.get(row.mechanism) }));
+}
 
 export function filterSwitches(rows: SwitchRow[], filter: SwitchFilter, query = ""): SwitchRow[] {
   const q = query.trim().toLowerCase();
@@ -95,6 +114,7 @@ export function filterSwitches(rows: SwitchRow[], filter: SwitchFilter, query = 
       case "set": return row.is_set;
       case "补偿类": case "不变类": return row.class === filter;
       case "env": case "config": case "code": case "none": return row.type === filter;
+      case "ineffective": return isIneffectiveSwitch(row);
       default: return true;
     }
   });
@@ -121,6 +141,7 @@ const API_ENV = "$HOME/.evolving-profile/profiles/evolving-profile-api.env";
 
 /** 启用命令（只生成文本，控制台自己不执行任何东西）。code / none 类没有命令，返回 null。 */
 export function enableCommand(row: SwitchRow, value?: string): string | null {
+  if (isIneffectiveSwitch(row)) return null; // 翻了无效的开关不生成启用命令，免得误导
   if (row.type === "env" && row.name) {
     const val = pickValue(value ?? row.enable_value);
     if (row.name.startsWith("EVOLVING_PROFILE_API_")) {
@@ -168,7 +189,7 @@ export function gateLabel(gate: DataGate): string {
 
 // ---------------------------------------------------------------- 宿主归因（API：llm-requests/by-host）
 
-export type HostGroup = { host_id: string | null; host_model_id: string | null; count: number; errors: number; input_tokens: number; output_tokens: number; total_tokens: number };
+export type HostGroup = { host_id?: string | null; host_model_id?: string | null; count: number; errors: number; input_tokens: number; output_tokens: number; total_tokens: number };
 
 /** 宿主标识的人话：null 是归因功能上线前的旧记录，background:<类型> 是后台任务。 */
 export function describeHost(hostId: string | null | undefined): { label: string; kind: "host" | "background" | "legacy" } {
@@ -184,4 +205,23 @@ export function summarizeHostGroups(groups: HostGroup[]) {
   const attributed = groups.filter((row) => row.host_id != null).reduce((sum, row) => sum + row.count, 0);
   return { totalTokens: total, calls, errors, attributedCalls: attributed, attributedShare: calls ? attributed / calls : null,
     rows: groups.map((row) => ({ ...row, ...describeHost(row.host_id), share: total ? row.total_tokens / total : 0 })) };
+}
+
+// ---------------------------------------------------------------- 工具用量（状态服务 /api/ep7/tool-usage）
+
+export type ToolUsageTool = { calls: number; failed: number; empty: number; returned: number; entry: string | null; legacy_name: boolean; last_at: string | null };
+export type ToolUsageMerged = { calls: number; via_new_name: number; via_legacy_name: number; failed: number; empty: number; legacy_tools: Record<string, number> };
+export type ToolUsageChannel = {
+  calls: number; timed_out: number; failed: number; empty: number; returned: number; kind: string | null; parents: Record<string, number>;
+  latency_ms_p50: number | null; latency_ms_p90: number | null; empty_while_other_hit?: number;
+};
+
+/** 分子/分母的百分比文案；分母为 0 时写“—”而不是 0%。 */
+export function ratioText(part: number, whole: number): string {
+  return whole > 0 ? `${((part / whole) * 100).toFixed(part / whole < 0.1 ? 1 : 0)}%` : "—";
+}
+
+/** 选错分析（先空后换）排序成表：[路径, 次数]，次数大的在前。 */
+export function switchRows(counts: Record<string, number> | null | undefined): Array<[string, number]> {
+  return Object.entries(counts ?? {}).sort((a, b) => b[1] - a[1]);
 }

@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { localizeApiErrorPayload } from "@/lib/i18n/api-errors";
-import { DATAPLANE_URL, getDataplaneHeaders } from "@/lib/evolving-client";
+import { sdk, lowLevelClient } from "@/lib/evolving-client";
 
 export async function GET(request: NextRequest) {
   try {
@@ -17,44 +17,41 @@ export async function GET(request: NextRequest) {
       );
     }
 
-    // Build query params for the dataplane
-    const params = new URLSearchParams();
     const type = searchParams.get("type") || searchParams.get("fact_type");
-    if (type) params.append("type", type);
     const limit = searchParams.get("limit");
-    if (limit) params.append("limit", limit);
     const q = searchParams.get("q");
-    if (q) params.append("q", q);
     const tags = searchParams.getAll("tags");
-    for (const tag of tags) params.append("tags", tag);
     // Forward an explicit match mode if the caller set one (e.g. "exact" for
     // observation-scope filtering, which also drives the global/untagged scope
     // when no tags are present). Otherwise default to all_strict when tags are
     // present (tag isolation), matching prior behavior.
-    const tagsMatch = searchParams.get("tags_match");
-    if (tagsMatch) {
-      params.append("tags_match", tagsMatch);
-    } else if (tags.length > 0) {
-      params.append("tags_match", "all_strict");
-    }
+    const tagsMatch = searchParams.get("tags_match") || (tags.length > 0 ? "all_strict" : undefined);
     const documentId = searchParams.get("document_id");
-    if (documentId) params.append("document_id", documentId);
     const chunkId = searchParams.get("chunk_id");
-    if (chunkId) params.append("chunk_id", chunkId);
-    // 衍生层过滤打开后，默认看不到已退役/被取代的观察；需要看取代历史的页面显式带上 include_superseded=true。
-    if (searchParams.get("include_superseded") === "true") params.append("include_superseded", "true");
 
-    const response = await fetch(`${DATAPLANE_URL}/v1/default/banks/${bankId}/graph?${params}`, {
-      headers: getDataplaneHeaders(),
+    const response = await sdk.getGraph({
+      client: lowLevelClient,
+      path: { bank_id: bankId },
+      query: {
+        type: type || undefined,
+        limit: limit ? Number(limit) : undefined,
+        q: q || undefined,
+        tags: tags.length > 0 ? tags : undefined,
+        tags_match: tagsMatch,
+        document_id: documentId || undefined,
+        chunk_id: chunkId || undefined,
+        // 衍生层过滤打开后，默认看不到已退役/被取代的观察；需要看取代历史的页面显式带上 include_superseded=true。
+        include_superseded: searchParams.get("include_superseded") === "true" ? true : undefined,
+      },
     });
 
-    if (!response.ok) {
-      const error = await response.json().catch(() => ({ detail: response.statusText }));
-      return NextResponse.json(error, { status: response.status });
+    if (response.error || !response.data) {
+      const http = (response as { response?: Response }).response;
+      const error = response.error ?? { detail: http?.statusText };
+      return NextResponse.json(error, { status: http?.status ?? 502 });
     }
 
-    const data = await response.json();
-    return NextResponse.json(data, { status: 200 });
+    return NextResponse.json(response.data, { status: 200 });
   } catch (error) {
     console.error("Error fetching graph data:", error);
     return NextResponse.json(

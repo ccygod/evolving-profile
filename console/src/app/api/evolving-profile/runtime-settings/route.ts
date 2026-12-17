@@ -183,7 +183,12 @@ function resolveProviderKey(incomingItem: any, defaultSlot: "primary" | number, 
       const urlMatch = incomingUrl
         ? candidates.find((item) => String(item?.base_url ?? "").trim().replace(/\/+$/, "") === incomingUrl)
         : undefined;
-      return String((urlMatch ?? candidates[0]).api_key);
+      if (urlMatch) return String(urlMatch.api_key);
+      // 同后四位的密钥不止一把、又没有来源槽位和 Base URL 可区分时，优先认“同一位置”的那一把，
+      // 而不是按排列顺序取第一把（否则备用 Provider 的掩码值会被还原成主 Provider 的密钥）。
+      const defaultItem = defaultSlot === "primary" ? currentProviders?.primary : currentProviders?.fallbacks?.[defaultSlot];
+      if (defaultItem?.api_key && String(defaultItem.api_key).endsWith(suffix)) return String(defaultItem.api_key);
+      return String(candidates[0].api_key);
     }
   }
   if (defaultSlot === "primary") return String(currentProviders?.primary?.api_key ?? "");
