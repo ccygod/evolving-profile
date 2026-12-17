@@ -64,6 +64,8 @@ def plan_model(row: dict) -> dict:
 
 
 async def run(args) -> dict:
+    if (args.apply or args.restore) and not args.expect_db:
+        raise SystemExit("--expect-db is required with --apply / --restore (name the database you mean to write)")
     conn = await asyncpg.connect(args.dsn)
     try:
         db = await conn.fetchval("select current_database()")
