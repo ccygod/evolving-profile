@@ -91,6 +91,9 @@ class LifecycleReport:
     invalidated_successor_missing: int = 0
     tombstones_imported: int = 0
     tombstone_ids_unmapped: int = 0  # tombstones whose old/new unit id could not be re-aimed (kept, ids NULL)
+    #: Re-run after an interrupted import (``skip``): units of already-imported documents matched
+    #: back to their source ids, so their chain pointers are restored where still unset.
+    units_recovered_from_skipped: int = 0
     skipped_reason: str | None = None  # why the unit-level restore did not run (e.g. store-owned bank)
 
     def as_dict(self) -> dict[str, Any]:
@@ -244,6 +247,12 @@ async def import_documents(
         if target_id is None:
             result.documents_skipped += 1
             result.skipped_document_ids.append(document.id)
+            if on_conflict == "skip" and transfer_lifecycle_enabled():
+                # Uncertainty 1 of the review: an import interrupted after its documents but before
+                # the lifecycle restore leaves every imported unit current. A re-run skips those
+                # documents, so without this their units never got their pointers back.
+                for unit_id, fact in await _recover_skipped_units(backend, bank_id, document):
+                    lifecycle_units.append(_LifecycleUnit.from_transfer(unit_id, fact, recovered=True))
             continue
         if target_id != document.id:
             result.remapped_document_ids[document.id] = target_id
@@ -1196,17 +1205,48 @@ class _LifecycleUnit:
     supersession_scope: str | None
     metadata: dict[str, str]
     warm: TransferWarm | None
+    #: matched back from a skipped document (re-run): pointers only where still unset, no warm move
+    recovered: bool = False
 
     @classmethod
-    def from_transfer(cls, new_id: str, unit: Any) -> "_LifecycleUnit":
+    def from_transfer(cls, new_id: str, unit: Any, *, recovered: bool = False) -> "_LifecycleUnit":
         return cls(
             new_id=str(new_id),
             source_id=str(unit.source_id).lower(),
             superseded_by_id=str(unit.superseded_by_id).lower() if unit.superseded_by_id else None,
             supersession_scope=unit.supersession_scope,
             metadata=dict(getattr(unit, "metadata", None) or {}),
-            warm=unit.warm,
+            warm=None if recovered else unit.warm,
+            recovered=recovered,
         )
+
+
+async def _recover_skipped_units(backend: Any, bank_id: str, document: Any) -> list[tuple[str, Any]]:
+    """``(unit_id, fact)`` for the facts of a skipped document that match exactly one existing unit
+    of that document by trimmed text and fact type. Ambiguous or missing matches are left out."""
+    facts = [f for f in document.facts if getattr(f, "source_id", None)]
+    if not facts:
+        return []
+    async with acquire_with_retry(backend) as conn:
+        rows = await conn.fetch(
+            f"SELECT id, btrim(text) AS t, fact_type FROM {fq_table('memory_units')} WHERE bank_id = $1 AND document_id = $2",
+            bank_id,
+            document.id,
+        )
+    by_key: dict[tuple[str, str], list[str]] = {}
+    for r in rows:
+        by_key.setdefault((r["t"], r["fact_type"]), []).append(str(r["id"]))
+    wanted: dict[tuple[str, str], int] = {}
+    for f in facts:
+        key = (str(f.text or "").strip(" "), f.fact_type)
+        wanted[key] = wanted.get(key, 0) + 1
+    out: list[tuple[str, Any]] = []
+    for f in facts:
+        key = (str(f.text or "").strip(" "), f.fact_type)
+        ids = by_key.get(key, [])
+        if len(ids) == 1 and wanted[key] == 1:
+            out.append((ids[0], f))
+    return out
 
 
 async def _table_present(conn: Any, table: str) -> bool:
@@ -1247,8 +1287,9 @@ async def _restore_unit_lifecycle(
     except Exception:  # noqa: BLE001 - no store configured: SQL-backed
         pass
 
+    report.units_recovered_from_skipped = sum(1 for u in units if u.recovered)
     patches: dict[str, dict[str, str]] = {}
-    pointer_updates: list[tuple[uuid.UUID, uuid.UUID, str | None]] = []
+    pointer_updates: list[tuple[uuid.UUID, uuid.UUID, str | None, bool]] = []
     for unit in units:
         patch: dict[str, str] = {}
         for key, value in unit.metadata.items():
@@ -1264,7 +1305,7 @@ async def _restore_unit_lifecycle(
                 patch[SCOPE_SUCCESSOR_MISSING_KEY] = unit.superseded_by_id
             else:
                 report.superseded_restored += 1
-            pointer_updates.append((uuid.UUID(unit.new_id), uuid.UUID(successor), unit.supersession_scope))
+            pointer_updates.append((uuid.UUID(unit.new_id), uuid.UUID(successor), unit.supersession_scope, unit.recovered))
         if patch:
             patches[unit.new_id] = patch
             report.metadata_ids_remapped += 1
@@ -1272,11 +1313,19 @@ async def _restore_unit_lifecycle(
     warm_units = [u for u in units if u.warm is not None]
     async with acquire_with_retry(backend) as conn:
         async with conn.transaction():
-            if pointer_updates:
+            fresh = [(uid, succ, scope, bank_id) for uid, succ, scope, rec in pointer_updates if not rec]
+            again = [(uid, succ, scope, bank_id) for uid, succ, scope, rec in pointer_updates if rec]
+            if fresh:
                 await conn.executemany(
                     f"UPDATE {fq_table('memory_units')} SET superseded_by_id = $2, supersession_scope = $3 "
                     f"WHERE id = $1 AND bank_id = $4",
-                    [(uid, succ, scope, bank_id) for uid, succ, scope in pointer_updates],
+                    fresh,
+                )
+            if again:  # units from an earlier, interrupted run: never overwrite a pointer set since
+                await conn.executemany(
+                    f"UPDATE {fq_table('memory_units')} SET superseded_by_id = $2, supersession_scope = $3 "
+                    f"WHERE id = $1 AND bank_id = $4 AND superseded_by_id IS NULL",
+                    again,
                 )
             if patches:
                 await conn.executemany(

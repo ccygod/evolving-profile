@@ -540,3 +540,27 @@ def test_remap_ids_in_text_only_touches_known_ids():
 def test_legacy_fact_json_parses_without_lifecycle_fields():
     fact = TransferFact.model_validate({"text": "Old archive fact about a pond", "fact_type": "world"})
     assert fact.source_id is None and fact.superseded_by_id is None and fact.warm is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.memory_backend_incompatible
+async def test_rerun_after_interrupted_import_restores_pointers_of_skipped_documents(memory, request_context, monkeypatch):
+    """Review uncertainty 1: documents imported, lifecycle restore never ran (interrupted). Re-running
+    the same archive with ``skip`` skips every document but still restores their chain pointers."""
+    src, dst = _unique_bank("lc_resume_src"), _unique_bank("lc_resume_dst")
+    try:
+        await _build_source(memory, request_context, src)
+        full = await memory.export_documents_async(src, request_context, include_observations=True)
+        monkeypatch.setenv("EVOLVING_PROFILE_API_TRANSFER_LIFECYCLE", "0")  # stands in for the interruption
+        await _import_docs(memory, dst, full, request_context)
+        snap = await _snapshot(memory, dst)
+        assert snap["units"][A]["succ"] is None  # everything current, as after the interrupted run
+
+        monkeypatch.setenv("EVOLVING_PROFILE_API_TRANSFER_LIFECYCLE", "1")
+        meta = await _import_docs(memory, dst, full, request_context)
+        assert meta["lifecycle"]["units_recovered_from_skipped"] >= 4
+        snap = await _snapshot(memory, dst)
+        assert snap["units"][A]["succ"] == B and snap["units"][B]["succ"] == C and snap["units"][C]["succ"] is None
+        assert snap["units"][DUP]["succ"] == DUP_KEEPER
+    finally:
+        await _cleanup(memory, request_context, src, dst)
