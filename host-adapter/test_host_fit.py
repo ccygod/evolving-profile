@@ -121,8 +121,7 @@ class EmitPathTests(unittest.TestCase):
             self.assertLess(rows[0]['limit'], 9000)  # the binding line is counted against the limit
             self.assertIn('route_hints_to_locators', rows[0]['steps'])
 
-    # 7.0 起未知宿主默认取保守上限（lib/host_fit.UNKNOWN_HOST_LIMIT）；设为 0 时恢复“不限、不记”的旧语义
-    @patch.dict(os.environ, {'EVOLVING_PROFILE_HOST_FIT_UNKNOWN_LIMIT': '0'})
+    # 未知宿主默认不限、不记；只有登记了上限（能力矩阵、设置或环境变量）的宿主才降级
     def test_a_host_without_a_known_limit_is_untouched_and_unlogged(self):
         with tempfile.TemporaryDirectory() as home:
             out = self._emit('codex', home)

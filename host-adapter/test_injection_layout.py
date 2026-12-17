@@ -224,3 +224,33 @@ def test_instruction_dedupe_only_for_claude_hosts_and_switchable():
     with tempfile.TemporaryDirectory() as root, patch.dict(os.environ, {il.ENV_INSTRUCTION_DEDUPE: '0'}):
         emit_full_instruction(A, 's1', root)
         assert '虚构的使用说明正文' in emit_full_instruction(B, 's1', root)  # 开关关：回到每轮到场
+
+
+# ---- 评审 B1：限长降级压过的固定块不能记成"已送达" ----
+def emit_limited(check, session, root, limit):
+    recall._ARRANGED.clear()
+    context = FULL_INSTRUCTION + entry_context(70).split('\n', 1)[1] + '\n' + route(check)
+    big_map = context.replace('Bank：5 个实体；', 'Bank：5 个实体；\n' + '\n'.join(f'domain:d{i}｜主题域说明' + '字' * 80 + '；3条/1个L2' for i in range(30)) + '\n')
+    with patch.object(recall, 'ENTRY_GUIDANCE_CONTEXT', big_map), \
+         patch.object(recall, 'CURRENT_HOOK_INPUT', {'session_id': session}), \
+         patch.object(guidance_entry, 'TASK_STATE_ROOT', Path(root)), \
+         patch.object(recall, '_host_inline_limit', lambda: limit), \
+         patch.dict(os.environ, {il.ENV_MODE: 'annotate', 'EVOLVING_PROFILE_HOST_ID': 'claude-desktop'}):
+        return recall._with_entry_guidance(MEMORIES, record=True)
+
+
+def test_block_shortened_by_host_fit_is_not_recorded_as_delivered():
+    with tempfile.TemporaryDirectory() as root:
+        first = emit_limited(A, 's1', root, 4500)  # 地图被压缩
+        assert '主题域说明' not in first or first.count('主题域说明') < 30
+        second = emit_limited(B, 's1', root, 100000)  # 第二轮不限长：地图必须完整送出，不能是"已送达"标记
+        assert second.count('主题域说明') == 30 and '<evolving_profile_navigation_map deduped=' not in second
+        third = emit_limited(A, 's1', root, 100000)  # 完整送达后才进入标记
+        assert '<evolving_profile_navigation_map deduped=' in third
+
+
+def test_block_delivered_in_full_then_unchanged_is_still_marked_when_fit_does_not_touch_it():
+    with tempfile.TemporaryDirectory() as root:
+        emit_limited(A, 's1', root, 100000)
+        again = emit_limited(B, 's1', root, 100000)
+        assert '<evolving_profile_navigation_map deduped=' in again

@@ -196,6 +196,25 @@ class InjectionLedger:
             if name in self.prior:
                 self.items[name] = dict(self.prior[name])
 
+    def reconcile_after_fit(self, before: str, after: str) -> list:
+        """限长降级改写、压缩或删掉的固定块并没有把完整正文送达：送达记录退回上一版，没有上一版就删掉该项，
+        否则之后只给一行"已送达未变"的标记，模型却从没见过完整版。返回被退回的块名。"""
+        reverted = []
+        later = {}
+        for name, body in split_blocks(after):
+            later.setdefault(name, body)
+        for name, body in split_blocks(before):
+            if not self.dedupable(name) or 'deduped=' in body.split('>', 1)[0]:
+                continue
+            if later.get(name) == body:
+                continue
+            if name in self.prior:
+                self.items[name] = dict(self.prior[name])
+            else:
+                self.items.pop(name, None)
+            reverted.append(name)
+        return reverted
+
     def save(self) -> None:
         if not self.path:
             return

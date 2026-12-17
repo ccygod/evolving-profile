@@ -378,7 +378,13 @@ def _arranged_entry(combined: str, binding: str, *, record: bool) -> str:
         try:
             # 宿主限长时有序降级；check_id 绑定不参与（总在最前），路由护栏在尾且永不被挤掉。
             limit = _host_inline_limit()
-            body, fit = _fit(body, limit - len(binding) - 1 if limit and binding else limit, ledger=ledger)
+            fitted_body, fit = _fit(body, limit - len(binding) - 1 if limit and binding else limit, ledger=ledger)
+            if fit and fit.get("steps"):
+                try:
+                    ledger.reconcile_after_fit(body, fitted_body)
+                except Exception:  # noqa: BLE001
+                    pass
+            body = fitted_body
         except Exception:
             fit = None
         _ARRANGED[key] = (body, stats, ledger, fit)
