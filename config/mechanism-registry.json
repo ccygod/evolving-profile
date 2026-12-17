@@ -2360,6 +2360,66 @@
       },
       "default_on_tiers": [],
       "origin": "PRD 工作流 J（J11）"
+    },
+    {
+      "id": "coverage_route_strict",
+      "name": "强路由门槛：只有真盘点或时间段查全才\"必须穷举\"",
+      "category": "读路径",
+      "locations": [
+        {
+          "file": "host-adapter/lib/coverage_intent.py",
+          "symbol": "_strict_reason"
+        }
+      ],
+      "does": "提问里要有\"盘点/枚举加过往活动\"、\"时间段加盘点动词加对象\"或会话定位问法才判强路由（必须先调 ep_exhaustive_search）；其余只含盘点字样的降为一两行建议",
+      "compensates": "旧门槛（盘点词加\"做/工作/项目\"）把做事指令误判成盘点，强路由抽样约九成误判，模型被无谓要求穷举",
+      "kind": "model_workaround",
+      "judgement": "替模型做判断",
+      "switch": {
+        "type": "env",
+        "key": "EVOLVING_PROFILE_COVERAGE_STRICT",
+        "off": "0（默认 1）：回到旧门槛"
+      },
+      "default_on_tiers": [
+        "strong",
+        "medium",
+        "weak"
+      ],
+      "origin": "路由与准入第二轮 1",
+      "last_verified": "2026-12-18",
+      "verified_basis": "近 30 天真实提问回执重放，强路由 151 到 17，人工抽样精度见报告"
+    },
+    {
+      "id": "hook_relevance_annotate",
+      "name": "钩子注入候选的共用相关度标注与零重合降级",
+      "category": "注入路径",
+      "locations": [
+        {
+          "file": "host-adapter/recall.py",
+          "symbol": "annotate_hook_relevance"
+        },
+        {
+          "file": "host-adapter/lib/recall_relevance.py",
+          "symbol": "shared_relevance"
+        }
+      ],
+      "does": "钩子注入的候选用与主动检索同一个 classify_candidate 标注相关度并写进回执；词面零重合的候选预览压到最短并编号、排在后面，不丢弃",
+      "compensates": "钩子准入与主动检索两套判定一致率仅 72.8%，注入里约四成候选与提问无关却占满预览",
+      "kind": "model_workaround",
+      "judgement": "给信息",
+      "switch": {
+        "type": "env",
+        "key": "EVOLVING_PROFILE_HOOK_RELEVANCE",
+        "off": "off（默认 demote；annotate 只标注不降级；demote_all 更激进）"
+      },
+      "default_on_tiers": [
+        "strong",
+        "medium",
+        "weak"
+      ],
+      "origin": "路由与准入第二轮 2",
+      "last_verified": "2026-12-18",
+      "verified_basis": "近期钩子回执重放，见报告"
     }
   ]
 }

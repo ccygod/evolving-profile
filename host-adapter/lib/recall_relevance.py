@@ -12,6 +12,7 @@ import os
 import re
 from pathlib import Path
 from typing import Any
+from urllib.parse import unquote
 
 
 # host-adapter/lib -> host-adapter -> repository
@@ -207,9 +208,33 @@ def _content(record: Any) -> str:
     return " ".join(readable(record.get(key)) for key in _CONTENT_FIELDS).strip()
 
 
+# 复合标识符（gemini_deep_research、03_demo2、a.b.c）整体算一个词时，提问里只写其中一段（gemini、demo）就对不上；
+# 钩子注入的候选里文件名、路径片段很多，这是"零重合"判定的主要误判来源（与主动检索共用本函数）。
+SUBTOKEN_ENV = "EVOLVING_PROFILE_RELEVANCE_SUBTOKENS"
+
+
+def _subtokens_enabled() -> bool:
+    return str(os.environ.get(SUBTOKEN_ENV, "1")).strip().casefold() not in {"0", "off", "false", "no"}
+
+
+def _sub_tokens(terms: set[str]) -> set[str]:
+    out: set[str] = set()
+    for term in terms:
+        parts = [part for part in re.split(r"[_./:-]", term) if part] if re.search(r"[_./:-]", term) else [term]
+        for part in parts:
+            if part != term and len(part) > 2 and part not in _STOP and not part.isdigit():
+                out.add(part)
+            letters = re.match(r"([a-z]{3,})\d+$", part)  # demo2 -> demo
+            if letters and letters.group(1) not in _STOP:
+                out.add(letters.group(1))
+    return out
+
+
 def _terms(text: str) -> set[str]:
     lowered = text.casefold()
     terms = {term for term in re.findall(r"[a-z0-9]+(?:[_./:-][a-z0-9]+)*", lowered) if len(term) > 1 and term not in _STOP}
+    if _subtokens_enabled():
+        terms |= _sub_tokens(terms)
     cjk_text = lowered
     for generic in _CJK_STOP:
         cjk_text = cjk_text.replace(generic, " ")
@@ -824,3 +849,61 @@ def governance_line(identity: str, governance: dict[str, Any], kind: str = "候�
     if exc:
         line += f"｜例外：{exc}"
     return line.replace("<", "&lt;").replace("\n", " ")
+
+
+# ---------------------------------------------------------------- 钩子注入与主动检索共用的相关度（验收 C2/C3）
+# 钩子准入走 lib/relevance.py，主动检索走 classify_candidate，两套判定对同一候选的置信标注一致率只有 72.8%
+# （分歧主要是钩子注入、主动检索标低）。这里让钩子对已准入的候选也调用同一个 classify_candidate，
+# 并补一个"零重合"判定：分类器判无关、且提问与候选在词面上也没有任何共同锚点（含 demo/demo2、文件名片段）。
+# 零重合只做降级标注（预览压到最短并编号、排后面），不丢弃、不拒绝。
+_LEX_FUNC = frozenset("的了是在我你他她它这那有和与或吗呢吧啊嘛对不就都也还要会能可把被让给到从以为之其个们很再又只并但而所如果因")
+_LEX_EN_STOP = frozenset("the and for are was were that this with from have has not you your can will but all any one out use new get set its our their them then than into onto over under via per".split())
+
+
+def _lex_anchors(text: str) -> set[str]:
+    lowered = unquote(str(text or "")).casefold()
+    anchors = {w for w in re.findall(r"[a-z0-9]+", lowered) if len(w) >= 3 and w not in _LEX_EN_STOP and not w.isdigit()}
+    for run in re.findall(r"[㐀-鿿]+", lowered):
+        for width in (2, 3, 4):
+            for i in range(len(run) - width + 1):
+                gram = run[i:i + width]
+                if gram[0] in _LEX_FUNC or gram[-1] in _LEX_FUNC or (width == 2 and any(c in _LEX_FUNC for c in gram)):
+                    continue
+                anchors.add(gram)
+    return anchors
+
+
+def lexical_overlap(query: str, text: str) -> list[str]:
+    """提问与候选正文的共同词面锚点（英文按子串匹配，所以 demo 能命中 Demo1、demo2 能命中 Demo 2）。"""
+    wanted = _lex_anchors(query)
+    haystack_anchors = _lex_anchors(text)
+    lowered = unquote(str(text or "")).casefold()
+    compact = re.sub(r"[\s_\-]+", "", lowered)
+    return sorted(a for a in wanted if a in haystack_anchors or (re.fullmatch(r"[a-z0-9]+", a) and (a in lowered or a in compact)))
+
+
+HOOK_RELEVANCE_ENV = "EVOLVING_PROFILE_HOOK_RELEVANCE"
+
+
+def hook_relevance_mode(env=None) -> str:
+    """钩子侧相关度标注：demote（默认，标注并把零重合候选降级）/ demote_all（分类器判无关的都降级，更激进，
+    人工抽样精度约一半）/ annotate（只标注不降级）/ off。"""
+    raw = str((os.environ if env is None else env).get(HOOK_RELEVANCE_ENV, "demote")).strip().casefold()
+    if raw in {"0", "off", "false", "no"}:
+        return "off"
+    return raw if raw in {"annotate", "demote_all"} else "demote"
+
+
+def shared_relevance(query: str, record: Any, main_query: str | None = None) -> dict[str, Any]:
+    """钩子注入与主动检索共用的相关度：同一个 classify_candidate，外加词面零重合判定。"""
+    relation = classify_candidate(query, record, main_query=main_query)
+    # 词面重合用原文：_semantic_text 会把 URL 和路径当"非内容"整段去掉，提问里的 share.gemini.google 就没了
+    overlap = lexical_overlap(str(query or ""), _content(record))
+    level = relation["level"]
+    return {
+        "level": level, "score": relation["score"], "reason": (relation["reasons"] or [""])[0],
+        "classifier_overlap_terms": len((relation.get("match_signals") or {}).get("matched_terms") or []),
+        "lexical_overlap_terms": len(overlap),
+        "zero_overlap": level in ("none", "unknown") and not overlap,
+        "classifier_unrelated": level in ("none", "unknown"),
+    }

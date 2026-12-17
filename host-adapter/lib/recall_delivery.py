@@ -465,3 +465,15 @@ def annotate_utility(rows: list, *, host: str | None = None, env=None, lookup=No
         if hint:
             row["utility_hint"] = f"{hint['label_zh']}（n={hint['n']}，仅供参考）"
     return rows
+
+
+# ---------------------------------------------------------------- 钩子侧：零重合候选的降级预览
+
+DEMOTED_PREVIEW_CHARS = 48
+
+
+def demoted_preview(text: str, number: int, limit: int = DEMOTED_PREVIEW_CHARS) -> str:
+    """零重合候选的最短预览：编号加开头一小段；来源编号保留在证据字段里，需要时用 read_source 回读。"""
+    flat = " ".join(str(text or "").split())
+    head = flat[:limit] + ("…" if len(flat) > limit else "")
+    return f"（弱关联{number}，与本轮提问词面无重合，仅留开头）{head}"
