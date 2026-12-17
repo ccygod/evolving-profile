@@ -412,6 +412,15 @@ class RecallResult(BaseModel):
             "exhaustive. Only set when EVOLVING_PROFILE_API_RECALL_COVERAGE_REPORT is on."
         ),
     )
+    signals: dict[str, Any] | None = Field(
+        default=None,
+        description=(
+            "Labels computed from the retrieval itself (EP 7.0 M3 round 2): query rewrite outcome, "
+            "alias expansion, embedding-model guard, evidence sufficiency (D6), cross-layer "
+            "agreement (D7). Each key is present only when its switch is on; labels annotate, "
+            "they never remove results."
+        ),
+    )
 
 
 class ReflectResult(BaseModel):

@@ -93,6 +93,52 @@ def _add_words(segment: str, add) -> None:
                 add(part)
 
 
+def alias_phrase_chains(alias: str) -> list[list[str]]:
+    """Ordered lexeme chains that spell ``alias`` the way the CJK column stores it.
+
+    A CJK run is stored as consecutive bigram lexemes, so its chain (``东海 海职 职业``) matches
+    the run as a phrase; a run of Latin words stays word by word; a dotted or hyphenated word is
+    searched whole and as the chain of its parts (the ``simple`` parser may keep or split it).
+    """
+    text = unicodedata.normalize("NFKC", alias or "")
+    chains: list[list[str]] = []
+    pos = 0
+
+    def words(segment: str) -> None:
+        run: list[str] = []
+        for match in _WORD_RE.finditer(segment):
+            word = match.group(0).lower()
+            if "." in word or "-" in word:
+                if run:
+                    chains.append(run)
+                    run = []
+                chains.append([word])
+                parts = [p for p in re.split(r"[.\-]+", word) if p]
+                if len(parts) > 1:
+                    chains.append(parts)
+            else:
+                run.append(word)
+        if run:
+            chains.append(run)
+
+    for match in _CJK_RUN_RE.finditer(text):
+        words(text[pos : match.start()])
+        run = match.group(0)
+        chains.append(_cjk_bigrams(run) if len(run) > 1 else [run])
+        pos = match.end()
+    words(text[pos:])
+    return [c for c in chains if c]
+
+
+def tsquery_phrase(chain: list[str]) -> str:
+    """``to_tsquery`` input matching the lexemes of ``chain`` adjacent and in order."""
+    quoted = []
+    for term in chain:
+        safe = term.replace("\\", "\\\\").replace("'", "''")
+        quoted.append(f"'{safe}'")
+    return "(" + " <-> ".join(quoted) + ")"
+
+
 def tsquery_or_text(terms: list[str]) -> str:
     """``to_tsquery`` input that ORs the terms, each quoted so punctuation cannot break parsing."""
     quoted = []

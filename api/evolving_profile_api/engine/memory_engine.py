@@ -1254,13 +1254,25 @@ def utcnow():
     return datetime.now(UTC)
 
 
-def _recall_scoring_now(question_date: datetime | None) -> datetime:
-    """Return the reference time for recall scoring boosts."""
-    if question_date is None:
+# M3 round 2: a fact is never shorter than this many tokens, so a caller budget of N tokens can
+# carry at most N // POOL_MIN_FACT_TOKENS facts (sizes the candidate pool when it follows the budget).
+POOL_MIN_FACT_TOKENS = 12
+# How many ids of each cut point the coverage report names.
+CUT_ID_SAMPLE = 20
+
+
+def _recall_scoring_now(question_date: datetime | None, scoring_now: datetime | None = None) -> datetime:
+    """Return the reference time for recall scoring boosts.
+
+    ``scoring_now`` (EP 7.0 M3 round 2, D12) lets a replay pin the clock for recency scoring
+    without touching how the query's own dates are parsed; it wins over ``question_date``.
+    """
+    pinned = scoring_now if scoring_now is not None else question_date
+    if pinned is None:
         return utcnow()
-    if question_date.tzinfo is None or question_date.utcoffset() is None:
-        return question_date.replace(tzinfo=UTC)
-    return question_date.astimezone(UTC)
+    if pinned.tzinfo is None or pinned.utcoffset() is None:
+        return pinned.replace(tzinfo=UTC)
+    return pinned.astimezone(UTC)
 
 
 # Logger for memory system
@@ -6156,6 +6168,7 @@ class MemoryEngine(MemoryEngineInterface):
         reranking: RecallReranking = "cross_encoder",
         include_superseded: bool = False,
         as_of: datetime | None = None,
+        scoring_now: datetime | None = None,
     ) -> RecallResultModel:
         """
         Recall memories using N*4-way parallel retrieval (N fact types × 4 retrieval methods).
@@ -6381,6 +6394,7 @@ class MemoryEngine(MemoryEngineInterface):
                                 reranker_max_candidates=reranker_max_candidates,
                                 enable_temporal_retrieval=enable_temporal_retrieval,
                                 enable_graph_retrieval=enable_graph_retrieval,
+                                scoring_now=scoring_now,
                             )
                         finally:
                             if lifecycle_token is not None:
@@ -6534,6 +6548,7 @@ class MemoryEngine(MemoryEngineInterface):
         reranker_max_candidates: int | None = None,
         enable_temporal_retrieval: bool = True,
         enable_graph_retrieval: bool = True,
+        scoring_now: datetime | None = None,
     ) -> RecallResultModel:
         """
         Search implementation with modular retrieval and reranking.
@@ -6636,6 +6651,42 @@ class MemoryEngine(MemoryEngineInterface):
                 retrieve_all_fact_types_parallel,
             )
 
+            # EP 7.0 M3 round 2 switches (all default off): alias expansion for the keyword arms,
+            # the embedding-model guard (H6), query rewrite (D9). Their labels go to ``signals``.
+            m3_cfg = get_config()
+            m3_signals: dict[str, Any] = {}
+            alias_token = None
+            if getattr(m3_cfg, "recall_alias_expansion", False):
+                alias_extra, m3_signals["alias_expansion"] = await self._expand_query_aliases(
+                    backend, bank_id, query, m3_cfg
+                )
+                if alias_extra:
+                    from .search.query_expansion import set_alias_terms
+
+                    alias_token = set_alias_terms(alias_extra)
+            guard_token = None
+            retrieval_temporal = enable_temporal_retrieval
+            retrieval_graph = enable_graph_retrieval
+            if getattr(m3_cfg, "recall_embedding_guard", False):
+                from .search import embedding_guard
+
+                async with acquire_with_retry(backend) as guard_conn:
+                    guard_state = await embedding_guard.check(
+                        guard_conn, fq_table("banks"), bank_id, self.embeddings
+                    )
+                m3_signals["embedding_model"] = guard_state.as_dict()
+                if guard_state.status == "mismatch":
+                    # Dense, graph (dense entry points) and temporal (dense pool) arms would rank by
+                    # vectors the query model did not make: skip them, keep keyword + typed values.
+                    guard_token = embedding_guard.set_semantic_disabled(True)
+                    retrieval_temporal = False
+                    retrieval_graph = False
+                    m3_signals["embedding_model"]["skipped_arms"] = ["semantic", "graph", "temporal"]
+                    logger.warning(
+                        "[RECALL %s] embedding model mismatch (query=%s, stored=%s): dense arms skipped",
+                        recall_id, guard_state.current, guard_state.stored,
+                    )
+
             retrieval_span = tracer_otel.start_span("hindsight.recall_retrieval")
             retrieval_span.set_attribute("hindsight.bank_id", bank_id)
             retrieval_span.set_attribute("hindsight.fact_types", ",".join(fact_type))
@@ -6670,12 +6721,47 @@ class MemoryEngine(MemoryEngineInterface):
                         min_semantic=min_scores.semantic if min_scores else None,
                         min_keyword=min_scores.keyword if min_scores else None,
                         temporal_window=temporal_window,
-                        enable_temporal_retrieval=enable_temporal_retrieval,
-                        enable_graph_retrieval=enable_graph_retrieval,
+                        enable_temporal_retrieval=retrieval_temporal,
+                        enable_graph_retrieval=retrieval_graph,
                     )
+                    if (
+                        getattr(m3_cfg, "recall_query_rewrite", False)
+                        and reranking != "interleave"
+                        and guard_token is None
+                    ):
+                        m3_signals["query_rewrite"] = await self._apply_query_rewrite(
+                            pool=budgeted_pool,
+                            multi_result=multi_result,
+                            query=query,
+                            bank_id=bank_id,
+                            fact_types=fact_type,
+                            thinking_budget=thinking_budget,
+                            question_date=question_date,
+                            retrieval_kwargs=dict(
+                                tags=tags,
+                                tags_match=tags_match,
+                                tag_groups=tag_groups,
+                                created_after=created_after,
+                                created_before=created_before,
+                                min_semantic=min_scores.semantic if min_scores else None,
+                                min_keyword=min_scores.keyword if min_scores else None,
+                                temporal_window=temporal_window,
+                                enable_temporal_retrieval=retrieval_temporal,
+                                enable_graph_retrieval=retrieval_graph,
+                            ),
+                            config=m3_cfg,
+                        )
                     parallel_duration = time.time() - parallel_start
             finally:
                 retrieval_span.end()
+                if guard_token is not None:
+                    from .search import embedding_guard as _eg
+
+                    _eg.reset_semantic_disabled(guard_token)
+                if alias_token is not None:
+                    from .search.query_expansion import reset_alias_terms
+
+                    reset_alias_terms(alias_token)
 
             # Combine all results from all fact types and aggregate timings
             semantic_results = []
@@ -7020,7 +7106,19 @@ class MemoryEngine(MemoryEngineInterface):
                     if reranker_max_candidates is not None
                     else get_config().reranker_max_candidates
                 )
+                pool_cap_source = "reranker_max_candidates"
+                if getattr(get_config(), "recall_pool_follows_budget", False) and (
+                    reranking in ("rrf", "interleave") or get_config().reranker_provider == "rrf"
+                ):
+                    # A passthrough reranker costs nothing per candidate, so the configured cap
+                    # (meant for cross-encoder cost) only discards memories the caller's own budget
+                    # could still have carried. Let the caller's budget decide how many survive.
+                    budget_pool = min(thinking_budget * 2, max(1, max_tokens // POOL_MIN_FACT_TOKENS))
+                    if budget_pool > max_candidates:
+                        max_candidates = budget_pool
+                        pool_cap_source = "caller_budget"
                 merged_before_cut = len(merged_candidates)
+                pool_cut_ids: list[str] = []
                 if len(merged_candidates) > max_candidates:
                     # Sort by RRF score (boosted per-strategy if configured) and take top
                     # candidates. The weighted-RRF boost keeps boosted-arm candidates from
@@ -7029,6 +7127,7 @@ class MemoryEngine(MemoryEngineInterface):
 
                     strategy_boosts = get_config().recall_strategy_boosts
                     merged_candidates.sort(key=lambda mc: boosted_rrf_score(mc, strategy_boosts), reverse=True)
+                    pool_cut_ids = [mc.id for mc in merged_candidates[max_candidates : max_candidates + CUT_ID_SAMPLE]]
                     merged_candidates = merged_candidates[:max_candidates]
                     pre_filtered_count = merged_before_cut - len(merged_candidates)
 
@@ -7121,7 +7220,7 @@ class MemoryEngine(MemoryEngineInterface):
                 scoring_config = get_config()
                 apply_combined_scoring(
                     scored_results,
-                    now=_recall_scoring_now(question_date),
+                    now=_recall_scoring_now(question_date, scoring_now),
                     is_passthrough_reranker=is_passthrough,
                     recency_decay_function=scoring_config.recency_decay_function,
                     recency_decay_linear_window_days=scoring_config.recency_decay_linear_window_days,
@@ -7248,6 +7347,7 @@ class MemoryEngine(MemoryEngineInterface):
 
             # Step 5: Truncate to thinking_budget * 2 for token filtering
             rerank_limit = thinking_budget * 2
+            rerank_cut_ids = [sr.id for sr in scored_results[rerank_limit : rerank_limit + CUT_ID_SAMPLE]]
             top_scored = scored_results[:rerank_limit]
             log_buffer.append(f"  [5] Truncated to top {len(top_scored)} results")
 
@@ -7499,6 +7599,7 @@ class MemoryEngine(MemoryEngineInterface):
             total_tokens = selection.total_tokens
             selected_ids = set(selection.ids)
             pre_token_count = len(top_scored)
+            token_cut_ids = [sr.id for sr in top_scored if sr.id not in selected_ids][:CUT_ID_SAMPLE]
             top_scored = [sr for sr in top_scored if sr.id in selected_ids]
 
             step_duration = time.time() - step_start
@@ -7942,7 +8043,30 @@ class MemoryEngine(MemoryEngineInterface):
                     scored=len(scored_results),
                     before_token_budget=pre_token_count,
                     returned=len(memory_facts),
+                    limits={
+                        "pool_cap": max_candidates,
+                        "pool_cap_source": pool_cap_source,
+                        "rerank_limit": rerank_limit,
+                        "rerank_limit_source": "thinking_budget*2",
+                        "thinking_budget": thinking_budget,
+                        "max_tokens": max_tokens,
+                        "tokens_used": total_tokens,
+                    },
+                    cut_ids={"pool": pool_cut_ids, "rerank_limit": rerank_cut_ids, "token_budget": token_cut_ids},
                 )
+                if "embedding_model" in m3_signals and m3_signals["embedding_model"].get("skipped_arms"):
+                    coverage["semantic_arm"] = {
+                        "skipped": True,
+                        "reason": "embedding_model_mismatch",
+                        "query_model": m3_signals["embedding_model"].get("current"),
+                        "stored_model": m3_signals["embedding_model"].get("stored"),
+                    }
+            if getattr(get_config(), "recall_sufficiency_signal", False):
+                from .search.sufficiency import assess_sufficiency
+
+                m3_signals["sufficiency"] = assess_sufficiency(query, [mf.text for mf in memory_facts]).as_dict()
+            if getattr(get_config(), "recall_cross_layer_check", False):
+                m3_signals["cross_layer"] = await self._cross_layer_labels(backend, bank_id, memory_facts)
 
             return RecallResultModel(
                 results=memory_facts,
@@ -7952,6 +8076,7 @@ class MemoryEngine(MemoryEngineInterface):
                 source_facts=source_facts_dict,
                 source_facts_truncated=source_facts_truncated if include_source_facts else None,
                 coverage=coverage,
+                signals=m3_signals or None,
             )
 
         except OperationCancelledError:
@@ -7969,6 +8094,170 @@ class MemoryEngine(MemoryEngineInterface):
                 logger.error("\n" + "\n".join(log_buffer), exc_info=True)
             raise RuntimeError(f"Failed to search memories ({type(e).__name__}): {e!r}") from e
 
+    async def _expand_query_aliases(self, backend, bank_id: str, query: str, config) -> tuple[list[str], dict[str, Any]]:
+        """Names of the entities the query mentions, for the keyword and typed-value arms (D4)."""
+        from .search.query_expansion import load_alias_index
+
+        try:
+            async with acquire_with_retry(backend) as conn:
+                index = await load_alias_index(conn, bank_id, fq_table("entities"))
+            extra = index.expand(query, max_terms=int(getattr(config, "recall_alias_max_terms", 12)))
+        except Exception:  # pragma: no cover - expansion must never fail a recall
+            logger.warning("alias expansion failed", exc_info=True)
+            return [], {"error": True}
+        return extra, {"alias_groups": len(index), "added_terms": extra}
+
+    async def _apply_query_rewrite(
+        self,
+        *,
+        pool,
+        multi_result,
+        query: str,
+        bank_id: str,
+        fact_types: list[str],
+        thinking_budget: int,
+        question_date,
+        retrieval_kwargs: dict[str, Any],
+        config,
+    ) -> dict[str, Any]:
+        """D9: when the first round looks weak, retrieve with 2-3 model-written variants and merge.
+
+        Mutates ``multi_result`` (the per-arm lists gain the variants' candidates). Always returns a
+        small report for ``signals``; any failure leaves the first-round result untouched.
+        """
+        from .search.query_rewrite import assess_first_round, merge_arm_lists, rewrite_query
+        from .search.retrieval import retrieve_all_fact_types_parallel
+
+        per_ft = [multi_result.results_by_fact_type.get(ft) for ft in fact_types]
+        per_ft = [r for r in per_ft if r]
+        semantic = sorted((x for r in per_ft for x in r.semantic), key=lambda x: (-(x.similarity or 0.0), x.id))
+        keyword = sorted((x for r in per_ft for x in r.bm25), key=lambda x: (-(x.bm25_score or 0.0), x.id))
+        every = {x.id for r in per_ft for lst in (r.semantic, r.bm25, r.graph, r.temporal or [], r.value) for x in lst}
+        decision = assess_first_round(
+            [x.id for x in semantic],
+            semantic[0].similarity if semantic else None,
+            [x.id for x in keyword],
+            len(every),
+            min_top_score=config.recall_query_rewrite_min_top_score,
+            min_agreement=config.recall_query_rewrite_min_agreement,
+            min_candidates=config.recall_query_rewrite_min_candidates,
+        )
+        info: dict[str, Any] = {"decision": decision.as_dict()}
+        if not decision.trigger:
+            return info
+        outcome = await rewrite_query(
+            self._llm_config,
+            query,
+            n=config.recall_query_rewrite_variants,
+            timeout=config.recall_query_rewrite_timeout,
+            daily_limit=config.recall_query_rewrite_daily_calls,
+        )
+        info.update(status=outcome.status, variants=outcome.variants, seconds=round(outcome.seconds, 3), tokens=outcome.tokens)
+        if not outcome.variants:
+            return info
+        try:
+            vectors = await embedding_utils.generate_embeddings_batch(self.embeddings, outcome.variants, input_type="query")
+            runs = await asyncio.gather(
+                *[
+                    retrieve_all_fact_types_parallel(
+                        pool, text, str(vec), bank_id, fact_types, thinking_budget, question_date, self.query_analyzer,
+                        **retrieval_kwargs,
+                    )
+                    for text, vec in zip(outcome.variants, vectors, strict=True)
+                ],
+                return_exceptions=True,
+            )
+        except Exception:
+            logger.warning("[RECALL] query-rewrite retrieval failed", exc_info=True)
+            info["status"] = "retrieval_error"
+            return info
+        good = [r for r in runs if not isinstance(r, BaseException)]
+        info["variants_retrieved"] = len(good)
+        before = set(every)
+        for ft in fact_types:
+            base = multi_result.results_by_fact_type.get(ft)
+            if not base:
+                continue
+            others = [r.results_by_fact_type.get(ft) for r in good]
+            others = [o for o in others if o]
+            base.semantic = merge_arm_lists(base.semantic, [o.semantic for o in others], "similarity", "max", thinking_budget)
+            base.bm25 = merge_arm_lists(base.bm25, [o.bm25 for o in others], "bm25_score", "rrf", thinking_budget)
+            base.graph = merge_arm_lists(base.graph, [o.graph for o in others], "activation", "rrf", thinking_budget)
+            if base.value or any(o.value for o in others):
+                base.value = merge_arm_lists(base.value, [o.value for o in others], "_votes", "rrf", 0)
+                for rank, item in enumerate(base.value, start=1):
+                    item.value_rank = rank
+        after = {x.id for ft in fact_types if (r := multi_result.results_by_fact_type.get(ft)) for lst in (r.semantic, r.bm25, r.graph, r.temporal or [], r.value) for x in lst}
+        info["new_candidates"] = len(after - before)
+        return info
+
+    async def _cross_layer_labels(self, backend, bank_id: str, memory_facts: list, top_k: int = 10) -> dict[str, Any]:
+        """D7: do the fact, observation and source-text layers restate the same claim? (labels only)"""
+        from .search.sufficiency import assess_cross_layer
+
+        head = memory_facts[:top_k]
+        if not head:
+            return {}
+        ids = [mf.id for mf in head]
+        out: dict[str, Any] = {}
+        try:
+            async with acquire_with_retry(backend) as conn:
+                units = {
+                    str(r["id"]): r
+                    for r in await conn.fetch(
+                        f"SELECT id, fact_type, text, chunk_id, source_memory_ids FROM {fq_table('memory_units')} "
+                        f"WHERE bank_id = $1 AND id = ANY($2::uuid[])",
+                        bank_id,
+                        [uuid.UUID(i) for i in ids],
+                    )
+                }
+                source_ids = {str(sid) for r in units.values() for sid in (r["source_memory_ids"] or [])}
+                sources = {
+                    str(r["id"]): r
+                    for r in await conn.fetch(
+                        f"SELECT id, text, chunk_id FROM {fq_table('memory_units')} WHERE bank_id = $1 AND id = ANY($2::uuid[])",
+                        bank_id,
+                        [uuid.UUID(i) for i in source_ids],
+                    )
+                } if source_ids else {}
+                derived = await conn.fetch(
+                    f"SELECT text, source_memory_ids FROM {fq_table('memory_units')} "
+                    f"WHERE bank_id = $1 AND fact_type = 'observation' AND source_memory_ids && $2::uuid[] "
+                    f"AND superseded_by_id IS NULL LIMIT 200",
+                    bank_id,
+                    [uuid.UUID(i) for i in ids],
+                )
+                chunk_ids = {r["chunk_id"] for r in [*units.values(), *sources.values()] if r["chunk_id"]}
+                chunks = {
+                    r["chunk_id"]: r["chunk_text"]
+                    for r in await conn.fetch(
+                        f"SELECT chunk_id, chunk_text FROM {fq_table('chunks')} WHERE chunk_id = ANY($1::text[])",
+                        list(chunk_ids),
+                    )
+                } if chunk_ids else {}
+        except Exception:  # pragma: no cover - labels are best effort
+            logger.warning("cross-layer check failed", exc_info=True)
+            return {"error": True}
+        for mf in head:
+            row = units.get(mf.id)
+            if row is None:
+                continue
+            others: dict[str, list[str]] = {}
+            if row["fact_type"] == "observation":
+                layer = "observation"
+                srcs = [sources[str(sid)] for sid in (row["source_memory_ids"] or []) if str(sid) in sources]
+                others["fact"] = [r["text"] for r in srcs]
+                others["source_text"] = [chunks[r["chunk_id"]] for r in srcs if r["chunk_id"] in chunks]
+            else:
+                layer = "fact"
+                others["observation"] = [
+                    d["text"] for d in derived if row["id"] in (d["source_memory_ids"] or [])
+                ]
+                if row["chunk_id"] in chunks:
+                    others["source_text"] = [chunks[row["chunk_id"]]]
+            out[mf.id] = assess_cross_layer(layer, row["text"], others).as_dict()
+        return out
+
     async def _recall_coverage(
         self,
         *,
@@ -7985,6 +8274,8 @@ class MemoryEngine(MemoryEngineInterface):
         scored: int,
         before_token_budget: int,
         returned: int,
+        limits: dict[str, Any] | None = None,
+        cut_ids: dict[str, list[str]] | None = None,
     ) -> dict[str, Any]:
         """How much of the bank one recall actually looked at (EP 7.0 M3, D8).
 
@@ -8013,7 +8304,13 @@ class MemoryEngine(MemoryEngineInterface):
             "token_budget": max(0, before_token_budget - returned),
         }
         exhaustive = not saturated_arms and not any(cut_points.values())
+        extra: dict[str, Any] = {}
+        if limits is not None:
+            extra["limits"] = limits
+        if cut_ids is not None:
+            extra["cut_ids"] = {k: v for k, v in cut_ids.items() if v}
         return {
+            **extra,
             "version": "recall-coverage.v1",
             "scope_total": int(scope_total) if scope_total is not None else None,
             "fact_types": list(fact_types),

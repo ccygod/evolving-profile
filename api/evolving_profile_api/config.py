@@ -866,6 +866,21 @@ ENV_RECALL_STABLE_ORDERING = "EVOLVING_PROFILE_API_RECALL_STABLE_ORDERING"
 ENV_RECALL_FUSION_WEIGHTS = "EVOLVING_PROFILE_API_RECALL_FUSION_WEIGHTS"
 ENV_RECALL_COVERAGE_REPORT = "EVOLVING_PROFILE_API_RECALL_COVERAGE_REPORT"
 ENV_RECALL_MAX_CANDIDATES_PER_SOURCE = "EVOLVING_PROFILE_API_RECALL_MAX_CANDIDATES_PER_SOURCE"
+# EP 7.0 M3 round 2 (workflow D6/D7/D9, H6): all off by default. See engine/search/query_expansion.py,
+# query_rewrite.py, embedding_guard.py and sufficiency.py.
+ENV_RECALL_ALIAS_EXPANSION = "EVOLVING_PROFILE_API_RECALL_ALIAS_EXPANSION"
+ENV_RECALL_ALIAS_MAX_TERMS = "EVOLVING_PROFILE_API_RECALL_ALIAS_MAX_TERMS"
+ENV_RECALL_QUERY_REWRITE = "EVOLVING_PROFILE_API_RECALL_QUERY_REWRITE"
+ENV_RECALL_QUERY_REWRITE_MIN_TOP_SCORE = "EVOLVING_PROFILE_API_RECALL_QUERY_REWRITE_MIN_TOP_SCORE"
+ENV_RECALL_QUERY_REWRITE_MIN_CANDIDATES = "EVOLVING_PROFILE_API_RECALL_QUERY_REWRITE_MIN_CANDIDATES"
+ENV_RECALL_QUERY_REWRITE_MIN_AGREEMENT = "EVOLVING_PROFILE_API_RECALL_QUERY_REWRITE_MIN_AGREEMENT"
+ENV_RECALL_QUERY_REWRITE_VARIANTS = "EVOLVING_PROFILE_API_RECALL_QUERY_REWRITE_VARIANTS"
+ENV_RECALL_QUERY_REWRITE_TIMEOUT = "EVOLVING_PROFILE_API_RECALL_QUERY_REWRITE_TIMEOUT"
+ENV_RECALL_QUERY_REWRITE_DAILY_CALLS = "EVOLVING_PROFILE_API_RECALL_QUERY_REWRITE_DAILY_CALLS"
+ENV_RECALL_POOL_FOLLOWS_BUDGET = "EVOLVING_PROFILE_API_RECALL_POOL_FOLLOWS_BUDGET"
+ENV_RECALL_EMBEDDING_GUARD = "EVOLVING_PROFILE_API_RECALL_EMBEDDING_GUARD"
+ENV_RECALL_SUFFICIENCY_SIGNAL = "EVOLVING_PROFILE_API_RECALL_SUFFICIENCY_SIGNAL"
+ENV_RECALL_CROSS_LAYER_CHECK = "EVOLVING_PROFILE_API_RECALL_CROSS_LAYER_CHECK"
 # Per-strategy recall boost. Prioritises specific retrieval arms (semantic,
 # bm25, graph, temporal) on recall via a human priority level — e.g.
 # "graph:high" to strongly favour graph hits, or "graph:high,semantic:low".
@@ -1082,6 +1097,22 @@ DEFAULT_RECALL_SEMANTIC_EXACT = False
 DEFAULT_RECALL_STABLE_ORDERING = True
 DEFAULT_RECALL_FUSION_WEIGHTS = ""
 DEFAULT_RECALL_COVERAGE_REPORT = False
+DEFAULT_RECALL_ALIAS_EXPANSION = False
+DEFAULT_RECALL_ALIAS_MAX_TERMS = 12
+DEFAULT_RECALL_QUERY_REWRITE = False
+# Rewrite only when the first round looks weak: best semantic similarity below the score, OR the
+# top 20 of the semantic and keyword arms share fewer than ``min_agreement`` memories, OR fewer
+# than ``min_candidates`` distinct candidates came back. Defaults were fixed on the dev split.
+DEFAULT_RECALL_QUERY_REWRITE_MIN_TOP_SCORE = 0.89
+DEFAULT_RECALL_QUERY_REWRITE_MIN_AGREEMENT = 1
+DEFAULT_RECALL_QUERY_REWRITE_MIN_CANDIDATES = 5
+DEFAULT_RECALL_QUERY_REWRITE_VARIANTS = 3
+DEFAULT_RECALL_QUERY_REWRITE_TIMEOUT = 8.0
+DEFAULT_RECALL_QUERY_REWRITE_DAILY_CALLS = 300
+DEFAULT_RECALL_POOL_FOLLOWS_BUDGET = False
+DEFAULT_RECALL_EMBEDDING_GUARD = False
+DEFAULT_RECALL_SUFFICIENCY_SIGNAL = False
+DEFAULT_RECALL_CROSS_LAYER_CHECK = False
 # Per-source candidate cap applied to each retrieval arm (semantic, BM25, graph,
 # temporal) before RRF, so a single over-expanding backend cannot fill the
 # reranker's global candidate budget on its own. 0 disables the cap.
@@ -2881,6 +2912,20 @@ class HindsightConfig:
     # Weighted RRF: arm name -> multiplier on its 1/(k+rank) votes. Empty = plain RRF.
     recall_fusion_weights: dict[str, float] = field(default_factory=dict)
     recall_coverage_report: bool = DEFAULT_RECALL_COVERAGE_REPORT
+    # M3 round 2 (static, server-level; all default off).
+    recall_alias_expansion: bool = DEFAULT_RECALL_ALIAS_EXPANSION
+    recall_alias_max_terms: int = DEFAULT_RECALL_ALIAS_MAX_TERMS
+    recall_query_rewrite: bool = DEFAULT_RECALL_QUERY_REWRITE
+    recall_query_rewrite_min_top_score: float = DEFAULT_RECALL_QUERY_REWRITE_MIN_TOP_SCORE
+    recall_query_rewrite_min_candidates: int = DEFAULT_RECALL_QUERY_REWRITE_MIN_CANDIDATES
+    recall_query_rewrite_min_agreement: int = DEFAULT_RECALL_QUERY_REWRITE_MIN_AGREEMENT
+    recall_query_rewrite_variants: int = DEFAULT_RECALL_QUERY_REWRITE_VARIANTS
+    recall_query_rewrite_timeout: float = DEFAULT_RECALL_QUERY_REWRITE_TIMEOUT
+    recall_query_rewrite_daily_calls: int = DEFAULT_RECALL_QUERY_REWRITE_DAILY_CALLS
+    recall_pool_follows_budget: bool = DEFAULT_RECALL_POOL_FOLLOWS_BUDGET
+    recall_embedding_guard: bool = DEFAULT_RECALL_EMBEDDING_GUARD
+    recall_sufficiency_signal: bool = DEFAULT_RECALL_SUFFICIENCY_SIGNAL
+    recall_cross_layer_check: bool = DEFAULT_RECALL_CROSS_LAYER_CHECK
 
     # Webhook SSRF hardening (static, server-level only — deliberately NOT
     # per-bank configurable: a tenant must not be able to re-open the private
@@ -3761,6 +3806,41 @@ class HindsightConfig:
             recall_stable_ordering=_parse_boolean_env(ENV_RECALL_STABLE_ORDERING, DEFAULT_RECALL_STABLE_ORDERING),
             recall_fusion_weights=_parse_fusion_weights(os.getenv(ENV_RECALL_FUSION_WEIGHTS, DEFAULT_RECALL_FUSION_WEIGHTS)),
             recall_coverage_report=_parse_boolean_env(ENV_RECALL_COVERAGE_REPORT, DEFAULT_RECALL_COVERAGE_REPORT),
+            recall_alias_expansion=_parse_boolean_env(ENV_RECALL_ALIAS_EXPANSION, DEFAULT_RECALL_ALIAS_EXPANSION),
+            recall_alias_max_terms=_parse_non_negative_int(
+                ENV_RECALL_ALIAS_MAX_TERMS, os.getenv(ENV_RECALL_ALIAS_MAX_TERMS), DEFAULT_RECALL_ALIAS_MAX_TERMS
+            ),
+            recall_query_rewrite=_parse_boolean_env(ENV_RECALL_QUERY_REWRITE, DEFAULT_RECALL_QUERY_REWRITE),
+            recall_query_rewrite_min_top_score=float(
+                os.getenv(ENV_RECALL_QUERY_REWRITE_MIN_TOP_SCORE, str(DEFAULT_RECALL_QUERY_REWRITE_MIN_TOP_SCORE))
+            ),
+            recall_query_rewrite_min_candidates=_parse_non_negative_int(
+                ENV_RECALL_QUERY_REWRITE_MIN_CANDIDATES,
+                os.getenv(ENV_RECALL_QUERY_REWRITE_MIN_CANDIDATES),
+                DEFAULT_RECALL_QUERY_REWRITE_MIN_CANDIDATES,
+            ),
+            recall_query_rewrite_min_agreement=_parse_non_negative_int(
+                ENV_RECALL_QUERY_REWRITE_MIN_AGREEMENT,
+                os.getenv(ENV_RECALL_QUERY_REWRITE_MIN_AGREEMENT),
+                DEFAULT_RECALL_QUERY_REWRITE_MIN_AGREEMENT,
+            ),
+            recall_query_rewrite_variants=_parse_non_negative_int(
+                ENV_RECALL_QUERY_REWRITE_VARIANTS,
+                os.getenv(ENV_RECALL_QUERY_REWRITE_VARIANTS),
+                DEFAULT_RECALL_QUERY_REWRITE_VARIANTS,
+            ),
+            recall_query_rewrite_timeout=float(
+                os.getenv(ENV_RECALL_QUERY_REWRITE_TIMEOUT, str(DEFAULT_RECALL_QUERY_REWRITE_TIMEOUT))
+            ),
+            recall_query_rewrite_daily_calls=_parse_non_negative_int(
+                ENV_RECALL_QUERY_REWRITE_DAILY_CALLS,
+                os.getenv(ENV_RECALL_QUERY_REWRITE_DAILY_CALLS),
+                DEFAULT_RECALL_QUERY_REWRITE_DAILY_CALLS,
+            ),
+            recall_pool_follows_budget=_parse_boolean_env(ENV_RECALL_POOL_FOLLOWS_BUDGET, DEFAULT_RECALL_POOL_FOLLOWS_BUDGET),
+            recall_embedding_guard=_parse_boolean_env(ENV_RECALL_EMBEDDING_GUARD, DEFAULT_RECALL_EMBEDDING_GUARD),
+            recall_sufficiency_signal=_parse_boolean_env(ENV_RECALL_SUFFICIENCY_SIGNAL, DEFAULT_RECALL_SUFFICIENCY_SIGNAL),
+            recall_cross_layer_check=_parse_boolean_env(ENV_RECALL_CROSS_LAYER_CHECK, DEFAULT_RECALL_CROSS_LAYER_CHECK),
             recall_max_candidates_per_source=int(
                 os.getenv(ENV_RECALL_MAX_CANDIDATES_PER_SOURCE, str(DEFAULT_RECALL_MAX_CANDIDATES_PER_SOURCE))
             ),

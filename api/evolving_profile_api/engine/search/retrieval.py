@@ -19,7 +19,16 @@ from ..db.ops import UpdatedWindow
 from ..memory_engine import fq_table, get_current_schema
 from ..sql import create_sql_dialect
 from .bm25_term_selection import select_selective_bm25_tokens
-from .lexical_channels import cjk_query_terms, extract_query_values, tsquery_or_text, value_match_sql
+from .embedding_guard import semantic_disabled
+from .lexical_channels import (
+    alias_phrase_chains,
+    cjk_query_terms,
+    extract_query_values,
+    tsquery_or_text,
+    tsquery_phrase,
+    value_match_sql,
+)
+from .query_expansion import current_alias_terms
 from .graph_retrieval import GraphRetriever
 from .link_expansion_retrieval import GRAPH_SEED_LIMIT, LinkExpansionRetriever
 from .tags import TagGroup, TagsMatch, build_tag_groups_where_clause, build_tags_where_clause_simple
@@ -237,6 +246,21 @@ async def retrieve_semantic_bm25_combined_sql(
     # D4: CJK-aware keyword column + bigram/word query terms (off by default).
     cjk_column = await resolve_cjk_bm25_column(conn, bank_id) if is_postgres else None
     tokens = cjk_query_terms(query_text) if cjk_column else tokenize_query(query_text)
+    # D4: names of the entities the query mentions (query_expansion). On the CJK column they are
+    # searched as phrases — a 10-character name as ten loose bigrams would match half the bank —
+    # elsewhere as plain extra terms.
+    alias_terms = current_alias_terms()
+    alias_phrases: list[list[str]] = []
+    if alias_terms:
+        if cjk_column:
+            alias_phrases = [chain for alias in alias_terms for chain in alias_phrase_chains(alias)]
+        else:
+            tokens = list(dict.fromkeys([*tokens, *tokenize_query(" ".join(alias_terms))]))
+    # H6: the dense arm is skipped when the query vector's model is not the one that made the
+    # stored vectors (see embedding_guard); the keyword arm still answers.
+    sem_off = semantic_disabled()
+    if sem_off and not tokens and not alias_phrases:
+        return result_dict
 
     # Per-request retrieval-level score floors (recall min_scores.semantic / .keyword)
     # override the global config defaults for this query, pruning weak matches in
@@ -251,7 +275,7 @@ async def retrieve_semantic_bm25_combined_sql(
     # would otherwise starve the graph arm of seeds.
     graph_seed_threshold = (
         graph_seed_min_similarity
-        if graph_seed_min_similarity is not None and sem_min <= graph_seed_min_similarity
+        if graph_seed_min_similarity is not None and sem_min <= graph_seed_min_similarity and not sem_off
         else None
     )
     semantic_fetch = max(limit, GRAPH_SEED_LIMIT if graph_seed_threshold is not None else 0)
@@ -279,7 +303,7 @@ async def retrieve_semantic_bm25_combined_sql(
     # When no tokens:
     #   $3 = tags           (if present)
     #   $4+ = tag_groups params (one per leaf)
-    _include_bm25 = bool(tokens)
+    _include_bm25 = bool(tokens) or bool(alias_phrases)
     tags_param_idx = 5 if _include_bm25 else 3
     tags_clause = build_tags_where_clause_simple(tags, tags_param_idx, match=tags_match)
 
@@ -310,11 +334,14 @@ async def retrieve_semantic_bm25_combined_sql(
 
     lifecycle_sql = lifecycle_clause("")
     updated_range_clause += lifecycle_sql
+    if sem_off:
+        # No arm references $1 any more, and PostgreSQL cannot infer the type of an unused parameter.
+        updated_range_clause += " AND $1::text IS NOT NULL"
 
     # --- Semantic UNION ALL arms (one per fact_type) ---
     # Each arm has its own ORDER BY ... LIMIT, enabling the partial HNSW indexes
     # per fact_type instead of forcing a full sequential scan.
-    arms = [
+    arms = [] if sem_off else [
         dialect.build_semantic_arm(
             table=table,
             cols=cols,
@@ -365,7 +392,8 @@ async def retrieve_semantic_bm25_combined_sql(
             )
         if cjk_column:
             capped = bm25_tokens[:max_query_terms] if max_query_terms > 0 else bm25_tokens
-            bm25_text_param = tsquery_or_text(capped)
+            pieces = ([tsquery_or_text(capped)] if capped else []) + [tsquery_phrase(c) for c in alias_phrases]
+            bm25_text_param = " | ".join(pieces)
         else:
             bm25_text_param = dialect.prepare_bm25_text(
                 bm25_tokens,
@@ -511,7 +539,8 @@ async def retrieve_value_channel_sql(
     is why the arm is capped by ``recall_value_channel_limit`` and is off by default.
     """
     result: dict[str, list[RetrievalResult]] = {ft: [] for ft in fact_types}
-    values = extract_query_values(query_text)
+    alias_text = " ".join(current_alias_terms())
+    values = extract_query_values(f"{query_text} {alias_text}" if alias_text else query_text)
     if not values or not fact_types or limit <= 0:
         return result
     if getattr(conn, "backend_type", "postgresql") != "postgresql":
@@ -536,6 +565,8 @@ async def retrieve_value_channel_sql(
 
     window_clause += lifecycle_clause("")
     match_any, match_count, value_params = value_match_sql(values, next_idx)
+    # With the dense arm off (embedding-model mismatch) distance is meaningless; keep $3 referenced.
+    order_by_distance = "($3::text IS NULL), " if semantic_disabled() else "(embedding <=> $3::vector) ASC NULLS LAST, "
 
     cols = (
         "id, text, context, event_date, occurred_start, occurred_end, mentioned_at, "
@@ -550,7 +581,7 @@ async def retrieve_value_channel_sql(
           {tags_clause}
           {groups_clause}
           {window_clause}
-        ORDER BY value_matches DESC, (embedding <=> $3::vector) ASC NULLS LAST, id
+        ORDER BY value_matches DESC, {order_by_distance}id
         LIMIT {int(limit)}
     """
     params: list[Any] = [bank_id, list(fact_types), query_emb_str]
