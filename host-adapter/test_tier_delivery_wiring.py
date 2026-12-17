@@ -45,8 +45,12 @@ class TierWiringTests(unittest.TestCase):
     def test_weak_collapses_low_confidence_and_uses_steps(self):
         with patch.dict(os.environ, {rd.ENV_TIER_FORCE: 'weak'}):
             s = rd.annotate_settings()
-            self.assertEqual(s['max_results'], 30)
-            self.assertEqual(s['low_confidence_preview_chars'], rd.LOW_CONF_COLLAPSED)
+            self.assertEqual(s['max_results'], 60)
+            self.assertEqual(s['low_confidence_preview_chars'], 120)
+        with patch.dict(os.environ, {rd.ENV_TIER_FORCE: 'weak'}), \
+                patch.object(rd, 'tier_delivery', lambda *a, **k: {'tier': 'weak', 'annotate': {'low_confidence_preview_chars': 120}, 'injection': {'expand_low_confidence': False}}):
+            self.assertEqual(rd.annotate_settings()['low_confidence_preview_chars'], rd.LOW_CONF_COLLAPSED)
+        with patch.dict(os.environ, {rd.ENV_TIER_FORCE: 'weak'}):
             self.assertIn('分步做法', ie.instruction_block('x'))
 
     def test_required_route_unchanged_when_off(self):

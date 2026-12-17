@@ -302,9 +302,10 @@ def test_tiers_give_different_delivery_params_for_same_query_context():
     strong, medium, weak = (mt.delivery_for_tier(t, cfg0) for t in mt.TIERS)
     keys = ("max_results", "char_budget", "preview_chars")
     for k in keys:
-        assert strong["annotate"][k] > medium["annotate"][k] > weak["annotate"][k]
+        assert strong["annotate"][k] > medium["annotate"][k]
+    # C 统一接线：dev 上弱档缩检索预算与折叠低置信预览都丢命中，弱档检索侧与中档一致，只在注入侧不同
+    assert weak["annotate"] == medium["annotate"] and weak["injection"]["expand_low_confidence"]
     assert strong["injection"]["usage_note"] == "brief" and weak["injection"]["usage_note"] == "stepwise"
-    assert strong["injection"]["expand_low_confidence"] and not weak["injection"]["expand_low_confidence"]
     assert strong["injection"]["route_enforcement"] == "advisory" and weak["injection"]["route_enforcement"] == "required"
     assert strong["injection"]["preference_expand_limit"] > weak["injection"]["preference_expand_limit"]
 
