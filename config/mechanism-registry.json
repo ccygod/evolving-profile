@@ -91,6 +91,14 @@
       {
         "pattern": "^EP_SCHEDULE_STATE_DIR$",
         "reason": "纪要调度状态目录的路径键"
+      },
+      {
+        "pattern": "^EP_EVENTS_DSN$",
+        "reason": "事件库连接串的键，部署配置不是机制开关"
+      },
+      {
+        "pattern": "^EP_RESEARCH_INVENTORY_UNITS_BACKEND$",
+        "reason": "盘点对账的枚举后端选择，随 research_inventory_reconcile 登记"
       }
     ]
   },
@@ -2505,6 +2513,39 @@
         "effect_of_flipping": "无",
         "note": "staged_writes_enabled 没有任何读取方；暂存日志要接进写路径还差两件事：写路径改成先 stage、以及决定何时 commit（暂存的记录在并入前检索看不到）。它与追加日志（EVOLVING_PROFILE_PROCESS_JOURNAL，已开）解决的是同一个写入慢的问题，暂时没有接入的必要。翻了会在写路径上提示一次（process_memory._staged_writes_notice）。"
       }
+    },
+    {
+      "id": "research_inventory_reconcile",
+      "name": "盘点类检索的全量对账",
+      "category": "读路径",
+      "locations": [
+        {
+          "file": "host-adapter/lib/inventory_reconcile.py",
+          "symbol": "research_with_inventory"
+        }
+      ],
+      "does": "盘点类提问在语义检索之外并行跑全量枚举通道，合并去重并返回覆盖情况",
+      "compensates": "语义检索按预算只给前几十条，盘点类问题漏项",
+      "kind": "model_workaround",
+      "judgement": "限制",
+      "switch": {
+        "type": "env",
+        "key": "EP_RESEARCH_INVENTORY_RECONCILE",
+        "off": "0",
+        "aliases": [
+          "EP_RESEARCH_INVENTORY_UNITS_BACKEND"
+        ]
+      },
+      "default_on_tiers": [
+        "strong",
+        "medium",
+        "weak"
+      ],
+      "tier_note": "与宿主模型无关；检索本身能按意图全量枚举后可下线",
+      "origin": "验收补测 D8",
+      "last_verified": "2026-12-18",
+      "verified_basis": "初次盘点",
+      "wiring": "unwired"
     }
   ]
 }
