@@ -26,6 +26,7 @@ import preference_review as scored
 from preference_governance import derive_governance, load_config as load_governance, switch
 from preference_write_guards import HOLD_TEMPORARY, REJECT_ONE_OFF, guard_candidate, signals_from_locators
 import preference_conflicts as conflicts
+import preference_signals as outcome
 
 API = os.environ.get(
     "EVOLVING_PROFILE_SOURCE_API_URL", "http://127.0.0.1:12088"
@@ -376,6 +377,8 @@ def main(
     use_scored = scored_mode()
     guards_on = switch("write_guards", governance)
     pairing_on = switch("conflict_pairing", governance)
+    signal_merge_on = switch("signal_evidence_merge", governance)
+    signal_promotion_on = switch("signal_affects_promotion", governance)
     conflict_log = Path(config_path).parent / "preference-conflicts" / "decisions.jsonl"
     queue_path = Path(review_queue) if review_queue and switch("review_recheck_queue", governance) else None
     recheck: dict[str, dict] = {}
@@ -466,13 +469,18 @@ def main(
                                 "missing": ["第二个独立来源（另一会话或另一宿主里的用户原话）"]}, keys.get(review["id"]))
             return
         guard = None
+        session_ids = [sid for item in selected for sid in outcome.session_ids_from_metadata(item.get("memory_metadata"))] \
+            if signal_merge_on else []
         if guards_on:
             explicit = bool((state["reviews"][review["id"]].get("verdict") or {}).get("explicit_enduring"))
             guard_locators = locators or [scored.source_locator(item["memory_id"], {**item, "state": "valid", "metadata": item.get("memory_metadata"),
                                                                                     "mentioned_at": item.get("event_at")})
                                           for item in selected]
+            guard_signals = signals_from_locators(guard_locators, explicit)
+            if signal_merge_on and signal_promotion_on:  # F2：结果信号参与独立信号打分（默认关）
+                guard_signals += outcome.signals_for_guard(outcome.read_signals(session_ids))
             guard = guard_candidate(explicit=explicit, quotes=[item["quote"] for item in selected],
-                                    signals=signals_from_locators(guard_locators, explicit), config=governance)
+                                    signals=guard_signals, config=governance)
             if guard["action"] in {REJECT_ONE_OFF, HOLD_TEMPORARY}:
                 state["held"][review["id"]] = {"reason": "write_guard:" + guard["action"], "guard": guard}
                 recheck[review["id"]] = scored.queue_entry(candidate, {"status": guard["action"], "reasons": guard["reasons"], "missing": []},
@@ -494,6 +502,12 @@ def main(
                                                               source_hosts={row.get("host") for row in guard_locators if row.get("host")},
                                                               config=governance),
                                           "tier": guard["action"], "tier_basis": "write_guard"}
+            if signal_merge_on:  # F2：来源会话在结果信号表里的信号，只作证据，不改判定；对不上则原样
+                proposal, signal_block = outcome.attach_to_proposal(
+                    proposal, session_ids + outcome.session_ids_from_refs(proposal.get("evidence_refs")))
+                if signal_block:
+                    state.setdefault("outcome_signals", {})[review["id"]] = {
+                        k: signal_block[k] for k in ("strongest", "strongest_weight", "total_weight", "silent_sessions")}
             conflict_plans: list[dict] = []
             if pairing_on:
                 # F4：与已生效偏好做冲突配对（确定性预筛命中才调模型）。预算触线或模型失败 → 本条延后（留在队列），不带病发布。
