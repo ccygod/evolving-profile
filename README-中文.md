@@ -60,6 +60,34 @@ https://github.com/user-attachments/assets/4cf22d95-1d7a-4c70-b912-2e69eb123347
 
 ---
 
+<a id="whats-new-7-0"></a>
+
+## 7.0 有什么新东西
+
+6.2 解决了"存得全、取得出"；7.0 要回答三个以前答不了的问题：送出去的记忆有没有让结果变好？一次改动是真改进还是评测噪声？库里的东西什么时候该退出？
+这一版没有再加新功能的数量，而是先建尺子，再用尺子改读写路径。
+
+- **自建评测与统计准入**：一条命令对你自己的题库跑真实读路径，带朴素基线，按开发集、留出集、库外题、锚点、陷阱题分开报分；一次全量 0 模型 token。
+  "真改进"要满足配对统计条件（至少 6 题修好 0 题改坏，或 8 题修好至多 1 题改坏），不以平均分高几个点为标准。见[评测说明](docs/EVALUATION-中文.md)。
+- **读路径"标注不拒绝"**：低相关候选不再被整批拒绝，保留并逐条标注置信度、来源等级、时间与降级原因，取舍交给模型。
+  作者本机单用户实测（289 题自建题库）：出处命中率开发集 42%→72%、留出集 49%→74%、锚点 35%→75%；"检索发现候选却一条不返回"26 题→0；
+  代价是返回体积中位数由约 4100 字符升到约 26000 字符（分层预览仍在收敛，本版不含）。
+- **写路径有生命周期**：取代链（`include_superseded`、`as_of`）、来源权威、重导入保护、归并只追加、心智模型分页。
+  本机 7300 条重复记忆被打上取代标记，无物理删除，可按批回退。
+- **检索**：中文全文、数值通道、融合修正、精确扫描、稳定排序，均带开关。离线估算正确出处进入前 20 名的题数：开发集 92→139、留出集 27→41（**未经线上全量核实**）。
+- **偏好、知识库、纪要、过程记忆、效用与飞轮**：治理层与影子功能，多数默认关；所有"替模型做判断"的机制登记在
+  [机制登记表](config/mechanism-registry.json)里，写明补的是哪个模型短板、怎么关、何时复验。
+- **工具收敛**：进行中，本版对外工具名与参数不变。`[[待发版补：工具收敛最终状态]]`
+
+**证据边界**：以上数字全部来自作者本机单用户环境和自建题库，没有第三方复现；命中率衡量的是"期望出处是否出现在返回里"，不是"模型答对"；
+留出集只有 53 题、锚点 20 题，区间很宽。效用闭环目前没有足够样本，不能证明记忆让结果变好或变坏。完整说明、迁移注意与各开关默认值见
+**[CHANGELOG-7.0.md](CHANGELOG-7.0.md)**、[7.0 架构](docs/ARCHITECTURE-v7-中文.md)与[配置参考](docs/CONFIG-REFERENCE-中文.md)。
+
+> 关于上文的"164 ms 极速召回"：那是 PersonaMem-32K 评测环境里的检索调用耗时。在作者本机的真实读路径（含 MCP 适配与结果整理）上，
+> 7.0 开启标注后端到端延迟 p50 约 1.1→1.5 秒，两个数字口径不同，不要互相替代。
+
+---
+
 <a id="five-dimensional-preferences"></a>
 
 ## 6 大核心硬核亮点
@@ -232,7 +260,7 @@ node --env-file=.env console/bin/cli.js --hostname 127.0.0.1 --port 9999 --api-u
 
 - **安装与接入**：[完整部署指南](docs/DEPLOYMENT-中文.md) · [宿主配置指南](docs/HOST-SETUP-中文.md) · [Claude Desktop & CLI 专项](docs/host-integrations/CLAUDE-DESKTOP-CLI-中文.md) · [本地安装与回滚](docs/LOCAL-SETUP.md)
 - **智能体协同**：[Agent 一键配置指令](docs/AGENT-SETUP-中文.md) · [Agent 日常操作规范](docs/AGENT-USAGE-中文.md) · [记忆能力说明](docs/MEMORY-CAPABILITIES-中文.md)
-- **工程与演进**：[v6 架构文档](docs/ARCHITECTURE-v6.md) · [CHANGELOG 6.2](CHANGELOG-6.2.md) · [CHANGELOG 6.1](CHANGELOG-6.1.md) · [CHANGELOG 6.0](CHANGELOG-6.0.md) · [中文技术详版](docs/DEEP-DIVE-中文.md)
+- **工程与演进**：[CHANGELOG 7.0](CHANGELOG-7.0.md) · [v7 架构文档](docs/ARCHITECTURE-v7-中文.md) · [配置参考](docs/CONFIG-REFERENCE-中文.md) · [评测说明](docs/EVALUATION-中文.md) · [v6 架构文档](docs/ARCHITECTURE-v6.md) · [CHANGELOG 6.2](CHANGELOG-6.2.md) · [CHANGELOG 6.1](CHANGELOG-6.1.md) · [CHANGELOG 6.0](CHANGELOG-6.0.md) · [中文技术详版](docs/DEEP-DIVE-中文.md)
 - **开源治理**：[贡献指南](CONTRIBUTING.md) · [安全策略](SECURITY.md) · [归属与致谢](NOTICE.md) · [MIT 协议](LICENSE)
 
 ---

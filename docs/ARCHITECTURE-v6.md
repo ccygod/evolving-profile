@@ -1,5 +1,8 @@
 # Evolving Profile v6 Architecture
 
+> 7.0 的架构说明见 [ARCHITECTURE-v7.md](ARCHITECTURE-v7.md)（[中文](ARCHITECTURE-v7-中文.md)）。本文是 v6 的底座说明，仍然有效。 / The 7.0 architecture is in [ARCHITECTURE-v7.md](ARCHITECTURE-v7.md); this v6 foundation document is still valid.
+
+
 EP v6 consolidates fragmented v5 polling workers, dual model configs, and duplicated ingestion loops into four decoupled pillars:
 
 ## 1. Unified Local Model Router (`v6/model_router.py`)

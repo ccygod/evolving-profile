@@ -10,7 +10,7 @@
 
 **多维证据提炼 · 五维偏好建模 · 智能体经验复用 · 全链路可观察**
 
-[快速开始](#ep-quick-start) · [工作逻辑](#ep-how-it-works) · [让智能体安装](#ep-agent-setup) · [发布状态](docs/RELEASE-LEDGER.md)
+[快速开始](#ep-quick-start) · [工作逻辑](#ep-how-it-works) · [让智能体安装](#ep-agent-setup) · [发布状态](RELEASE-LEDGER.md)
 
 </div>
 
@@ -203,7 +203,13 @@ README 应该表达的就是这个差异：EP 难以被一个记忆后端替代�
 
 ## 哪些较成熟，哪些还需验证
 
-**本版为 EP 6.2.2 正式版；不同平台的验证边界仍单独标注。**
+**本版为 EP [[待发版补：版本号]]；不同平台的验证边界仍单独标注。**
+
+7.0 把重点放在"送出去的记忆有没有用、改动的好坏量不量得出来"。读路径从"相关度闸门拒绝"改为"标注不拒绝"，写路径加了取代链与来源权威，
+新增自建记忆侧评测与统计准入，所有"替模型做判断"的机制登记在机制登记表里并带开关。**所有新行为都挂开关，只更新代码不会改变现有运行行为；
+数据不足以证明有效的机制默认关。** 完整内容与证据边界见 [CHANGELOG-7.0.md](../CHANGELOG-7.0.md)、[7.0 架构](ARCHITECTURE-v7-中文.md)、
+[配置参考](CONFIG-REFERENCE-中文.md)与[评测说明](EVALUATION-中文.md)。所有实测数字来自作者本机单用户环境与自建题库，不能外推。
+
 
 6.2 新增**存储治理**：检索从不使用的记忆不再占用向量索引，原始日志不再无限增长，所有节省都可以恢复（见[越用越省的存储](#ep-storage)）。
 - 低价值与重复记忆的**冷热分层**（`v6/memory_tiering.py`）、**半精度向量**（`halfvec`，迁移 `f3a4b5c6d7e8`）、与检索实际读取数量一致的时间关系上限，以及旧工具调用事件的**压缩归档与校验**（`v6/events_retention.py`）。
@@ -221,7 +227,7 @@ README 应该表达的就是这个差异：EP 难以被一个记忆后端替代�
 
 EP 基于 [Hindsight](https://github.com/vectorize-io/hindsight) 开发，见 [NOTICE.md](NOTICE.md)。完整变更见 [CHANGELOG-6.2.md](CHANGELOG-6.2.md) · [CHANGELOG-6.1.md](CHANGELOG-6.1.md) · [CHANGELOG-6.0.md](CHANGELOG-6.0.md)，架构说明见 [docs/ARCHITECTURE-v6.md](docs/ARCHITECTURE-v6.md)（历史 5.1 变更见 [CHANGELOG-5.1.md](CHANGELOG-5.1.md)）。
 
-产品版本以 [VERSION](VERSION) 为唯一权威，构建信息见 [发行清单](config/release-manifest.json)。当前 6.2.2 文档与代码位于 `main` 及 [`release/6.2.0` 分支](https://github.com/gtkj/evolving-profile/tree/release/6.2.0)（标签 [`v6.2.2`](https://github.com/gtkj/evolving-profile/releases/tag/v6.2.2)，个人镜像见 [`ccygod/evolving-profile`](https://github.com/ccygod/evolving-profile)）。
+产品版本以 [VERSION](VERSION) 为唯一权威，构建信息见 [发行清单](config/release-manifest.json)。当前文档与代码所在的分支和标签见[发布记录](RELEASE-LEDGER.md)：`[[待发版补：发布分支与标签]]`；个人镜像见 [`ccygod/evolving-profile`](https://github.com/ccygod/evolving-profile)。
 
 | 能力 | 当前成熟度与证据 | 仍需验证 |
 | --- | --- | --- |
@@ -369,7 +375,7 @@ Session、后续纠正和原话，再单独参考最终文档的呈现偏好。�
 
 完整本机链路要分开验收：
 
-1. **构建：**运行安装器，确认它从 `VERSION` 报出 `EP 6.2.2`。
+1. **构建：**运行安装器，确认它从 `VERSION` 报出的版本与你要安装的一致。
 2. **API：**启动 `8888`，要求 `curl --fail http://127.0.0.1:8888/health` 成功。
 3. **Controller：**启动 `12079`，要求 `curl --fail http://127.0.0.1:12079/v1/status` 成功。
 4. **Console：**启动 `9999`，打开所选语言页面，创建/选择自己的 Bank，并实际点击健康和配置页面。
@@ -383,7 +389,7 @@ Session、后续纠正和原话，再单独参考最终文档的呈现偏好。�
 [选择具体宿主](docs/HOST-SETUP-中文.md) → [复制对应 Agent 提示词](docs/AGENT-SETUP-中文.md)。
 **安装本候选包：**先看[候选版安装入口](docs/CANDIDATE-SETUP.md)。
 **给 Agent 读：**接入不等于会使用，继续阅读[Agent 日常操作协议](docs/AGENT-USAGE-中文.md)。
-本工作树是 **6.2.2** 发行线，当前文档分支为 `release/6.2.0`（与 `main` 同步）；产品版本始终读 [VERSION](VERSION)，
+产品版本始终读 [VERSION](VERSION)；
 旧的 `v5.1.x` 标签仅作历史归档，不能根据旧 Tag 判断最新版。
 
 ### 环境要求
@@ -469,7 +475,7 @@ Worker 有独立配置与就绪要求。API 的 HTTP MCP 握手不能证明宿�
 | **豆包工作** | 审阅实际插件配置，为当前任务启用并阅读日常协议；Skill不保证每轮自动调用。 |
 
 源码来源为 `https://github.com/gtkj/evolving-profile`（个人镜像 `https://github.com/ccygod/evolving-profile`）；使用
-`main` 或当前 `release/6.2.0` 分支（或对应命名核验归档），不能用旧远端分支替代。
+`main` 或当前发布分支、标签（或对应命名核验归档），不能用旧远端分支替代。
 **[完整分宿主提示词（含 Hermes）直接复制](docs/AGENT-SETUP-中文.md)。**
 长版包括备份合并、绝对路径、健康检查、网页点击、工具/捕获验收、配置生效、可选项和停止回退。
 
@@ -527,7 +533,7 @@ Worker 有独立配置与就绪要求。API 的 HTTP MCP 握手不能证明宿�
   本候选不静默改变该行为，也不授权公开服务。
 
 产品版本读取 [`VERSION`](VERSION)。实际发布状态、测试、依赖风险和已知限制
-见 [v6 架构说明](docs/ARCHITECTURE-v6.md)、[v6 更新日志](CHANGELOG-6.0.md) 与 [发布记录](docs/RELEASE-LEDGER.md)，
+见 [v6 架构说明](docs/ARCHITECTURE-v6.md)、[v6 更新日志](CHANGELOG-6.0.md) 与 [发布记录](RELEASE-LEDGER.md)，
 不在多个固定徽章中重复维护“最新版”。
 依赖的生产分类审计、完整工作区审计和保留的 RC 风险分别见[依赖风险说明](docs/DEPENDENCY-RISKS.md)。
 
@@ -542,6 +548,7 @@ EP 发行作者/维护者：**CCY**。[主仓库](https://github.com/gtkj/evolvi
 - [本地安装与回退](docs/LOCAL-SETUP.md) · [API 配置](api/README.md)
 - [完整部署](docs/DEPLOYMENT-中文.md) · [分宿主接入](docs/HOST-SETUP-中文.md) · [Agent 安装话](docs/AGENT-SETUP-中文.md)
 - [Agent 日常操作](docs/AGENT-USAGE-中文.md) · [候选包安装](docs/CANDIDATE-SETUP.md)
+- [7.0 更新日志](../CHANGELOG-7.0.md) · [7.0 架构](ARCHITECTURE-v7-中文.md) · [配置参考](CONFIG-REFERENCE-中文.md) · [评测说明](EVALUATION-中文.md)
 - [6.2 更新日志](CHANGELOG-6.2.md) · [6.1 更新日志](CHANGELOG-6.1.md) · [6.0 更新日志](CHANGELOG-6.0.md) · [v6 架构说明](docs/ARCHITECTURE-v6.md) · [历史 5.1 更新日志](CHANGELOG-5.1.md)
 - [唯一真相源](config/source-of-truth.json) · [安全策略](SECURITY.md)
 
