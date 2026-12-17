@@ -9042,6 +9042,7 @@ def _register_routes(app: FastAPI):
         end_date: str | None = Query(None, description="Filter until this ISO datetime (exclusive)"),
         limit: int = Query(50, ge=1, le=500, description="Max items to return"),
         offset: int = Query(0, ge=0, description="Offset for pagination"),
+        synthetic: str | None = Query(None, description="exclude: hide eval/probe rows; only: show just them"),
         request_context: RequestContext = Depends(get_request_context),
     ):
         """List audit log entries for a bank."""
@@ -9055,6 +9056,7 @@ def _register_routes(app: FastAPI):
                 end_date=datetime.fromisoformat(end_date.replace("Z", "+00:00")) if end_date else None,
                 limit=limit,
                 offset=offset,
+                synthetic=synthetic if synthetic in ("exclude", "only") else None,
             )
             if result is None:
                 raise HTTPException(status_code=404, detail=f"Bank '{bank_id}' not found")

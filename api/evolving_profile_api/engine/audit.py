@@ -185,6 +185,11 @@ class AuditLogger:
         """
         if not self.action_allowed(entry.action):
             return
+        # Evaluation / probe traffic (X-EP-Synthetic) is still audited, but marked so it can be filtered.
+        # Every audit writer (HTTP, MCP, system, retain) ends here, inside the request's context.
+        synthetic = _synthetic_mark()
+        if synthetic:
+            entry.metadata.setdefault("synthetic", synthetic)
         try:
             asyncio.create_task(self._safe_log(entry))
         except RuntimeError:
@@ -229,6 +234,18 @@ class AuditLogger:
                 )
         except Exception as e:
             logger.warning(f"Audit log write failed for action={entry.action}: {e}")
+
+
+def _synthetic_mark() -> str | None:
+    """The synthetic-traffic marker of the current request (``eval`` / ``hook_probe``), if any.
+
+    Switch ``EVOLVING_PROFILE_API_AUDIT_SYNTHETIC_MARK`` (default on; adds one metadata key).
+    """
+    if os.environ.get("EVOLVING_PROFILE_API_AUDIT_SYNTHETIC_MARK", "1").strip().lower() in ("0", "false", "no", "off"):
+        return None
+    from .request_origin import current_synthetic
+
+    return current_synthetic()
 
 
 @asynccontextmanager

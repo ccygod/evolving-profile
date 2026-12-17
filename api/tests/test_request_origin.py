@@ -112,3 +112,43 @@ async def test_middleware_binds_headers_and_resets():
 
     await mw({"type": "http", "headers": []}, None, None)
     assert seen == {"origin": None, "synthetic": None}
+
+
+def test_synthetic_marker_reaches_llm_metadata():
+    tok = ro.set_synthetic("eval")
+    try:
+        assert _call(_Rec()) == {"synthetic": "eval"}
+    finally:
+        ro.reset_synthetic(tok)
+
+
+def test_audit_entry_is_marked_synthetic_but_still_logged(monkeypatch):
+    from evolving_profile_api.engine.audit import AuditEntry, AuditLogger
+
+    class _L(AuditLogger):
+        def __init__(self):
+            super().__init__(pool_getter=lambda: None, schema_getter=lambda: "public", enabled=True, allowed_actions=[])
+            self.scheduled = []
+
+        async def _safe_log(self, entry):
+            self.scheduled.append(entry)
+
+    async def run(mark):
+        lg = _L()
+        tok = ro.set_synthetic(mark)
+        try:
+            e = AuditEntry(action="recall", transport="http", bank_id="b")
+            lg.log_fire_and_forget(e)
+            await asyncio.sleep(0)
+            await asyncio.sleep(0)
+        finally:
+            ro.reset_synthetic(tok)
+        return lg.scheduled
+
+    sched = asyncio.run(run("eval"))
+    assert len(sched) == 1 and sched[0].metadata["synthetic"] == "eval"
+    sched = asyncio.run(run(None))
+    assert len(sched) == 1 and "synthetic" not in sched[0].metadata
+    monkeypatch.setenv("EVOLVING_PROFILE_API_AUDIT_SYNTHETIC_MARK", "0")
+    sched = asyncio.run(run("eval"))
+    assert len(sched) == 1 and "synthetic" not in sched[0].metadata

@@ -12061,8 +12061,11 @@ class MemoryEngine(MemoryEngineInterface):
         end_date: datetime | None = None,
         limit: int = 50,
         offset: int = 0,
+        synthetic: str | None = None,
     ) -> "AuditLogListResponse | None":
         """List audit log entries for a bank, newest first.
+
+        ``synthetic``: ``exclude`` hides evaluation / probe rows, ``only`` shows just them; unset keeps all.
 
         Returns None when the bank does not exist (the HTTP layer maps this to a
         404). Authentication and tenant-schema resolution happen inside
@@ -12090,6 +12093,11 @@ class MemoryEngine(MemoryEngineInterface):
             where_clauses.append(f"started_at < ${idx}")
             params.append(end_date)
             idx += 1
+
+        if synthetic == "exclude":
+            where_clauses.append("NOT (COALESCE(metadata, '{}'::jsonb) ? 'synthetic')")
+        elif synthetic == "only":
+            where_clauses.append("COALESCE(metadata, '{}'::jsonb) ? 'synthetic'")
 
         where_sql = " AND ".join(where_clauses)
         table = fq_table("audit_log")

@@ -453,3 +453,56 @@ async def test_audit_log_ordered_by_most_recent(audit_api_client, bank_id):
     # Check descending order by started_at
     timestamps = [item["started_at"] for item in data["items"] if item["started_at"]]
     assert timestamps == sorted(timestamps, reverse=True), "Audit logs should be ordered most recent first"
+
+
+@pytest.mark.asyncio
+async def test_audit_log_marks_and_filters_synthetic(audit_api_client, bank_id):
+    await audit_api_client.put(f"/v1/default/banks/{bank_id}", json={"name": "Audit Test Bank"})
+    await audit_api_client.post(
+        f"/v1/default/banks/{bank_id}/memories/recall",
+        json={"query": "anything"},
+        headers={"X-EP-Synthetic": "eval"},
+    )
+    await audit_api_client.post(f"/v1/default/banks/{bank_id}/memories/recall", json={"query": "anything"})
+    await asyncio.sleep(1.0)
+    base = f"/v1/default/banks/{bank_id}/audit-logs"
+    only = (await audit_api_client.get(base, params={"action": "recall", "synthetic": "only"})).json()
+    excl = (await audit_api_client.get(base, params={"action": "recall", "synthetic": "exclude"})).json()
+    allr = (await audit_api_client.get(base, params={"action": "recall"})).json()
+    assert only["total"] == 1 and only["items"][0]["metadata"]["synthetic"] == "eval"
+    assert excl["total"] == 1 and "synthetic" not in excl["items"][0]["metadata"]
+    assert allr["total"] == 2
+
+
+@pytest.mark.asyncio
+async def test_synthetic_recall_has_no_write_side_effects(audit_api_client, memory, bank_id):
+    """A recall (synthetic or not) leaves memory_units, async_operations and the bank row untouched."""
+    from evolving_profile_api.engine.db_utils import acquire_with_retry
+    from evolving_profile_api.engine.memory_engine import fq_table
+
+    await audit_api_client.put(f"/v1/default/banks/{bank_id}", json={"name": "Audit Test Bank"})
+    await audit_api_client.post(
+        f"/v1/default/banks/{bank_id}/memories",
+        json={"items": [{"content": "Alice likes cats", "context": "preferences"}]},
+    )
+    await asyncio.sleep(1.0)
+
+    async def snapshot():
+        backend = await memory._get_backend()
+        async with acquire_with_retry(backend) as conn:
+            units = await conn.fetch(
+                f"SELECT to_jsonb(m) AS j FROM {fq_table('memory_units')} m WHERE bank_id = $1 ORDER BY id", bank_id
+            )
+            ops = await conn.fetchval(f"SELECT COUNT(*) FROM {fq_table('async_operations')} WHERE bank_id = $1", bank_id)
+            bank = await conn.fetchval(f"SELECT to_jsonb(b) FROM {fq_table('banks')} b WHERE bank_id = $1", bank_id)
+        return [str(u["j"]) for u in units], ops, str(bank)
+
+    before = await snapshot()
+    r = await audit_api_client.post(
+        f"/v1/default/banks/{bank_id}/memories/recall",
+        json={"query": "cats"},
+        headers={"X-EP-Synthetic": "eval", "X-EP-Host": "probe-host"},
+    )
+    assert r.status_code == 200
+    await asyncio.sleep(0.5)
+    assert await snapshot() == before

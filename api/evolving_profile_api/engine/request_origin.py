@@ -92,10 +92,15 @@ def current_synthetic() -> str | None:
 
 def metadata_patch() -> dict[str, str]:
     """Keys merged into ``llm_requests.metadata``; empty when the switch is off or nothing is known."""
-    if not attribution_enabled():
-        return {}
-    origin = current_origin()
-    return dict(origin) if origin else {}
+    patch: dict[str, str] = {}
+    if attribution_enabled():
+        origin = current_origin()
+        if origin:
+            patch.update(origin)
+    synthetic = current_synthetic()
+    if synthetic:
+        patch["synthetic"] = synthetic
+    return patch
 
 
 def stamp_payload(payload: dict[str, Any]) -> dict[str, Any]:
