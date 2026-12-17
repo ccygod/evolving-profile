@@ -32,6 +32,16 @@
 - **控制器的取代历史**：召回接口支持 `include_superseded`，默认不带被取代的旧值，要看历史才打开。
 - **派生的生命周期过滤**：读取时按取代链与撤回标记过滤被推翻的观察；撤回与合并的观察在列表、图浏览与统计里是否可见，另由单独开关决定，细节见配置参考。
 - **统一接线**：宿主上限内的分步降级（`EVOLVING_PROFILE_HOST_FIT_DEGRADE`，默认开）、按模型档投递（`EVOLVING_PROFILE_MODEL_TIER_DELIVERY`，默认关）、偏好治理字段的读取、压缩之后的交接卡注入（`EVOLVING_PROFILE_POST_COMPACT_HANDOFF`，默认开）、钩子点名与内部路由对齐（`EVOLVING_PROFILE_HOOK_ROUTE_ALIGN`，默认开）、前缀与本轮分段稳定（`EVOLVING_PROFILE_PREFIX_TURN_SPLIT`，默认开）、效用提示标注（`EP_UTILITY_ANNOTATE`，默认开，没有效用数据时不产生标注）。
+- **使用说明书不再每轮整段重发**：Claude 系宿主压缩上下文之后，桥接层的"已送达"标记不再恢复，说明书会每轮整段重发。现在说明书也进适配器的送达账本：压缩后重送一次，之后只剩一行带版本与哈希的标记，说明书改版或每 12 轮重送一次。开关 `EVOLVING_PROFILE_INSTRUCTION_DEDUPE`，默认 `auto`（只对 Claude 系宿主；其他宿主没有会话开始时的整段送达路径，保持每轮到场），`1` 强制开，`0` 回到每轮到场。
+- **被宿主限长截过的块不再记成"已送达"**：块被宿主上限缩短或去掉后，送达账本退回上一版（没有上一版就删掉），不再让模型被告知"与此前相同"而从未完整收到过。硬截断也不再切在内层标签中间：被切开的标签补齐，任务状态块被截时整块换成合法的 JSON 说明。无开关，属于修正。
+- **未登记上限的宿主默认不限长**（取代之前的 9000 字符默认）：只有能力矩阵、设置或内置表里写了上限的宿主才降级。想给未知宿主一个保守值，设 `EVOLVING_PROFILE_HOST_FIT_UNKNOWN_LIMIT=9000`（`0` 表示不限）。
+- **时间段盘点的日期识别收紧**：版本号区间（`1.4–1.9`）、IP、比分、文件名里的日期、"近 3 月内"这类时长，不再被当成时间窗口而触发"全部扫一遍"的强提示。无开关，属于修正。
+- **被转述的内容只触发弱提示**：子智能体回传、任务通知、粘贴块、命令输出、系统提醒和长代码块里出现的盘点词，不再触发强提示，只在提示里加一句"这不是用户本轮的要求"，路由探针也只看用户原话。无开关。
+- **审计与回执路径跟随状态根**：钩子与适配器的审计、回执、任务状态目录改为调用时读 `EVOLVING_PROFILE_STATE_ROOT`，不再写死在家目录下。未设置时行为不变。
+- **前瞻意图与主动记忆接进注入**：到期的前瞻意图作为 `<evolving_profile_due_intents>` 小块注入（最多 3 条、700 字符，每条带原话、依据与来源编号）；宿主上限紧时先缩成一条再整块去掉。开关仍是 `EP_FORWARD_INTENTS`（默认 0）与 `EP_PROACTIVE_MODE`（默认 `off`，`shadow` 只记决策日志、不改注入，`live` 才可能交付），**这两个变量要设在宿主钩子进程的环境里才生效**，只设在纪要调度器里不影响注入。
+- **来源是宿主压缩摘要的记忆带说明句**：候选里标记了 `ep_host_generated_source` 的，说明里追加"来源是宿主压缩摘要，不是用户原话"。
+- **低置信档可按名次分两段**（`EVOLVING_PROFILE_LOW_CONF_TOP_RANK`，默认 0 即关）：设 N 后，检索名次前 N 的低置信候选给正常预览，其余仍给短预览。**没有得出有效结论**（评测时机器负载高，数据不可用），建议保持关闭。
+- **盘点类提问对账**（`EP_RESEARCH_INVENTORY_RECONCILE`，模块默认开）：对"全部、一共多少、哪些"类提问，在语义检索之外并行跑全量枚举通道与实体清单通道，合并去重，回包带 `coverage`（命中总数、已返回、未返回、下一页参数、未查完的通道）。**还没有接进线上的 `user_research`**（机制登记标为未接线，翻开关无效），目前只有评测运行器（`--bank inventory-v1`、`--inventory-reconcile on|off`）在用；`EP_RESEARCH_INVENTORY_UNITS_BACKEND` 选枚举后端（`fast` 默认，`exhaustive` 走与 `ep_exhaustive_search` 完全相同的实现）。
 
 ### 写路径
 
@@ -41,6 +51,24 @@
 - **API 补齐**：宿主归因请求头、合成会话的审计标记、嵌入模型校验、温层表、采样表、链式取代，都随取代链与各自开关生效，默认不改变现有行为。
 - **库间迁移带上取代链**：记忆库导出与导入（档案格式第 2 版）会带走取代链、温层与取代墓碑，OpenAPI 与客户端已重新生成。
 - **逻辑备份表清单补全**：管理命令的备份表清单加入取代墓碑与温层表，恢复后不再丢这两张表。
+
+### 取代链（评审修复与存量工具）
+
+下面各项在 `EVOLVING_PROFILE_API_MEMORY_SUPERSESSION_ENABLED` 打开时才有意义；注明开关的是新增的、默认开的子开关，设 `0` 恢复旧行为。
+
+- **已取代的旧值不会经重叠批次复活**（`EVOLVING_PROFILE_API_EXACT_DEDUP_INCLUDE_SUPERSEDED`，默认开）：重复导入守卫把已被取代的行也算作"已存在"（同库、同文、同事实类型、同来源）。
+- **取代会藏掉仍有效内容时降为冲突**（`EVOLVING_PROFILE_API_SUPERSESSION_PARTIAL_COVER_CONFLICT`，默认开）：旧文还写了新文没写的属性（例如"总价加交付日期"对"只改总价"），或旧文明显更长，模型判"取代"时两条都保留并互相标注为冲突，提示词也要求这类情形答"并存"。
+- **取代只指向现行的尾部**：新值本身已被取代时，旧值沿链挂到现行尾部；遇到环、撤回的自指行、循环或超过 50 跳则拒绝写入。在线一轮处理每条事实前重读它的指针，本轮已被取代的跳过。
+- **存量去重保留"何时被再次确认"**：代表条仍取来源权威最高、最早的一条，同权威、另一会话、时间更晚的副本记为"再次确认"（`ep_last_affirmed_at`），判断先后时取较晚者，所以"45→50→改回45"不再被判反；成组键加入标签集合，不同标签作用域不再并成一条。去重批次可整批回退。
+- **存量保护统一**：同日顺序不可靠、版本跨度不合理、非版本值只标冲突三道保护提成一处，`--apply adjudicate` 与 `--apply decisions`（外部裁决文件）都走；"同一天"按 Asia/Shanghai 判断；`decisions` 模式用完整正文判断，不再用摘要。
+- **被取代的原始事实不再进归并**：归并候选查询加了生命周期条件，已取代但没归并过的行在任务开始时标为"已归并"并写明原因，回退取代批次时一并还原。
+- **撤回观察的可见性**：`DERIVED_LIFECYCLE_FILTER` 与取代链开关**任一**打开即过滤被撤回的观察。
+- **三个写库工具必须带 `--expect-db`**：`supersession_backfill`（`--apply` 非 dry-run 与 `--rollback`）、`failure_ledger`（`--apply` 与 `--undo`）、`mental_model_paginate`（`--apply` 与 `--restore`）不带就在连库之前退出；只读模式不变。
+- **取代批次的回退还原更多字段**：冲突理由、取代时间各自逐条记录，回退后用剩下的最后一条重建；检查标记清掉，在线一轮会重新看这些行；写入前已有的有效期先存起来，回退时还原。更早写入的条目没有这些记录，回退时保持当前值。
+- **来源权威的分类更细**（`EVOLVING_PROFILE_API_SOURCE_AUTHORITY_TEXT_SIGNALS`，默认开）：没有角色字段的行用文本与来源信号定级——"【转述】【引用】【网页】"类标记记为外部文本转述，"助手……"开头的叙述与没有角色的桥接来源记为助手陈述·用户未确认，衍生观察的来源都没角色时记为系统归纳；只有确实没有任何信号的才是"旧数据·来源未标注"。仍是读时计算，不落库；设 `0` 恢复只认前缀。
+- **依赖复核做传递闭包**：沿 `source_memory_ids` 往下最多 10 层给衍生观察打待复核标记，已带标记的只穿过、不覆盖，回退可逐字段还原。
+- **导入中断后的取代状态恢复**：文档以 `skip` 方式重导入时，按同文档、同原文、同事实类型把源 id 对回已有单元，补回仍为空的取代指针（唯一匹配才补）。跟随 `EVOLVING_PROFILE_API_TRANSFER_LIFECYCLE`。
+- **存量工具**：`api/tools/supersession_dup_audit.py`（只读，量出已应用的去重批次里有多少组会被判反、多少组跨标签合并、哪些批次该重做）；`supersession_backfill.py` 的 `--rollback`、`--apply duplicates` 在新代码下重做；`mark_host_generated_sources.py` 的 `--selection bridge_role`、`--kind`、`--compare-manifest`、`--rollback --only-units`；`events/backfill_is_automated.py`。用法见[部署文档](docs/DEPLOYMENT-中文.md#存量修正工具)。
 
 ### 过程记忆
 
@@ -52,6 +80,8 @@
 - **上下文索引缓存**：`EVOLVING_PROFILE_CONTEXT_INDEX_CACHE` 默认开，常驻进程在空闲后自动释放。
 - **日志与基线的合并修正**：旧代码整文件重写基线之后，日志里更早的画像快照不再把新值盖回去；历史导入与分层回滚改为在锁内严格读取；日志与检索视图同开时，带画像的写入也走视图增量。
 - **去重回退按原样还原**：每批回退按"原本有没有这个键"逐键还原，多批覆盖同一代表条目时互不破坏。
+- **自动提炼限频**：`ProcessMemoryStore.auto_promote_if_due` 在同一个适配器进程里最短隔 60 秒才真正扫一次（间隔内直接返回、不读库；被跳过的记录仍在下一次的"最近 100 条"窗口里），`EVOLVING_PROFILE_PROCESS_AUTO_PROMOTE_MIN_INTERVAL` 可调，`0` 或 `off` 不限。**MCP 适配器还没有改调这个新入口，所以对线上还没生效**。
+- **部分接线的开关写明了差在哪**：`EVOLVING_PROFILE_PROCESS_CONFLICT_ORDER` 只给提示打 `source_class` 标签并附顺序说明，真正裁决的函数没有调用方；`EVOLVING_PROFILE_PROCESS_TRUST_ROUTING` 写侧已通，但读侧没有 `include_untrusted` 与转正入口，打开后不可信记录写进去却看不到；`EVOLVING_PROFILE_PROCESS_STAGED_WRITES` 没有任何读取方，打开时写路径提示一次，不改变行为。机制登记表里这三项都标了接线状态，见下面"评测与发版"。
 
 ### 偏好
 
@@ -70,19 +100,40 @@
 - **知识库合并提案改按新增句子判断**：比较的是新增内容而不是整篇相似度；属于知识库治理的去重，`dedupe_enabled` 默认关。
 - **评测门禁的已知失败锚点**：门禁配置可列出已知失败的锚点题作为基线，只对新增的失败拒绝；列表默认为空。
 
-### 宿主与工具
+### 宿主适配
 
-- **工具收敛**：路由器与四个入口（`ep_find` 等）和 `ep` 命令行；`EVOLVING_PROFILE_TOOL_SURFACE_MODE` 默认 `legacy`，对外仍是原有工具，路由默认 `auto`。
-- **宿主适配**：宿主与模型归因、压缩信号、桌面转录剥离、客户端同步、配置契约与迁移脚本（默认只报告）、探针（默认只打印命令）。
+- **宿主适配（基础）**：宿主与模型归因、压缩信号、桌面转录剥离、客户端同步、配置契约与迁移脚本（默认只报告）、探针（默认只打印命令）。
 - **共享的宿主块剥离**：Codex 与 WorkBuddy 共用一份提醒块剥离逻辑并带一致性测试，属于修正，无开关。
 - **桌面转录的中段剥离**：消息中间出现的宿主注入块也会剥掉，并加入"没有整条丢用户消息"的不变量测试，属于修正，无开关。
-- **控制台**：开关页、宿主归因、合成会话过滤、心智模型分页、效用面板；状态服务与控制台新增 7.0 的各项投影页面。
+- **宿主生成的"用户角色"条目标为自动产生**：各宿主转录里有些条目以用户角色出现、却不是用户写的（Codex 的环境上下文、心跳、`AGENTS.md` 指令、hook 提示、自动审查提示，Claude 桌面端的任务通知与续接摘要，Trae 与豆包的同类信封，未分角色的整篇文档原文）。适配器不丢它们，而是在事件上标 `is_automated=true`；开头的 EP 注入块与系统提醒块一律走共享剥离模块，整条只含注入块的条目才丢弃并计数。效果：交接卡与以"用户说过什么"为输入的下游不再把宿主模板文字当用户目标或禁令（交接卡取数已带 `NOT is_automated`，并有测试锁定）。无开关，对新写入的事件生效；存量事件用 `events/backfill_is_automated.py` 回填。
+- **账本桥接（Antigravity、豆包）提交时带角色与来源归属**（`EP_LEDGER_BRIDGE_ROLE_ATTRIBUTION`，默认开，`0` 回到旧格式）：每条消息块头带序号与时间，条目元数据带 `source_attribution_required=role_quote_v1`，`is_automated` 的行不再提交。此前桥接写入的记忆没有角色字段，读时一律被归为"旧数据·来源未标注"。新格式交给真实 API 后是否会因引文校验被拒收，上线时先 `--dry-run` 再实跑一个会话确认。
+- **宿主生成来源标记工具、写入失败队列接线、桌面桥回退跳过**：把来自宿主压缩摘要的记忆标成"二手转述"的工具默认 dry-run，只写标记、不删不改正文；提交失败的写入进入可重放的待重试队列（`EVOLVING_PROFILE_RETAIN_FAILED_QUEUE`，默认开）；桌面桥的降级转换路径跳过压缩摘要并留下可搜索的告警。标记工具现在认"是否摘要"的规则与转换器一致（条目有 `isCompactSummary` 字段只信该字段，没有时固定句开头只有紧邻压缩边界才算），并新增 `--kind`、`--selection bridge_role`（桥接来源且文档里没有任何用户块的记忆标为助手陈述·用户未确认；`--include-voice-prefix` 再加上混合文档里以助手口吻起头的）、`--compare-manifest`（只读对照当前规则是否仍选中某批）、`--rollback --only-units`（部分撤回）。
 - **摘要请求带上客户端标识**：事件摘要的请求头加了 User-Agent，修复被 CDN 网关拒绝的问题。
-- **宿主生成来源标记工具、写入失败队列接线、桌面桥回退跳过**：把来自宿主压缩摘要的记忆标成"二手转述"的工具默认 dry-run，只写标记、不删不改正文；提交失败的写入进入可重放的待重试队列（`EVOLVING_PROFILE_RETAIN_FAILED_QUEUE`，默认开）；桌面桥的降级转换路径跳过压缩摘要并留下可搜索的告警。
 
-### 运维与发版
+### 工具入口
 
-- **评测地基**：记忆侧评测运行器、统计准入、每轮轨迹、结果信号表、硬门禁（提交钩子不会自动安装）。
+- **工具收敛（第一轮）**：路由器与四个入口（`ep_find` 等）和 `ep` 命令行；`EVOLVING_PROFILE_TOOL_SURFACE_MODE` 默认 `legacy`，对外仍是原有工具，路由默认 `auto`。
+- **第二轮：读路径卫生**（`EVOLVING_PROFILE_FACADE_LIFECYCLE`，默认开，`0` 回到第一轮）：各通道默认隐藏已被取代的记录；盘点通道按 id 只读补查取代链（查不到的标 `lifecycle_unchecked`）；问历史值或显式 `include_superseded` 时旧值放进单独的 `history` 并指向取代者；带 `as_of` 而通道不能原生按时点检索时，按记录时间后过滤；纪要与原文片段标明来源类别，纪要降位并写明"概括，不能代替原文"。这一轮之前，经 `ep_find` 的"状态反转"类问题会把旧值一起返回，主要来自评测读法与盘点通道没有生命周期信息。
+- **第二轮：体积与耗时**：跨通道按 id 去重（保留名次高者，`also_via` 记其他来源）、逐字相同的长预览合并、公共字段提到包头（`EVOLVING_PROFILE_FACADE_COMPACT`，默认开）；每个通道独立时限（`EVOLVING_PROFILE_FACADE_CHANNEL_TIMEOUTS`，默认主通道不限时、辅助通道 4 秒，超时的通道记入 `coverage.timed_out`，整体标 `partial` 并给出补查建议）；每次入口调用除主记录外按通道写子记录（`EVOLVING_PROFILE_FACADE_CHANNEL_LOG`，默认开）。
+- **`ep_write` 并入全部写类工具**：过程草稿、转正、轨迹、过程上下文、过程工作区、复核、评估、发布、能力观察、证据决定、任务状态、操作风险、线程审计，一律用 `kind`（或旧名当 `target`）分流，负载原样转交旧实现；受治理宿主没有对应旧工具授权时返回 `tool_not_authorized`，不放宽权限。`facade` 模式下工具清单只剩四个入口，清单与说明书的占用降到 `legacy` 的约十分之一以下。
+- **验收**：开发集上经 `ep_find` 的命中与直调逐题一致，宿主可见体积小于直调，延迟 P90 在直调的 1.5 倍以内；留出集命中持平。**默认仍是 `legacy`，没有切换**，切换步骤见[部署文档](docs/DEPLOYMENT-中文.md#工具入口切换)。
+
+### 控制台与状态
+
+- **版本号不再写死**：顶栏徽标与运行态页的版本读构建时仓库根 `VERSION`，读不到再取 `/api/version`；清掉了各处残留的 5.1、6.2 字样。
+- **调用点改回走生成客户端**：列表、图、被取代可见性、宿主归因、心智模型分页、审计列表的 `synthetic` 过滤都改为经生成的 `evolving-client`（重新构建后含 `includeSuperseded`、`getLlmRequestsByHost`、`getMentalModelPages`），逐项与数据面响应对照一致。
+- **新页面「工具用量」**与状态服务接口 `/api/ep7/tool-usage`：合并看（新入口名与旧名合计）与分开看，通道明细（调用、超时、失败、空返回、"空而它路命中"、p50/p90），选错分析（先空后换）。子记录不重复计调用。
+- **开关页显示接线状态**：机制登记表的 `wiring` 并进开关接口（控制台代理兜底）；`unwired` 的行置灰、标"翻了无效"并禁用"复制启用命令"，`partial` 标"部分接线"，新增筛选。
+- **记忆详情标签**：来源等级（优先已存的 `ep_source_authority`，没有时按角色判助手陈述）、宿主压缩摘要、待复核、已被取代（指向新值）、取代了几条旧值、冲突（两条都保留）。列表行没有元数据，所以只在详情里显示。
+- 状态服务需重启、控制台需另行构建并替换才能看到以上改动。三个既有的前端测试失败（两个过时的 provider 测试、一个备用密钥掩码回填缺陷）已修复。
+
+### 评测与发版
+
+- **评测地基**：记忆侧评测运行器、统计准入、每轮轨迹、结果信号表、硬门禁（提交钩子不会自动安装）。运行器新增 `--bank <名>`（解析到状态目录里的题库）、`--inventory-reconcile on|off`、盘点题的"集合召回"判分（命中项/应有项、漏项率、完全不漏题数）与状态反转题的两种判分口径；逐次记录只留编号与计数，不写题面与答案。
+- **评测门禁的 pre-push 钩子安装器** `scripts/install-eval-gate-hook.py`：默认 dry-run，`--apply` 才装，`--uninstall --apply` 移除；只装 `pre-push`；只在门禁明确输出 `REJECT` 时拦住推送，超时（`EP_EVAL_GATE_TIMEOUT`，默认 180 秒）、评测服务连不上、输出读不懂、证据不足都放行并打印提示；`EP_EVAL_GATE_SKIP=1` 跳过，`EP_EVAL_GATE_PYTHON` 指定解释器；已有别人装的 `pre-push` 不覆盖。钩子目录各 worktree 共享。
+- **评审端点调用走统一模型入口**：`host-adapter/lib/jev_judge.py` 原来裸 `urlopen` 评审端点并带密钥，不经预算与记账；现在走 `call_model`（`caller="jev_judge"`，影子模式用后台优先级，被预算拒绝时降为"不可用、回落规则"，辅助模式用前台优先级）。守门测试新增规则：非测试代码里同一文件同时出现发送 HTTP 与凭据头（`Authorization`、`Bearer`）就失败，白名单每条带理由，且白名单文件必须仍命中规则。
+- **用量记账字段映射**：`guidance/llm_budget_guard.py` 同时认 `prompt_tokens`/`completion_tokens` 与 `input_tokens`/`output_tokens`；端点完全不报用量时按字符估算（每 3 字符约 1 词元，日志行带 `estimated: true`，失败调用不估算）。此前评审端点的调用词元数记为 0，现在计入每日预算。
+- **机制登记表补接线状态**：条目新增 `wiring: {status, effect_of_flipping, note}`，取值 `wired`、`partial`、`unwired`，要求写原因；`unwired` 的开关打开时会往 stderr 提示一次（每进程每开关一次，默认配置下完全静默）。登记表现为 81 项；被标为翻了无效的包括知识库复核节奏、飞轮的两个只留开关项、效用的后验采样、策略路由与本地仲裁器、两个 API 侧信号、暂存写入与盘点对账。`utility.demotion.suggest_enabled` 已接上（关时降级建议清单为空）。
 - **模型分档与机制登记**：按模型能力分档、机制登记表与日落清单；日落默认只出清单，不自动休眠。
 - **效用闭环与飞轮**：配对重放（默认 dry-run，`run --execute` 才调模型）、规则卡、重放快照、机械门禁、依赖图；后验采样、策略路由、本地仲裁默认关。
 - **发版工具**：`release-check`、回滚计划（只生成不执行）、注入链路探针、备份覆盖检查、保留策略（只压缩不删）、公开基准跑法（默认 dry-run）。
@@ -91,7 +142,7 @@
 - **备份范围补全**：过程记忆的增量日志、非可信分区、提炼门槛留痕、前瞻意图、偏好冲突回执、合成会话登记与主动决策日志进入备份清单，三个新状态目录进入覆盖扫描。
 - **回滚计划补强**：执行前检查所有目标目录；回滚前默认只打印的"数据层预处理"（压实过程记忆日志、导出再移走被撤回或合并的观察）；写明数据库迁移只增不改、不回退。
 - **发布仓清理**：回滚计划与发版清单不再引用仓库外的目录与工具（备份根改为必填参数或环境变量 `EP_DEPLOY_MANIFESTS_ROOT`）；密钥扫描新增"私有项目目录名"规则；脚本头里的本机统计数字已删除。
-- **文档**：更新日志、7.0 架构说明、配置参考、评测指南，以及发版占位清单与来源措辞（两轮）。
+- **文档**：更新日志、7.0 架构说明、配置参考、评测指南、已知限制、部署文档，以及发版占位清单与来源措辞。
 
 ## 一、评测地基（工作流 B）
 
@@ -196,8 +247,7 @@
 - 仓库附带的 `config/recall-policy.json` 里 `delivery.mode` 与 `delivery.injection.mode` 为 `annotate`。
   **如果你自己的运行配置里没有 `delivery` 段，行为仍是旧的 `legacy` 档**，所以只更新代码不会改变你现有的运行行为。
 - 环境变量 `EVOLVING_PROFILE_RECALL_DELIVERY_MODE`、`EVOLVING_PROFILE_INJECTION_MODE` 可临时覆盖（评测 A/B 用）。
-- 按能力分档的"配置与裁决"已落地（`host-adapter/model-tiers.py`），但**读路径尚未按档取参**：分档投递需要把
-  `config/model-tiers.json` 的 `delivery` 段接到 `recall_delivery.py` 与注入路径，本版没有接线，所以当前所有模型走同一档投递。
+- 按能力分档的"配置与裁决"（`host-adapter/model-tiers.py`）已接进读路径，但只有打开 `EVOLVING_PROFILE_MODEL_TIER_DELIVERY`（默认关）才按档取参；关着时所有模型走同一档（中档，等于 `annotate`）。
 
 **怎么回退**：把你运行配置里 `delivery` 段删掉（或把两个 `mode` 改成 `legacy`）即回到 6.2 行为；`legacy` 档逐字节不变，有快照测试守着。
 
@@ -350,7 +400,7 @@
   需要重修时只读原始回合，不对摘要再做摘要。
 - **时间换算交给代码**：`events/timeparse.py` 把"下周三""月底""N 天后"等换算为绝对时间，模型只抽原话。
 - **结构化交接卡** `events/handoff.py`：目标、禁令、决定、进展、下一步、已否决，禁令永不被长度上限截断。
-- **前瞻意图寄存器**（`events/intents.py`）与**四档主动动作**（`events/proactive.py`）：只提供函数和假对象测试，读路径与写路径调用点都没有接。
+- **前瞻意图寄存器**（`events/intents.py`）与**四档主动动作**（`events/proactive.py`）：最初只提供函数和假对象测试；读路径调用点之后已接进钩子注入（见上面的合并清单，需在钩子进程环境里设变量才生效）。
 
 **默认**：`EP_EPISODE_SIX_COLUMN=0`、`EP_FORWARD_INTENTS=0`、`EP_PROACTIVE_MODE=off`、`EP_PROACTIVE_INTERRUPT=0`，全部**关**。
 这些功能的数据库定义文件 `events/ddl/002_forward_intents.sql`、`003_proactive_decisions.sql` 在启用对应功能时才需要执行，本版不要求。
@@ -387,7 +437,7 @@
 
 - **机制级登记表** `config/mechanism-registry.json`：EP 里所有"替模型做判断或限制它怎么做"的机制逐个登记——
   补的是哪个模型短板、属于哪一类（`model_workaround` / `safety_invariant` / `data_contract` / `resource_limit` / `product_feature`）、
-  怎么关、默认在哪些档开启、复验日期与到期日。当前登记 50 项。命令行 `host-adapter/mechanism-registry.py`：
+  怎么关、默认在哪些档开启、复验日期与到期日。当前登记 81 项（统计口径见配置参考）。命令行 `host-adapter/mechanism-registry.py`：
   `list`、`check`（找三类问题：代码里有开关没登记、登记了但开关不存在、已过到期日未复验）、`sunset`、`renew`、`export-delivery`。
 - **日落**：`model_workaround` 类 90 天未续验会被建议休眠；默认只出清单，不自动休眠。
 - **规则卡**（`host-adapter/lib/flywheel_card.py`）：在已有规则台账上补结构化理由、适用条件、到期复核日期；
@@ -482,7 +532,7 @@
   有时间预算、预算触线时保留已付费的评审结果；大运行文件在运行结束后清理。起因是旧评审在预算耗尽后反复整体重建而零产出。
 - **备份**：知识库仓库打成 git bundle 并入日常备份与受保护路径（`scripts/backup-kb-bundles.py`，健康检查会读它的状态文件）。
 - **保留策略**（`scripts/ep-trace-lifecycle.py`）：回执轨迹 180 天后压缩进按日归档（读回逐字节一致才移除原文件，不删）；评测结果全部保留；`worker-runs` 归档 90 天后**只列删除候选**，删除默认关（`--enable-delete` 才放行），受保护路径永不删，每次保留最新 20 份。作者本机的 worker 运行归档是约 10.6 GB、2365 个包，且仍以 0.6–1.2 GB/天的速度增长，所以默认 90 天上限达不到"≤ 2 GB"的目标，建议缩短删除期或设总量上限。
-- **未包含**：写入失败的持久化重试与重放在本仓库没有对应代码（作者本机 39 批丢失是用系统自带重试接口补回的）。
+- 写入失败的持久化重试与重放（`EVOLVING_PROFILE_RETAIN_FAILED_QUEUE`，默认开，`scripts/retain_failed_queue.py`）已并入，见上面的合并清单。
 
 ## 十三、宿主适配与归因（工作流 C6 / A6 / U）
 
@@ -490,7 +540,7 @@
 
 - **宿主能力矩阵** `config/host-capabilities.v1.json`（机器可读，有结构与一致性测试）：逐宿主列接入方式、钩子事件、注入上限、能否拿到用户输入、模型标识来源、压缩事件。查清了一批实情：Claude 注入受宿主 1 万字符上限约束；Antigravity 的"拿不到用户输入"其实是工具驱动的预调用没有用户输入，桥接现在对这类调用直接放行；Codex 没有桥接，压缩后信号无处承载；豆包的脚本为避开命名空间绑定清掉了宿主变量。
 - **宿主与模型归因**：`lib/host_identity.py` 规范化宿主别名与模型标识（拆掉思考档位后缀、过滤 `<synthetic>` 占位值）；两个请求头 `X-EP-Host`、`X-EP-Host-Model` 的约定与取值函数已就绪；识别不出时记 `unidentified:<入口名>`，不再误记成 codex。**请求头的调用点、MCP 宿主识别回退、API 接收端不在本版里**（分散在别的文件，另行接线）。
-- **Claude 桥接**：给每个适配器输入补 `host_id` 与 `model`（模型从带 model 的主代理事件缓存而来）；压缩后第一次提问带一次 `ep_post_compact` 信号（并设环境变量 `EVOLVING_PROFILE_POST_COMPACT`、`EVOLVING_PROFILE_COMPACT_SEQ`），PreCompact 清掉说明替身的送达标记；桌面端转录剥离器认 7.0 的去重自闭合标记（原来会在标记处停住，把整条用户消息当 EP 注入丢掉）。压缩后读路径要用这个信号去拼交接卡，本版**读路径还没接**。
+- **Claude 桥接**：给每个适配器输入补 `host_id` 与 `model`（模型从带 model 的主代理事件缓存而来）；压缩后第一次提问带一次 `ep_post_compact` 信号（并设环境变量 `EVOLVING_PROFILE_POST_COMPACT`、`EVOLVING_PROFILE_COMPACT_SEQ`），PreCompact 清掉说明替身的送达标记；桌面端转录剥离器认 7.0 的去重自闭合标记（原来会在标记处停住，把整条用户消息当 EP 注入丢掉）。压缩后读路径用这个信号拼交接卡（`EVOLVING_PROFILE_POST_COMPACT_HANDOFF`，默认开，见上面的合并清单）。
 - **配置契约与迁移脚本** `config/config-contract.v7.json` 与 `python3 -m lib.host_integration.config_contract`：默认只报告；`--write-missing` 先备份、只补缺的键、不改已有值、不凭空造文件；环境变量只报"设了/没设"，从不输出值。
 - **探针** `python3 -m lib.host_integration.probes`：每宿主生成可复现的合成钩子输入命令，`verify` 按暗号核对回执里的宿主、模型、来源；默认只打印命令，探针工作区加合成标记，不进记忆库。逐宿主验证需要人在该宿主里发一句话，本版没有逐个验过。
 - **客户端同步**：`evolving-client` 的 OpenAPI 规范可由 API 代码导出（`evolving-client/scripts/export-openapi.py`），重新生成后新增 `include_superseded`、`as_of`、`coverage` 与心智模型分页的类型。
@@ -512,7 +562,7 @@
 - **公开基准跑法** `benchmarks/run_7_0.py`：默认 dry-run，打印命令、需要的 API 开关组合与预估词元；要执行必须同时给 `--execute`、`--budget-tokens` 与 `--api-started-with`，一次一个开关组合，用独立 API 实例，不拿生产 API 当目标；`benchmarks/compare_results.py` 按题逐个配对并算精确 McNemar 检验。**没有跑过，本版没有任何公开基准分数。**预估：两个基准各 30 题、单个组合约 300 万词元，三个组合（6.2 等价、7.0 默认、7.0 读路径开关全开）共约 890 万词元（摄取侧是估算）。基准是英文题，中文关键词臂与数值通道预计看不出差别，钩子侧的投递与注入也不在被测路径上。
 - **发版清单** `scripts/RELEASE-CHECKLIST-7.0.md`：上线顺序、验证、回滚入口、预算批处理占位、新状态怎么恢复。
 
-**限制**：探针只在隔离沙箱里对真实运行副本代码跑通过，没有在真实状态目录里跑过；`release-check` 在作者本机的当前开发状态下仍有不通过项（未接受的 parity 差异、5 个未登记的环境开关、`VERSION` 还没升、占位未清零），这是预期的发版前状态。
+**限制**：探针只在隔离沙箱里对真实运行副本代码跑通过，没有在真实状态目录里跑过；`release-check` 的评测门禁一项需要线上服务与题库，只有在作者本机带 `--with-eval` 才能跑，别人无法复现；其余步骤（一致性、密钥扫描、机制登记、占位、版本、迁移、备份覆盖）发版时应全部通过。
 
 ## 破坏性变更与迁移注意
 
@@ -534,10 +584,11 @@
 | 文件 | 是否必须执行 | 说明 |
 | --- | --- | --- |
 | `api/evolving_profile_api/alembic/versions/a7c1d2e3f4b5_supersession_columns_in_alembic.py` | 升级到 7.0 时建议执行；对已有取代列的库是空操作 | 把 6.2.3 用独立 SQL 加的取代列纳入 alembic 链；幂等；降级是空操作。已有生产库的迁移版本号可能本来就落后代码，执行前请先核对 |
+| `api/evolving_profile_api/alembic/versions/b8d2e4f6a1c3_memory_unit_warm_in_alembic.py` | 建议执行；幂等 | 把暖层表纳入迁移链（只在缺表时创建）并加外键（`NOT VALID`），之后的删除会级联；需要先有 `a7c1d2e3f4b5`；降级只删约束、不删表 |
 | `events/ddl/002_forward_intents.sql` | 仅启用前瞻意图时需要 | 本版默认不启用 |
 | `events/ddl/003_proactive_decisions.sql` | 仅把主动决策日志写进库时需要（可选） | 默认写追加文件，不需要 |
 
-7.0 没有其他表结构变更。心智模型条目化的内容都放在已有的 `structured_content` JSON 里。
+7.0 没有其他表结构变更（评审修复这一轮只往 `metadata` 里加 `ep_*` 键，不改表）。心智模型条目化的内容都放在已有的 `structured_content` JSON 里。
 
 **行为默认值变化**
 
@@ -589,10 +640,11 @@
 - **Knowledge-base governance.** Four-branch routing with an undoable merge ledger, duplicate-proposal rejection, dependency/drift/zero-result reports, review cadence. Read-only reports on; routing and rejection off.
 - **Episode summaries and handoff.** Six-column summaries, entry-level increments, deterministic time parsing, structured handoff cards; forward intents and proactive actions are shadow-only. All off.
 - **Process memory.** `agent_recall` ~2.5× faster with byte-identical output (on). Distillation gate, load policy, layering and conflict order are implemented but off and not wired in. The author's stored candidates contain none that meets the gate (a data-collection gap).
-- **Flywheel and mechanism registry.** 50 registered mechanisms with the model shortcoming each compensates for, switch, review date and sunset; rule cards; frozen-snapshot replay; mechanical veto. Registration is not validation: no on/off comparison has been run yet.
+- **Flywheel and mechanism registry.** 81 registered mechanisms with the model shortcoming each compensates for, switch, review date and sunset; rule cards; frozen-snapshot replay; mechanical veto. Registration is not validation: no on/off comparison has been run yet.
 - **Utility loop.** Nightly paired replay, blind judging, root-cause triage, five-level credits, a dashboard. Rank sampling, policy routing and the local arbiter are off. So far there are zero replay pairs, and the passive comparison (corrected-after-injection 5.7% vs 3.5%) has an interval that spans zero: it shows no effect either way.
 - **Tool convergence: code merged, not switched on.** Four entry points (`ep_find`, `ep_read`, `ep_status`, `ep_write`), an internal router, a `ep` command line and a three-state exposure setting (`legacy` default, `both`, `facade`) ship here; the exposed tool list stays the original 30 tools unless a deployment changes it, and old names keep working in every mode. In `facade` mode the tool list plus instructions shrink from 14,466 to 1,757 tokens on a managed host. On the author's bank, `ep_find` returned exactly the same hits as the old tools (137/169 dev, 43/53 holdout, no flips) with 15–18% more payload and a longer worst-case latency. Host cut-over and the global instruction files that still name the old tools are not done.
 - **Hosts and release tooling.** Machine-readable host capability matrix, host/model attribution (request-header call sites not wired), a post-compaction signal from the Claude bridge, per-host probes, a config contract with a migration script; `release-check`, a rollback-plan generator, an injection-chain probe, backup coverage for the new state, a retention policy and a reproducible public-benchmark runner. **No public benchmark score is included**; the runner has not been executed (about 8.9M tokens for three switch combinations, an estimate).
 - **Operations.** One model-call entry (`call_model`) with budget check, backoff and foreground priority, guarded by a test; unified Asia/Shanghai day boundaries; host attribution fixes; resumable preference publication review; knowledge-base git bundles in the backup.
-- **Migration notes.** New config files and a `delivery` section in `recall-policy.json`; new environment variables; migration `a7c1d2e3f4b5` (idempotent, recommended); two optional DDL files only when the matching feature is enabled. Everything new sits behind a switch.
+- **Closure rounds after the first merge.** Supersession-chain review fixes (re-import guard now also sees superseded rows, partial-cover supersession becomes a conflict, chain-tail attach with cycle refusal, duplicate groups keep a re-affirmation time and split by tag, consolidation skips superseded facts, write tools require `--expect-db`, rollback restores conflict reasons and validity); source-authority classification from text and source signals; host-generated user-role entries flagged `is_automated` across adapters and a role-aware ledger bridge; read-path fixes (instruction block de-duplicated after compaction, host-fit ledger and hard-cap repairs, stricter date-window detection, quoted content only a weak hint, state-root aware audit paths, forward intents and proactive actions wired into injection behind hook-side variables); the review-endpoint call moved onto the unified model entry with usage mapping; a wiring status (`wired`/`partial`/`unwired`) on every registry entry with one-time notices for switches that do nothing; inventory reconciliation for enumeration questions (module ready, not yet wired into `user_research`); facade round 2 (lifecycle hygiene, cross-channel de-duplication, per-channel time limits, `ep_write` absorbs every write tool, default still `legacy`); console round 3 (version from the build, generated-client call sites, tool-usage page, wiring and provenance labels). New tools: `supersession_dup_audit.py`, `events/backfill_is_automated.py`, `scripts/install-eval-gate-hook.py`.
+- **Migration notes.** New config files and a `delivery` section in `recall-policy.json`; new environment variables; migrations `a7c1d2e3f4b5` and `b8d2e4f6a1c3` (both idempotent, recommended); two optional DDL files only when the matching feature is enabled. Everything new sits behind a switch.
 - **Evidence boundary.** All numbers come from one user's machine and a self-built question bank; no third-party reproduction. Hit rate measures "the expected source appears in the returned candidates", not "the model answered correctly".
