@@ -76,6 +76,7 @@ def _call_model(cfg: dict, sys_prompt: str, user_prompt: str) -> str:
         headers={
             "Content-Type": "application/json",
             "Authorization": "Bearer " + cfg["token"],
+            "User-Agent": "evolving-profile/1.0",  # CDN-fronted gateways reject urllib's default UA (403/1010)
         },
         method="POST",
     )

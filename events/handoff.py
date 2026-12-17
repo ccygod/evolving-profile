@@ -23,7 +23,9 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
+import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import episode_schema as es  # noqa: E402
@@ -120,7 +122,8 @@ def _fit(card, cap):
 def render_card(card: dict) -> str:
     if not card.get("found"):
         return ""
-    lines = ["【交接卡】" + ("（旧格式，信息有限）" if card.get("degraded") else "")]
+    note = "（无纪要，由原始事件确定性拼出，信息有限）" if card.get("source") == "raw_events" else "（旧格式，信息有限）" if card.get("degraded") else ""
+    lines = ["【交接卡】" + note]
     sect = (("当前目标", "goal"), ("不许做", "prohibitions"), ("已做决定", "decisions"), ("进行到哪", "progress"),
             ("下一步", "next_steps"), ("已否决", "rejected"))
     for title, key in sect:
@@ -193,10 +196,130 @@ def find_summary_file(session_id: str, root: str | None = None, path_lookup=None
     return (exact or hits)[0][0]
 
 
-def handoff_card(session_id: str, root: str | None = None, max_chars: int | None = None, path_lookup=None) -> dict:
+# ------------------------------------------------------------------ 没有纪要时：从原始事件确定性拼最小交接卡（不调模型）
+RAW_WINDOW = 60          # 最多取最近多少条相关事件
+RAW_BODY_CHARS = 400     # 每条正文最多取多少字符
+RAW_DEADLINE_S = 1.5     # 整个回退路径的耗时上限（连接、查询都受限）
+_NEG_CUE = re.compile(r"(?:不要|不许|禁止|严禁|不准|不得|不能|千万别|切勿|(?<![区特分告离辨差类派])别(?![人的处样家名想说扭墅致])|\bdon'?t\b|\bdo not\b|\bnever\b)", re.I)
+_NEXT_CUE = re.compile(r"(?:接下来|然后再|之后(?:要|再)|还要|还得|待办|\bTODO\b|记得|别忘了|回头)", re.I)
+_CLAUSE_END = "。！？!?\n；;"
+
+
+def _clip(s: str, n: int) -> str:
+    s = " ".join((s or "").split())
+    return s if len(s) <= n else s[:n - 1] + "…"
+
+
+def _clauses(text: str, cue):
+    out, buf = [], ""
+    for ch in text + "\n":
+        if ch in _CLAUSE_END:
+            if buf.strip() and cue.search(buf):
+                out.append(_clip(buf.strip(), 80))
+            buf = ""
+        else:
+            buf += ch
+    return out
+
+
+def build_raw_card(events: list[dict], key: str, max_chars: int | None = None) -> dict:
+    """events：按时间正序的 [{event_id, event_type, body, at}]（user_message / assistant_final / turn_end / turn_abort）。
+    只做规则：最近的用户目标、没答完/被中断的请求与"接下来…"类话、用户明说的禁令（出现过就记，最近的优先，至多 8 条）。"""
+    users = [(i, e) for i, e in enumerate(events) if e.get("event_type") == "user_message" and (e.get("body") or "").strip()]
+    card = {"found": True, "source": "raw_events", "degraded": True, "session_key": key, "goal": [], "prohibitions": [],
+            "decisions": [], "progress": [], "next_steps": [], "rejected": [], "source_ids": []}
+    if not users:
+        return _fit(card, max_chars or max_chars_default())
+    ids = []
+    last = next(((i, e) for i, e in reversed(users) if len((e["body"] or "").strip()) >= 8), users[-1])
+    card["goal"].append(_clip(last[1]["body"], 120))
+    ids.append(last[1].get("event_id"))
+    if len(users) > 3 and users[0][1] is not last[1]:
+        card["goal"].append("起始请求：" + _clip(users[0][1]["body"], 80))
+    seen = set()
+    for _, e in reversed(users):
+        for c in _clauses(e["body"] or "", _NEG_CUE):
+            if c not in seen and len(card["prohibitions"]) < 8:
+                seen.add(c)
+                card["prohibitions"].append(c)
+                ids.append(e.get("event_id"))
+    li = users[-1][0]
+    tail = events[li + 1:]
+    answered = any(e.get("event_type") in ("assistant_final", "turn_end") for e in tail)
+    aborted = any(e.get("event_type") == "turn_abort" for e in tail)
+    if aborted:
+        card["next_steps"].append("上一回合被中断：" + _clip(users[-1][1]["body"], 80))
+    elif not answered:
+        card["next_steps"].append("最近一条请求还没有得到回答：" + _clip(users[-1][1]["body"], 80))
+    for _, e in reversed(users[-10:]):
+        for c in _clauses(e["body"] or "", _NEXT_CUE):
+            if len(card["next_steps"]) < 4 and c not in card["next_steps"]:
+                card["next_steps"].append(c)
+    at = events[-1].get("at")
+    card["progress"].append("共 %d 条用户请求；最近活动 %s" % (len(users), str(at)[:16].replace("T", " ") if at else "时间未知"))
+    for _, e in list(reversed(users[:-1]))[:2]:
+        card["progress"].append("较早请求：" + _clip(e["body"], 60))
+    card["source_ids"] = ["E:%s" % i[:12] for i in dict.fromkeys(x for x in ids if x)]
+    return _fit(card, max_chars or max_chars_default())
+
+
+def fetch_raw_events(session_id: str, deadline_s: float = RAW_DEADLINE_S):
+    """只读库取最近的相关事件；连接与单条语句都带超时。失败或超时返回 (None, 原因)。"""
+    t0 = time.monotonic()
+    try:
+        import envelope
+        conn = envelope.connect(connect_timeout=max(1, int(deadline_s)), statement_timeout_ms=int(deadline_s * 1000))
+    except Exception as e:  # noqa: BLE001
+        return None, "db_unavailable:" + type(e).__name__
+    try:
+        cur = conn.cursor()
+        cur.execute("SET TRANSACTION READ ONLY")
+        want = session_id.split(":", 1)[-1]
+        cur.execute("SELECT host, session_id, authoritative_source FROM ep_events.sessions WHERE host || ':' || session_id = %s "
+                    "OR session_id = %s OR (length(%s) >= 8 AND session_id LIKE %s || '%%') ORDER BY (session_id = %s) DESC, last_at DESC LIMIT 1",
+                    (session_id, want, want, want, want))
+        row = cur.fetchone()
+        if not row:
+            return None, "no_such_session"
+        host, sid, src = row
+        cur.execute("SELECT event_id, event_type, left(body, %s), occurred_at FROM (SELECT event_id, event_type, body, occurred_at, seq "
+                    "FROM ep_events.events WHERE host = %s AND session_id = %s AND source_kind = %s AND NOT is_automated AND NOT is_sidechain "
+                    "AND event_type IN ('user_message','assistant_final','turn_end','turn_abort') ORDER BY seq DESC LIMIT %s) x ORDER BY seq",
+                    (RAW_BODY_CHARS, host, sid, src, RAW_WINDOW))
+        evs = [{"event_id": a, "event_type": b, "body": c, "at": d.isoformat() if d else None} for a, b, c, d in cur.fetchall()]
+        if time.monotonic() - t0 > deadline_s:
+            return None, "deadline_exceeded"
+        return {"key": "%s:%s" % (host, sid), "events": evs}, None
+    except Exception as e:  # noqa: BLE001
+        return None, "query_failed:" + type(e).__name__
+    finally:
+        try:
+            conn.rollback()
+            conn.close()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def raw_fallback_enabled() -> bool:
+    return os.environ.get("EP_HANDOFF_RAW_FALLBACK", "1").strip().lower() not in ("0", "false", "off", "no")
+
+
+def handoff_card(session_id: str, root: str | None = None, max_chars: int | None = None, path_lookup=None,
+                 events_fetch=None) -> dict:
+    """有纪要读纪要；没有纪要时（默认根目录，或调用方给了 events_fetch）从原始事件确定性拼最小卡（source="raw_events"，
+    degraded=True，不调模型，耗时 <= RAW_DEADLINE_S）。EP_HANDOFF_RAW_FALLBACK=0 可关闭回退。仍拼不出则 found=False 并带 reason。"""
     p = find_summary_file(session_id, root, path_lookup)
     if not p:
-        return {"found": False, "session_key": session_id}
+        miss = {"found": False, "session_key": session_id}
+        if events_fetch is None and (root is not None or not raw_fallback_enabled()):
+            return miss
+        try:
+            got, why = (events_fetch or fetch_raw_events)(session_id)
+        except Exception as e:  # noqa: BLE001
+            return dict(miss, reason="fetch_failed:" + type(e).__name__)
+        if not got or not got.get("events"):
+            return dict(miss, reason=why or "no_events")
+        return build_raw_card(got["events"], got.get("key") or session_id, max_chars)
     with open(p, encoding="utf-8") as fh:
         text = fh.read()
     doc = es.load_any(text)
