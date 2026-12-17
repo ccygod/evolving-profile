@@ -1,0 +1,196 @@
+#!/usr/bin/env python3
+"""补录旧版桌面端转换器丢掉的用户原话（12-07 之前，以提醒块开头的用户消息）。
+
+按缺失清单（只含会话号、时间、长度、哈希，不含原文）回到原始会话 jsonl 里取出缺失的用户原话和它所在轮的
+助手回复，每个会话组一份小文档，经现有 retain 接口提交。文档带原会话号和"补录"来源标记；文档号由会话号与
+消息哈希决定，重复执行只会覆盖同一份文档，不会生出新的。
+
+  默认只打印"将提交什么"（会话、条数、字符数、内容哈希、词元估算），不打印任何原文，也不写任何东西。
+  --apply          才真正提交，并把可用于撤回的清单写到 --out-dir（默认状态目录下 backfill-missing-turns/）。
+  --revert 清单    按撤回清单删除这些文档（同样默认只演示，--apply 才执行）。
+  --scope confirmed|upper   confirmed=确认缺失（真用户原话且同会话文档里没找到，8 条/7 个会话）；
+                            upper=再加不超过 10 字的短消息，是上限（42 条）。
+
+校验：每条消息用"现行转换器剥离后的文本"算 sha256 前 12 位，必须与清单一致，否则该条跳过并报告，不提交。
+"""
+from __future__ import annotations
+
+import argparse
+import glob
+import hashlib
+import json
+import os
+import sys
+import time
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+REPO = HERE.parent
+STATE = Path(os.environ.get("EVOLVING_PROFILE_STATE_ROOT") or Path.home() / ".evolving-profile")
+SOURCE = "claude-desktop-legacy-gap-backfill"
+MAX_ASSISTANT_CHARS = 4000
+MAX_ASSISTANT_MESSAGES = 3
+
+
+def _first_dir(*candidates: Path) -> Path | None:
+    return next((c for c in candidates if c.is_dir()), None)
+
+
+def load_converter():
+    root = _first_dir(REPO / "claude-code", STATE / "claude-code")
+    if root is None:
+        raise SystemExit("找不到 desktop_rollout.py（源码树 claude-code/ 或状态目录 claude-code/）")
+    sys.path.insert(0, str(root))
+    import desktop_rollout  # noqa: E402
+    return desktop_rollout
+
+
+def load_client_class():
+    root = _first_dir(REPO / "host-adapter", STATE / "runtime" / "host-adapter")
+    if root is None:
+        raise SystemExit("找不到 host-adapter/lib/client.py")
+    sys.path.insert(0, str(root))
+    from lib.client import HindsightClient  # noqa: E402
+    return HindsightClient
+
+
+def digest(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def select(manifest: list[dict], scope: str) -> list[dict]:
+    chosen = [x for x in manifest if x.get("cls") == "real" and x.get("found_in_bank_same_session") is False]
+    if scope == "upper":
+        chosen += [x for x in manifest if x.get("cls") == "real_short"]
+    return chosen
+
+
+def build_documents(entries: list[dict], projects_dir: Path, converter) -> tuple[list[dict], list[dict]]:
+    """返回 (文档列表, 跳过的条目及原因)。文档里含原文，只用于提交，不打印。"""
+    by_session: dict[str, list[dict]] = {}
+    for item in entries:
+        by_session.setdefault(item["session_id"], []).append(item)
+    documents, skipped = [], []
+    for sid, items in sorted(by_session.items()):
+        files = glob.glob(str(projects_dir / "*" / f"{sid}.jsonl"))
+        if len(files) != 1:
+            skipped += [{"session_id": sid, "sha256_12": i["sha256_12"], "reason": f"source_files={len(files)}"} for i in items]
+            continue
+        messages = converter.read_messages(files[0])
+        turns = []
+        for item in sorted(items, key=lambda i: i["message_ts"]):
+            index = next((n for n, m in enumerate(messages) if m[0] == "user" and m[2] == item["message_ts"]), None)
+            if index is None:
+                skipped.append({"session_id": sid, "sha256_12": item["sha256_12"], "reason": "message_not_found"})
+                continue
+            text = messages[index][1]
+            if digest(text)[:12] != item["sha256_12"] or len(text) != item["chars"]:
+                skipped.append({"session_id": sid, "sha256_12": item["sha256_12"], "reason": "hash_mismatch"})
+                continue
+            replies = []
+            for role, reply, ts in messages[index + 1:]:
+                if role == "user":
+                    break
+                if len(replies) < MAX_ASSISTANT_MESSAGES:
+                    replies.append({"role": "assistant", "content": reply[:MAX_ASSISTANT_CHARS], "timestamp": ts})
+            turns.append((item, [{"role": "user", "content": text, "timestamp": messages[index][2]}] + replies))
+        if not turns:
+            continue
+        content = json.dumps([m for _, t in turns for m in t], ensure_ascii=False)
+        hashes = sorted(i["sha256_12"] for i, _ in turns)
+        doc_id = "claude-desktop-backfill-" + digest(sid + ":" + ",".join(hashes))[:24]
+        documents.append({
+            "document_id": doc_id, "session_id": sid, "message_hashes": hashes, "user_messages": len(turns),
+            "content": content, "content_sha256": digest(content)[:16], "chars": len(content),
+            "estimated_tokens": max(1, len(content) // 2),  # CJK 为主，按每 2 字符 1 词元保守估
+        })
+    return documents, skipped
+
+
+def metadata_for(doc: dict, batch_id: str) -> dict:
+    return {"source": SOURCE, "backfill": "true", "backfill_batch": batch_id, "session_ids": doc["session_id"],
+            "origin_agent": "claude-desktop", "retention_write_policy": "per_turn_v1", "source_attribution_required": "true",
+            "retained_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "estimated_tokens": str(doc["estimated_tokens"])}
+
+
+def public_view(doc: dict) -> dict:
+    return {k: v for k, v in doc.items() if k != "content"}
+
+
+def default_bank() -> str:
+    return json.loads((STATE / "guidance-v1" / "guidance-v1.json").read_text(encoding="utf-8"))["bank_id"]
+
+
+def submit(documents, client, bank_id, out_dir: Path) -> dict:
+    batch_id = "backfill-" + time.strftime("%Y%m%d%H%M%S", time.gmtime())
+    results = []
+    for doc in documents:
+        try:
+            response = client.retain(bank_id=bank_id, content=doc["content"], document_id=doc["document_id"],
+                                     context="补录：旧版转换器漏记的用户原话及所在轮助手回复，来源会话 " + doc["session_id"],
+                                     metadata=metadata_for(doc, batch_id), observation_scopes="shared", timeout=30)
+            results.append({**public_view(doc), "ok": bool(response.get("success")), "operation_id": response.get("operation_id")})
+        except Exception as exc:  # noqa: BLE001 - 单份失败不影响其余，报告里留下类型
+            results.append({**public_view(doc), "ok": False, "error": type(exc).__name__})
+    out_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    manifest = {"schema": "ep.backfill_revert.v1", "batch_id": batch_id, "bank_id": bank_id, "documents": results}
+    path = out_dir / f"{batch_id}.json"
+    path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
+    path.chmod(0o600)
+    manifest["manifest_path"] = str(path)
+    return manifest
+
+
+def revert(manifest_path: Path, client, apply: bool) -> dict:
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    ids = [d["document_id"] for d in manifest["documents"] if d.get("ok")]
+    if not apply:
+        return {"would_delete": ids, "bank_id": manifest["bank_id"]}
+    import urllib.parse
+    done = []
+    for doc_id in ids:
+        path = f"/v1/default/banks/{urllib.parse.quote(manifest['bank_id'], safe='')}/documents/{urllib.parse.quote(doc_id, safe='')}"
+        client._request("DELETE", path, timeout=30)
+        done.append(doc_id)
+    return {"deleted": done}
+
+
+def main(argv=None, client_factory=None, converter=None) -> int:
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--manifest", type=Path)
+    p.add_argument("--projects-dir", type=Path, default=Path.home() / ".claude" / "projects")
+    p.add_argument("--scope", choices=["confirmed", "upper"], default="confirmed")
+    p.add_argument("--api-url", default="http://127.0.0.1:12088")
+    p.add_argument("--bank-id")
+    p.add_argument("--out-dir", type=Path, default=STATE / "backfill-missing-turns")
+    p.add_argument("--apply", action="store_true")
+    p.add_argument("--revert", type=Path)
+    args = p.parse_args(argv)
+    make_client = client_factory or (lambda: load_client_class()(args.api_url, os.environ.get("EVOLVING_PROFILE_API_TOKEN")))
+    if args.revert:
+        print(json.dumps(revert(args.revert, make_client(), args.apply), ensure_ascii=False, indent=2))
+        return 0
+    if not args.manifest:
+        p.error("需要 --manifest")
+    converter = converter or load_converter()
+    entries = select(json.loads(args.manifest.read_text(encoding="utf-8")), args.scope)
+    documents, skipped = build_documents(entries, args.projects_dir, converter)
+    report = {"mode": "apply" if args.apply else "dry-run", "scope": args.scope, "manifest_entries": len(entries),
+              "documents": [public_view(d) for d in documents], "skipped": skipped,
+              "total_chars": sum(d["chars"] for d in documents),
+              "input_tokens_estimate": sum(d["estimated_tokens"] for d in documents)}
+    report["total_tokens_estimate_x3"] = report["input_tokens_estimate"] * 3
+    if args.apply:
+        if skipped:
+            print(json.dumps({**report, "refused": "有条目校验未过，先处理 skipped 再 --apply"}, ensure_ascii=False, indent=2))
+            return 2
+        result = submit(documents, make_client(), args.bank_id or default_bank(), args.out_dir)
+        report["submitted"] = result
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+        return 0 if all(d["ok"] for d in result["documents"]) else 1
+    print(json.dumps(report, ensure_ascii=False, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
