@@ -8398,9 +8398,12 @@ class MemoryEngine(MemoryEngineInterface):
         backend = await self._get_backend()
         async with acquire_with_retry(backend) as conn:
             obs_match = self._observations_via_source_match_sql("document_id", source_placeholder=1, bank_placeholder=2)
+            from .memories.lifecycle import retired_observation_clause
+
             observation_count_sql = (
                 f"(SELECT COUNT(*) FROM {fq_table('memory_units')} "
-                f"WHERE bank_id = $2 AND fact_type = 'observation' AND {obs_match})"
+                f"WHERE bank_id = $2 AND fact_type = 'observation' AND {obs_match}"
+                f"{retired_observation_clause('', force_hide=True)})"
             )
 
             from .memories import get_memories
@@ -10465,10 +10468,14 @@ class MemoryEngine(MemoryEngineInterface):
         tags_match: str = "all_strict",
         document_id: str | None = None,
         chunk_id: str | None = None,
+        include_superseded: bool = False,
         request_context: "RequestContext",
     ):
         """
         Get graph data for visualization.
+
+        ``include_superseded``: with the derived-layer lifecycle filter on, retired / superseded
+        observations are left out of the graph unless this is true.
 
         Args:
             bank_id: Filter by bank ID
@@ -10499,18 +10506,24 @@ class MemoryEngine(MemoryEngineInterface):
         async with acquire_with_retry(backend) as conn:
             # The nodes, and how many match the filters, come from the store — it
             # is the one that knows where the memories live and how to page them.
-            page = await store.graph_units(
-                conn=conn,
-                fq_table=fq_table,
-                bank_id=bank_id,
-                fact_type=fact_type,
-                search_query=q,
-                document_id=document_id,
-                chunk_id=chunk_id,
-                tags=tags,
-                tags_match=tags_match,
-                limit=limit,
-            )
+            from .memories.lifecycle import reset_derived_include_retired, set_derived_include_retired
+
+            _lc_token = set_derived_include_retired(include_superseded)
+            try:
+                page = await store.graph_units(
+                    conn=conn,
+                    fq_table=fq_table,
+                    bank_id=bank_id,
+                    fact_type=fact_type,
+                    search_query=q,
+                    document_id=document_id,
+                    chunk_id=chunk_id,
+                    tags=tags,
+                    tags_match=tags_match,
+                    limit=limit,
+                )
+            finally:
+                reset_derived_include_retired(_lc_token)
             units = page["units"]
             total_count = page["total"]
 
@@ -10888,10 +10901,14 @@ class MemoryEngine(MemoryEngineInterface):
         created_before: datetime | None = None,
         limit: int = 100,
         offset: int = 0,
+        include_superseded: bool = False,
         request_context: "RequestContext",
     ):
         """
         List memory units for table view with optional full-text search.
+
+        ``include_superseded``: with the derived-layer lifecycle filter on, retired / superseded
+        observations are hidden unless this is true. No effect with the filter off.
 
         Args:
             bank_id: Filter by bank ID
@@ -10940,8 +10957,12 @@ class MemoryEngine(MemoryEngineInterface):
             await self._validate_operation(self._operation_validator.validate_bank_read(ctx))
         from .memories import get_memories
 
+        from .memories.lifecycle import reset_derived_include_retired, set_derived_include_retired
+
         backend = await self._get_backend()
-        async with acquire_with_retry(backend) as conn:
+        _lc_token = set_derived_include_retired(include_superseded)
+        try:
+          async with acquire_with_retry(backend) as conn:
             # The memories store owns the list — same page shape wherever the
             # memories live. `state` still selects the live vs invalidated view;
             # the store validates and resolves it.
@@ -10962,6 +10983,8 @@ class MemoryEngine(MemoryEngineInterface):
                 limit=limit,
                 offset=offset,
             )
+        finally:
+            reset_derived_include_retired(_lc_token)
 
     async def get_memory_unit(
         self,
@@ -13836,7 +13859,14 @@ class MemoryEngine(MemoryEngineInterface):
         async with acquire_with_retry(backend) as conn:
             # Node counts per fact_type come from the store — one metadata read
             # for a store that keeps a live count, the same GROUP BY for Postgres.
-            node_counts = await store.count_memories(conn=conn, fq_table=fq_table, bank_id=bank_id)
+            from .memories.lifecycle import derived_filter_enabled
+
+            if derived_filter_enabled():
+                node_counts = await store.count_memories(
+                    conn=conn, fq_table=fq_table, bank_id=bank_id, exclude_retired_observations=True
+                )
+            else:
+                node_counts = await store.count_memories(conn=conn, fq_table=fq_table, bank_id=bank_id)
 
             # Link counts come from the store, like node_counts — a store keeps its links in
             # its own shape (Postgres in memory_links + unit_entities; another store may keep

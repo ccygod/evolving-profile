@@ -141,6 +141,48 @@ def lifecycle_clause(alias: str = "") -> str:
     return f" AND {prefix}superseded_by_id IS NULL"
 
 
+# --------------------------------------------------------------------------- derived-layer reads
+#
+# Non-recall reads of observations (curation list, graph browse, bank-stats counts, document
+# observation count) used to show retired / superseded observations next to live ones. With
+# ``EVOLVING_PROFILE_API_DERIVED_LIFECYCLE_FILTER`` on they hide them by default; the request can
+# ask for them back (``include_superseded``). Raw facts are never touched by this filter, and
+# lookups by id (``get_memory_unit``, history) and export / cascade-delete paths are unaffected.
+
+ENV_DERIVED_FILTER = "EVOLVING_PROFILE_API_DERIVED_LIFECYCLE_FILTER"
+
+_derived_include_retired: ContextVar[bool] = ContextVar("ep_derived_include_retired", default=False)
+
+
+def derived_filter_enabled() -> bool:
+    import os
+
+    return os.environ.get(ENV_DERIVED_FILTER, "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def set_derived_include_retired(value: bool) -> Token:
+    """Bind whether the current non-recall read wants retired observations too."""
+    return _derived_include_retired.set(bool(value))
+
+
+def reset_derived_include_retired(token: Token) -> None:
+    _derived_include_retired.reset(token)
+
+
+def retired_observation_clause(alias: str = "", *, force_hide: bool = False) -> str:
+    """WHERE fragment (leading ``AND``) hiding retired observations; ``""`` when off / requested.
+
+    Only observations are filtered (``fact_type <> 'observation' OR superseded_by_id IS NULL``).
+    ``force_hide`` ignores the request flag (counts that must always agree with the default view).
+    """
+    if not derived_filter_enabled():
+        return ""
+    if _derived_include_retired.get() and not force_hide:
+        return ""
+    prefix = f"{alias}." if alias and not alias.endswith(".") else alias
+    return f" AND ({prefix}fact_type <> 'observation' OR {prefix}superseded_by_id IS NULL)"
+
+
 def _iso(value: Any) -> str | None:
     if value is None:
         return None

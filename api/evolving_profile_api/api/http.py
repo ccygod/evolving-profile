@@ -4617,6 +4617,9 @@ def _register_routes(app: FastAPI):
         tags_match: str = "all_strict",
         document_id: str | None = None,
         chunk_id: str | None = None,
+        include_superseded: bool = Query(
+            False, description="Also show retired / superseded observations (only matters with the derived-layer filter on)"
+        ),
         request_context: RequestContext = Depends(get_request_context),
     ):
         """Get graph data from database, filtered by bank_id and optionally by type."""
@@ -4630,6 +4633,7 @@ def _register_routes(app: FastAPI):
                 tags_match=tags_match,
                 document_id=document_id,
                 chunk_id=chunk_id,
+                include_superseded=include_superseded,
                 request_context=request_context,
             )
             return data
@@ -4664,6 +4668,10 @@ def _register_routes(app: FastAPI):
         tags_match: TagsMatch = Query(default="any"),
         limit: int = Query(default=100, ge=0),
         offset: int = Query(default=0, ge=0),
+        include_superseded: bool = Query(
+            default=False,
+            description="Also list retired / superseded observations (only matters with the derived-layer filter on)",
+        ),
         request_context: RequestContext = Depends(get_request_context),
     ):
         """
@@ -4702,6 +4710,7 @@ def _register_routes(app: FastAPI):
                 tags_match=tags_match,
                 limit=limit,
                 offset=offset,
+                include_superseded=include_superseded,
                 request_context=request_context,
             )
             return data
