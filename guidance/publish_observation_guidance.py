@@ -25,6 +25,8 @@ from publisher import commit_publication, prepare_publication
 import preference_review as scored
 from preference_governance import derive_governance, load_config as load_governance, switch
 from preference_write_guards import HOLD_TEMPORARY, REJECT_ONE_OFF, guard_candidate, signals_from_locators
+import preference_conflicts as conflicts
+import preference_signals as outcome
 
 API = os.environ.get(
     "EVOLVING_PROFILE_SOURCE_API_URL", "http://127.0.0.1:12088"
@@ -374,6 +376,10 @@ def main(
     as_unreviewed = switch("review_provider_error_as_unreviewed", governance)
     use_scored = scored_mode()
     guards_on = switch("write_guards", governance)
+    pairing_on = switch("conflict_pairing", governance)
+    signal_merge_on = switch("signal_evidence_merge", governance)
+    signal_promotion_on = switch("signal_affects_promotion", governance)
+    conflict_log = Path(config_path).parent / "preference-conflicts" / "decisions.jsonl"
     queue_path = Path(review_queue) if review_queue and switch("review_recheck_queue", governance) else None
     recheck: dict[str, dict] = {}
     resolved: set[str] = set()
@@ -463,13 +469,18 @@ def main(
                                 "missing": ["第二个独立来源（另一会话或另一宿主里的用户原话）"]}, keys.get(review["id"]))
             return
         guard = None
+        session_ids = [sid for item in selected for sid in outcome.session_ids_from_metadata(item.get("memory_metadata"))] \
+            if signal_merge_on else []
         if guards_on:
             explicit = bool((state["reviews"][review["id"]].get("verdict") or {}).get("explicit_enduring"))
             guard_locators = locators or [scored.source_locator(item["memory_id"], {**item, "state": "valid", "metadata": item.get("memory_metadata"),
                                                                                     "mentioned_at": item.get("event_at")})
                                           for item in selected]
+            guard_signals = signals_from_locators(guard_locators, explicit)
+            if signal_merge_on and signal_promotion_on:  # F2：结果信号参与独立信号打分（默认关）
+                guard_signals += outcome.signals_for_guard(outcome.read_signals(session_ids))
             guard = guard_candidate(explicit=explicit, quotes=[item["quote"] for item in selected],
-                                    signals=signals_from_locators(guard_locators, explicit), config=governance)
+                                    signals=guard_signals, config=governance)
             if guard["action"] in {REJECT_ONE_OFF, HOLD_TEMPORARY}:
                 state["held"][review["id"]] = {"reason": "write_guard:" + guard["action"], "guard": guard}
                 recheck[review["id"]] = scored.queue_entry(candidate, {"status": guard["action"], "reasons": guard["reasons"], "missing": []},
@@ -491,6 +502,40 @@ def main(
                                                               source_hosts={row.get("host") for row in guard_locators if row.get("host")},
                                                               config=governance),
                                           "tier": guard["action"], "tier_basis": "write_guard"}
+            if signal_merge_on:  # F2：来源会话在结果信号表里的信号，只作证据，不改判定；对不上或读失败则原样（绝不阻塞发布）
+                try:
+                    merged_proposal, signal_block = outcome.attach_to_proposal(
+                        proposal, session_ids + outcome.session_ids_from_refs(proposal.get("evidence_refs")))
+                except Exception:
+                    merged_proposal, signal_block = proposal, None
+                proposal = merged_proposal
+                if signal_block:
+                    state.setdefault("outcome_signals", {})[review["id"]] = {
+                        k: signal_block[k] for k in ("strongest", "strongest_weight", "total_weight", "silent_sessions")}
+            conflict_plans: list[dict] = []
+            if pairing_on:
+                # F4：与已生效偏好做冲突配对（确定性预筛命中才调模型）。预算触线或模型失败 → 本条延后（留在队列），不带病发布。
+                try:
+                    existing_units = [u for u in repo.active_units()
+                                      if (u.get("preference_audit") or {}).get("state") not in {"superseded", "stale"}]
+                    checked = conflicts.check_new_candidate(
+                        {**proposal, "id": proposal["target_id"]}, existing_units, cfg, config=governance,
+                        auto_supersede=switch("conflict_auto_supersede", governance))
+                except BudgetPaused:
+                    state["held"][review["id"]] = {"reason": "conflict_check_deferred:budget"}
+                    recheck[review["id"]] = scored.queue_entry(
+                        candidate, {"status": "conflict_check_deferred", "reasons": ["冲突配对因预算触线延后"], "missing": []},
+                        keys.get(review["id"]))
+                    return
+                except Exception as conflict_error:
+                    state["held"][review["id"]] = {"reason": "conflict_check_deferred:" + type(conflict_error).__name__}
+                    recheck[review["id"]] = scored.queue_entry(
+                        candidate, {"status": "conflict_check_deferred", "reasons": ["冲突配对失败：" + str(conflict_error)[:120]],
+                                    "missing": []}, keys.get(review["id"]))
+                    return
+                conflict_plans = checked["plans"]
+                if conflict_plans:
+                    proposal = conflicts.apply_to_new_proposal(proposal, conflict_plans)
             prepared = prepare_publication(
                 repo,
                 proposal,
@@ -509,6 +554,12 @@ def main(
                 prepared["source_tokens"],
                 config["owner_token"],
             )
+            if conflict_plans:  # 新条目已生效，才去改旧条目（并存补条件/标冲突/取代），日志可回退
+                receipts = conflicts.apply_to_old_units(repo, conflict_plans, new_id=proposal["target_id"], log_path=conflict_log)
+                state["published"][review["id"]] = {**state["published"][review["id"]], "conflict_receipts": receipts}
+                pending = conflicts.queue_entries(conflict_plans, proposal["target_id"])
+                if pending:
+                    recheck.update(pending)
         except Exception as publish_error:
             state["held"][review["id"]] = {
                 "reason": type(publish_error).__name__

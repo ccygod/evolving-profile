@@ -115,16 +115,23 @@ def classify_media(unit: dict, config: dict | None = None) -> dict:
 
 
 def classify_dimension(unit: dict, config: dict | None = None) -> dict:
-    """七维（另单列“状态切换与硬红线”）归类。新维度关键词命中 ≥2 个才改判，否则沿用旧五维。"""
+    """七维（另单列“状态切换与硬红线”）归类。新维度需命中 ≥2 个词且至少 1 个强词才改判，否则沿用旧五维。
+    弱词（``weak_keywords``：“禁止/不得/证据/来源”这类各类偏好都会出现的通用词）只在已有强词命中时才一起计数。"""
     config = config or load_config()
     corpus = unit_corpus(unit)
-    scores = {dim: _hits(corpus, words) for dim, words in config["dimensions"]["keywords"].items()}
-    scores = {dim: hits for dim, hits in scores.items() if hits}
+    weak = config["dimensions"].get("weak_keywords") or {}
+    scores, weak_only = {}, False
+    for dim, words in config["dimensions"]["keywords"].items():
+        strong = _hits(corpus, words)
+        if strong:
+            scores[dim] = strong + _hits(corpus, weak.get(dim, []))
+        elif len(_hits(corpus, weak.get(dim, []))) >= 2:
+            weak_only = True  # 只有通用弱词：不改判，但提示需要模型看一眼
     legacy = unit.get("primary_category") or "collaboration"
     ranked = sorted(scores.items(), key=lambda item: -len(item[1]))
     if ranked and len(ranked[0][1]) >= 2 and (len(ranked) == 1 or len(ranked[0][1]) > len(ranked[1][1])):
         return {"dimension": ranked[0][0], "basis": "keywords:" + ",".join(ranked[0][1][:4]), "ambiguous": False}
-    ambiguous = bool(ranked) and (len(ranked[0][1]) >= 2 or len(ranked) > 1)
+    ambiguous = weak_only or (bool(ranked) and (len(ranked[0][1]) >= 2 or len(ranked) > 1))
     return {"dimension": legacy, "basis": "legacy_category", "ambiguous": ambiguous}
 
 

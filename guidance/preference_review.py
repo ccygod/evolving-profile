@@ -86,6 +86,63 @@ def role_from_chunk(text: str, chunk_text: str | None) -> str | None:
     return roles.pop() if len(roles) == 1 else None
 
 
+def render_chunk(chunk_text: str) -> list[tuple[str, str]]:
+    """把来源 chunk 拆成 (角色, 正文) 列表：支持消息列表 JSON 与 ``[role: x]`` 标记文本；其余（改写的事实句、叙述）返回空。"""
+    text = str(chunk_text or "")
+    if text.lstrip().startswith("["):
+        try:
+            messages = json.loads(text)
+        except ValueError:
+            messages = None
+        if isinstance(messages, list):
+            out = []
+            for message in messages:
+                if isinstance(message, dict):
+                    body = message.get("content", message.get("text", ""))
+                    if isinstance(body, list):
+                        body = " ".join(str(part.get("text") or "") for part in body if isinstance(part, dict))
+                    out.append((str(message.get("role") or "?"), str(body)))
+            return out
+    out, role, buf = [], None, []
+    for line in text.splitlines():
+        marker = re.match(r"^\[role:\s*(\w+)\]", line.strip())
+        if marker:
+            if role is not None:
+                out.append((role, "\n".join(buf).strip()))
+            role, buf = marker.group(1), []
+        elif role is not None:
+            buf.append(line)
+    if role is not None:
+        out.append((role, "\n".join(buf).strip()))
+    return out
+
+
+def _bigrams(text: str) -> set[str]:
+    value = _norm(text)
+    return {value[i:i + 2] for i in range(len(value) - 1)}
+
+
+USER_SEGMENT_CAP = 400
+MIN_SEGMENT_RELEVANCE = 0.08
+
+
+def best_user_window(chunk_text: str, memory_text: str, context: int = CONTEXT_CHARS) -> str | None:
+    """元数据里没有逐字原话的旧记忆：在原始 chunk 里找和记忆正文最相关的用户消息，以它为中心取前后各 ``context`` 字。
+    找不到用户消息，或没有一条与记忆相关（二元组重合 < 8%）时返回 None，由调用方退回取开头一段。"""
+    segments = [(role, body) for role, body in render_chunk(chunk_text) if role == "user" and body]
+    target = _bigrams(memory_text)
+    if not segments or not target:
+        return None
+    score, body = max(((len(_bigrams(body) & target) / len(target), body) for _, body in segments), key=lambda pair: pair[0])
+    if score < MIN_SEGMENT_RELEVANCE:
+        return None
+    rendered = "\n".join(f"[role: {role}]\n{text}" for role, text in render_chunk(chunk_text))
+    at = rendered.find(body)
+    if at < 0:
+        return body[:USER_SEGMENT_CAP]
+    return rendered[max(0, at - context):at + min(len(body), USER_SEGMENT_CAP) + context]
+
+
 def source_locator(memory_id: str, memory: dict | None, chunk_text: str | None = None) -> dict:
     """一条证据的确定性预检：能否定位、谁说的、来自哪个宿主/项目/哪天。``memory`` 为 None 表示读不到。"""
     if not memory:
@@ -161,23 +218,26 @@ def precheck(candidate: dict, locators: list[dict]) -> dict:
     }
 
 
-def review_item(candidate: dict, locators: list[dict], sources: list[dict] | None = None) -> dict:
-    """送给评审的一项：候选＋每条可定位来源的定位信息与原文片段（不送整段原文，控制 token）。"""
+def review_item(candidate: dict, locators: list[dict], sources: list[dict] | None = None, *, with_meta: bool = False) -> dict:
+    """送给评审的一项：候选＋每条可定位来源的定位信息与原文片段（不送整段原文，控制 token）。
+    ``with_meta`` 为真时每条证据多带 ``window_kind``（quote / user_segment / head）供试跑统计，不进入真实提示词。"""
     texts = {str(s.get("memory_id")): str(s.get("source_text") or "") for s in sources or []}
     evidence = []
     for row in locators:
         if not row.get("locatable"):
             continue
         text, quote = texts.get(row["memory_id"], ""), row.get("quote") or ""
-        window = ""
+        window, kind = "", "none"
         if text and quote and quote in text:
             at = text.index(quote)
-            window = text[max(0, at - CONTEXT_CHARS):at + len(quote) + CONTEXT_CHARS]
-        elif text:  # 没有逐字片段（旧记忆是改写后的事实句）：给开头一段原文，让评审自己看角色
-            window = text[:2 * CONTEXT_CHARS]
-        evidence.append({key: row.get(key) for key in ("memory_id", "document_id", "chunk_id", "evidence_group_id", "role",
-                                                       "statement_kind", "host", "day", "quote")}
-                        | {"memory_text": str(row.get("memory_text") or "")[:300], "context": window})
+            window, kind = text[max(0, at - CONTEXT_CHARS):at + len(quote) + CONTEXT_CHARS], "quote"
+        elif text:  # 没有逐字片段（旧记忆是改写后的事实句）：先找与记忆最相关的用户消息居中取窗，找不到再给开头一段
+            centred = best_user_window(text, str(row.get("memory_text") or ""))
+            window, kind = (centred, "user_segment") if centred else (text[:2 * CONTEXT_CHARS], "head")
+        entry = {key: row.get(key) for key in ("memory_id", "document_id", "chunk_id", "evidence_group_id", "role",
+                                               "statement_kind", "host", "day", "quote")} \
+            | {"memory_text": str(row.get("memory_text") or "")[:300], "context": window}
+        evidence.append(entry | {"window_kind": kind} if with_meta else entry)
     return {"candidate": {key: candidate.get(key) for key in ("id", "primary_category", "text", "applies_when", "exceptions",
                                                                "effect_on_action")},
             "evidence": evidence}
