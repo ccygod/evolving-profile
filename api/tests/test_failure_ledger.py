@@ -1,6 +1,7 @@
 """EP 7.0 M2 E8: failure-ledger classification and plan (pure, no database)."""
 
 import importlib.util
+import sys
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -9,6 +10,7 @@ def _tool():
     path = Path(__file__).resolve().parent.parent / "tools" / "failure_ledger.py"
     spec = importlib.util.spec_from_file_location("failure_ledger_tool", path)
     module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module  # dataclasses look their module up while being created
     spec.loader.exec_module(module)
     return module
 
