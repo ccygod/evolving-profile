@@ -154,6 +154,16 @@ async def apply_supersession(
 
     ``merge_proof`` (duplicates only): ``"max"`` keeps the keeper's proof_count at the larger of
     the two (a re-import is not new evidence), ``"sum"`` adds them (independent mentions).
+    ``affirmed_at`` (duplicates only): the copy restated the keeper at that time; recorded on the
+    keeper as ``ep_last_affirmed_at`` when later than what it already has.
+
+    The successor is always a current row (A4, review 2026-12-17). When ``new_id`` has itself
+    been superseded since the verdict was made, its chain is followed to the current tail and
+    ``old_id`` is attached THERE (the value moved on; pointing at a hidden row would leave the
+    value with no visible bearer). The walk refuses when it meets ``old_id`` (any cycle length),
+    a withdrawn row (self reference), a loop, or more than :data:`CHAIN_WALK_LIMIT` links.
+    Because ``old_id`` must be current too, every write keeps the chain a forest whose roots are
+    the current values, so no cycle can be formed here.
     """
     if str(old_id) == str(new_id):
         return WriteResult(False, "self")
@@ -163,8 +173,16 @@ async def apply_supersession(
         return WriteResult(False, "missing_row")
     if old["superseded_by_id"] is not None:
         return WriteResult(False, "already_superseded")
-    if new["superseded_by_id"] is not None and str(new["superseded_by_id"]) == str(old_id):
-        return WriteResult(False, "would_cycle")
+    if new["superseded_by_id"] is not None:
+        tail, why = await _chain_tail(conn, fq_table, bank_id, str(new_id), avoid=str(old_id))
+        if tail is None:
+            return WriteResult(False, why)
+        tail_rows = await _lock_rows(conn, fq_table, bank_id, [tail])
+        new = tail_rows.get(tail)
+        if new is None or new["superseded_by_id"] is not None:
+            return WriteResult(False, "chain_moved")
+        reason = f"via superseded {new_id}: {reason}"
+        new_id = tail
     when = iso_or_none(new_known_at) or datetime.now(UTC).isoformat()
     now = datetime.now(UTC).isoformat()
     await conn.execute(
@@ -210,6 +228,46 @@ async def apply_supersession(
             )
     await _merge_meta(conn, fq_table, bank_id, str(new_id), patch)
     return WriteResult(True, "superseded", [str(old_id), str(new_id)])
+
+
+def _latest_affirmed(alog: list[str]) -> str:
+    stamps = [e.rsplit("|", 1)[-1] for e in alog if e.count("|") >= 2]
+    return max(stamps, key=_sortable_ts) if stamps else ""
+
+
+def _sortable_ts(value: str) -> datetime:
+    try:
+        dt = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        return datetime.min.replace(tzinfo=UTC)
+    return dt if dt.tzinfo else dt.replace(tzinfo=UTC)
+
+
+#: Longest successor chain :func:`apply_supersession` follows to find the current tail.
+CHAIN_WALK_LIMIT = 50
+
+
+async def _chain_tail(conn, fq_table, bank_id: str, start: str, *, avoid: str) -> tuple[str | None, str]:
+    """The current (unsuperseded) end of ``start``'s successor chain, or ``(None, reason)``."""
+    cur, seen = start, {start}
+    for _ in range(CHAIN_WALK_LIMIT):
+        nxt = await conn.fetchval(
+            f"SELECT superseded_by_id FROM {fq_table('memory_units')} WHERE bank_id = $1 AND id = $2",
+            bank_id,
+            uuid.UUID(cur),
+        )
+        if nxt is None:
+            return cur, ""
+        nxt = str(nxt)
+        if nxt == avoid:
+            return None, "would_cycle"
+        if nxt == cur:
+            return None, "successor_withdrawn"
+        if nxt in seen:
+            return None, "chain_cycle"
+        seen.add(nxt)
+        cur = nxt
+    return None, "chain_too_long"
 
 
 async def apply_conflict(

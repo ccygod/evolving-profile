@@ -395,10 +395,18 @@ async def run_supersession_pass(
         )
     for row in rows:
         fact = row_to_memory(row)
-        stats.examined += 1
         retry_later = False
         try:
             async with pool.acquire() as conn:
+                # A4: the list is a snapshot from the start of the pass; an earlier verdict of this
+                # pass may have superseded this fact since. A hidden fact is not a successor.
+                if await conn.fetchval(
+                    f"SELECT superseded_by_id FROM {fq_table('memory_units')} WHERE bank_id = $1 AND id = $2",
+                    bank_id,
+                    uuid.UUID(fact.id),
+                ) is not None:
+                    continue
+                stats.examined += 1
                 pairs = await find_candidate_pairs(conn, fq_table, bank_id=bank_id, fact=fact, hub_mentions=hub_mentions)
             if pairs:
                 stats.with_claims += 1
