@@ -51,8 +51,13 @@ def _print_summary(result):
         print(f"  锚点题未过（阻断）：{', '.join(s['anchors_failed'])}")
     if s["trap_alarms"]:
         print(f"  陷阱题被'答对'（告警）：{', '.join(s['trap_alarms'])}")
+    v2 = (m.get("hit_rate_v2") or {}).get("by_group") or {}
     for g, r in m["hit_rate"]["by_group"].items():
-        print(f"  [{g}] {r['pass']}/{r['scored']} = {r['rate']}  95%区间 {r['ci95']}  待模型裁判 {r['needs_judge']}")
+        n2 = v2.get(g) or {}
+        print(f"  [{g}] {r['pass']}/{r['scored']} = {r['rate']}  95%区间 {r['ci95']}  待模型裁判 {r['needs_judge']}"
+              f"  新口径 {n2.get('pass')}/{n2.get('scored')}")
+    if m.get("hit_via_derived"):
+        print(f"  经衍生记忆命中 {m['hit_via_derived']['count']} 题")
     b = s["baseline"]
     if b["paired"]:
         print(f"  系统 vs 朴素基线：系统 {b['system_rate']}  基线 {b['baseline_rate']}  净值 {b['net']:+d}"
@@ -126,7 +131,8 @@ def main(argv=None):
             result = me.evaluate(chosen, env.readers(), bank_path=bank, results_dir=results_dir,
                                  baseline=None if args.no_baseline else env.naive_baseline,
                                  repeats=args.repeats, k=args.k, label=args.label,
-                                 source_aliases=env.source_aliases, progress=progress)
+                                 source_aliases=env.source_aliases, progress=progress,
+                                 derived_aliases=env.derived_aliases)
             _print_summary(result)
         if args.json:
             print(json.dumps(result, ensure_ascii=False, indent=1))

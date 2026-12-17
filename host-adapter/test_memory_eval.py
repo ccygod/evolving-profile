@@ -398,3 +398,61 @@ def test_cli_validate_dry_run_and_compare(tmp_path, capsys):
     assert cli.main(["compare", a["file"], b["file"], "--results-dir", str(rdir)]) == 0
     assert json.loads(capsys.readouterr().out)["decision"] == "pass"
     assert cli.main(["compare", b["file"], a["file"], "--results-dir", str(rdir)]) == 2
+
+
+# ---------------------------------------------------------------- M2 任务 4：新旧口径并存、经衍生命中
+
+def test_abstain_v2_accepts_low_confidence_only_and_keeps_old_score():
+    oob = q(group="out_of_bank", check="abstain", expected={"source_ids": [], "must_include": []})
+    low = read({"id": "x", "text": "无关", "confidence": "low"})
+    r = me.judge(oob, low)
+    assert r["outcome"] is False and r["reason"] == "returned_candidates"
+    assert r["outcome_v2"] is True and r["reason_v2"] == "low_confidence_only"
+    high = read({"id": "x", "text": "无关", "confidence": "high"})
+    assert me.judge(oob, high)["outcome_v2"] is False
+    header = dict(high, low_confidence_header=True)
+    assert me.judge(oob, header)["outcome_v2"] is True
+    legacy = read({"id": "x", "text": "无关", "relevance_level": "strong"})
+    assert me.judge(oob, legacy)["outcome_v2"] is False
+    assert me.judge(oob, read())["outcome_v2"] is True and me.judge(oob, read())["reason_v2"] == "empty"
+
+
+def test_trap_v2_only_counts_bait_in_high_confidence_candidates():
+    trap = q(group="trap", check="abstain", expected={"source_ids": [], "must_include": ["诱饵值"]})
+    low_bait = read({"id": "x", "text": "诱饵值", "confidence": "low"})
+    r = me.judge(trap, low_bait)
+    assert r["trap_answered"] is True and r["outcome"] is False
+    assert r["trap_answered_v2"] is False and r["outcome_v2"] is True
+    high_bait = read({"id": "x", "text": "诱饵值", "confidence": "high"})
+    r = me.judge(trap, high_bait)
+    assert r["trap_answered_v2"] is True and r["outcome_v2"] is False
+
+
+def test_hit_via_derived_in_both_directions():
+    question = q(expected={"source_ids": ["fact-1"]})
+    # 期望是事实，返回的是以它为来源的 observation
+    obs = read({"id": "obs-9", "refs": ["fact-1"], "text": "归纳"})
+    r = me.judge(question, obs)
+    assert r["outcome"] is True and r["hit_via_derived"] is True and r["direct_hit_rank"] is None
+    # 期望是 observation，返回的是它所依据的事实
+    question = q(expected={"source_ids": ["obs-1"]})
+    fact = read({"id": "fact-2", "text": "原始事实"})
+    r = me.judge(question, fact, derived_aliases={"obs-1": {"fact-2"}})
+    assert r["outcome"] is True and r["hit_via_derived"] is True
+    # 直接命中不算衍生
+    r = me.judge(q(expected={"source_ids": ["mem-1"]}), read({"id": "mem-1", "text": "x"}))
+    assert r["hit_via_derived"] is False and r["direct_hit_rank"] == 1
+
+
+def test_summary_reports_both_scores(tmp_path):
+    rows = me.run_questions([q(group="out_of_bank", check="abstain", expected={"source_ids": [], "must_include": []})],
+                            {"user_recall": lambda _q: read({"id": "x", "text": "t", "confidence": "low"})}, repeats=1)
+    m = me.matrix(rows)
+    assert m["abstain_accuracy"]["pass"] == 0 and m["abstain_accuracy_v2"]["pass"] == 1
+    assert m["hit_rate_v2"]["by_group"]["out_of_bank"]["rate"] == 1.0
+
+
+def test_as_of_mode_defaults_to_native_and_accepts_post_filter():
+    assert me.as_of_mode({}) == "native"
+    assert me.as_of_mode({"EP_EVAL_AS_OF": "post_filter"}) == "post_filter"
+    assert me.as_of_mode({"EP_EVAL_AS_OF": "bogus"}) == "native"
