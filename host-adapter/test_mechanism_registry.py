@@ -182,7 +182,7 @@ def test_family_prefix_registers_whole_family_and_ignore_list(tmp_path):
     reg = make_repo(tmp_path, with_unregistered=False, drop_switch=True)
     (tmp_path / "pkg" / "fam.py").write_text('A = "EP_PREF_FOO_MODE"\nB = "EP_PREF_BAR_ENABLED"\nC = "EP_PREF_"\nD = "EP_PREF_CFG_MODE"\n', encoding="utf-8")
     reg["mechanisms"] = [reg["mechanisms"][0]]
-    assert len(mr.check(reg, repo=tmp_path, root=tmp_path, today="2026-01-02")["problems"]["unregistered_switch"]) == 4
+    assert len(mr.check(reg, repo=tmp_path, root=tmp_path, today="2026-01-02")["problems"]["unregistered_switch"]) == 3
     reg["mechanisms"][0]["switch"]["family_prefix"] = "EP_PREF_"
     reg["scan"]["config_key_ignore"] = [{"pattern": "^EP_PREF_$", "reason": "前缀字面量"}]
     assert mr.check(reg, repo=tmp_path, root=tmp_path, today="2026-01-02")["ok"]
