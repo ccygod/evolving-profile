@@ -255,6 +255,18 @@ def _task_state_short(block: str) -> str:
     return match.group(1) + json.dumps(short, ensure_ascii=False, separators=(',', ':')).replace('<', '\\u003c') + match.group(3)
 
 
+DUE_TAG = 'evolving_profile_due_intents'
+
+
+def _due_short(block: str) -> str:
+    """到期意图块缩成一条、每条一行的短写（保留来源与依据的开头）。"""
+    lines = block.split('\n')
+    head = lines[0]
+    tail = lines[-1]
+    items = [line for line in lines[1:-1] if line.startswith('- ')][:1]
+    return '\n'.join([head] + [_cut(line, 160) for line in items] + [tail])
+
+
 class _Fitter:
     def __init__(self, text: str, limit: int, delivered=(), markers=None):
         self.text, self.limit = text, limit
@@ -412,10 +424,14 @@ def fit_injection(text: str, limit: int | None, *, delivered=(), markers: dict |
         fitter.apply('task_state_values', lambda t: _sub_block(t, 'evolving_profile_task_state', _task_state_short))
     if fitter.over():
         fitter.apply('low_confidence_previews', lambda t: _sub_block(t, 'evolving_profile_memories', _shorten_low_conf))
+    if fitter.over():  # 到期意图（优先级低于交接卡、高于低置信候选）：先缩成一条一行，最后才整块去掉
+        fitter.apply('due_intents_short', lambda t: _sub_block(t, DUE_TAG, _due_short))
     if fitter.over():
         fitter.collapse_preferences()
     if fitter.over():
         fitter.drop_candidates()
+    if fitter.over():
+        fitter.apply('due_intents_dropped', lambda t: _sub_block(t, DUE_TAG, lambda _b: ''))
     fitter.hard_cap()
     fitter.note()
     report['steps'] = report['steps'] + fitter.steps

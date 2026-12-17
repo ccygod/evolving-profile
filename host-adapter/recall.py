@@ -3039,6 +3039,16 @@ def main():
                 ENTRY_GUIDANCE_CONTEXT += '\n' + _kb["text"]
         except Exception as _kb_error:
             sys.stderr.write('knowledge-plane hook probe skipped: ' + type(_kb_error).__name__ + '\n')
+        # 前瞻意图 / 主动记忆（接口预留，开关默认关；关时只读两个环境变量，零开销）
+        try:
+            if os.environ.get('EP_FORWARD_INTENTS') or os.environ.get('EP_PROACTIVE_MODE'):
+              from lib import forward_entry as _forward
+              if _forward.enabled():
+                _due_text, _ = _forward.due_block(str(session_id or ''), prompt, project=str(hook_input.get('cwd') or ''))
+                if _due_text:
+                    ENTRY_GUIDANCE_CONTEXT += '\n' + _due_text
+        except Exception:
+            pass
         # 用户以“元认知：……”开头：原话记为最高权重的飞轮信号（显式标记，零误报）。测试流量不记。
         if prompt_origin == 'user_direct':
             try:
