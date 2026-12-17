@@ -69,3 +69,88 @@ def test_env_switch_off_and_speed(tmp_path, monkeypatch):
     t = time.monotonic()
     ho.build_raw_card(EVENTS * 20, "k")
     assert time.monotonic() - t < 0.2
+
+
+# ---- A7：禁令与上限的分类（表驱动，全部为虚构句子）----
+import pytest  # noqa: E402
+
+CLASSIFY = [
+    # (句子, 句末是否问号, 期望)
+    ("要不要先跑一下测试", False, None),
+    ("你能不能顺便看看日志", False, None),
+    ("可不可以先不合并", False, None),
+    ("是不是不要动配置文件", False, None),
+    ("你不能一次派更多子智能体吗", False, None),
+    ("不要动线上数据库", True, None),                      # 句末问号：疑问
+    ("别动线上数据库好不好", False, None),
+    ("为什么不要提交这个文件", False, None),
+    ("不得不重写这一段", False, None),                     # 双重否定
+    ("不能不看日志", False, None),
+    ("别不当回事", False, None),
+    ("这点钱不要紧", False, None),                         # 惯用语
+    ("现在不能确定是不是这里出的问题", False, None),         # 认知类
+    ("别人的分支先不看", False, None),
+    ("不必处理旧数据，没必要", False, None),
+    ("I never use the old config", False, None),          # 英文叙述里的 never
+    ("We have never seen this error before", False, None),
+    ("Can you not touch the config?", True, None),
+    ("Should we avoid the cache", False, None),
+    ("不要动线上数据库", False, "prohibition"),             # 真正的禁令
+    ("别合并别人的分支", False, "prohibition"),
+    ("严禁删除备份目录", False, "prohibition"),
+    ("千万别重启服务", False, "prohibition"),
+    ("不许改测试文件", False, "prohibition"),
+    ("别这么做", False, "prohibition"),
+    ("Never delete the backup directory", False, "prohibition"),
+    ("Please don't push to main", False, "prohibition"),
+    ("Do not restart the service", False, "prohibition"),
+    ("别超过 6 个", False, "constraint"),                   # 上限/约束
+    ("子智能体最多 6 个并行", False, "constraint"),
+    ("不要超过三次重试", False, "constraint"),
+    ("至少保留 2 份备份", False, "constraint"),
+    ("控制在 500 字以内", False, "constraint"),
+    ("Use at most 3 workers", False, "constraint"),
+    ("今天天气不错", False, None),
+]
+
+
+@pytest.mark.parametrize("text,question,expected", CLASSIFY)
+def test_classify_clause_table(text, question, expected):
+    assert ho.classify_clause(text, question) == expected
+
+
+def test_raw_card_questions_are_not_prohibitions_and_caps_go_to_constraints():
+    events = [ev(1, "user_message", "要不要先跑一下测试？你能不能顺便看看日志"),
+              ev(2, "user_message", "你不能一次派更多子智能体吗。别超过 6 个。不要动线上数据库")]
+    c = ho.build_raw_card(events, "k")
+    assert c["prohibitions"] == ["不要动线上数据库"]
+    assert c["constraints"] == ["别超过 6 个"]
+    text = ho.render_card(c)
+    assert "不许做：不要动线上数据库" in text and "约束：别超过 6 个" in text
+    banned = [l for l in text.splitlines() if l.startswith("不许做：")]
+    assert banned == ["不许做：不要动线上数据库"]
+    assert "请以用户原话为准" in text
+
+
+def test_raw_card_skips_host_text_for_goal_and_prohibitions():
+    summary = "This session is being continued from a previous conversation. 摘要里写着：不要动线上数据库"
+    notice = "<task-notification><task-id>t1</task-id><status>done</status>报告：不能直接合并</task-notification>"
+    injected = "<evolving_profile_memory_route check_id=\"0123456789abcdef0123456789abcdef\">不得…Do not…"
+    reminder = "<system-reminder>\n不要修改任何文件\n</system-reminder>\n帮我整理本周的待办清单"
+    events = [ev(1, "user_message", reminder), ev(2, "assistant_final", "好"),
+              ev(3, "user_message", summary), ev(4, "user_message", notice), ev(5, "user_message", injected)]
+    c = ho.build_raw_card(events, "k")
+    assert c["goal"] == ["帮我整理本周的待办清单"]          # 当前目标取最近一条真正由用户写的消息
+    assert c["prohibitions"] == [] and c["constraints"] == []
+    assert not any("摘要" in x or "报告" in x for x in c["goal"] + c["next_steps"])
+
+
+def test_only_host_text_gives_an_empty_card_not_a_fabricated_goal():
+    c = ho.build_raw_card([ev(1, "user_message", "This session is being continued from a previous conversation. 回顾")], "k")
+    assert c["goal"] == [] and c["prohibitions"] == []
+
+
+def test_episode_card_unchanged_by_constraints_field():
+    c = ho.build_card({"intent_invariants": [{"kind": "prohibition", "text": "不要动线上数据库"}]})
+    assert c["prohibitions"] == ["不要动线上数据库"] and c["constraints"] == []
+    assert "仍然" not in ho.render_card(c)
