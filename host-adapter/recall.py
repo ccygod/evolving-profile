@@ -2877,11 +2877,21 @@ def main():
     # legacy mode still runs the guidance selector. Neither authorizes actions
     # or forces historical recall or long-term publication.
     global ENTRY_GUIDANCE_CONTEXT, ENTRY_GUIDANCE_RECEIPT
+    # C5：压缩后首轮先清去重状态（之前送达的内容模型已看不到），再把交接卡放进锚点位置
+    handoff_context = ""
+    try:
+        from lib.handoff_entry import post_compact_signal, on_post_compact
+        if post_compact_signal(hook_input, source=""):
+            handoff_context, _handoff_receipt = on_post_compact(session_id, hook_input)
+    except Exception:
+        handoff_context = ""
     try:
         entry = (prepare_agent_owned_entry if config.get('agentOwnedGuidance',True) else run_entry_check)(
             hook_input,prompt,memory_policy=memory_policy["guidance_memory_policy"])
         ENTRY_GUIDANCE_CONTEXT = entry.get("context") or ""
         ENTRY_GUIDANCE_RECEIPT = entry.get("receipt") or {}
+        if handoff_context:
+            ENTRY_GUIDANCE_CONTEXT = (ENTRY_GUIDANCE_CONTEXT + "\n" if ENTRY_GUIDANCE_CONTEXT else "") + handoff_context
     except Exception as entry_error:
         from lib.instruction_entry import instruction_block
         ENTRY_GUIDANCE_CONTEXT = instruction_block('user-prompt-submit-fallback') + '\n' + (

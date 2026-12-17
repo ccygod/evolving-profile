@@ -134,6 +134,15 @@ def main():
             debug_log(config, "Compact/resume uses local checkpoint only; skipped semantic recall")
         core = _core_context(config, hook_input)
         context = checkpoint
+        if source == "compact":
+            # C5：压缩后重新注入交接卡（events/handoff.py）；找不到时只用现有检查点
+            try:
+                from lib.handoff_entry import card_block
+                card, _card_receipt = card_block(session_id)
+                if card:
+                    context = card + ("\n" + context if context else "")
+            except Exception:
+                pass
         if memories:
             recall_prefix = "<evolving_profile_resume_recall>\n"
             recall_suffix = "\n</evolving_profile_resume_recall>"

@@ -28,6 +28,8 @@ REDELIVER_AFTER_PROMPTS = 12
 STABLE_ORDER = ("evolving_profile_memory_use_instruction", "evolving_profile_guidance_entry:navigation",
                 "evolving_profile_navigation_map", "ep_knowledge_plane")
 DEDUPABLE = frozenset({"evolving_profile_guidance_entry:navigation", "evolving_profile_navigation_map", "ep_knowledge_plane"})
+# 会话锚点（固定前缀之后、候选之前）：压缩后的交接卡（C5）
+ANCHOR_ORDER = ("evolving_profile_handoff_card",)
 # 末尾的护栏与锚点
 TAIL_ORDER = ("evolving_profile_memory_route",)
 
@@ -165,7 +167,7 @@ def arrange(context: str, *, ledger: InjectionLedger | None = None) -> tuple[str
     """annotate 档排布。返回 (前缀+中段, 末尾护栏与锚点, 统计)。末尾单独返回，便于宿主限长时先保它。
     账本只在内存里更新；真正写出时由调用方 ledger.save()。"""
     blocks = split_blocks(context)
-    stable, middle, tail = {}, [], {}
+    stable, middle, tail, anchor = {}, [], {}, {}
     deduped = []
     for name, body in blocks:
         if name in STABLE_ORDER and name not in stable:
@@ -180,9 +182,11 @@ def arrange(context: str, *, ledger: InjectionLedger | None = None) -> tuple[str
             stable[name] = body
         elif name in TAIL_ORDER and name not in tail:
             tail[name] = body
+        elif name in ANCHOR_ORDER and name not in anchor:
+            anchor[name] = body
         else:
             middle.append(body)
-    head = [stable[n] for n in STABLE_ORDER if n in stable]
+    head = [stable[n] for n in STABLE_ORDER if n in stable] + [anchor[n] for n in ANCHOR_ORDER if n in anchor]
     end = [tail[n] for n in TAIL_ORDER if n in tail]
     stats = {"blocks": [n for n, _ in blocks], "deduped": deduped,
              "stable_prefix_chars": sum(len(b) + 1 for b in head), "middle_chars": sum(len(b) + 1 for b in middle),

@@ -125,7 +125,7 @@ QUOTE_PREVIEW = 200
 TASK_STATE_VALUE = 160
 NOTE_TAG = 'ep_host_fit_note'
 NOTE_RESERVE = 160
-PROTECTED = ('ep_prompt_binding', 'evolving_profile_memory_route')
+PROTECTED = ('ep_prompt_binding', 'evolving_profile_memory_route', 'evolving_profile_handoff_card')
 _CAPS_PATH = _Path(__file__).resolve().parents[2] / 'config' / 'host-capabilities.v1.json'
 
 _ITEM = re.compile(r'^- \[[^\n]*\n?(?:(?:  |\t)[^\n]*\n?)*', re.M)
