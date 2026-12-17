@@ -22,6 +22,8 @@ const targets: Record<string, string> = {
   evaluate_agent_process_memory:"agent-process-memory-compatibility-gate",
   record_agent_process_draft:"agent-process-memory-reusable-process-strategy",
   prepare_agent_process_context:"agent-packet", rag_search:"rag-root",
+  // EP 7.0 四入口：ep_find 归到召回分支（各通道明细在活动日志子记录里），ep_read 归到原文回读
+  ep_find:"user-memory-recall", ep_read:"user-memory-read-source",
 };
 const scenarioTools = new Set(["search_scenario_summary","read_scenario_summary","search_scenario_contexts","read_context_summary","scenario_gate"]);
 export function projectToolBranches(events: any[], english: boolean): Map<string, TopologyBranchSummary> {
@@ -33,7 +35,7 @@ export function projectToolBranches(events: any[], english: boolean): Map<string
     if (seen.has(key)) continue;
     seen.add(key);
     if (/^(agent_|read_agent)/.test(event.tool)) priorLane="agent";
-    else if (/^(user_|read_source|find_sources|read_research)/.test(event.tool)) priorLane="user";
+    else if (/^(user_|read_source|find_sources|read_research|ep_find|ep_read)/.test(event.tool)) priorLane="user";
     const scenarioLane = event.memory_plane || event.purpose || event.scenario_plane || priorLane;
     const target = scenarioTools.has(event.tool)
       ? (["agent", "agent_process"].includes(scenarioLane) ? "agent-process-memory-agent-scenario-summary" : "user-memory-scenario-summary")

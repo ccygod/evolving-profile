@@ -53,6 +53,24 @@ LEGACY_MAP: dict[str, tuple[str, str]] = {
     "kb_note": ("ep_write", "target=\"kb_note\", payload={…}"),
     "kb_ledger": ("ep_write", "target=\"kb_ledger\", payload={action,…}（只读台账用命令行 ep ledger）"),
 }
+# 第二轮：Codex 原先单列的 13 个写入/记录类工具并入 ep_write（target 用 kind 短名或旧名，payload 与旧工具参数相同）。
+# 权限不放宽：受治理宿主原先调不到的，经 ep_write 也调不到（适配器 _facade_authorize）。
+WRITE_ALIAS_MAP: dict[str, tuple[str, str]] = {
+    "record_agent_process_draft": ("ep_write", "target=\"process_draft\", payload={…}"),
+    "promote_agent_process_memory": ("ep_write", "target=\"process_promote\", payload={…}"),
+    "record_agent_trajectory": ("ep_write", "target=\"trajectory\", payload={…}"),
+    "prepare_agent_process_context": ("ep_write", "target=\"process_context\", payload={…}"),
+    "write_agent_process_workspace": ("ep_write", "target=\"process_workspace\", payload={…}"),
+    "revalidate_agent_process_memory": ("ep_write", "target=\"process_revalidate\", payload={…}"),
+    "evaluate_agent_process_memory": ("ep_write", "target=\"process_evaluate\", payload={…}"),
+    "manage_agent_process_rollout": ("ep_write", "target=\"process_rollout\", payload={…}"),
+    "record_agent_capability_observation": ("ep_write", "target=\"capability_observation\", payload={…}"),
+    "record_evidence_decision": ("ep_write", "target=\"evidence_decision\", payload={…}"),
+    "update_task_state": ("ep_write", "target=\"task_state\", payload={…}"),
+    "review_operation_risk": ("ep_write", "target=\"operation_risk\", payload={…}"),
+    "audit_thread_history": ("ep_write", "target=\"thread_audit\", payload={…}"),
+}
+LEGACY_MAP.update(WRITE_ALIAS_MAP)
 
 _RO = {"readOnlyHint": True, "destructiveHint": False, "openWorldHint": False}
 _ID = {"type": "string", "description": "当前 Prompt 的 check_id，原样传入（用于归因）"}
@@ -107,10 +125,12 @@ STATUS_TOOL = {
 }
 WRITE_TOOL = {
     "name": "ep_write",
-    "description": ("写知识库：target=kb_propose（提案）/ kb_note（纠正、缺口、冲突信号）/ kb_ledger（台账标注）；"
-                    "payload 与旧工具参数相同，约束不变。沉淀前先 ep_read 读《沉淀与提炼说明书》；只在用户明确要求时写。"),
+    "description": ("写：知识库 target=kb_propose（提案）/ kb_note（纠正、缺口、冲突信号）/ kb_ledger（台账标注），沉淀前先读《沉淀与提炼说明书》、只在用户明确要求时写；"
+                    "过程经验与任务记录 target=process_draft / process_promote / trajectory / process_context / process_workspace / "
+                    "process_revalidate / process_evaluate / process_rollout / capability_observation / evidence_decision / task_state / "
+                    "operation_risk / thread_audit（也可写旧工具名）。payload 与旧工具参数相同，约束与权限不变。"),
     "inputSchema": {"type": "object", "additionalProperties": False, "properties": {
-        "target": {"type": "string", "enum": ["kb_propose", "kb_note", "kb_ledger"]},
+        "target": {"type": "string"},
         "payload": {"type": "object"}, "check_id": _ID}, "required": ["target", "payload"]},
     "annotations": {"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False},
 }
@@ -156,7 +176,7 @@ def _hinted(tool: dict) -> dict:
 
 
 def apply_surface(tools: list[dict], mode: str) -> list[dict]:
-    """按暴露方式改写 tools/list。facade 只隐藏已映射的 30 个旧工具；没有映射的（过程记忆写入等）照常列出。"""
+    """按暴露方式改写 tools/list。facade 隐藏已映射的旧工具（30 个读/知识库工具 + 第二轮并入 ep_write 的 13 个写入/记录工具）。"""
     if mode == "legacy":
         return list(tools)
     if mode == "both":

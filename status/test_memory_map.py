@@ -185,6 +185,33 @@ class MemoryMapTest(unittest.TestCase):
         self.assertEqual(value['by_tool']['read_source']['calls'], 1)
         self.assertEqual(value['by_tool']['find_sources']['returned'], 2)
 
+    def test_time_window_activity_counts_entry_calls_but_not_their_channel_rows(self):
+        value = self.module._time_window_tool_activity(
+            '2026-09-20T10:00:00+00:00',
+            [{'check_id':'prompt-a','prompt_binding':{'session_id':'s','turn_id':'t','hook_invocation_id':'prompt-a'},'tool_events':[]}],
+            global_activity=[
+                {'tool': 'mcp__evolving_profile_controller__ep_find', 'at': '2026-09-20T10:01:30+00:00', 'check_id':'prompt-a',
+                 'returned_count': 4, 'via_alias': False, 'tool_surface': 'facade'},
+                {'record_type': 'facade_channel', 'tool': 'ep_find:user_recall', 'at': '2026-09-20T10:01:30+00:00',
+                 'check_id':'prompt-a', 'returned_count': 4},
+                {'tool': 'mcp__evolving_profile_controller__ep_read', 'at': '2026-09-20T10:01:45+00:00', 'check_id':'prompt-a', 'returned_count': 1},
+            ],
+            window_minutes=2,
+        )
+        self.assertEqual(set(value['by_tool']), {'ep_find', 'ep_read'})
+        self.assertEqual(value['by_tool']['ep_find']['returned'], 4)
+        self.assertEqual(value['events'][0]['tool_surface'], 'facade')
+
+    def test_guidance_window_counts_preference_items_returned_by_ep_find(self):
+        value=self.module._time_window_guidance_activity(
+            '2026-09-20T10:00:00+00:00',[],[],window_minutes=2,global_activity=[
+                {'tool':'ep_find','at':'2026-09-20T10:00:45+00:00','session_id':'s','turn_id':'t','check_id':'prompt-a',
+                 'memory_ids':['m1','pref:codex:abc','pref:starter:1']}],
+            prompt_binding={'session_id':'s','turn_id':'t','hook_invocation_id':'prompt-a'})
+        self.assertEqual(value['event_count'],1)
+        self.assertEqual(value['returned_count'],2)
+        self.assertEqual(value['events'][0]['tool'],'ep_find')
+
     def test_scenario_tool_observation_keeps_bound_ids_and_hides_unattributed_ids(self):
         value = self.module._time_window_tool_activity(
             '2026-09-20T10:00:00+00:00',

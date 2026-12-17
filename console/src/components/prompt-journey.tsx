@@ -161,7 +161,8 @@ export function PromptJourney({ row, english }: { row: Json; english: boolean })
     const unboundFor = (tools?: string[]) => (tools?.length ? unbound.filter((c) => tools.includes(c.tool)) : []);
     for (const n of NODES) {
       if (mode === "stats") {
-        const used = (n.tools ?? []).map((x) => stats?.tools?.[x]).filter(Boolean);
+        // 旧名直接调用 + 经四入口（ep_find 等）调到的同一实现（tool-stats 的 channels）合起来看
+        const used = (n.tools ?? []).flatMap((x) => [stats?.tools?.[x], stats?.channels?.[x]]).filter(Boolean);
         const total = used.reduce((s: number, x: Json) => s + x.calls, 0);
         const avg = used.length ? Math.round(used.reduce((s: number, x: Json) => s + (x.avg_ms ?? 0) * x.calls, 0) / Math.max(1, total)) : null;
         out[n.id] = { state: total ? "done" : n.tools?.length ? "idle" : "none", calls: [], badge: total ? `${total}${t(english, " 次", "×")} · ${ms(avg)}` : undefined };

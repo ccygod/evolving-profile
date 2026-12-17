@@ -2957,6 +2957,41 @@ def _route_receipt_value(args):
             'coverage_contract': receipt.get('coverage_contract'), 'unresolved': receipt.get('unresolved'), 'tool_events': events}
 
 
+def _record_evidence_decision_reply(args):
+    value=record_decision(EVIDENCE_DECISION_ROOT,args or {})
+    return {'content':[{'type':'text','text':json.dumps(value,ensure_ascii=False)}],'isError':False}
+
+
+def _update_task_state_reply(args):
+    args=dict(args or {});session_id=args.pop('session_id');turn_id=args.pop('turn_id',None);check_id=args.pop('check_id',None)
+    expected_version=args.pop('expected_version',None);update_reason=args.pop('update_reason','agent_update')
+    value=TaskStateStore(TASK_STATE_ROOT).update(session_id,args,turn_id,check_id,expected_version=expected_version,update_reason=update_reason)
+    return {'content':[{'type':'text','text':json.dumps(value,ensure_ascii=False)}],'isError':False}
+
+
+def _review_operation_risk_reply(args):
+    return _process_reply(jev_caller_view(jev_review(['operation_risk'], {**(args or {}), 'tool': 'review_operation_risk'})))
+
+
+def _memory_lifecycle_value(args):
+    """四入口第二轮：盘点通道（SQL 扫描）返回的记忆单元不经 API 的取代过滤，这里按 id 只读补查取代链。"""
+    ids=[str(uuid.UUID(str(i))) for i in (args.get('ids') or [])[:500]]
+    if not ids:
+        return {}
+    from lib.exhaustive_query import _connect
+    conn=_connect()
+    try:
+        cur=conn.cursor()
+        cur.execute('SET TRANSACTION READ ONLY')
+        cur.execute("SELECT id::text, COALESCE(superseded_by_id::text, metadata->>'ep_superseded_by'), metadata->>'ep_superseded_at' "
+                    "FROM public.memory_units WHERE id = ANY(%s::uuid[])", (ids,))
+        return {row[0]: {'superseded_by': row[1], 'superseded_at': row[2]} for row in cur.fetchall()}
+    finally:
+        try:conn.rollback()
+        except Exception:pass
+        conn.close()
+
+
 def _facade_backend():
     """旧工具名 -> 实现函数（收参数字典，返回结果字典）。"""
     def wrap(fn):
@@ -2985,6 +3020,21 @@ def _facade_backend():
         'rag_search': lambda a: search_external_rag(str(a.get('query') or ''), limit=int(a.get('limit') or 8), min_relevance=a.get('minimum_relevance')),
         'memory_check': lambda a: memory_check_route(a),
         'chunk_read': _chunk_read_value, 'route_receipt': _route_receipt_value,
+        'memory_lifecycle': _memory_lifecycle_value,
+        # 第二轮：Codex 原先单列的 13 个写入/记录类工具，经 ep_write(target/kind) 转调；权限判断在 facade_call
+        'record_agent_process_draft': wrap(record_agent_process_draft),
+        'promote_agent_process_memory': wrap(promote_agent_process_memory),
+        'record_agent_trajectory': wrap(record_agent_trajectory),
+        'prepare_agent_process_context': wrap(prepare_agent_process_context),
+        'write_agent_process_workspace': wrap(write_agent_process_workspace),
+        'revalidate_agent_process_memory': wrap(revalidate_agent_process_memory),
+        'evaluate_agent_process_memory': wrap(evaluate_agent_process_memory),
+        'manage_agent_process_rollout': wrap(manage_agent_process_rollout),
+        'record_agent_capability_observation': wrap(record_agent_capability_observation),
+        'record_evidence_decision': wrap(_record_evidence_decision_reply),
+        'update_task_state': wrap(_update_task_state_reply),
+        'review_operation_risk': wrap(_review_operation_risk_reply),
+        'audit_thread_history': wrap(audit_thread_history),
     }
 
 
@@ -3014,12 +3064,53 @@ def _surface_instructions():
         return GUIDANCE_INSTRUCTIONS
 
 
+def _facade_authorize(tool):
+    """ep_write 转调的旧工具沿用原有权限：受治理宿主只能调到原先就授权给它的那几个。"""
+    from lib.host_integration.policy import governed_mode, allowed_tool_names
+    return (not governed_mode()) or tool in allowed_tool_names({}, {})
+
+
+def _write_facade_channels(entry, channels, args):
+    """四入口活动日志的子记录：每路通道一条（通道名、耗时、返回条数、是否超时；参数只记名字/类型/长度）。
+
+    tool 写成 "<入口>:<旧实现>"，旧统计按 tool 聚合时不会把它算成旧名调用，也不会重复计入入口本身；
+    record_type=facade_channel、parent_tool_call_id 指向主记录。开关 EVOLVING_PROFILE_FACADE_CHANNEL_LOG=0 关闭。"""
+    if not channels or os.environ.get('EVOLVING_PROFILE_FACADE_CHANNEL_LOG', '1').strip().lower() in {'0', 'false', 'off', 'no'}:
+        return
+    try:
+        call = CURRENT_TOOL_CALL or {}
+        check_id = str((args or {}).get('check_id') or '').strip() if isinstance(args, dict) else ''
+        host_id = _resolve_host_id()
+        surface = _tool_surface().get('mode')
+        at = datetime.datetime.now(datetime.timezone.utc).isoformat()
+        root = Path.home()/'.evolving-profile/audit'
+        root.mkdir(parents=True, exist_ok=True)
+        with (root/'mcp-tool-activity.jsonl').open('a', encoding='utf-8') as stream:
+            for channel in channels:
+                row = {'at': at, 'record_type': 'facade_channel', 'tool': f"{entry}:{channel.get('channel_tool')}",
+                       'parent_tool': entry, 'parent_tool_call_id': call.get('tool_call_id'), 'check_id': check_id,
+                       'host_id': host_id, 'caller_host': host_id, 'tool_surface': surface, 'via_alias': False,
+                       'alias_of': None, 'failed': bool(channel.get('error')) and channel.get('error') != 'module_disabled',
+                       'status': 'partial' if channel.get('timed_out') else ('failed' if channel.get('error') else 'ok'),
+                       **{k: channel.get(k) for k in ('channel_tool', 'channel_kind', 'latency_ms', 'returned_count',
+                                                       'timed_out', 'fallback', 'argument_summary')}}
+                if channel.get('error'):
+                    row['error'] = mask_text(str(channel['error']))[:300]
+                stream.write(json.dumps(row, ensure_ascii=False) + '\n')
+    except Exception:
+        pass
+
+
 def facade_call(name, args):
-    """四入口的 MCP 实现：返回 MCP content 包。"""
+    """四入口的 MCP 实现：返回 MCP content 包（宿主收到紧凑形态；verbose 时给完整值）。"""
     from lib import tool_facade
     from lib.tool_facade_surface import contract_text
     value = tool_facade.dispatch(name, args, _facade_backend(), verbose=RESPONSE_VERBOSE, surface=_tool_surface(),
-                                 contract_text=contract_text(), research_exists=_research_exists)
+                                 contract_text=contract_text(), research_exists=_research_exists,
+                                 authorize=_facade_authorize)
+    _write_facade_channels(name, value.pop('_channels', None), args)
+    if not RESPONSE_VERBOSE:
+        value = tool_facade.compact_for_host(value, query=str((args or {}).get('query') or '') if isinstance(args, dict) else '')
     value['adapter_version'] = VERSION
     return {'content': [{'type': 'text', 'text': json.dumps(value, ensure_ascii=False, default=str)}],
             'isError': False}
@@ -3231,13 +3322,9 @@ for line in (_stdin_lines() if __name__ == "__main__" else ()):
             elif params.get('name') in ('catalog_list','catalog_search','catalog_read'):
                 reply(message_id,catalog_result(params.get('name'),params.get('arguments') or {}))
             elif params.get('name') == 'record_evidence_decision':
-                value=record_decision(EVIDENCE_DECISION_ROOT,params.get('arguments') or {})
-                reply(message_id,{'content':[{'type':'text','text':json.dumps(value,ensure_ascii=False)}],'isError':False})
+                reply(message_id,_record_evidence_decision_reply(params.get('arguments') or {}))
             elif params.get('name') == 'update_task_state':
-                args=dict(params.get('arguments') or {});session_id=args.pop('session_id');turn_id=args.pop('turn_id',None);check_id=args.pop('check_id',None)
-                expected_version=args.pop('expected_version',None);update_reason=args.pop('update_reason','agent_update')
-                value=TaskStateStore(TASK_STATE_ROOT).update(session_id,args,turn_id,check_id,expected_version=expected_version,update_reason=update_reason)
-                reply(message_id,{'content':[{'type':'text','text':json.dumps(value,ensure_ascii=False)}],'isError':False})
+                reply(message_id,_update_task_state_reply(params.get('arguments') or {}))
             elif params.get('name') == 'read_context_summary':
                 # Hidden compatibility alias; new hosts use read_scenario_summary.
                 reply(message_id, read_context_summary(params.get('arguments') or {}))
@@ -3260,7 +3347,7 @@ for line in (_stdin_lines() if __name__ == "__main__" else ()):
             elif params.get('name') == 'rag_search':
                 reply(message_id, {'content':[{'type':'text','text':json.dumps(search_external_rag(str((params.get('arguments') or {}).get('query') or ''), limit=int((params.get('arguments') or {}).get('limit') or 8),min_relevance=(params.get('arguments') or {}).get('minimum_relevance')),ensure_ascii=False)}],'isError':False})
             elif params.get('name') == 'review_operation_risk':
-                reply(message_id, _process_reply(jev_caller_view(jev_review(['operation_risk'], {**(params.get('arguments') or {}), 'tool': 'review_operation_risk'}))))
+                reply(message_id, _review_operation_risk_reply(params.get('arguments') or {}))
             elif params.get('name') == 'record_agent_trajectory':
                 reply(message_id, record_agent_trajectory(params.get('arguments') or {}))
             elif params.get('name') == 'record_agent_process_draft':
@@ -3296,7 +3383,13 @@ for line in (_stdin_lines() if __name__ == "__main__" else ()):
             elif params.get("name") in ("user_recall", "recall"):
                 reply(message_id, evidence_recall(params.get("arguments") or {}))
             elif params.get('name') in ('ep_find', 'ep_read', 'ep_status', 'ep_write'):
-                reply(message_id, facade_call(params['name'], params.get('arguments') or {}))
+                from lib.tool_facade import FacadePermissionError
+                try:
+                    facade_reply = facade_call(params['name'], params.get('arguments') or {})
+                except FacadePermissionError:
+                    reply(message_id, error={'code': -32001, 'message': 'tool_not_authorized'})
+                else:
+                    reply(message_id, facade_reply)
             else:
                 raise ValueError("unknown tool")
         else:

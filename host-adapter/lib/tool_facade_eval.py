@@ -47,8 +47,11 @@ def eval_backend(mcp) -> dict:
     return backend
 
 
-def _candidates(value: dict) -> list[dict]:
-    """ep_find 的 verbose 结果 -> memory_eval.judge 要的候选（id、出处、正文、时间、置信度）。顺序与 items 一致。"""
+def _candidates(value: dict, shown: dict | None = None) -> list[dict]:
+    """ep_find 的 verbose 结果 -> memory_eval.judge 要的候选（id、出处、正文、时间、置信度）。顺序与 items 一致。
+
+    正文：记忆行用召回原文（与直调同一份），其余用宿主实际看到的预览（shown = compact_for_host 的结果）；
+    history[] 里已被取代的旧值也算返回给宿主的候选，带上取代信息交给判分（不藏）。"""
     out = []
     raw_text = {}
     for run in value.get("backend_results") or []:
@@ -56,16 +59,29 @@ def _candidates(value: dict) -> list[dict]:
         for m in v.get("memories") or []:
             if isinstance(m, dict) and m.get("id"):
                 raw_text[m["id"]] = m
-    for item in value.get("items") or []:
+    visible = tool_facade.expand_rows(shown) if shown else []
+    rows = list(value.get("items") or [])
+    for i, item in enumerate(rows + list(value.get("history") or [])):
         m = raw_text.get(item.get("id")) or {}
-        out.append({"id": item.get("id", "").split(":", 1)[1] if str(item.get("id", "")).startswith(("pref:", "chunk:")) else item.get("id"),
-                    "document_id": item.get("document_id") or m.get("document_id"),
-                    "chunk_id": item.get("chunk_id") or m.get("chunk_id") or (item["id"][6:] if str(item.get("id", "")).startswith("chunk:") else None),
-                    "refs": [*(item.get("source_memory_ids") or m.get("source_memory_ids") or [])],
-                    "text": m.get("text") or item.get("preview"), "mentioned_at": m.get("mentioned_at") or item.get("time"),
-                    "superseded_by": m.get("superseded_by"), "confidence": item.get("confidence"),
-                    "relevance_level": m.get("relevance_level"), "kind": item.get("kind"), "via": item.get("via")})
+        seen = visible[i] if i < len(visible) and i < len(rows) else item
+        cand = {"id": item.get("id", "").split(":", 1)[1] if str(item.get("id", "")).startswith(("pref:", "chunk:")) else item.get("id"),
+                "document_id": item.get("document_id") or m.get("document_id"),
+                "chunk_id": item.get("chunk_id") or m.get("chunk_id") or (item["id"][6:] if str(item.get("id", "")).startswith("chunk:") else None),
+                "refs": [*(item.get("source_memory_ids") or m.get("source_memory_ids") or [])],
+                "text": m.get("text") or seen.get("preview") or item.get("preview"), "mentioned_at": m.get("mentioned_at") or item.get("time"),
+                "superseded_by": m.get("superseded_by") or item.get("superseded_by"), "confidence": item.get("confidence"),
+                "relevance_level": m.get("relevance_level"), "kind": item.get("kind"), "via": item.get("via")}
+        if item.get("status") == "superseded":
+            cand.update(lifecycle_checked=True, superseded=True, superseded_at=item.get("superseded_at"))
+        out.append(cand)
     return out
+
+
+def host_text(value: dict, query: str = "") -> str:
+    """宿主实际收到的文本：四入口紧凑形态再过一遍 MCP 的宿主投影（与直调口径一致）。"""
+    from lib.host_projection import project
+    shown = tool_facade.compact_for_host(value, query=query)
+    return json.dumps(project("ep_find", shown), ensure_ascii=False, separators=(",", ":")), shown
 
 
 def make_reader(env, *, kinds=None, backend=None):
@@ -79,13 +95,16 @@ def make_reader(env, *, kinds=None, backend=None):
         if q.get("as_of") and as_of_mode() == "native":
             args["as_of"] = q["as_of"]
         value = tool_facade.ep_find(args, backend, verbose=True)
-        shown = {k: v for k, v in value.items() if k != "backend_results"}
-        text = json.dumps(shown, ensure_ascii=False, separators=(",", ":"))
+        text, shown = host_text(value, q["question"])
         failed = value["coverage"].get("failed") or []
-        return {"candidates": _candidates(value), "payload_text": text, "full_chars": len(text),
+        read = {"candidates": _candidates(value, shown), "payload_text": text, "full_chars": len(text),
                 "error": None if len(failed) < len(value["coverage"].get("by_source") or [1]) else "all_sources_failed",
                 "discovered_count": None, "as_of_native": bool(args.get("as_of")), "route": value.get("route"),
                 "coverage": value.get("coverage"), "outcome": value.get("outcome")}
+        # 与直调同一口径：带 as_of 且有 must_not 的题，给含旧值字面的候选补查库里的取代时刻（只读）。
+        # 第一轮没有这一步，17 道题因此被误判为"返回了被取代的旧值"（见第二轮报告）。
+        mark = getattr(env, "_mark_lifecycle", None)
+        return mark(read, q) if mark else read
     reader.reader_name = "ep_find"
     return reader
 

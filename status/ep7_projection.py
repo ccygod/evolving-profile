@@ -1018,6 +1018,143 @@ def switches_projection(root: Path | None = None, registry: dict | None = None) 
 
 # --------------------------------------------------------------------------- 总览与路由
 
+# --------------------------------------------------------------------------- 工具用量（旧名、四入口、通道）
+
+ENTRY_TOOLS = ("ep_find", "ep_read", "ep_status", "ep_write")
+
+
+def _legacy_map() -> dict:
+    """旧工具名 -> 四入口名；能导入 host-adapter 的对照表就用它，否则只靠活动日志里的 alias_of。"""
+    _ensure_path(host_adapter_root())
+    try:
+        from lib.tool_facade_surface import LEGACY_MAP
+        return {name: entry for name, (entry, _how) in LEGACY_MAP.items()}
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+def _tail_rows(path: Path, limit: int):
+    from collections import deque
+    try:
+        with path.open(encoding="utf-8", errors="replace") as handle:
+            lines = deque(handle, maxlen=limit)
+    except OSError:
+        return []
+    out = []
+    for line in lines:
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(row, dict):
+            out.append(row)
+    return out
+
+
+def _pct(values, q):
+    values = sorted(v for v in values if isinstance(v, (int, float)))
+    return values[min(len(values) - 1, int(q * len(values)))] if values else None
+
+
+def tool_usage_projection(root: Path | None = None, hours: int = 24 * 7, limit: int = 20000, legacy_map: dict | None = None) -> dict:
+    """活动日志按工具统计：旧名与四入口可分开看（by_tool）也可合并看（merged：旧名并到它对应的入口）；
+    四入口的通道子记录（record_type=facade_channel）单列 by_channel（调用、超时、失败、空返回、耗时）；
+    选错分析：同一 check_id 里某次调用空返回、紧接着换了别的工具（T1 口径"先空后换"），按原名与合并名各数一遍。"""
+    path = (root or state_root()) / "audit/mcp-tool-activity.jsonl"
+    if not path.is_file():
+        return unavailable("活动日志不存在")
+    mapping = _legacy_map() if legacy_map is None else legacy_map
+    since = dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=hours)
+
+    def when(row):
+        try:
+            at = dt.datetime.fromisoformat(str(row.get("at")).replace("Z", "+00:00"))
+        except ValueError:
+            return None
+        return at if at.tzinfo else at.replace(tzinfo=dt.timezone.utc)
+
+    by_tool, merged, channels, surfaces = {}, {}, {}, Counter()
+    per_prompt: dict[str, list] = {}
+    parent_hits: dict[str, list] = {}
+    for row in _tail_rows(path, limit):
+        at = when(row)
+        if at is None or at < since:
+            continue
+        tool = str(row.get("tool") or "unknown").rsplit("__", 1)[-1]
+        returned = int(row.get("returned_count") or 0)
+        failed = bool(row.get("failed"))
+        if row.get("record_type") == "facade_channel":
+            name = str(row.get("channel_tool") or tool.split(":", 1)[-1])
+            bucket = channels.setdefault(name, {"calls": 0, "timed_out": 0, "failed": 0, "empty": 0, "returned": 0,
+                                                "kind": row.get("channel_kind"), "parents": Counter(), "_ms": []})
+            bucket["calls"] += 1
+            bucket["timed_out"] += int(bool(row.get("timed_out")))
+            bucket["failed"] += int(failed and not row.get("timed_out"))
+            bucket["empty"] += int(returned == 0 and not failed and not row.get("timed_out"))
+            bucket["returned"] += returned
+            bucket["parents"][str(row.get("parent_tool") or "?")] += 1
+            bucket["_ms"].append(row.get("latency_ms"))
+            if row.get("parent_tool_call_id"):
+                parent_hits.setdefault(str(row["parent_tool_call_id"]), []).append((name, returned))
+            continue
+        entry = tool if tool in ENTRY_TOOLS else (row.get("alias_of") or mapping.get(tool))
+        legacy = tool not in ENTRY_TOOLS and bool(entry)
+        bucket = by_tool.setdefault(tool, {"calls": 0, "failed": 0, "empty": 0, "returned": 0, "entry": entry,
+                                           "legacy_name": legacy, "last_at": None})
+        bucket["calls"] += 1
+        bucket["failed"] += int(failed)
+        bucket["empty"] += int(returned == 0 and not failed)
+        bucket["returned"] += returned
+        bucket["last_at"] = max(bucket["last_at"] or "", str(row.get("at")))
+        group = entry or tool
+        m = merged.setdefault(group, {"calls": 0, "via_new_name": 0, "via_legacy_name": 0, "failed": 0, "empty": 0, "legacy_tools": Counter()})
+        m["calls"] += 1
+        m["failed"] += int(failed)
+        m["empty"] += int(returned == 0 and not failed)
+        if legacy:
+            m["via_legacy_name"] += 1
+            m["legacy_tools"][tool] += 1
+        else:
+            m["via_new_name"] += 1
+        surfaces[str(row.get("tool_surface") or "unrecorded")] += 1
+        cid = str(row.get("check_id") or "")
+        if cid:
+            per_prompt.setdefault(cid, []).append((str(row.get("at")), tool, group, returned, failed))
+    if not by_tool and not channels:
+        return unavailable("窗口内没有工具调用", window_hours=hours)
+    raw_switch, merged_switch = Counter(), Counter()
+    for calls in per_prompt.values():
+        calls.sort()
+        for (_, tool, group, returned, failed), (_, tool2, group2, _r2, _f2) in zip(calls, calls[1:]):
+            if returned == 0 and not failed:
+                if tool2 != tool:
+                    raw_switch[f"{tool}→{tool2}"] += 1
+                if group2 != group:
+                    merged_switch[f"{group}→{group2}"] += 1
+    # 通道层面的"路由多查/选错"：同一次入口调用里该通道空返回、别的通道有返回
+    for hits in parent_hits.values():
+        any_hit = any(r > 0 for _, r in hits)
+        for name, r in hits:
+            if r == 0 and any_hit:
+                channels[name]["empty_while_other_hit"] = channels[name].get("empty_while_other_hit", 0) + 1
+    for bucket in channels.values():
+        ms = bucket.pop("_ms")
+        bucket["latency_ms_p50"], bucket["latency_ms_p90"] = _pct(ms, 0.5), _pct(ms, 0.9)
+        bucket["parents"] = dict(bucket["parents"])
+    for bucket in merged.values():
+        bucket["legacy_tools"] = dict(bucket["legacy_tools"].most_common(20))
+    total = sum(b["calls"] for b in by_tool.values())
+    legacy_calls = sum(b["calls"] for b in by_tool.values() if b["legacy_name"])
+    return ok(window_hours=hours, total_calls=total, legacy_name_calls=legacy_calls,
+              entry_calls=sum(b["calls"] for t, b in by_tool.items() if t in ENTRY_TOOLS),
+              channel_rows=sum(b["calls"] for b in channels.values()), by_surface=dict(surfaces),
+              by_tool=dict(sorted(by_tool.items(), key=lambda kv: -kv[1]["calls"])[:60]),
+              merged=dict(sorted(merged.items(), key=lambda kv: -kv[1]["calls"])[:30]),
+              by_channel=dict(sorted(channels.items(), key=lambda kv: -kv[1]["calls"])),
+              wrong_choice={"definition": "同一 check_id 内某次调用空返回后紧接着换了工具（先空后换）",
+                            "raw": dict(raw_switch.most_common(20)), "merged": dict(merged_switch.most_common(20))})
+
+
 def overview_projection() -> dict:
     """全链路图各节点的角标：只摘各投影的一两个数。"""
     e, t, o, s = (cached(key, fn) for key, fn in (("eval", eval_projection), ("trace", trace_projection),
@@ -1056,6 +1193,7 @@ ROUTES = {
     "/api/ep7/budget": lambda: cached("budget", budget_projection),
     "/api/ep7/utility": lambda: cached("utility", utility_projection, 60),
     "/api/ep7/switches": lambda: cached("switches", switches_projection, 60),
+    "/api/ep7/tool-usage": lambda: cached("tool_usage", tool_usage_projection, 30),
 }
 
 

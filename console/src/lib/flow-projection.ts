@@ -125,7 +125,7 @@ export function projectFlowAudit(prompt: FlowPrompt, qualityMode: MemoryQualityM
   const history = prompt.historical_audit;
   const promptToolEvents = mergeToolReceipts(prompt.memory_route_receipt?.tool_events ?? []);
   const boundHistory = promptToolEvents.filter(event =>
-    ["recall", "user_recall", "research", "user_research", "read_research", "read_source", "find_sources", "search_scenario_summary", "search_scenario_contexts", "read_scenario_summary", "read_context_summary", "scenario_gate"].includes(event.tool ?? ""));
+    ["recall", "user_recall", "research", "user_research", "read_research", "read_source", "find_sources", "search_scenario_summary", "search_scenario_contexts", "read_scenario_summary", "read_context_summary", "scenario_gate", "ep_find", "ep_read"].includes(event.tool ?? ""));
   const actualEvents = boundHistory.length ? boundHistory :
     prompt.time_window_activity?.boundary === "same_prompt_binding_only" ? prompt.time_window_activity.events ?? [] : [];
   const observedToolEvents = promptToolEvents.length ? promptToolEvents : actualEvents;

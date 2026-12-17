@@ -63,6 +63,10 @@ function routeName(tool: string): string {
     find_sources: "user_find_sources",
     agent_recall: "agent_recall",
     agent_research: "agent_research",
+    ep_find: "ep_find",
+    ep_read: "ep_read",
+    ep_status: "ep_status",
+    ep_write: "ep_write",
   };
   return map[tool] ?? tool;
 }
@@ -73,6 +77,10 @@ function classify(tool: string): { plane: MemoryQualityPlane; dimension: string;
     return {plane:"agent_process",dimension:"process_memory",stage};
   }
   if (tool==="rag_search") return {plane:"external_rag",dimension:"external_documents",stage:"retrieve"};
+  // EP 7.0 四入口：ep_find 是检索、ep_read 是回读、ep_write 是写入（各通道明细在活动日志子记录里）
+  if (tool==="ep_find") return {plane:"user_memory",dimension:"facts_experiences_entities",stage:"retrieve"};
+  if (tool==="ep_read") return {plane:"user_memory",dimension:"facts_and_experiences",stage:"readback"};
+  if (tool==="ep_write") return {plane:"user_memory",dimension:"knowledge_and_process_writes",stage:"capture"};
   if (tool === "read_agent_process_memory") return { plane: "agent_process", dimension: "process_memory", stage: "readback" };
   if (tool === "read_preference_unit") return { plane: "user_memory", dimension: "preferences", stage: "readback" };
   if (tool.startsWith("agent_")) return { plane: "agent_process", dimension: "process_memory", stage: "retrieve" };
