@@ -1374,20 +1374,11 @@ def _attribution_headers():
 
 
 def _record_client_info(params):
-    """只记录 initialize 的 clientInfo（名字与版本，截断），供以后核对宿主名映射。"""
+    """只记下 initialize 的 clientInfo（名字与版本，截断），随 mcp_initialize_prepared 回执一起落盘，供以后核对宿主名映射。"""
     global CLIENT_INFO
     info = (params or {}).get('clientInfo') if isinstance(params, dict) else None
     CLIENT_INFO = {k: str(v)[:80] for k, v in (info or {}).items() if k in ('name', 'version', 'title')} if isinstance(info, dict) else {}
-    try:
-        target = Path.home() / '.evolving-profile/audit/mcp-client-info.jsonl'
-        if target.exists() and target.stat().st_size > 1_000_000:
-            target.replace(target.with_suffix('.jsonl.1'))
-        with target.open('a', encoding='utf-8') as stream:
-            stream.write(json.dumps({'at': datetime.datetime.now(datetime.timezone.utc).isoformat(), 'client_info': CLIENT_INFO,
-                                     'host_env': str(os.environ.get('EVOLVING_PROFILE_HOST_ID') or ''), 'pid': os.getpid()},
-                                    ensure_ascii=False) + '\n')
-    except OSError:
-        pass
+    return CLIENT_INFO
 
 
 def _record_failed_tool_call(tool, args, error, event_at):
@@ -3167,8 +3158,8 @@ for line in (_stdin_lines() if __name__ == "__main__" else ()):
         method = request.get("method")
         message_id = request.get("id")
         if method == "initialize":
-            _record_client_info(request.get("params"))
-            try:record_instruction(Path.home()/'.evolving-profile/guidance-v1/instruction-receipts','mcp_initialize_prepared','mcp-server',{'pid':os.getpid()})
+            client_info = _record_client_info(request.get("params"))
+            try:record_instruction(Path.home()/'.evolving-profile/guidance-v1/instruction-receipts','mcp_initialize_prepared','mcp-server',{'pid':os.getpid(), **({'client_info':client_info} if client_info else {})})
             except Exception:pass
             reply(message_id, {"protocolVersion": "2024-11-05", "capabilities": {"tools": {}}, "serverInfo": {"name": "evolving-profile-controller-mcp", "version": VERSION}, "instructions": _surface_instructions()})
         elif method == "notifications/initialized":
