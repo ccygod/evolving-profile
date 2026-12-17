@@ -441,6 +441,58 @@ class SwitchesProjectionTest(unittest.TestCase):
         self.assertEqual(rows["m_none"]["source"], "尚未接线")
         self.assertEqual(out["counts"]["total"], 6)
 
+    def test_wiring_object_is_returned_per_switch(self):
+        reg = json.loads(json.dumps(REGISTRY))
+        reg["mechanisms"][0]["wiring"] = {"status": "unwired", "effect_of_flipping": "无", "note": "没有读取方"}
+        out = ep7.switches_projection(self.root, registry=reg)
+        rows = {r["mechanism"]: r for r in out["rows"]}
+        self.assertEqual(rows["m_env"]["wiring"], {"status": "unwired", "effect_of_flipping": "无", "note": "没有读取方"})
+        self.assertEqual(rows["m_env"]["wiring_status"], "unwired")
+        self.assertIsNone(rows["m_cfg"]["wiring"])
+        self.assertEqual(rows["m_cfg"]["wiring_status"], "unrecorded")
+
+    def test_effective_value_follows_layer_priority(self):
+        import plistlib
+        write(self.root / "profiles/evolving-profile-api.env", "EP_TEST_FLAG_MODE=envfile\n")
+        agents = self.root / "agents"
+        agents.mkdir()
+        (agents / "com.evolving-profile.demo.plist").write_bytes(plistlib.dumps({"EnvironmentVariables": {"EP_TEST_FLAG_MODE": "plist"}}))
+        out, rows = self.rows()
+        eff = rows["m_env"]["effective"]
+        self.assertEqual((eff["value"], eff["layer"]), ("envfile", "api_env_file"))
+        self.assertEqual(eff["shadowed"], ["launchagent"])
+        # 启动脚本目录不存在：脚本层 unknown，结论标为不确定
+        self.assertFalse(eff["certain"])
+        self.assertIn("启动脚本", eff["unknown_layers"])
+        self.assertEqual(out["layer_status"]["launch_script"], "unknown")
+
+    def test_launch_script_export_beats_env_file_and_unresolved_is_marked(self):
+        write(self.root / "profiles/evolving-profile-api.env", "EP_TEST_FLAG_MODE=envfile\n")
+        write(self.root / "bin/start.zsh", "export EP_TEST_FLAG_MODE=fromscript\nexport EP_TEST_CFG_ENV=$OTHER\n")
+        out, rows = self.rows()
+        self.assertEqual(rows["m_env"]["effective"]["layer"], "launch_script")
+        self.assertEqual(rows["m_env"]["effective"]["value"], "fromscript")
+        self.assertEqual(rows["m_env"]["current"], "fromscript")
+        self.assertIn("读不出", rows["m_cfg"]["effective"]["value"])
+        self.assertEqual(out["layer_status"]["launch_script"], "read")
+
+    def test_script_default_form_is_its_own_lower_layer_and_conditional_is_flagged(self):
+        write(self.root / "bin/start.zsh", 'if [[ "$HOST" == "x" ]]; then\n  export EP_TEST_FLAG_MODE="${EP_TEST_FLAG_MODE:-on}"\nfi\n')
+        _, rows = self.rows()
+        eff = rows["m_env"]["effective"]
+        self.assertEqual((eff["value"], eff["layer"]), ("on", "launch_script_default"))
+        self.assertTrue(eff["conditional"])
+        self.assertFalse(eff["certain"])
+        write(self.root / "profiles/evolving-profile-api.env", "EP_TEST_FLAG_MODE=off\n")  # 环境文件比 :- 默认值优先
+        _, rows = self.rows()
+        self.assertEqual((rows["m_env"]["effective"]["value"], rows["m_env"]["effective"]["layer"]), ("off", "api_env_file"))
+
+    def test_config_effective_falls_back_to_deployed_file(self):
+        write(self.root / "runtime/config/sample.json", json.dumps({"deliver": {"mode": "legacy"}}))
+        _, rows = self.rows()
+        eff = rows["m_cfg"]["effective"]
+        self.assertEqual((eff["value"], eff["layer"]), ("legacy", "config_file"))
+
     def test_route_is_registered(self):
         self.assertIn("/api/ep7/switches", ep7.ROUTES)
 
@@ -517,6 +569,170 @@ if __name__ == "__main__":
     unittest.main()
 
 
+class CorrectionsAndNewStateTests(unittest.TestCase):
+    """第三轮：存量修正记录、交接卡来源、过程记忆日志、按调用方的每日用量。"""
+
+    class _Cur:
+        def __init__(self, answers):
+            self.answers, self.last = answers, None
+
+        def execute(self, sql, params=None):
+            self.last = sql
+
+        def fetchone(self):
+            return ("evolving_profile",)
+
+        def fetchall(self):
+            return self.answers[0] if "ep_supersession_batch" in self.last else self.answers[1]
+
+    class _Conn:
+        def __init__(self, answers):
+            self.answers = answers
+
+        def set_session(self, **kw):
+            pass
+
+        def cursor(self):
+            return CorrectionsAndNewStateTests._Cur(self.answers)
+
+        def close(self):
+            pass
+
+    def _root(self, tmp):
+        root = Path(tmp)
+        write(root / "profiles/evolving-profile-api.env", "EVOLVING_PROFILE_API_DATABASE_URL=postgresql://u:p@h/db\n")
+        write(root / "guidance-v1/guidance-v1.json", json.dumps({"bank_id": "b"}))
+        return root
+
+    def test_corrections_merge_db_dedupe_and_files(self):
+        answers = ([("backfill-dup:1", 200, "2026-12-10T00:00:00", "2026-12-10T01:00:00", 150), ("online", 3, None, None, 3)],
+                   [("hg-1", "compact_summary", 40, 40, "2026-12-12"), ("hg-2", None, 5, 2, "2026-12-13")])
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self._root(tmp)
+            write(root / "process-memory/records.json", json.dumps({"records": [
+                {"dedupe_batch": "dedupe_a", "updated_at": "2026-12-11"}, {"dedupe_batch": "dedupe_a", "updated_at": "2026-12-12"},
+                {"dedupe_rep_batch": "dedupe_a", "updated_at": "2026-12-13"}, {"text": "无标记"}]}))
+            write(root / "corrections/adjudicate-journal.jsonl", json.dumps({"batch_id": "b9", "op": "x"}) + "\n" + json.dumps({"op": "rollback"}) + "\n")
+            write(root / "audit/native-receipt-event-backfill.json", json.dumps({"status": "applied", "backfilled_rows": 30, "generated_at": "2026-11-08"}))
+            write(root / "audit/unrelated.json", "{}")
+            out = ep7.corrections_projection(root, connect=lambda dsn, connect_timeout: self._Conn(answers))
+        self.assertTrue(out["available"])
+        rows = {r["batch"]: r for r in out["batches"]}
+        self.assertEqual(rows["backfill-dup:1"]["kind"], "取代/去重裁决")
+        self.assertEqual(rows["backfill-dup:1"]["count"], 200)
+        self.assertTrue(rows["hg-1"]["rollbackable"])
+        self.assertFalse(rows["hg-2"]["rollbackable"])  # 只有 2/5 带前像
+        self.assertEqual((rows["dedupe_a"]["count"], rows["dedupe_a"]["representatives"], rows["dedupe_a"]["last_at"]), (2, 1, "2026-12-13"))
+        files = {f["file"]: f for f in out["files"]}
+        self.assertEqual(files["corrections/adjudicate-journal.jsonl"]["rollback_rows"], 1)
+        self.assertEqual(files["audit/native-receipt-event-backfill.json"]["rows"], 30)
+        self.assertNotIn("audit/unrelated.json", files)
+
+    def test_corrections_database_down_keeps_other_sources(self):
+        def boom(*a, **k):
+            raise OSError("down")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self._root(tmp)
+            write(root / "process-memory/records.json", json.dumps({"records": [{"dedupe_batch": "d1"}]}))
+            out = ep7.corrections_projection(root, connect=boom)
+        self.assertTrue(out["available"])
+        self.assertFalse(out["sources"]["database"]["available"])
+        self.assertEqual([r["batch"] for r in out["batches"]], ["d1"])
+
+    def test_handoff_reports_no_persisted_card_and_source_counts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write(root / "summaries/session/2026-12/a.md", "---\nlevel: session\nkey: codex:1\ngenerated_at: 2026-12-17T00:00:00+00:00\n---\nx")
+            out = ep7.handoff_projection(root)
+        self.assertTrue(out["available"])
+        self.assertIsNone(out["last_card"])
+        self.assertEqual(out["card_sources"]["session_summaries"], 1)
+        self.assertEqual(out["card_sources"]["newest_generated_at"], "2026-12-17T00:00:00+00:00")
+        self.assertIn("audit/handoff-card-receipts.jsonl", out["suggestion"])
+
+    def test_process_journal_counts_pending_and_host_switch(self):
+        saved = {k: os.environ.get(k) for k in ("EP_STATUS_CLAUDE_SETTINGS", "EP_STATUS_CODEX_CONFIG", "EP_STATUS_LAUNCHAGENTS_DIR")}
+        self.addCleanup(lambda: [os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v) for k, v in saved.items()])
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            os.environ["EP_STATUS_LAUNCHAGENTS_DIR"] = str(root / "agents")
+            write(root / "claude.json", json.dumps({"env": {"EVOLVING_PROFILE_PROCESS_JOURNAL": "1"}}))
+            os.environ["EP_STATUS_CLAUDE_SETTINGS"] = str(root / "claude.json")
+            os.environ["EP_STATUS_CODEX_CONFIG"] = str(root / "missing.toml")
+            write(root / "process-memory/records.journal.jsonl",
+                  json.dumps({"records": [{}, {}]}) + "\n" + json.dumps({"records": [{}]}) + "\n{半行")
+            out = ep7.process_journal_projection(root)
+        self.assertEqual((out["pending_commits"], out["pending_records"]), (2, 3))
+        self.assertTrue(out["hosts"]["claude-code"]["enabled"])
+        self.assertIsNone(out["hosts"]["codex"]["enabled"])
+        self.assertEqual(out["hosts"]["codex"]["state"], "unknown")
+        self.assertTrue(out["enabled_anywhere"])
+
+    def test_process_journal_absent_is_zero_and_default_off(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            os.environ["EP_STATUS_CLAUDE_SETTINGS"] = str(Path(tmp) / "none.json")
+            self.addCleanup(lambda: os.environ.pop("EP_STATUS_CLAUDE_SETTINGS", None))
+            out = ep7.process_journal_projection(Path(tmp))
+        self.assertEqual((out["journal_bytes"], out["pending_records"]), (0, 0))
+        self.assertFalse(out["journal_exists"])
+
+    def test_budget_per_day_by_caller_and_entry_rows(self):
+        import datetime as dt
+        now = dt.datetime.now(dt.timezone.utc).isoformat()
+        rows = [{"at": now, "caller": "kb.review", "priority": "background", "status": "ok", "total_tokens": 100},
+                {"at": now, "caller": "kb.review", "priority": "background", "status": "ok", "total_tokens": 50},
+                {"at": now, "scope": "old_scope", "status": "ok", "total_tokens": 10}]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write(root / "state/offledger-llm-usage.jsonl", "\n".join(json.dumps(r) for r in rows))
+            out = ep7.budget_projection(root)
+        day = out["per_day_by_caller"][0]
+        self.assertEqual(day["callers"]["kb.review"], {"calls": 2, "tokens": 150})
+        self.assertEqual(out["entry_rows"], {"unified_entry": 2, "no_priority_field": 1})
+        self.assertEqual(out["review_callers"], ["kb.review"])
+        self.assertAlmostEqual(out["by_caller"][0]["share"], 150 / 160, places=3)
+
+    def test_routes_registered(self):
+        for path in ("/api/ep7/handoff", "/api/ep7/corrections", "/api/ep7/process-journal"):
+            self.assertIn(path, ep7.ROUTES)
+
+
+class VersionProjectionTests(unittest.TestCase):
+    def _run(self, version, manifest):
+        with tempfile.TemporaryDirectory() as root:
+            base = Path(root)
+            (base / "config").mkdir()
+            if version is not None:
+                (base / "VERSION").write_text(version + "\n", encoding="utf-8")
+            if manifest is not None:
+                (base / "config/release-manifest.json").write_text(json.dumps({"product_version": manifest, "build_id": "b1"}), encoding="utf-8")
+            old = ep7.ROOT
+            ep7.ROOT = base
+            try:
+                return ep7.version_projection()
+            finally:
+                ep7.ROOT = old
+
+    def test_consistent(self):
+        out = self._run("7.0.0", "7.0.0")
+        self.assertEqual((out["version"], out["consistent"], out["build_id"]), ("7.0.0", True, "b1"))
+
+    def test_mismatch_returns_both(self):
+        out = self._run("7.0.1", "7.0.0")
+        self.assertIsNone(out["version"])
+        self.assertFalse(out["consistent"])
+        self.assertEqual(out["mismatch"], {"VERSION": "7.0.1", "release-manifest.json": "7.0.0"})
+
+    def test_missing_one_is_not_guessed(self):
+        out = self._run("7.0.0", None)
+        self.assertIsNone(out["version"])
+        self.assertEqual(out["version_file"], "7.0.0")
+        self.assertIsNone(out["manifest_version"])
+
+    def test_route_registered(self):
+        self.assertIn("/api/ep7/version", ep7.ROUTES)
+
+
 class ToolUsageTests(unittest.TestCase):
     """第二轮：工具用量按旧名/四入口分开与合并统计，通道子记录单列，选错（先空后换）分析。"""
 
@@ -553,7 +769,26 @@ class ToolUsageTests(unittest.TestCase):
         self.assertEqual(value["by_channel"]["user_recall"]["latency_ms_p50"], 900)
         self.assertEqual(value["wrong_choice"]["raw"], {"user_recall→ep_find": 1})
         self.assertEqual(value["wrong_choice"]["merged"], {})  # 合并看是同一个入口，不算换工具
-        self.assertEqual(value["by_surface"], {"both": 2, "unrecorded": 1})
+        self.assertEqual(value["by_surface"], {"both": 2, "legacy": 1})
+        self.assertEqual(value["surface_detail"]["inferred_legacy"], 1)
+        self.assertEqual(value["surface_detail"]["unrecorded"], 0)
+
+    def test_surface_inference_and_unrecorded_share(self):
+        now = ep7._now()
+        rows = [
+            {"at": now, "tool": "user_recall", "returned_count": 1},                       # 无字段、名字在对照表 -> 推断 legacy
+            {"at": now, "tool": "mystery_tool", "returned_count": 1},                      # 推断不了 -> unrecorded
+            {"at": now, "tool": "user_recall", "tool_surface": "legacy", "returned_count": 1},  # 有记录
+            {"at": now, "tool": "old_alias", "alias_of": "ep_find", "returned_count": 1},   # alias_of 也算旧名
+        ]
+        with tempfile.TemporaryDirectory() as root:
+            self._write(root, rows)
+            value = ep7.tool_usage_projection(Path(root), legacy_map={"user_recall": "ep_find"})
+        detail = value["surface_detail"]
+        self.assertEqual(value["by_surface"], {"legacy": 3, "unrecorded": 1})
+        self.assertEqual((detail["recorded"], detail["inferred_legacy"], detail["unrecorded"]), ({"legacy": 1}, 2, 1))
+        self.assertEqual(detail["unrecorded_share"], 0.25)
+        self.assertEqual(detail["unrecorded_tools"], {"mystery_tool": 1})
 
     def test_missing_log_is_unavailable(self):
         with tempfile.TemporaryDirectory() as root:
