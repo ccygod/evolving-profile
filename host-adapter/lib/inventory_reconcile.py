@@ -28,11 +28,11 @@ except ImportError:  # 作为顶层模块加载（测试）
 
 SWITCH_ENV = "EP_RESEARCH_INVENTORY_RECONCILE"
 DEFAULT_ENABLED = True  # 量出来：dev 154/169 不降、盘点漏项 41.1% 到 26.4%、P90 约 1.3 倍（D8 报告）
-UNIT_PAGE = 200            # 单页最多取多少条记忆行
+UNIT_PAGE = 100            # 单页最多取多少条记忆行（体积与召回的折中，见 D8 报告）
 UNIT_MAX_CHARS = 60000
 ENTITY_LIMIT = 300         # 实体清单最多多少个名字
-COMPACT_CHARS = 160        # 枚举行的首句上限
-SEMANTIC_COMPACT_CHARS = 240
+COMPACT_CHARS = 120        # 枚举行的首句上限
+SEMANTIC_COMPACT_CHARS = 200
 MIN_TERM_MATCHES = 3       # 对象词在库里命中少于这个数，换成更短的片段再试
 CHANNEL_TIMEOUT = 45
 
