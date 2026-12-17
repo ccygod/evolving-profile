@@ -248,3 +248,17 @@ def test_auto_promote_if_due_is_per_store_and_the_plain_method_is_never_limited(
     assert a.auto_promote_if_due(clock=lambda: 3.0).get("skipped") == "rate_limited"
     assert a.auto_promote_verified_process() == {"episodes": 0, "patterns": 0}
 
+
+def test_staged_writes_switch_notice_once_and_silent_by_default(tmp_path, monkeypatch, capsys):
+    import lib.process_memory as pm
+    monkeypatch.setattr(pm, "_STAGED_WRITES_NOTICED", False)
+    monkeypatch.delenv("EVOLVING_PROFILE_PROCESS_STAGED_WRITES", raising=False)
+    store = ProcessMemoryStore(tmp_path / "records.json")
+    _verified_trace(store, 1)
+    assert capsys.readouterr().err == ""  # default off: nothing printed
+    monkeypatch.setenv("EVOLVING_PROFILE_PROCESS_STAGED_WRITES", "1")
+    _verified_trace(store, 2)
+    _verified_trace(store, 3)
+    err = capsys.readouterr().err
+    assert err.count("EVOLVING_PROFILE_PROCESS_STAGED_WRITES") == 1 and "没有接暂存日志" in err
+    assert len([r for r in store.all() if r.get("kind") == "trace"]) == 3  # behaviour unchanged

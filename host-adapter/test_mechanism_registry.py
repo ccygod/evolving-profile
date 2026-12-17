@@ -207,6 +207,23 @@ def test_status_and_field_aliases(tmp_path):
 def test_unwired_switches_are_labelled_with_a_reason():
     """没有读取方的开关要在登记表里写明"未接线、翻了无效"，并说明启动时在哪里提示。"""
     unwired = {m["id"]: m for m in REG["mechanisms"] if (m.get("wiring") or {}).get("status") == "unwired"}
-    assert {"kb_cadence", "utility_k5", "utility_k7", "utility_k8", "flywheel_j11_switches"} <= set(unwired)
+    noticed = {"kb_cadence", "utility_k5", "utility_k7", "utility_k8", "flywheel_j11_switches", "process_staged_writes"}
+    assert noticed <= set(unwired)
+    assert {"api_recall_sufficiency_signal", "api_recall_cross_layer_check"} <= set(unwired)
     for mid, m in unwired.items():
-        assert m["wiring"].get("effect_of_flipping") == "无" and "提示" in m["wiring"].get("note", ""), mid
+        assert m["wiring"].get("effect_of_flipping") and m["wiring"].get("note"), mid
+        if mid in noticed:
+            assert m["wiring"]["effect_of_flipping"] == "无" and "提示" in m["wiring"]["note"], mid
+
+
+def test_wiring_status_values_and_the_partly_wired_switches_say_what_is_missing():
+    by_id = {m["id"]: m for m in REG["mechanisms"]}
+    for m in REG["mechanisms"]:
+        if "wiring" in m:
+            assert m["wiring"]["status"] in {"unwired", "partial", "wired"}, m["id"]
+            assert m["wiring"].get("note"), m["id"]
+    assert by_id["process_conflict_order"]["wiring"]["status"] == "partial"
+    assert by_id["process_trust_routing"]["wiring"]["status"] == "partial"
+    assert by_id["forward_intents"]["wiring"]["status"] == "wired" and by_id["proactive_four_tier"]["wiring"]["status"] == "wired"
+    group = by_id["api_recall_retrieval_switches"]["switch"]["aliases"]
+    assert not any(a.endswith(("SUFFICIENCY_SIGNAL", "CROSS_LAYER_CHECK")) for a in group)

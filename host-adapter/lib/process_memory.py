@@ -56,6 +56,23 @@ def auto_promote_min_interval() -> float:
         return AUTO_PROMOTE_DEFAULT_INTERVAL
 
 
+_STAGED_WRITES_NOTICED = False
+
+
+def _staged_writes_notice(stream=None) -> bool:
+    """EVOLVING_PROFILE_PROCESS_STAGED_WRITES 打开了，但写路径没有接暂存日志：往 stderr 提示一次（每进程一次）。"""
+    global _STAGED_WRITES_NOTICED
+    if _STAGED_WRITES_NOTICED:
+        return False
+    if str(os.environ.get("EVOLVING_PROFILE_PROCESS_STAGED_WRITES", "0")).strip().casefold() not in {"1", "true", "on", "yes"}:
+        return False
+    _STAGED_WRITES_NOTICED = True
+    import sys
+    print("[EP] EVOLVING_PROFILE_PROCESS_STAGED_WRITES 已打开，但写路径没有接暂存日志（process_staging 只提供 stage/commit）；"
+          "翻了不会改变任何行为。要降低写入开销请用 EVOLVING_PROFILE_PROCESS_JOURNAL。", file=stream or sys.stderr)
+    return True
+
+
 def serialized_mutation(method):
     """Serialize complete read/modify/write operations, including nested ones."""
     @wraps(method)
@@ -564,6 +581,7 @@ class ProcessMemoryStore:
 
     def _route_append(self, source: dict[str, Any], value: dict[str, Any]) -> dict[str, Any]:
         """H8：开关打开时，外部文本、未验证的助手自述写进旁边的非可信分区（默认检索看不到），其余照旧。"""
+        _staged_writes_notice()
         if _trust_routing_enabled():
             from . import process_staging as _staging
             trust, reason = _staging.classify_trust({**source, **{k: v for k, v in value.items() if k not in source}})
