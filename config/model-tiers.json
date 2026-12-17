@@ -1,0 +1,184 @@
+{
+  "schema": "evolving-profile.model-tiers.v1",
+  "note": "EP 7.0 J15/J16：宿主模型能力分档。四层裁决顺序见 tier_order_of_layers；每次 tier_for() 返回依据哪一层与何时定的。所有档位内容与已知模型都可以只改本文件，不改代码。",
+  "tier_order": ["strong", "medium", "weak"],
+  "tier_order_of_layers": ["calibration", "override", "known", "leaderboard", "default"],
+  "layer_notes": {
+    "calibration": "本机对照结论（model-tiers.py calibrate/review 产出，存状态目录 model-tiers/calibration.json），最高优先",
+    "override": "人工覆盖（本文件 overrides）",
+    "known": "已知模型的静态初始档（本文件 known_models，按模型家族给，均为临时判断，依据见每条 basis）",
+    "leaderboard": "公开榜单先验（只给 known 与 calibration 都没覆盖的新模型定初始档；状态目录 model-tiers/prior-latest.json）",
+    "default": "都没有时的默认档（defaults）"
+  },
+  "tiers": {
+    "strong": {
+      "label": "强",
+      "meaning": "能自己从大量原料里取舍、能自己判断该不该查、能处理低置信候选。多给原料、少下结论。",
+      "delivery_difference": "条数与预览更长；低置信候选照样展开正文；使用说明压到一两句；候选偏好整批带相关度分给出；路由建议只作提示（agent_may_override）。"
+    },
+    "medium": {
+      "label": "中",
+      "meaning": "能用原料但需要明确的优先顺序。取值与当前线上 annotate 档完全一致，是不改变现有行为的基线。",
+      "delivery_difference": "即 7.0 M2 的 annotate 现状：60 条、预览 1200 字、低置信展开、标准使用说明、路由建议按现有措辞。"
+    },
+    "weak": {
+      "label": "弱",
+      "meaning": "长列表里抓不住重点、容易被字面相关但无关的候选带偏。保留更多引导与过滤。",
+      "delivery_difference": "条数与预览更短；低置信候选只列编号与降级原因；使用说明用分步版；只展开最相关的少数偏好；路由建议写成必须执行。"
+    }
+  },
+  "delivery": {
+    "note": "每档的 delivery 覆盖。annotate 段的键与 recall-policy.json delivery.annotate 完全同名，recall_delivery.annotate_settings 可直接用；injection 段是 J15 新增的投递参数，由调度者在注入路径接线（见报告「接线说明」）。weak 档默认仍走 annotate（宁多勿漏），要回到旧的拒绝式过滤把 weak.mode 改成 legacy 即可。",
+    "strong": {
+      "mode": "annotate",
+      "annotate": {"max_results": 80, "api_max_tokens": 6000, "char_budget": 36000, "preview_chars": 1800, "min_item_chars": 240},
+      "injection": {
+        "usage_note": "brief",
+        "expand_low_confidence": true,
+        "preference_expand_limit": 8,
+        "preference_pick": "all_relevant_with_scores",
+        "route_enforcement": "advisory"
+      }
+    },
+    "medium": {
+      "mode": "annotate",
+      "annotate": {"max_results": 60, "api_max_tokens": 6000, "char_budget": 24000, "preview_chars": 1200, "min_item_chars": 240},
+      "injection": {
+        "usage_note": "standard",
+        "expand_low_confidence": true,
+        "preference_expand_limit": 5,
+        "preference_pick": "relevant_first_then_ids",
+        "route_enforcement": "required"
+      }
+    },
+    "weak": {
+      "mode": "annotate",
+      "annotate": {"max_results": 30, "api_max_tokens": 3500, "char_budget": 12000, "preview_chars": 800, "min_item_chars": 200},
+      "injection": {
+        "usage_note": "stepwise",
+        "expand_low_confidence": false,
+        "preference_expand_limit": 3,
+        "preference_pick": "top_relevant_only",
+        "route_enforcement": "required"
+      }
+    },
+    "enums": {
+      "usage_note": ["brief", "standard", "stepwise"],
+      "preference_pick": ["all_relevant_with_scores", "relevant_first_then_ids", "top_relevant_only"],
+      "route_enforcement": ["advisory", "required"]
+    }
+  },
+  "defaults": {
+    "unidentified": "medium",
+    "unseen": "medium",
+    "rationale": "两种默认都取中档。中档的投递参数就是当前线上 annotate 行为，所以不会因为认不出模型而改变现状；强档会放宽引导与过滤，认错一个弱模型的代价（被长列表带偏、用错低置信候选）比认错一个强模型（多了几句引导）更大。'宁多勿漏'在这里体现为条数与低置信展开已经由中档保证，不需要靠默认强档来多给。新模型出现后由榜单先验与本机对照在一个月内把它推到该在的档。想更激进就把 unseen 改成 strong，不改代码。"
+  },
+  "normalize": {
+    "strip_context_markers": true,
+    "route_prefixes": ["anthropic", "openai", "google", "meta", "meta-llama", "mistralai", "mistral", "deepseek", "qwen", "x-ai", "amazon", "cohere", "openrouter", "bedrock", "vertex_ai", "vertex", "azure", "models", "litellm", "together", "fireworks", "groq"],
+    "bedrock_region_prefixes": ["us", "eu", "apac", "global", "jp", "au"],
+    "bedrock_vendor_prefixes": ["anthropic", "meta", "amazon", "mistral", "cohere", "ai21", "deepseek"],
+    "route_suffix_tags": ["free", "beta", "nitro", "floor", "extended", "online"],
+    "aliases": {
+      "claude-4-5-opus": "claude-opus-4-5",
+      "claude-4-5-sonnet": "claude-sonnet-4-5",
+      "claude-4-5-haiku": "claude-haiku-4-5",
+      "opus": "claude-opus",
+      "sonnet": "claude-sonnet",
+      "haiku": "claude-haiku"
+    },
+    "examples": {
+      "claude-opus-4-5-20251101": "claude-opus-4-5",
+      "claude-opus-4-5[1m]": "claude-opus-4-5",
+      "anthropic/claude-opus-4.5": "claude-opus-4-5",
+      "us.anthropic.claude-sonnet-4-5-20250929-v1:0": "claude-sonnet-4-5",
+      "openrouter/openai/gpt-5:free": "gpt-5",
+      "models/gemini-2.5-pro-latest": "gemini-2-5-pro"
+    }
+  },
+  "known_models": [
+    {"match": "^claude-opus", "tier": "strong", "basis": "家族判断：Anthropic 旗舰档（作者按家族定位给的临时档，待本机对照复核）", "decided_at": "2026-12-17", "provisional": true},
+    {"match": "^fable", "tier": "strong", "basis": "家族判断：本机已作为主力兜底模型使用（见用户分档规则），临时强档", "decided_at": "2026-12-17", "provisional": true},
+    {"match": "^claude-sonnet-(4|5|6)", "tier": "strong", "basis": "家族判断：Sonnet 4 起的代码与长上下文能力，临时强档", "decided_at": "2026-12-17", "provisional": true},
+    {"match": "^claude-haiku-(4|5|6)", "tier": "medium", "basis": "家族判断：小型快速档，临时中档", "decided_at": "2026-12-17", "provisional": true},
+    {"match": "^claude-(3|haiku-3|3-5-haiku)", "tier": "weak", "basis": "家族判断：Claude 3 代及更早，临时弱档", "decided_at": "2026-12-17", "provisional": true},
+    {"match": "^gpt-(5|6)(?!.*(mini|nano))", "tier": "strong", "basis": "家族判断：OpenAI 旗舰代，临时强档", "decided_at": "2026-12-17", "provisional": true},
+    {"match": "^gpt-.*mini", "tier": "medium", "basis": "家族判断：mini 小型档，临时中档", "decided_at": "2026-12-17", "provisional": true},
+    {"match": "^gpt-.*nano", "tier": "weak", "basis": "家族判断：nano 最小档，临时弱档", "decided_at": "2026-12-17", "provisional": true},
+    {"match": "^gemini-[0-9-]*pro", "tier": "strong", "basis": "家族判断：Gemini Pro 档，临时强档", "decided_at": "2026-12-17", "provisional": true},
+    {"match": "^gemini-.*(flash|neon)", "tier": "medium", "basis": "家族判断：Flash 与同级小型档（含本机已出现的 gemini-4-neon-medium），临时中档", "decided_at": "2026-12-17", "provisional": true},
+    {"match": "^gemini-.*(lite|nano)", "tier": "weak", "basis": "家族判断：Lite/Nano 最小档，临时弱档", "decided_at": "2026-12-17", "provisional": true}
+  ],
+  "overrides": [],
+  "overrides_note": "人工覆盖，格式 {\"match\": 正则(对规范化后的标识), \"tier\": \"strong|medium|weak\", \"reason\": \"\", \"decided_at\": \"YYYY-MM-DD\"}；优先于 known_models 与榜单先验，低于本机对照结论。",
+  "prior": {
+    "enabled": false,
+    "note": "榜单先验只给 known 与 calibration 都没覆盖的新模型定初始档，并在'更强的新模型出现'时提醒；不决定已有模型的档。抓取失败不改任何现有结果。默认全关，来源须由调度者核实 URL、格式与许可后逐个启用。",
+    "timeout_seconds": 20,
+    "max_bytes": 5000000,
+    "user_agent": "ep-model-tiers/1 (monthly composite-ranking prior)",
+    "tier_percentiles": {"strong": 0.25, "medium": 0.7},
+    "min_models_per_source": 10,
+    "min_sources_agree": 1,
+    "debounce_periods": 2,
+    "alert_percentile": 0.15,
+    "sources": [
+      {
+        "name": "lmarena_text_overall",
+        "enabled": false,
+        "kind": "综合能力榜（人类偏好 Elo，Text 总榜）",
+        "url": "https://huggingface.co/datasets/lmarena-ai/lmarena-leaderboard/resolve/main/leaderboard_table_latest.csv",
+        "url_verified": false,
+        "parser": "generic_csv",
+        "format": "csv",
+        "field_map": {"name": "Model", "score": "Arena Score", "rank": "Rank"},
+        "stability": "中：HF 数据集的文件名与列名历史上改过；榜单页面本身是动态渲染，不宜抓页面",
+        "license_risk": "需核实数据集卡片许可与署名要求；只存名次与模型名，不存原始表"
+      },
+      {
+        "name": "artificial_analysis_index",
+        "enabled": false,
+        "kind": "综合能力榜（Intelligence Index，多项评测加权的综合指数）",
+        "url": "https://artificialanalysis.ai/api/v2/data/llms/models",
+        "url_verified": false,
+        "parser": "generic_json",
+        "format": "json",
+        "api_key_env": "ARTIFICIAL_ANALYSIS_API_KEY",
+        "api_key_header": "x-api-key",
+        "json_path": "data",
+        "field_map": {"name": "slug", "score": "evaluations.artificial_analysis_intelligence_index"},
+        "stability": "高（有版本化公开 API），但需要免费密钥",
+        "license_risk": "免费档要求署名且限制商用/转存；只用于内部分档先验、不对外发布，需核实条款；密钥由用户自己放环境变量，本仓库不存"
+      },
+      {
+        "name": "livebench_overall",
+        "enabled": false,
+        "kind": "综合能力榜（LiveBench 总分，抗污染的多类别综合）",
+        "url": "https://livebench.ai/table_latest.csv",
+        "url_verified": false,
+        "parser": "generic_csv",
+        "format": "csv",
+        "field_map": {"name": "model", "score": "Global Average"},
+        "stability": "中：静态表格文件，但路径与列名未经本机核实",
+        "license_risk": "需核实；代码与数据在 GitHub/HF 公开，具体数据许可待查"
+      }
+    ]
+  },
+  "calibration": {
+    "note": "本机对照：用同一批题在不同档配置下比较。离线评测只测检索命中（不经宿主模型），模型相关的部分靠被动统计（结果信号表 + 回执轨迹）。",
+    "min_turns_per_arm": 30,
+    "min_arms": 2,
+    "min_margin": 0.05,
+    "z_threshold": 1.64,
+    "bad_signal_types": ["correction", "reask"],
+    "good_signal_types": ["explicit_positive"],
+    "stale_after_days": 45,
+    "offline_dimensions": ["hit_rate", "returned_chars", "returned_items"]
+  },
+  "review": {
+    "auto_apply": false,
+    "auto_apply_note": "默认只出建议并写状态文件；打开后 review 会把'证据充分的调档建议'写进 calibration.json（只写本机对照层，不改本配置）。",
+    "interval_days": 30,
+    "sample_per_review": 1
+  }
+}
