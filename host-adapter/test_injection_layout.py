@@ -171,3 +171,47 @@ def test_changing_map_counts_leave_the_fixed_prefix():
     p2 = [b for n, b in il.split_blocks(h2) if n == "evolving_profile_navigation_map"]
     assert p1 == p2 and "domain:abc123｜虚构主题：示例描述…" in p1[0]
     assert "<evolving_profile_navigation_counts>" in h1 and "domain:abc123：10条/2个L2" in h1 and "全库导航：10/15" in h1
+
+
+# ---- 使用说明整段重发回归：压缩清掉桥接层登记后，适配器自己记账，第二轮起只出一行标记 ----
+FULL_INSTRUCTION = ('<evolving_profile_memory_use_instruction version="v9" sha256="abc123" host="user-prompt-submit">\n'
+                    + '虚构的使用说明正文。' * 200 + '\n</evolving_profile_memory_use_instruction>\n')
+
+
+def emit_full_instruction(check, session, root):
+    recall._ARRANGED.clear()
+    context = FULL_INSTRUCTION + entry_context(70).split('\n', 1)[1] + '\n' + route(check)
+    with patch.object(recall, 'ENTRY_GUIDANCE_CONTEXT', context), \
+         patch.object(recall, 'CURRENT_HOOK_INPUT', {'session_id': session}), \
+         patch.object(guidance_entry, 'TASK_STATE_ROOT', Path(root)), \
+         patch.dict(os.environ, {il.ENV_MODE: 'annotate', 'EVOLVING_PROFILE_HOST_ID': 'claude-desktop'}):
+        return recall._with_entry_guidance(MEMORIES, record=True)
+
+
+def test_instruction_sent_once_per_session_then_one_line_marker():
+    with tempfile.TemporaryDirectory() as root:
+        first = emit_full_instruction(A, 's1', root)
+        second = emit_full_instruction(B, 's1', root)
+        third = emit_full_instruction('c' * 32, 's1', root)
+        # 压缩：登记清空，下一轮重发一次，再下一轮又只剩标记
+        guidance_entry.reset_session_delivery('s1', Path(root))
+        after = emit_full_instruction(A, 's1', root)
+        after_next = emit_full_instruction(B, 's1', root)
+    assert '虚构的使用说明正文' in first
+    for later in (second, third, after_next):
+        assert '虚构的使用说明正文' not in later
+        assert '<evolving_profile_memory_use_instruction version="v9" sha256="abc123" deduped=' in later
+    assert '虚构的使用说明正文' in after
+    assert len(first) - len(second) > 1800  # 每轮省下整段说明书
+
+
+def test_changed_instruction_is_redelivered():
+    with tempfile.TemporaryDirectory() as root:
+        emit_full_instruction(A, 's1', root)
+        global FULL_INSTRUCTION
+        old = FULL_INSTRUCTION
+        FULL_INSTRUCTION = old.replace('version="v9"', 'version="v10"').replace('正文', '正文（改）')
+        try:
+            assert '正文（改）' in emit_full_instruction(B, 's1', root)
+        finally:
+            FULL_INSTRUCTION = old
