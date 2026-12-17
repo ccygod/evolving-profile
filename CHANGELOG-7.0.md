@@ -2,7 +2,7 @@
 
 **EP 7.0 更新日志**
 
-版本：`7.0.0`　发布日期：`[[待发版补：发布日期]]`　基线：EP 6.2.11
+版本：`7.0.0`　发布日期：`2026-12-18`　基线：EP 6.2.11
 
 7.0 的目标是让 EP 从"存得全、取得出"走向"送出去的记忆有用、改动的好坏量得出来、库里的东西有出口"。
 这一版没有堆新功能的数量，重点在三件事：先建尺子（评测地基），再用尺子改读路径和写路径，最后把
@@ -630,7 +630,7 @@
 
 ## English summary
 
-**EP 7.0.0** (`VERSION`, the README badge and the release manifest read 7.0.0), `[[TBD-AT-RELEASE: date]]`, baseline EP 6.2.11. Theme: build the ruler first, then use it to change the read and write paths, then register every mechanism that "makes decisions for the model" so it can be switched off, compared and retired. Full detail is in the Chinese text above; this is the faithful short form.
+**EP 7.0.0** (`VERSION`, the README badge and the release manifest read 7.0.0), `2026-12-18`, baseline EP 6.2.11. Theme: build the ruler first, then use it to change the read and write paths, then register every mechanism that "makes decisions for the model" so it can be switched off, compared and retired. Full detail is in the Chinese text above; this is the faithful short form.
 
 - **Evaluation foundation.** A memory-side eval runner (`host-adapter/memory-eval.py`) runs a question bank through the real read path plus a naive raw-text baseline, reports per group (dev, holdout, out-of-bank, anchor, trap), uses deterministic scoring only (zero model tokens per full run), re-runs only discordant questions up to 3 times, and adds a statistics library (Wilson, McNemar, sequential e-value, three-state verdict). Per-turn retrieval receipts, an outcome-signal table and an opt-in commit gate are included. Only a synthetic fixture ships; the author's 289-question bank (169 dev, 53 holdout, 26 out-of-bank, 20 anchor, 21 trap) is private. Holdout is reported separately but is not blind.
 - **Write path and lifecycle.** Supersession chain (`include_superseded`, `as_of`), source-authority levels with taint inheritance, re-import guard, dependency review, append-only consolidation, paged mental models (≤ 10,000 characters per page), failure-ledger cleanup. One switch (`EVOLVING_PROFILE_API_MEMORY_SUPERSESSION_ENABLED`) covers most of it; **off by default in code**. On the author's machine 7,300 exact-duplicate memories were marked superseded (no physical deletion, reversible by batch). A migration `a7c1d2e3f4b5` brings the supersession columns into the alembic chain; it is idempotent.
