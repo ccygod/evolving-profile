@@ -18,7 +18,7 @@ python3 host-adapter/mechanism-registry.py check     # 找"有开关没登记 / 
 | 名字 | 默认 | 作用 | 关掉的后果 |
 | --- | --- | --- | --- |
 | `MEMORY_SUPERSESSION_ENABLED` | 关 | 取代链总开关：读路径过滤已被取代旧值、`include_superseded` / `as_of` 生效、来源权威标注、同来源重导入保护、依赖复核、归并只追加、取代判定挂在归并任务尾部 | 读写路径与 6.2 一致；已写入的取代标记仍在库里但不再被读路径使用 |
-| `MENTAL_MODEL_ENTRIES` | 关 | 心智模型条目化与分页（单页 ≤ 1 万字符），刷新只给模型相关章节全文 | 心智模型整篇刷新，文档字节与 6.2 相同；超长文档仍会刷新失败 |
+| `MENTAL_MODEL_ENTRIES` | 关 | 心智模型条目化与分页（单页 ≤ 1 万字符），刷新只给模型相关章节全文。前提：先跑一次 `api/tools/mental_model_paginate.py`（先 dry-run；`--apply --backup 文件 --expect-db …` 重写结构，`--restore 文件` 撤销） | 心智模型整篇刷新，文档字节与 6.2 相同；超长文档仍会刷新失败 |
 | `RECALL_CJK_BM25` | 关 | 关键词臂改查中文二元组列（英文仍按词），排序用长度归一化 `ts_rank` | 关键词臂对中文整句几乎不命中（6.2 行为） |
 | `NATIVE_CJK_BANKS` | 空（= 全部库） | 启用中文列的库名单，逗号分隔；这是 6.2 时配置过、此前没有代码读取的变量，7.0 起生效 | 名单外的库不走中文列 |
 | `RECALL_CJK_BM25_COLUMN` | `search_vector_cjk_v1` | 中文列名（只允许小写字母、数字、下划线）；列不存在时告警并回落到 `search_vector` | — |
@@ -31,10 +31,20 @@ python3 host-adapter/mechanism-registry.py check     # 找"有开关没登记 / 
 | `RECALL_ALIAS_EXPANSION` | 关 | 查询时别名展开：查询里提到的实体名或别名，把它的其他名称并入关键词臂与数值臂（`RECALL_ALIAS_MAX_TERMS`，默认 12，限制并入的词数）。作者本机题库离线对比净效果为负，没有测过就不要开 | 不做别名展开 |
 | `RECALL_QUERY_REWRITE` | 关 | 首轮检索偏弱时（语义臂最高分低于 `RECALL_QUERY_REWRITE_MIN_TOP_SCORE` 0.89，或语义臂与关键词臂的共同候选少于 `RECALL_QUERY_REWRITE_MIN_AGREEMENT` 1 条，或候选总数少于 `RECALL_QUERY_REWRITE_MIN_CANDIDATES` 5 条）让模型给 `RECALL_QUERY_REWRITE_VARIANTS`（3）个改写并合并；`RECALL_QUERY_REWRITE_TIMEOUT` 8 秒，`RECALL_QUERY_REWRITE_DAILY_CALLS` 每进程每天 300 次；任何失败都只是没有变体 | 不改写，不调模型 |
 | `RECALL_POOL_FOLLOWS_BUDGET` | 关 | 重排器为透传型时，候选池跟随调用方的 token 预算，不用固定的配置值 | 候选池大小固定 |
-| `RECALL_EMBEDDING_GUARD` | 关 | 检索前比较 bank 戳记的嵌入模型标识与运行中的模型；不一致时跳过稠密类检索臂（语义、图、时间）并在响应里写明；未戳记的 bank 行为不变。戳记是显式运维动作（`api/tools/stamp_embedding_model.py`） | 不校验 |
-| `RECALL_SUFFICIENCY_SIGNAL` | 关 | 响应里附 `signals.sufficiency`（`sufficient`/`partial`/`insufficient`/`not_applicable`）：数值、时间、版本问点与多对象问句里每个对象是否出现在返回候选里。只标注 | 没有该信号 |
-| `RECALL_CROSS_LAYER_CHECK` | 关 | 对前 10 条结果附 `signals.cross_layer`：事实、观察、原文三层一致（`consistent`）、冲突（`conflict`）或只有一层（`single_layer`）。只标注 | 没有该信号 |
+| `RECALL_EMBEDDING_GUARD` | 关 | 检索前比较 bank 戳记的嵌入模型标识与运行中的模型；不一致时跳过稠密类检索臂（语义、图、时间）并在响应里写明（`signals.embedding_model`）；未戳记的 bank 行为不变。前提：先用 `api/tools/stamp_embedding_model.py` 盖戳（默认 dry-run，`--apply --expect-db` 才写，戳记可从 bank 配置里移除） | 不校验 |
+| `RECALL_SUFFICIENCY_SIGNAL` | 关 | 响应里附 `signals.sufficiency`（`sufficient`/`partial`/`insufficient`/`not_applicable`）：数值、时间、版本问点与多对象问句里每个对象是否出现在返回候选里。只标注。**仓库里的 host-adapter 还没有任何地方读这个字段**，打开只改响应、不改模型看到的内容 | 没有该信号 |
+| `RECALL_CROSS_LAYER_CHECK` | 关 | 对前 10 条结果附 `signals.cross_layer`：事实、观察、原文三层一致（`consistent`）、冲突（`conflict`）或只有一层（`single_layer`）。只标注，每次请求多一些 SQL；和充分性信号一样**host-adapter 尚未读取** | 没有该信号 |
 | `EMBEDDING_MODEL_TAG` | 空 | 手动设置、混进嵌入模型标识的标签，用于同名模型权重被替换的情况 | — |
+| `RETAIN_EMBEDDING_GUARD` | 关 | `RECALL_EMBEDDING_GUARD` 的写入侧版本：bank 戳记的嵌入模型与运行中的不一致时，新记忆**不带向量**入库（打 `ep_embedding_skipped=model_mismatch`，重建时能找到），向量对向量的语义链接也跳过；关键词臂、实体链接、原文回读照常。前提：先给 bank 盖戳（`api/tools/stamp_embedding_model.py --bank-id … --apply --expect-db …`）；未盖戳的 bank 行为不变 | 一律写向量，不看戳记 |
+| `DERIVED_LIFECYCLE_FILTER` | 关 | 记忆列表、图、节点计数与文档观察数默认隐藏已退役的观察（被取代或被撤回）；请求带 `include_superseded=true` 才返回。原始事实与按 id 查询从不过滤。前提：与 `MEMORY_SUPERSESSION_ENABLED` **一起开**（只开取代链时，被撤回的观察在列表里仍可见而作用域计数已把它们隐藏，两处数字对不上）；凡需要看历史的调用方都要带 `include_superseded=true`（控制器的观察时间线与锚点回读已带；7.0 之前构建的控制台没有） | 退役观察重新当作现行显示 |
+| `REFLECT_MM_PAGED` | 关 | 心智模型超过一页时，反思工具 `search_mental_models` 返回目录（每页一行摘要）加最匹配的页，模型再按页请求；`full=true` 仍可取整篇。无前提；与 `MENTAL_MODEL_ENTRIES` 一起用最有意义 | 返回整篇 |
+| `WARM_KEEP_COLD` | **开** | 暖层缺陷修复：归并更新一个暖层观察时，不再把新向量写回主表（那会让它变回热层而暖层记录还留着），新向量写进暖层副本。对非暖层单元没有影响。与迁移 `b8d2e4f6a1c3` 配合，后者的外键清除孤儿暖层记录 | 旧行为（残留向量） |
+| `LLM_SAMPLING_TABLE`、`LLM_NO_TEMPERATURE_MODELS` | 开；`*claude-haiku-5*` | 按模型的采样参数表：模型 id 匹配逗号分隔的 glob 之一时调用**不带** `temperature`（曾有一个模型家族拒绝该参数，导致整轮归并失败）。模式列表为空即关闭该表；`LLM_SAMPLING_TABLE=0` 关闭整个机制 | 参数发给所有模型 |
+| `SUPERSESSION_CHAIN` | 开 | 仅在取代链开启时有意义。新值要取代的记录本身已被取代时，沿链走到当前末端，而不是另挂一支 | 旧的单步行为 |
+| `SUPERSESSION_HONEST_ACTION` | 开 | 仅在取代链开启时有意义。模型判"取代"但实际没写入（被某道保护拒绝）时，裁决记录写实际发生的事，而不是重复意图 | 记录里写意图裁决 |
+| `HOST_ATTRIBUTION` | 开 | 读请求头 `X-EP-Host`、`X-EP-Host-Model`（只留字母数字与 `._:/@+-`，最长 120），写入 `llm_requests.metadata` 的 `host_id` / `host_model_id`；异步任务带着触发它的请求的来源（没有请求来源的标 `background:<任务类型>`）；新增只读接口 `GET …/llm-requests/by-host`。前提：调用方要发这两个头（仓库里的 host-adapter 与控制器会发） | 不写归因元数据 |
+| `AUDIT_SYNTHETIC_MARK` | 开 | 请求头 `X-EP-Synthetic: eval` 或 `hook_probe` 给审计行与 LLM 追踪行加 `synthetic`（请求本身照常执行）；审计列表接口接受 `synthetic=exclude\|only`；其他取值忽略 | 审计里分不出测试流量 |
+| `TRANSFER_LIFECYCLE` | 开 | bank 导出 / 导入带上取代链、暖层、已撤下记忆归档与取代墓碑（归档格式 v2），见[导出与导入](DEPLOYMENT-中文.md#导出导入与备份) | 导出写 v1 布局，导入忽略生命周期字段 |
 
 调用方参数（不是开关，是每次调用可传）：`include_superseded`（布尔，默认 false）与 `as_of`（ISO 时间，只写日期时按当天 23:59:59+08:00）。
 
@@ -59,10 +69,10 @@ python3 host-adapter/mechanism-registry.py check     # 找"有开关没登记 / 
 
 | 名字 | 默认 | 作用 | 关掉的后果 |
 | --- | --- | --- | --- |
-| `delivery.<strong/medium/weak>.annotate.*` | 强 80 条 / 36000 字 / 预览 1800；中 60 / 24000 / 1200；弱 30 / 12000 / 800 | 每档的投递参数，键与 `delivery.annotate` 同名 | **读路径尚未按档取参，当前所有模型走同一档投递** |
-| `delivery.<档>.injection.usage_note` | 强 `brief` / 中 `standard` / 弱 `stepwise` | 使用说明长短 | 同上，尚未接线 |
+| `delivery.<strong/medium/weak>.annotate.*` | 强 80 条 / 36000 字 / 预览 1800；中 60 / 24000 / 1200；弱 30 / 12000 / 800 | 每档的投递参数，键与 `delivery.annotate` 同名。**7.0 起读路径可以按档取参，但只有打开 `EVOLVING_PROFILE_MODEL_TIER_DELIVERY` 才生效（默认关，见第 15 节）；关着时所有模型取中档（= 当前 `annotate`）的值** | 所有模型走同一档投递 |
+| `delivery.<档>.injection.usage_note` | 强 `brief` / 中 `standard` / 弱 `stepwise` | 使用说明长短 | 同上：只有打开分档开关才按档 |
 | `delivery.<档>.injection.route_enforcement` | 强 `advisory` / 中、弱 `required` | 路由建议是提示还是必须 | 同上 |
-| `delivery.<档>.injection.expand_low_confidence`、`preference_expand_limit`、`preference_pick` | 见文件 | 是否展开低置信候选、偏好展开条数与挑选方式 | 同上 |
+| `delivery.<档>.injection.expand_low_confidence`、`preference_expand_limit`、`preference_pick` | 见文件 | 是否展开低置信候选、偏好展开条数与挑选方式 | 同上。弱档的检索参数已设成与中档相同（缩小弱模型的检索在作者的题库上会丢命中），只有呈现方式不同 |
 | `defaults.unidentified` / `defaults.unseen` | `medium` | 认不出的模型、没见过的新模型的默认档 | 改成 `strong` 更激进 |
 | `known_models` | 按模型家族给出的临时档（`provisional`） | 已知模型的静态初始档，依据写在每条 `basis` 里；**没有榜单数据背书，是作者的家族判断** | 删除即全部落默认档 |
 | `overrides` | 空 | 人工覆盖档位，优先于已知模型与榜单先验，低于本机对照 | — |
@@ -76,7 +86,7 @@ python3 host-adapter/mechanism-registry.py check     # 找"有开关没登记 / 
 | --- | --- | --- | --- |
 | `sunset.review_days` | 90 | `model_workaround` 类机制多少天未续验后建议休眠 | — |
 | `sunset.auto_dormant` | 关 | 到期后自动休眠；关时只出清单 | 只出清单，不自动关闭任何机制 |
-| `mechanisms[*]` | 50 项 | 逐个登记：补的短板、类别、开关位置、默认开的档、复验日、到期日 | — |
+| `mechanisms[*]` | 本版 71 项 | 逐个登记：补的短板、类别、开关位置、默认开的档、复验日、到期日 | — |
 
 ## 5. 偏好治理（`guidance/preference_governance.json` 的 `switches`；环境变量 `EP_PREF_<开关名大写>` 覆盖；`EP_PREF_GOVERNANCE_CONFIG` 指定另一份配置）
 
@@ -86,17 +96,24 @@ python3 host-adapter/mechanism-registry.py check     # 找"有开关没登记 / 
 | `review_mode_scored` | 关 | 分项打分评审（证据硬条件 + 三项 0–1 分，≥ 0.7 过）；打开后评审签名变化，缓存候选会重评一次（估算约 95 万 token） | 沿用旧的"六项全真才过"评审 |
 | `review_recheck_queue` | 开 | 不通过的候选写入可复审队列并注明缺什么 | 不写队列 |
 | `write_guards` | 开 | 写入三道防线：一次性不升格、"暂时"不记永久、推断型需独立信号 | 新发布不做这三项检查 |
-| `conflict_auto_supersede` | 关 | 冲突裁决为"取代"时自动标记旧条目（目前**没有调用方**，未接入发布链路） | — |
+| `conflict_auto_supersede` | 关 | 执行冲突配对（见下）给出的"取代"裁决：旧条目审计状态改为 `superseded`（正文不动，可回退）。只有 `conflict_pairing` 开着才有作用；关着时"取代"裁决降为"待定"并记日志 | 取代裁决按待定处理 |
 | `governance_view_fields` | 关 | 读取结果每条附 `governance` 字段（短句、适用条件、例外、作用域、层级、维度、证据强度等） | 读取结果没有该字段 |
 | `hard_predicates_always` | 关 | 读取结果顶层附 `hard_predicates`（"忘掉某事"类与用户明确禁令），不经相关度筛选 | 没有该字段 |
 | `assistant_compensation_filter` | 关 | 助手补偿规则只给目标助手家族的宿主；生活类偏好不进编码宿主 | 补偿规则对所有宿主可见 |
+| `conflict_pairing` | 关 | 新候选发布时，先与现行偏好做确定性预筛（同维度、作用域有交集、正文加适用条件至少共 `conflicts.min_shared_terms`（3）个内容词、方向相反）；只有通过预筛的配对才送模型（每个候选最多 `max_pairs_per_candidate`（5）对），裁决四选一：`no_conflict` / `coexist` / `supersede` / `pending`。并存会给两条各补上缺的条件，待定会两条都标记并写进复审队列。前提：能走统一调用入口的模型与后台预算；预算触线时该候选延后，不会带着没判完的冲突发布。每次落地写进 `guidance-v1/preference-conflicts/decisions.jsonl`，供回退 | 不配对，候选照旧发布 |
+| `signal_evidence_merge` | **开** | 发布时到结果信号表（只读）里找来源会话的信号（纠正、重问、反复修改等），把类型、计数与权重写进 `confidence_inputs.outcome_signals`（`effect_on_verdict: none`：不改通过与否）。信号表缺失、被锁或对不上时一切照旧 | 新发布不带信号证据 |
+| `signal_affects_promotion` | 关 | 让这些结果信号计入"情境层升稳定层"的打分（见下面的 `--step promote`）。需要先开 `signal_evidence_merge` | 升级只看用户自己的原话 |
+
+同文件里的其他偏好设置：`review.min_user_authored`（默认 **0.5**：分项评审里 `user_authored` 低于它就不通过，哪怕加权总分够；`0` 取消这道地板）、`review.pass_line` 0.7、`review.min_publish_sources` 2，以及 `statement_patterns`（写入防线的词表：临时、持久、一次性三类说法，加 `negation_prefixes` / `negation_window_chars`，让"不是以后都这样，只是这次"不被读成持久；清空 `negation_prefixes` 即关闭否定判断）。
+
+`guidance/preference_backfill.py` 的批处理步骤（都默认 dry-run，`--apply` 才写；每批的日志逐条追加并落盘，可用 `--rollback <批号>` 回退；用 `--step` 选择）：`scope`（补作用域字段，规则判不了的部分加 `--with-model`）、`adjudicate`（待复核条目）、`classify`（重新归类维度，共 8 类）、`promote`（把已有足够独立证据的情境层条目升为稳定层）、`rereview`（对历史候选抽样重评；加 `--with-model` 才真正发送，否则只打印结构与词元估算）。只读工具：`preference_effectiveness.py`（每条偏好被注入后多久被纠正一次，几乎每轮都注入的标为没有对照轮）、`preference_signals.py`。
 
 ## 6. 知识库治理（知识平面 `config.json` 的 `governance` 段；缺省全取默认）
 
 | 名字 | 默认 | 作用 | 关掉的后果 |
 | --- | --- | --- | --- |
 | `route_enabled` | 关 | 四分支路由（取代、并列、融合、新建）、合并账本、别名、取代标记 | 提案按原流程写入 |
-| `dedupe_enabled` | 关 | 新文档提案被现有文档覆盖 ≥ `dedupe_containment`（0.9）且长度 ≥ `dedupe_min_chars`（40）时自动驳回 | 不做重复驳回 |
+| `dedupe_enabled` | 关 | 新文档提案被现有文档覆盖 ≥ `dedupe_containment`（0.9）且长度 ≥ `dedupe_min_chars`（40）时自动驳回。**融合**提案按"新增句"判：修订稿里目标原文没有的句子逐行比对（一句话的 4 字片段至少 `dedupe_sentence_containment`（0.8）出现在同一行里就算已知）：有删除或改写的修订放行；没有新增句算空修订；新增句全部能在库内其他现行文档里找到算纯重复；只要有一句真新内容就放行。驳回时会写明重复于哪篇、哪一节 | 不做重复驳回 |
 | `signals_enabled` | 开 | 使用信号（被读、被纠正、被撤销）进复盘与台账，只读 | 复盘不带使用信号 |
 | `reports_enabled` | 开 | 零结果分流等只读报告随复盘返回 | 复盘不带这些字段 |
 | `cadence_enabled` | 关 | 复核节奏影子清单（按易变性 high/medium/low/timeless → 30/90/180/365 天） | 不出清单 |
@@ -139,6 +156,7 @@ python3 host-adapter/mechanism-registry.py check     # 找"有开关没登记 / 
 | --- | --- | --- | --- |
 | `config/eval-gate.json` 的 `protected_paths` | 见文件 | 触及这些路径的提交必须过门禁 | 不设则不拦 |
 | `eval-gate.json` 的 `insufficient_evidence` | `warn` | 证据不足时只警告；改 `block` 则拒绝 | — |
+| `eval-gate.json` 的 `known_failing_anchors`、`known_failing_anchors_max` | 见文件；5 | 长期不过的锚点题登记；每项要有 `id`、`registered` 日期与 `reason`，超过上限算配置错误。名单内的锚点未过且上一次基线里也是失败：只警告（本次通过则提示"可移出名单"）；名单**外**的锚点未过、名单内的题基线里是通过的而现在失败、或根本没有基线：照样拦 | 名单为空：任何未过的锚点都拦 |
 | 环境变量 `EP_EVAL_AS_OF` | `native` | `native`：把题目的 `as_of` 直接交给读路径；`post_filter`：旧做法，取回后按时间过滤 | — |
 | 环境变量 `EP_SYNTHETIC_TYPE` | 评测进程自动设为 `eval` | 标记这是测试或评测产生的合成流量，下游据此不把它当真实用户流量 | — |
 | 环境变量 `EP_EVAL_GATE_PYTHON`、`EP_EVAL_GATE_ARGS` | `python3`、空 | 提交钩子样例用的解释器与追加参数 | — |
@@ -150,7 +168,12 @@ python3 host-adapter/mechanism-registry.py check     # 找"有开关没登记 / 
 | 名字 | 默认 | 作用 | 关掉的后果 |
 | --- | --- | --- | --- |
 | `EP_EPISODE_SIX_COLUMN` | 0 | session 层纪要走六栏生成与增量更新 | 沿用旧纪要生成路径，一字不改 |
-| `EP_FORWARD_INTENTS` | 0 | 前瞻意图抽取与到期取出（还需执行 `events/ddl/002_forward_intents.sql`） | 不抽取，`due_intents` 返回空 |
+| `EP_FORWARD_INTENTS` | 0 | 会话纪要写完后抽取前瞻意图（确定性：只取用户原话里带时间用语的计划）并支持到期取出 `intents.due_for`。默认存成只追加文件；只有 `EP_FORWARD_INTENTS_STORE=db` 时才需要建库表（`events/ddl/002_forward_intents.sql`）。**仓库里的读路径还没有调用 `due_for`**，所以意图只会被收集，不会被送到模型面前 | 不抽取，`due_for` 返回空 |
+| `EP_FORWARD_INTENTS_LLM` | 0 | 纪要后再走一次模型调用，抽取没有时间用语的计划（事件触发的，如"测试通过后"）；词元计入同一次运行预算。需要先开 `EP_FORWARD_INTENTS` | 只做确定性抽取 |
+| `EP_FORWARD_INTENTS_STORE`、`EP_FORWARD_INTENTS_FILE` | `file`、`<状态根>/intents/forward-intents.jsonl` | `file`：只追加 jsonl，不建表；`db`：用 DDL 对应的库表 | — |
+| `EP_EPISODE_ROLLUP`、`EP_EPISODE_ROLLUP_LLM` | 0、0 | 会话层纪要写完后，按六栏字段确定性地重算受影响的日、周、项目汇总（输入哈希相同则跳过；旧格式纪要只能降级汇总）。`_LLM` 另加一步可选的模型合并（把跨会话同一件事的不同说法并起来） | 不汇总 |
+| `EP_HANDOFF_RAW_FALLBACK` | **1** | 会话没有纪要时，用原始事件确定性拼一张最小交接卡（不调模型，标注为降级，整体约 1.5 秒上限）；`0` 恢复成"找不到" | 没有纪要就没有卡 |
+| `EP_SCHEDULE_STATE_DIR` | `<状态根>/state/summarize-schedule/` | 纪要调度器的状态（`seen.json`、`runs.jsonl`、锁）；dry-run 不创建任何文件 | — |
 | `EP_PROACTIVE_MODE` | `off` | `off` 不判断不写盘；`shadow` 只记不发；`live` 才可能交付 | 不判断 |
 | `EP_PROACTIVE_INTERRUPT` | 0 | 强打断（还需 mode=`live`），否则降为轻简报 | 不打断 |
 | `EP_PROACTIVE_COOLDOWN_H` / `EP_PROACTIVE_LOG` | 6 / `<状态根>/proactive/decisions.jsonl` | 同键冷却小时数 / 决策日志路径 | — |
@@ -162,10 +185,17 @@ python3 host-adapter/mechanism-registry.py check     # 找"有开关没登记 / 
 | 名字 | 默认 | 作用 | 关掉的后果 |
 | --- | --- | --- | --- |
 | `EVOLVING_PROFILE_PROCESS_RELEVANCE_MEMO` | **开**（`1`） | `agent_recall` 相关度分类缓存，输出逐字节不变 | 设 `0`/`false`/`off`/`no` 退回原行为，单次约慢 2.5 倍 |
-| `EVOLVING_PROFILE_PROCESS_DISTILL_GATE` | 0 | 提炼门槛：至少两次独立实例、有失败到成功对照、有意外度 | 模块已实现，**尚未接进读写路径** |
-| `EVOLVING_PROFILE_PROCESS_LOAD_POLICY` | 0 | 按时机加载：成功经验任务开始前，排障经验仅在对应故障时 | 同上，未接线 |
-| `EVOLVING_PROFILE_PROCESS_LAYER_FIELDS` | 0 | 新技能写入 `layer`、`skill_lineage`、`skill_version`、`supersedes` 字段 | 同上，未接线 |
-| `EVOLVING_PROFILE_PROCESS_CONFLICT_ORDER` | 0 | 读路径是否调用冲突裁决（当前指令 > 安全与遗忘 > 环境真相 > 技能与偏好 > 背景） | 同上，未接线 |
+| `EVOLVING_PROFILE_PROCESS_DISTILL_GATE` | 0 | `promote_skill` 上的提炼门槛：至少两次独立实例（不同会话）、有失败到成功对照、有意外度。没通过的候选**不**提升（调用返回 `held_by_distill_gate` 与原因），来源原样留着，每次裁决追加一行到 `<库>.distill-gate.jsonl`。前提：没有意外度判定者时门槛会把一切留在整理层，所以要先设 `EVOLVING_PROFILE_PROCESS_DISTILL_SURPRISE=off`（默认 `required`）只用实例与对照两项；并且对照要靠写入侧"失败回执后紧跟独立验证通过"的配对，多数存量记录没有，所以在这类数据出现之前预期几乎没有提升 | 照旧提升 |
+| `EVOLVING_PROFILE_PROCESS_DISTILL_PAIR_TIERS` | `strict` | 哪些"失败到成功"配对算对照证据：`strict`（同会话、失败后有独立验证的成功）、`tool`（同一工具一小时内成功）、`tool_weak`（通用执行工具、两条记录不能证明是同一件事）；逗号分隔 | 只认 `strict` |
+| `EVOLVING_PROFILE_PROCESS_LOAD_POLICY` | 0 | 在 `agent_recall` / `agent_research` 的结果里：任务开始只给成功经验；处于排障/恢复阶段时按故障特征挑排障经验，并报告挑掉了几条 | 结果不变，逐字节相同 |
+| `EVOLVING_PROFILE_PROCESS_LAYER_FIELDS` | 0 | 新技能与模式写入 `layer`、`skill_lineage`、`skill_version`、`supersedes`；上一版本原样保留，`rollback_to_version` 把更晚的版本标为 `rolled_back`（不删除，幂等）。回滚目前没有工具层入口 | 没有版本字段 |
+| `EVOLVING_PROFILE_PROCESS_CONFLICT_ORDER` | 0 | 给过程经验提示包附上冲突裁决顺序（当前指令 > 安全与遗忘 > 环境真相 > 技能与偏好 > 背景）与每条的 `source_class`。真正裁决一组主张的函数已经有，但读路径没有调用它 | 没有顺序说明 |
+| `EVOLVING_PROFILE_PROCESS_JOURNAL` | 0 | 新的过程记录追加到 `records.journal.jsonl`，不再每次工具调用都整份重写 `records.json`（大库上一次写入从数秒降到远低于一毫秒）。读取时合并日志与基线；日志超过 8 MiB（`EVOLVING_PROFILE_PROCESS_JOURNAL_COMPACT_BYTES`）、执行 `host-adapter/process-journal.py compact`、或任何整库写入时并回 `records.json`。前提：每晚安排一次 `process-journal.py compact`；任何直接读 `records.json` 的脚本运行前先压实；备份要把日志和基线一起带上；不认识日志的旧代码只看得到基线 | 照旧写 `records.json`；已有日志仍会被读取，并在下一次整库写时并回 |
+| `EVOLVING_PROFILE_PROCESS_TMP_SWEEP`（`…_AGE_S`，3600） | **开** | 崩溃会留下写到一半的 `process-memory-*.tmp`；超过一小时且没有进程持有的临时文件被**移到** `quarantine-tmp/`（不删除），该目录最多留 5 个文件、最多 7 天 | 残留临时文件原地不动 |
+| `EVOLVING_PROFILE_PROCESS_SEARCH_VIEW` | 0 | 在 `records.json` 旁生成派生 sqlite 视图，把原始工具回执挡在检索面之外（原件仍在 `records.json`，凭指针可读），供 `agent_recall` 使用；与 `EVOLVING_PROFILE_PROCESS_PRERANK`（默认 0）一起还会在同一档位内按词面稀有度重排。视图是派生物：恢复备份后用 `process-search-view.py build` 重建 | 检索读整个库 |
+| `EVOLVING_PROFILE_PROCESS_TRUST_ROUTING` | 0 | `record_trajectory` / `record_process_observation` 把来源不可信的记录（网页文本、第三方消息、助手自述、未验证的工具输出）写进 `records.untrusted.json`；默认检索只看可信库；`confirm_untrusted` 只有带独立验证证据才转正 | 全部写进可信库 |
+| `EVOLVING_PROFILE_PROCESS_STAGED_WRITES` | 0 | 一个暂存日志（`process_staging`），其提交走合并读与整库写；**没有接进默认写路径**，单独打开不改变任何行为 | — |
+| `EVOLVING_PROFILE_CONTEXT_INDEX_CACHE` | **开** | `read_context_index_cached` 在内存里留最多 8 份解析好的情景索引，键为（mtime、大小、inode），空闲 5 分钟释放；超过 512 MB 的文件不缓存。情景导航在用；控制器的场景追问本版没有调用它。缓存期间大索引约占一个 GB 量级的常驻内存 | 每次读都重新解析 |
 
 ## 12. 运维与可靠性
 
@@ -182,13 +212,18 @@ python3 host-adapter/mechanism-registry.py check     # 找"有开关没登记 / 
 | `EVOLVING_PROFILE_SOURCE_MAP_CACHE`、`EVOLVING_PROFILE_SOURCE_MAP_CACHE_SECONDS` | 未设、3600 | 观察重建时复用来源记忆缓存的路径与有效期 | 每次运行重新取全部来源 |
 | `EVOLVING_PROFILE_OBSERVATION_RESULT_CACHE` | `<状态根>/guidance-v1/observation-result-cache.json` | 观察重建结果缓存 | — |
 | `EVOLVING_PROFILE_HOST_ID`、`EVOLVING_PROFILE_MODEL_ID` | 未设 | 显式指定宿主与模型标识；识别不出时记 `unidentified:<入口名>` | — |
+| `EVOLVING_PROFILE_RETAIN_FAILED_QUEUE` | **开** | `retention_worker.py` 或 `retain.py` 提交写入失败时，把可重放的负载副本排进 `<状态根>/retain-failed/pending/`（目录权限 700、文件 600；一条对应 库 + 文档号 + 去重键，重复失败只累加次数）。用 `scripts/retain_failed_queue.py list \| replay [--apply] \| abandon \| status` 处理；重放前先问 API 该操作是否已完成，只在 404 时重发。前提：该模块已装进状态目录的 `bin`（没装则静默跳过） | 不入队；失败的提交只靠原有的保留队列重试 |
+| `EVOLVING_PROFILE_SPOT_CHECK` | 关 | 启用 `scripts/ep-spot-check.py`（对最近轮次分层随机抽样，由你自己判"好 / 无关 / 有害 / 漏了"）。不设该变量时工具以退出码 3 退出、什么都不读 | 工具拒绝运行 |
+| `EVOLVING_PROFILE_RANDOM_AUDIT` | 关 | 允许 `scripts/ep-random-audit.py plan --apply` 把按哈希选出的 5% 高置信候选（分数 ≥ 0.8）追加进抽审清单（只记编号与置信依据，不记候选正文）；不带 `--apply` 只出报告。不碰读路径 | 只出报告 |
+| `EP_STATUS_PROJECTION_TEXT`、`EP_STATUS_PROJECTION_MAX_BYTES` | `on`、98304 | 状态服务的 7.0 投影每项只给截断的一句话；`off` 只剩编号。每个投影有体积上限（最长的列表逐步折半并带 `truncated: true`） | 只剩编号 |
 
 ## 13. 数据库迁移
 
 | 文件 | 是否必须 | 说明 |
 | --- | --- | --- |
 | `api/evolving_profile_api/alembic/versions/a7c1d2e3f4b5_supersession_columns_in_alembic.py` | 建议；对已有取代列的库是空操作 | 把 6.2.3 用独立 SQL 加的取代列纳入 alembic 链；幂等；降级是空操作 |
-| `events/ddl/002_forward_intents.sql` | 仅启用 `EP_FORWARD_INTENTS` 时 | 前瞻意图表 |
+| `api/evolving_profile_api/alembic/versions/b8d2e4f6a1c3_memory_unit_warm_in_alembic.py` | 建议执行；幂等 | 把暖层表纳入迁移链（只在缺表时创建），并加外键 `memory_unit_warm.unit_id → memory_units.id ON DELETE CASCADE`（`NOT VALID`）：之后的删除会级联，已经孤立的行在 `api/tools/clean_warm_tier.py --apply` 标记之前不受检查。降级只删约束、不删表。需要先有 `a7c1d2e3f4b5` |
+| `events/ddl/002_forward_intents.sql` | 仅 `EP_FORWARD_INTENTS` **且** `EP_FORWARD_INTENTS_STORE=db` 时 | 前瞻意图表；不幂等（第二次执行报 "already exists" 并整体回滚）；回退：对三张表 `DROP TABLE` |
 | `events/ddl/003_proactive_decisions.sql` | 仅把主动决策日志写进库时（可选） | 默认写追加文件 |
 
 ## 14. 工具暴露、宿主身份与发版工具
@@ -202,3 +237,26 @@ python3 host-adapter/mechanism-registry.py check     # 找"有开关没登记 / 
 | `EVOLVING_PROFILE_AGENT_NAME` | 未设 | 只用于归因的调用方名称（不触发宿主命名空间绑定） | 归因回落到 `unidentified:<入口名>` |
 | `config/trace-retention.json`（状态根目录，可选） | 内置默认 | 覆盖 `scripts/ep-trace-lifecycle.py` 的保留策略：回执轨迹 180 天后压缩（不删）；评测结果保留；worker 运行归档超过 90 天只列删除候选，加 `--enable-delete` 才放行 | 用默认 |
 | `benchmarks/run_7_0.py` | dry-run | 打印命令、API 开关组合与预估词元；只有同时给 `--execute --budget-tokens N --api-started-with 组合` 才会运行，一次一个组合，对独立的 API 实例 | 不运行 |
+
+## 15. 读路径接线：宿主上限、分档、压缩后交接卡（钩子 / MCP 进程的环境变量）
+
+这些在 7.0 前几条线里实现，后来才接进读路径。钩子每次现起进程，改了下一轮就生效；MCP 适配器要等宿主重连才加载。
+
+| 名称 | 默认 | 作用 | 关掉后 |
+| --- | --- | --- | --- |
+| `EVOLVING_PROFILE_HOST_FIT_DEGRADE` | **开** | 一轮注入超出宿主上限时，按固定顺序缩小，而不是让宿主盲目截断：已送达的固定块先换成一行标记，再走原先的四步压缩，再缩任务状态值、低置信预览（只留关键句）、偏好改成只列编号、按置信度从低到高减候选，最后才是按行边界的硬截断。绑定头、交接卡、路由尾部永不丢，末尾一行说明有几条候选没展开、可用工具读取。上限取自 `config/host-capabilities.v1.json` 的 `limits.inline_context_chars`（或内置表），结果保证不超过它 | 只剩原先的四步（不保证不超限） |
+| `EVOLVING_PROFILE_HOST_FIT_UNKNOWN_LIMIT` | 9000 | 宿主能力矩阵里没有上限的宿主，按这个字符数处理。**这是默认开启的行为变化：本来能收更多的宿主，在你把它的真实值填进矩阵之前会被裁到这个长度。**`0` 表示未知宿主不设上限 | `0`：未知宿主不限长 |
+| `EVOLVING_PROFILE_MODEL_TIER_DELIVERY` | 关 | 投递参数（条数、字符预算、预览长度、使用说明长短、路由措辞、偏好展开条数、低置信是否展开）按模型能力分档（`config/model-tiers.json`）取；模型 id 先做归一化，认不出的模型落中档（等于当前 `annotate` 的值）。前提：宿主要传模型 id（不传的宿主钩子只会落中档）。回执轨迹会记 `delivery_tier`、`tier_layer`、`tier_basis`、`tier_model` | 所有模型取 `annotate` 的值 |
+| `EVOLVING_PROFILE_MODEL_TIER_FORCE` | 空 | `strong`、`medium`、`weak` 强制某一档，且视为分档开关已开；评测时用 | — |
+| `EVOLVING_PROFILE_RECALL_POLICY_PATH` | 仓库里的策略文件 | 读另一份 `recall-policy.json`（例如 `model-tiers.py calibrate` 写出的副本），不碰真正的那份 | 用仓库里的文件 |
+| `EVOLVING_PROFILE_POST_COMPACT_HANDOFF` | **开** | 上下文压缩后的第一条提问（Claude 桥接设 `EVOLVING_PROFILE_POST_COMPACT`；Codex 报 `source=compact`），在固定前缀之后注入 `events/handoff.py` 的交接卡：目标、禁令（永不截断）、决定、进展、下一步、已否决的路。没有会话纪要时由原始事件拼出并标注降级（`EP_HANDOFF_RAW_FALLBACK`）。找不到模块或失败则什么都不注入、不影响其他 | 不注入交接卡（已送达块的账本照常清零） |
+| `EVOLVING_PROFILE_HOOK_ROUTE_ALIGN` | **开** | 钩子的路由提示判为"召回"或"研究"，但内部工具路由器看出偏好或过程经验意图时，提示改点 `user_preference` 或 `agent_recall`；回包里保留原判断 `probe_route` | 用原提示 |
+| `EVOLVING_PROFILE_PREFIX_TURN_SPLIT` | **开** | 把每轮都会变的行（知识平面的"本轮…"提示行、导航地图里随入库变化的实体/主题/待整理计数）从逐字节稳定的固定前缀里移到中段，让前缀跨轮保持相同 | 不拆 |
+| `EP_UTILITY_ANNOTATE` | **开** | 效用信用库存在时，给每条候选加紧凑的 `utility_hint`（只标注：不过滤、不改顺序）。库不存在就不建连接 | 不加提示 |
+| `EVOLVING_PROFILE_MCP_CLIENTINFO_HOST` | 关 | MCP `initialize.clientInfo` 的名字是否可用来推宿主。关：只记进 `mcp_initialize_prepared` 回执（名字与宿主的映射还没有日志佐证） | 只记录 |
+| 请求头 `X-EP-Host`、`X-EP-Host-Model`、`X-EP-Synthetic` | 发送 | 共用客户端与控制器对每个 API 请求都带；`X-EP-Synthetic` 只在评测或探针流量上带。API 侧是 `HOST_ATTRIBUTION` / `AUDIT_SYNTHETIC_MARK`（第 1 节）；MCP 宿主兜底记 `unidentified:mcp_controller`，不再是 `unknown` | 关掉相应 API 开关则忽略这些头 |
+| `EVOLVING_PROFILE_TOOL_SURFACE_MODE`（第 14 节） | `legacy` | 设 `both` 或 `facade` 时，钩子的使用说明换成简短的四入口契约，路由提示改用新名字（`both` 另附旧名）；`legacy` 与之前逐字节相同。**暂不建议切换：在作者的题库上，四入口并查的通道曾返回被取代的旧值，见 [KNOWN-LIMITATIONS-中文.md](KNOWN-LIMITATIONS-中文.md)** | `legacy` |
+| `EP_STRIP_REMINDER_REQUIRES_DELIVERY` | 关 | 共享的宿主块剥离模块（`host-adapter/lib/host_block_strip.py`，Codex 与 WorkBuddy 的读取器、Claude 桌面端转换器共用）对开头的 EP 或 `system-reminder` 块一律剥；对消息中段、结尾的 EP 块，只在能对上本会话的送达记录（已送达的 `check_id`，或整块哈希）时才剥。宿主追加的 `system-reminder` 块没有送达记录，所以默认仍按旧规则（只要出现在行首就剥，代码围栏里的除外）。设 `1` 让它们也走送达规则：你有意贴的样例就会保留，代价是消息中段由宿主追加的提醒也不再从记录里去掉 | 对 `system-reminder` 用旧规则 |
+
+本版还有几项没有开关的改动：Claude 桥接的"压缩后第一条提问"信号；未闭合的开头块不再让整条用户消息被丢；是否算压缩续接摘要以宿主的 `isCompactSummary` 标志为准（开头那句话只在紧跟压缩边界时才算），算的话就不当作用户原话记录。
+

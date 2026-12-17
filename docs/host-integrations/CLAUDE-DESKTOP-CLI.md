@@ -6,7 +6,7 @@ how to install and verify it, how every piece fails, and what is *not* proven. [
 
 > Scope of evidence: developed and exercised on **one macOS machine** with Claude Desktop 3P (Cowork), a local EP install
 > and a real Bank. The Claude **CLI** path was verified with simulated host markers (`CLAUDE_CODE_ENTRYPOINT=cli`) through
-> the real bridge, **not** in a live CLI session. Windows and Linux are untested. See [Known limits](#known-limits).
+> the real bridge, **not** in a live CLI session. Windows and Linux are untested. See [Known limits](#7-known-limits).
 
 ## 1. What problem this solves
 

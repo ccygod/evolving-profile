@@ -1,6 +1,6 @@
 # Evolving Profile
 
-[简体中文](README-中文.md)
+[简体中文](../README-中文.md)
 
 <div align="center">
 
@@ -50,7 +50,7 @@ The practical difference is a shorter path from request → relevant context →
 execution → verification. EP does not retrain the underlying model or turn an unverified
 candidate into a fact.
 
-![Realistic Codex and Claude Desktop surface mockup: native memory only versus the same hosts connected to EP](docs/assets/ep-before-after-ui-en.svg)
+![Realistic Codex and Claude Desktop surface mockup: native memory only versus the same hosts connected to EP](assets/ep-before-after-ui-en.svg)
 
 The interface above is a realistic product walkthrough, not a captured production screen.
 It uses the visual grammar of Codex desktop, Claude Desktop and an EP browser console so the
@@ -182,11 +182,11 @@ verification, execution, repair and recovery. It is not a claim that Hindsight, 
 or native host memory are useless; EP makes them more useful by giving them scope and
 operational evidence.
 
-![EP 6.1.0 Unified Architecture: multi-host ingestion gate, unified Model Router (:12095), resident zero-shell Scheduler Daemon (:12096), bi-temporal entity_state and auditable retrieval](docs/assets/ep6-architecture-en.svg)
+![EP 6.1.0 Unified Architecture: multi-host ingestion gate, unified Model Router (:12095), resident zero-shell Scheduler Daemon (:12096), bi-temporal entity_state and auditable retrieval](assets/ep6-architecture-en.svg)
 
 ## See the workflow
 
-![EP 6.1.0 Full-Chain Workflow: serial spine, parallel User Memory (with Guardrail Preferences & Bi-Temporal Entity State), Agent Process Memory, External RAG (with Bi-Temporal & Trust Rerank), and Writeback/Governance](docs/assets/ep61-workflow-en.svg)
+![EP 6.1.0 Full-Chain Workflow: serial spine, parallel User Memory (with Guardrail Preferences & Bi-Temporal Entity State), Agent Process Memory, External RAG (with Bi-Temporal & Trust Rerank), and Writeback/Governance](assets/ep61-workflow-en.svg)
 
 A real console capture of an existing historical audit record, cropped to exclude
 the private Prompt list. Historical source attribution is not a natural-user benchmark. Branches are
@@ -197,7 +197,7 @@ proof that a final answer adopted the returned content.
 <details>
 <summary>Inspect a receipt, not just a diagram</summary>
 
-![Actual English receipt detail with observable invocation evidence](docs/assets/ep51-receipt-detail-20261017-en.png)
+![Actual English receipt detail with observable invocation evidence](assets/ep51-receipt-detail-20261017-en.png)
 
 Node details expose the evidence available for that step. No receipt, an observed
 empty result, an excluded candidate and unknown host visibility are different states.
@@ -221,7 +221,7 @@ guarantee that every old memory is correct or every future task will improve.
 
 ## Maturity at a glance
 
-**This is EP [[TBD-AT-RELEASE: version]]; platform-specific validation boundaries remain explicit.**
+**This is EP 7.0.0; platform-specific validation boundaries remain explicit.**
 
 7.0 concentrates on "does the memory we deliver help, and can we measure whether a change is good". The read path moves from "relevance gate rejects" to "annotate, do not reject"; the write path gains a supersession chain and source authority;
 a self-built memory-side evaluation and statistical admission are added; and every mechanism that "decides for the model" is listed in a mechanism registry behind a switch. **Everything new sits behind a switch, so updating the code alone does not change existing runtime behaviour;
@@ -243,10 +243,10 @@ It builds on 6.1, the unified v6 architecture with cross-platform adaptive runti
 - **Bi-Temporal State & Ontology Hygiene**: generalized mutable **Entity State** ledger (`v6/entity_state.py`, `ep_events.entity_state` with `valid_from`/`valid_to`/`superseded_by`), IDF-weighted **Entity Graph** (`v6/entity_graph.py`), **Bi-Temporal & Trust Reranker** (`v6/reranker.py`), automated **Ontology & Preference Governance** (`v6/ontology_hygiene.py`: active model deduplication, `enforcement` guardrails + `scope_level` isolation, unconfirmed assistant experience soft-demotion, orphan HNSW index & singleton entity cleanup), **SQLite & Release Hygiene** (`v6/sqlite_hygiene.py`), and an automated **Golden Quality Gate** (`v6/eval_harness.py`).
 - **Matched Web Console Visualization**: Preference Constellation highlights `hard_guardrail` vs `default_policy` / `soft_style` and `scope_level`, Memory Constellation dims soft-demoted entries while preserving traceability, and the Full-Chain Topology exposes **Entity State** and **Bi-temporal & Trust Rerank**.
 
-EP is an original system; its early storage primitives drew on MIT-licensed upstream open-source work, and full attribution and third-party notices are in [NOTICE.md](NOTICE.md). Full notes: [CHANGELOG-6.2.md](CHANGELOG-6.2.md) · [CHANGELOG-6.1.md](CHANGELOG-6.1.md) · [CHANGELOG-6.0.md](CHANGELOG-6.0.md) · Architecture: [docs/ARCHITECTURE-v6.md](docs/ARCHITECTURE-v6.md) · Earlier 5.1 notes: [CHANGELOG-5.1.md](CHANGELOG-5.1.md).
+EP is an original system; its early storage primitives drew on MIT-licensed upstream open-source work, and full attribution and third-party notices are in [NOTICE.md](../NOTICE.md). Full notes: [CHANGELOG-6.2.md](../CHANGELOG-6.2.md) · [CHANGELOG-6.1.md](../CHANGELOG-6.1.md) · [CHANGELOG-6.0.md](../CHANGELOG-6.0.md) · Architecture: [docs/ARCHITECTURE-v6.md](ARCHITECTURE-v6.md) · Earlier 5.1 notes: [CHANGELOG-5.1.md](../CHANGELOG-5.1.md).
 
-Product version comes from [VERSION](VERSION); channel/build metadata comes from
-the checked [release manifest](config/release-manifest.json). The branch and tag that hold
+Product version comes from [VERSION](../VERSION); channel/build metadata comes from
+the checked [release manifest](../config/release-manifest.json). The branch and tag that hold
 the current documentation and code are recorded in the [release ledger](RELEASE-LEDGER.md): `[[TBD-AT-RELEASE: release branch and tag]]`; mirrored on [`ccygod/evolving-profile`](https://github.com/ccygod/evolving-profile).
 
 | Area | Current evidence | Still needs validation |
@@ -261,7 +261,7 @@ the current documentation and code are recorded in the [release ledger](RELEASE-
 
 “Detected”, “configured”, “EP protocol verified”, “host received” and “answer
 adopted” are different claims. Missing evidence stays unknown, not zero or success.
-See [candidate scope and acceptance](docs/RELEASE-NOTES-5.1.4.md).
+See [candidate scope and acceptance](RELEASE-NOTES-5.1.4.md).
 
 ## Personalization beyond a list of likes
 
@@ -284,11 +284,11 @@ to offer a broader reference for how someone works; they remain traceable,
 conditional interpretations rather than a fixed personality assessment.
 
 For the complete memory taxonomy, lifecycle and source-to-implementation map,
-see [What EP can remember](docs/MEMORY-CAPABILITIES.md).
+see [What EP can remember](MEMORY-CAPABILITIES.md).
 
 ## Three memory planes, different responsibilities
 
-![User memory, agent experience and external RAG remain separate before task-scoped context assembly](docs/assets/ep-memory-planes.svg)
+![User memory, agent experience and external RAG remain separate before task-scoped context assembly](assets/ep-memory-planes.svg)
 
 **User memory** holds facts, experiences, entities/relations, observations,
 conditional preferences, mental-model references and scenario navigation.
@@ -428,12 +428,12 @@ and `... diff before.json after.json` measure your own bank on frozen questions.
 
 ## Quick start
 
-**Start here:** [complete backend/web deployment](docs/DEPLOYMENT.md) →
-[choose your host](docs/HOST-SETUP.md) → [copy its Agent request](docs/AGENT-SETUP.md).
-**Installing this candidate?** Start with [candidate setup](docs/CANDIDATE-SETUP.md).
+**Start here:** [complete backend/web deployment](DEPLOYMENT.md) →
+[choose your host](HOST-SETUP.md) → [copy its Agent request](AGENT-SETUP.md).
+**Installing this candidate?** Start with [candidate setup](CANDIDATE-SETUP.md).
 **Agent reading this repository:** installation alone is not usage; read
-[the Agent operating guide](docs/AGENT-USAGE.md) before choosing memory tools.
-The product version is read from [VERSION](VERSION);
+[the Agent operating guide](AGENT-USAGE.md) before choosing memory tools.
+The product version is read from [VERSION](../VERSION);
 older `v5.1.x` tags are historical archives only.
 
 ### First-run acceptance path
@@ -449,7 +449,7 @@ For a complete local run, treat these as separate gates:
 
 A green Console page alone proves none of the later gates. The full commands,
 macOS scheduler, cloud-backup boundary, upgrade and rollback steps are in
-[Deployment](docs/DEPLOYMENT.md).
+[Deployment](DEPLOYMENT.md).
 
 ### Requirements
 
@@ -488,7 +488,7 @@ checkout's dependencies already exist—not for the first install.
 
 ### 2. Configure your own services
 
-Fill the generated local `.env` using [API configuration](api/README.md).
+Fill the generated local `.env` using [API configuration](../api/README.md).
 Prepare your database and embedding service. Base dependencies do not include
 embedded PostgreSQL or local ML; select the required extras explicitly.
 Use the same Bank ID in the API, Controller and host configuration. Changing a
@@ -511,10 +511,10 @@ node --env-file=.env console/bin/cli.js --hostname 127.0.0.1 --port 9999 --api-u
 
 Open [the local Console](http://127.0.0.1:9999). Create your own Bank and verify
 health, real page interactions and the chosen model route.
-See [complete setup, upgrade and rollback](docs/LOCAL-SETUP.md).
+See [complete setup, upgrade and rollback](LOCAL-SETUP.md).
 
 For host tools also start the **QueryController**, using the fresh-install
-contract/policy and exact command in [deployment step4](docs/DEPLOYMENT.md#4-start-backend-and-web-ui).
+contract/policy and exact command in [deployment step4](DEPLOYMENT.md#4-start-backend-and-web-ui).
 The copyable route uses `personal-memory`; the current stdio adapter does not
 switch Banks merely because `EP_BANK_ID` or a Console selector changes.
 
@@ -544,14 +544,14 @@ your own credentials are still required.
 Repository provenance: `https://github.com/gtkj/evolving-profile` (mirror: `https://github.com/ccygod/evolving-profile`).
 Use `main` or the current release branch or tag (or a named verified archive); do not silently
 substitute older `v5.1.x` tags without comparing their commit and manifest.
-**[Copy the full per-host prompts, including Hermes](docs/AGENT-SETUP.md).**
+**[Copy the full per-host prompts, including Hermes](AGENT-SETUP.md).**
 They specify backup/merge, absolute paths, real health/UI/tool/capture acceptance,
 effective configuration, optional features and safe stopping/rollback.
 
-For day-to-day use after connection, give the Agent [AGENT-USAGE.md](docs/AGENT-USAGE.md).
+For day-to-day use after connection, give the Agent [AGENT-USAGE.md](AGENT-USAGE.md).
 It covers tool routing, current-prompt binding, source readback, failure recovery,
 no-Hook behavior and host-specific limits. The machine-readable companion is
-[agent-usage.v1.json](config/agent-usage.v1.json); it is advisory, not a permission grant.
+[agent-usage.v1.json](../config/agent-usage.v1.json); it is advisory, not a permission grant.
 
 ## Host compatibility
 
@@ -569,7 +569,7 @@ no-Hook behavior and host-specific limits. The machine-readable companion is
 ### Claude Desktop and Claude CLI (new in 5.1.3)
 
 One EP Bank can now be fed and read by **Codex, Claude Desktop and Claude CLI at the same time**, and the integration works out which host is calling by itself.
-Full guide: **[docs/host-integrations/CLAUDE-DESKTOP-CLI.md](docs/host-integrations/CLAUDE-DESKTOP-CLI.md)** ([中文](docs/host-integrations/CLAUDE-DESKTOP-CLI-中文.md)).
+Full guide: **[host-integrations/CLAUDE-DESKTOP-CLI.md](host-integrations/CLAUDE-DESKTOP-CLI.md)** ([中文](host-integrations/CLAUDE-DESKTOP-CLI-中文.md)).
 
 - **Host-adaptive bridge** (`claude-code/hook_bridge_desktop.py`): one entry point for SessionStart, UserPromptSubmit, PreToolUse, PostToolUse, PreCompact and Stop.
   It detects Claude Desktop / Claude CLI / generic Claude Code (or an explicit `EP_HOST` override), tags every captured record with `origin_agent`, and never blocks Claude (always exit 0).
@@ -580,16 +580,16 @@ Full guide: **[docs/host-integrations/CLAUDE-DESKTOP-CLI.md](docs/host-integrati
 - Codex is untouched: `~/.codex/*` and `codex.json` are never read or written, and existing Codex data keeps `origin_agent=codex`.
 
 **Evidence and limits, stated plainly:** developed and exercised on one macOS machine with Claude Desktop 3P. The CLI path was verified through the real bridge with simulated host markers, not in a live CLI session.
-Hook activity proves context delivery, not that an answer used it. Desktop needs one `sudo` for the system plugin directory. Details and every known limit are in the guide and in [RELEASE-NOTES-5.1.3](docs/RELEASE-NOTES-5.1.3.md).
+Hook activity proves context delivery, not that an answer used it. Desktop needs one `sudo` for the system plugin directory. Details and every known limit are in the guide and in [RELEASE-NOTES-5.1.3](RELEASE-NOTES-5.1.3.md).
 
-The new [host-preparation profiles and management tools](docs/host-integrations/README.md)
+The new [host-preparation profiles and management tools](host-integrations/README.md)
 also cover WorkBuddy, Doubao Work and generic MCP clients. Profiles are implemented,
 not merely a future roadmap; full target-host lifecycle certification is still pending.
-See the [generated capability matrix](docs/host-integrations/MATRIX.md). It records
+See the [generated capability matrix](host-integrations/MATRIX.md). It records
 documented capabilities, not a native acceptance score. No equal-validation claim is made.
 
 For recommended modules, relevance, Provider/fallback, model/index matching,
-RAG/JEV and backup settings, read [web configuration guidance](docs/DEPLOYMENT.md#5-configuration-recommendations-in-the-web-ui).
+RAG/JEV and backup settings, read [web configuration guidance](DEPLOYMENT.md#5-configuration-recommendations-in-the-web-ui).
 **A saved UI Provider profile and the manual API's `.env` are not automatically
 the same configuration.** Verify the effective profile before claiming changes applied.
 
@@ -606,10 +606,10 @@ the same configuration.** Verify the effective profile before claiming changes a
 - Always use the documented `--hostname 127.0.0.1`; the legacy bare Console CLI still defaults
   to all interfaces. This candidate does not silently change that default or authorize public exposure.
 
-Product version: [`VERSION`](VERSION). Current release status, actual checks,
-dependency risks and known limits belong in the [candidate notes](docs/RELEASE-NOTES-5.1.4.md)
+Product version: [`VERSION`](../VERSION). Current release status, actual checks,
+dependency risks and known limits belong in the [candidate notes](RELEASE-NOTES-5.1.4.md)
 and [release ledger](RELEASE-LEDGER.md), not in a permanently duplicated badge.
-See the [dependency risk disposition](docs/DEPENDENCY-RISKS.md) for the distinct
+See the [dependency risk disposition](DEPENDENCY-RISKS.md) for the distinct
 production-classified and full-workspace audit results and retained RC risks.
 
 ## Authorship, source and documentation
@@ -618,16 +618,16 @@ EP distribution author/maintainer: **CCY**. The
 [primary repository](https://github.com/gtkj/evolving-profile) and
 [personal mirror](https://github.com/ccygod/evolving-profile) are
 two channels for the same release line, not unrelated implementations.
-Preserve [NOTICE](NOTICE.md) and the applicable upstream licenses. Repository
+Preserve [NOTICE](../NOTICE.md) and the applicable upstream licenses. Repository
 ownership, Git commit identity and upstream acknowledgment remain distinct.
 
-- [中文介绍](README-中文.md)
-- [Local setup and rollback](docs/LOCAL-SETUP.md) · [API configuration](api/README.md)
-- [Deployment](docs/DEPLOYMENT.md) · [Host setup](docs/HOST-SETUP.md) · [Agent requests](docs/AGENT-SETUP.md)
-- [Agent operating guide](docs/AGENT-USAGE.md) · [Candidate setup](docs/CANDIDATE-SETUP.md)
+- [中文介绍](../README-中文.md)
+- [Local setup and rollback](LOCAL-SETUP.md) · [API configuration](../api/README.md)
+- [Deployment](DEPLOYMENT.md) · [Host setup](HOST-SETUP.md) · [Agent requests](AGENT-SETUP.md)
+- [Agent operating guide](AGENT-USAGE.md) · [Candidate setup](CANDIDATE-SETUP.md)
 - [Changelog (7.0)](../CHANGELOG-7.0.md) · [Architecture (v7)](ARCHITECTURE-v7.md) · [Configuration reference](CONFIG-REFERENCE.md) · [Evaluation guide](EVALUATION.md)
-- [Changelog (6.2)](CHANGELOG-6.2.md) · [Changelog (6.1)](CHANGELOG-6.1.md) · [Changelog (6.0)](CHANGELOG-6.0.md) · [Architecture (v6)](docs/ARCHITECTURE-v6.md) · [Earlier 5.1 notes](CHANGELOG-5.1.md)
-- [Source-of-truth map](config/source-of-truth.json) · [Security policy](SECURITY.md)
+- [Changelog (6.2)](../CHANGELOG-6.2.md) · [Changelog (6.1)](../CHANGELOG-6.1.md) · [Changelog (6.0)](../CHANGELOG-6.0.md) · [Architecture (../v6)](ARCHITECTURE-v6.md) · [Earlier 5.1 notes](../CHANGELOG-5.1.md)
+- [Source-of-truth map](../config/source-of-truth.json) · [Security policy](../SECURITY.md)
 
 ## Origin and attribution
 
@@ -635,5 +635,5 @@ ownership, Git commit identity and upstream acknowledgment remain distinct.
 MIT-licensed upstream open-source implementation; the user/agent memory
 organization, conditional preferences, host integration and observable control
 plane are EP's own work. Credit for the upstream work belongs to its project and
-contributors, named in [NOTICE](NOTICE.md). Preserve NOTICE and all applicable
+contributors, named in [NOTICE](../NOTICE.md). Preserve NOTICE and all applicable
 upstream licenses and notices when using or redistributing the code.

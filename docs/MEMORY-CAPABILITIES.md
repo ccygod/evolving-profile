@@ -155,5 +155,13 @@ unavailable sources, unknown model identity and unmeasured delivery must remain
 visible as limitations. Current requests, time, source revision and model/tool
 applicability still need to be checked before using remembered material.
 
-See [the README workflow](../README.md#ep-how-it-works) for the task-level view
+See [the README workflow](../README.md) for the task-level view
 and [release evidence and limits](RELEASE-NOTES-5.1.1.md) for the current package.
+
+## More from 7.0: summaries, handoff, proactive memory and process-memory housekeeping
+
+- **Episode summaries have a fixed shape.** With six-column generation on, a session summary has six fields (what the user is trying to keep true, decisions with reasons, evidence anchors, paths that were rejected, blockers and next steps, time and progress state); an update touches only the entries it changes; a summary that fails the anchor check is retried once with the problem list and otherwise marked `schema_incomplete`. Day, week and project summaries can be rolled up deterministically from them. A scheduler (`events/summarize_pending.py`) generates missing summaries within a budget; old-format summaries stay and only roll up in a degraded form.
+- **Handoff cards.** After a context compaction the first prompt receives a card (goal, prohibitions that are never truncated, decisions, progress, next steps, rejected paths). Without a summary EP builds a smaller card from the raw events, marks it degraded and does no model call; such a card is a hint, and prohibitions in it should be confirmed with the user.
+- **Forward intents and proactive memory.** Plans the user dated in their own words are extracted from summaries into an append-only store and can be looked up when due; a proactive decision function chooses among staying silent, preloading, a short briefing (at most three items) and an interruption (separately switched), and records every decision, including "do not speak", in shadow mode. In this release the hook does not call either, so nothing is surfaced to the model yet.
+- **Process memory.** Writes can go to an append-only journal instead of rewriting the whole store each time; an optional derived view keeps raw tool receipts out of retrieval; skills can carry version fields and be rolled back by version; a distillation gate and a trust partition decide what may become a skill; the loading policy gives success experience at task start and troubleshooting experience only when the matching fault appears. All of these are off by default; what each needs is in the [configuration reference](CONFIG-REFERENCE.md).
+- **Preferences**: conflict pairing, outcome-signal evidence, promotion from the situational to the stable layer and a read-only effectiveness report were added; see [ARCHITECTURE-v7.md](ARCHITECTURE-v7.md#11-preferences-second-round) and the limits in [KNOWN-LIMITATIONS.md](KNOWN-LIMITATIONS.md).
