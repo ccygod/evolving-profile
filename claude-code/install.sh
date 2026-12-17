@@ -34,12 +34,8 @@ for f in hook_bridge_desktop.py hook_bridge.py desktop_rollout.py install_cli_ho
 done
 [[ $HERE == $DEST ]] || { run rm -rf $DEST/compat $DEST/desktop-plugin; run cp -R $HERE/compat $HERE/desktop-plugin $DEST/; }
 
-echo "== 2. in-place edits of the installed host-adapter (idempotent; backups *.pre-reapply-<ts>)"
-if [[ -d $ADAPTER ]]; then
-  run $PY -I $DEST/compat/desktop_compat_patches.py apply --adapter $ADAPTER
-else
-  echo "   skipped: $ADAPTER not found"
-fi
+echo "== 2. in-place edits of the installed host-adapter: retired in 7.0 (the edits are built into host-adapter now)"
+[[ -f $ADAPTER/lib/host_identity.py ]] || echo "   WARNING: $ADAPTER/lib/host_identity.py not found; install the 7.0 host-adapter first"
 
 echo "== 3. optional API patch (quote repair for fact extraction)"
 if [[ -n "$EP_API_SRC" ]]; then run $PY -I $DEST/compat/quote_repair_patch.py apply --api $EP_API_SRC; else echo "   skipped: set EP_API_SRC=<api source dir> to apply (the release package already contains it)"; fi

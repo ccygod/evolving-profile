@@ -71,16 +71,10 @@ def check_api():
 
 
 def check_patches():
-    try:
-        import desktop_compat_patches as P
-        st = P.states(EP / "runtime" / "host-adapter")
-        bad = {k: v for k, v in st.items() if v != "applied"}
-        if bad:
-            add("FAIL", "compat patches", f"NOT intact {bad} -> run: python {CC}/compat/desktop_compat_patches.py apply")
-        else:
-            add("OK", "compat patches", "retain.py, retention_worker.py, recall.py, lib/session_paths.py all applied")
-    except Exception as e:
-        add("FAIL", "compat patches", f"cannot evaluate: {type(e).__name__}: {e}")
+    # 补丁脚本已在 7.0 退役：内容并入 host-adapter（宿主识别走 lib/host_identity）。这里只确认运行副本里有那个模块。
+    ok = (EP / "runtime" / "host-adapter" / "lib" / "host_identity.py").is_file()
+    add("OK" if ok else "FAIL", "host identity module",
+        "lib/host_identity.py present (compat patches retired in 7.0)" if ok else "lib/host_identity.py missing in runtime/host-adapter")
 
 
 def check_files():
