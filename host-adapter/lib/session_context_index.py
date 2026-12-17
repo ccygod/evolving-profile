@@ -19,7 +19,12 @@ from .content import extract_user_request, is_synthetic_codex_user_message
 
 DEFAULT_INDEX_PATH = os.path.expanduser(
     "~/.evolving-profile/audit/session-context-index.sqlite"
-)
+)  # 仅作命令行默认值；库内调用走 default_index_path()
+
+
+def default_index_path():
+    from .ep_paths import audit_root
+    return str(audit_root() / "session-context-index.sqlite")
 _MAX_TURN_CHARS = 12000
 _CJK = re.compile(r"[\u3400-\u9fff]")
 _WORDS = re.compile(r"[a-z0-9][a-z0-9_+.-]{1,}", re.I)
@@ -100,8 +105,9 @@ def _normalise_turn(role, text):
     return value.strip()[:_MAX_TURN_CHARS]
 
 
-def index_transcript(transcript_path, index_path=DEFAULT_INDEX_PATH, rebuild=False,
+def index_transcript(transcript_path, index_path=None, rebuild=False,
                      bootstrap_tail_bytes=None):
+    index_path = index_path or default_index_path()
     """Append new transcript turns to the sidecar index.
 
     For a first live Hook `bootstrap_tail_bytes` makes indexing start at the
@@ -217,8 +223,9 @@ def _clip(value, maximum):
     return encoded[:maximum].decode("utf-8", errors="ignore").rstrip() + "…"
 
 
-def retrieve_context_bundle(prompt, index_path=DEFAULT_INDEX_PATH, source_path=None,
+def retrieve_context_bundle(prompt, index_path=None, source_path=None,
                             recent_limit=8, older_limit=8, max_bytes=28000):
+    index_path = index_path or default_index_path()
     """Return a bounded, source-addressable context evidence pack.
 
     `recent` preserves conversational continuity.  `older_matches` is a

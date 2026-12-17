@@ -9,6 +9,7 @@ import re
 import sqlite3
 import time
 from pathlib import Path
+from lib.ep_paths import audit_root as _ep_audit_root
 
 _NATIVE_CONTEXT_CACHE = {}
 
@@ -189,7 +190,7 @@ def _load_ingress_identity(session, hook_invocation_id, prompt_fingerprint=None,
     used only when the Controller row has no hook invocation id and exactly one
     nearby ingress exists, preventing same-word turns from being merged.
     """
-    path = Path(ingress_path or Path.home()/'.evolving-profile/audit/prompt-ingress.jsonl')
+    path = Path(ingress_path or _ep_audit_root()/'prompt-ingress.jsonl')
     if not path.is_file() or not session:
         return None
     matches = []

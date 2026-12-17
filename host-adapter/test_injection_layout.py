@@ -178,13 +178,13 @@ FULL_INSTRUCTION = ('<evolving_profile_memory_use_instruction version="v9" sha25
                     + '虚构的使用说明正文。' * 200 + '\n</evolving_profile_memory_use_instruction>\n')
 
 
-def emit_full_instruction(check, session, root):
+def emit_full_instruction(check, session, root, host='claude-desktop'):
     recall._ARRANGED.clear()
     context = FULL_INSTRUCTION + entry_context(70).split('\n', 1)[1] + '\n' + route(check)
     with patch.object(recall, 'ENTRY_GUIDANCE_CONTEXT', context), \
          patch.object(recall, 'CURRENT_HOOK_INPUT', {'session_id': session}), \
          patch.object(guidance_entry, 'TASK_STATE_ROOT', Path(root)), \
-         patch.dict(os.environ, {il.ENV_MODE: 'annotate', 'EVOLVING_PROFILE_HOST_ID': 'claude-desktop'}):
+         patch.dict(os.environ, {il.ENV_MODE: 'annotate', 'EVOLVING_PROFILE_HOST_ID': host}):
         return recall._with_entry_guidance(MEMORIES, record=True)
 
 
@@ -215,3 +215,12 @@ def test_changed_instruction_is_redelivered():
             assert '正文（改）' in emit_full_instruction(B, 's1', root)
         finally:
             FULL_INSTRUCTION = old
+
+
+def test_instruction_dedupe_only_for_claude_hosts_and_switchable():
+    with tempfile.TemporaryDirectory() as root:
+        emit_full_instruction(A, 's1', root, host='codex')
+        assert '虚构的使用说明正文' in emit_full_instruction(B, 's1', root, host='codex')  # 非 Claude 系：每轮到场（现状）
+    with tempfile.TemporaryDirectory() as root, patch.dict(os.environ, {il.ENV_INSTRUCTION_DEDUPE: '0'}):
+        emit_full_instruction(A, 's1', root)
+        assert '虚构的使用说明正文' in emit_full_instruction(B, 's1', root)  # 开关关：回到每轮到场

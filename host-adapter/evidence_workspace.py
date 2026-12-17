@@ -23,7 +23,10 @@ import uuid
 
 TTL_SECONDS=7*86400
 MAX_PAGE_SIZE=100  # 强档（J15）每页 80 条；legacy 档仍限 20
-DEFAULT_ROOT=Path.home()/'.evolving-profile/memory-os/research'
+DEFAULT_ROOT=Path.home()/'.evolving-profile/memory-os/research'  # 仅给 MCP 适配器 import；本文件内一律走 research_root()
+def research_root():
+    from lib.ep_paths import state_root
+    return state_root()/'memory-os/research'
 CANDIDATE_PREVIEW_CHARS=1200
 
 EVIDENCE_CHAIN_STAGES = (
@@ -146,8 +149,9 @@ def _save(path,value):
         temporary.unlink(missing_ok=True)
 
 
-def record_stdout(result,root=DEFAULT_ROOT):
+def record_stdout(result,root=None):
     """Called AFTER stdout flush; this is not a receiver acknowledgement."""
+    root=Path(root) if root else research_root()
     rid=str(uuid.UUID(result['research_id']));path=Path(root)/(rid+'.json')
     with open(path.with_suffix('.lock'),'a+') as lock:
         os.chmod(path.with_suffix('.lock'),0o600);fcntl.flock(lock.fileno(),fcntl.LOCK_EX)
@@ -184,7 +188,8 @@ def _sweep_expired(root):
             pass
 
 
-def discover(bank,query,api,root=DEFAULT_ROOT,page_size=8,relevance_policy=None):
+def discover(bank,query,api,root=None,page_size=8,relevance_policy=None):
+    root=Path(root) if root else research_root()
     if not isinstance(query,str) or not query.strip():raise ValueError('query is required')
     if len(query.encode())>1024*1024:raise ValueError('query exceeds 1 MiB transport budget')
     root=Path(root);rid=str(uuid.uuid4());path=root/(rid+'.json');start=time.monotonic()
@@ -244,13 +249,14 @@ def _beijing_window(window):
     return out
 
 
-def search(bank,query,api,root=DEFAULT_ROOT,facets=None,budget='high',max_tokens=4096,page_size=8,types=None,temporal_window=None,prefer_observations=False,relevance_policy=None,
+def search(bank,query,api,root=None,facets=None,budget='high',max_tokens=4096,page_size=8,types=None,temporal_window=None,prefer_observations=False,relevance_policy=None,
            include_superseded=False,as_of=None,delivery_mode='legacy'):
     """Bounded official candidate retrieval; no local semantic veto or answer generation.
 
     Facets are authored by the host using its actual context. Round-robin only
     schedules output pages; it never asserts that relevance or coverage is proven.
     """
+    root=Path(root) if root else research_root()
     if not isinstance(query,str) or not query.strip():raise ValueError('query is required')
     queries=[query] if facets is None else facets
     if not isinstance(queries,list) or not 1<=len(queries)<=8 or any(not isinstance(q,str) or not q.strip() for q in queries):
@@ -426,7 +432,8 @@ def _annotate_page(state,memories,page_size):
     return memories,{'header':header,'duplicates_hidden':dropped}
 
 
-def read_page(bank,research_id,offset,api,root=DEFAULT_ROOT,page_size=8,relevance_policy=None):
+def read_page(bank,research_id,offset,api,root=None,page_size=8,relevance_policy=None):
+    root=Path(root) if root else research_root()
     try:rid=str(uuid.UUID(str(research_id)))
     except ValueError:raise ValueError('research_id must be a UUID') from None
     if type(offset) is not int or offset<0 or type(page_size) is not int or not 1<=page_size<=MAX_PAGE_SIZE:

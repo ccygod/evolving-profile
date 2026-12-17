@@ -19,18 +19,32 @@ import uuid
 from lib.instruction_entry import VERSION, instruction_block, instruction_receipt
 from lib.content import extract_task_user_request
 from task_state import TaskStateStore
+from lib import ep_paths as _ep_paths
 from lib.memory_policy import classify_memory_policy
 from entry_navigation import build_navigation_map
 
 GUIDANCE_SRC = Path(os.environ.get("EVOLVING_PROFILE_GUIDANCE_SRC", str(Path(__file__).resolve().parents[1] / "guidance")))
 GUIDANCE_CONFIG = Path(os.environ.get("EVOLVING_PROFILE_GUIDANCE_CONFIG", str(Path.home() / ".evolving-profile/guidance-v1/guidance-v1.json")))
-RECEIPT_ROOT = Path.home() / ".evolving-profile/audit/guidance-entry-receipts"
+# None = 跟 EVOLVING_PROFILE_STATE_ROOT（调用时读取）；测试可直接给它赋路径
+RECEIPT_ROOT = None
 MAX_TOKENS = 5000
 MAX_CANDIDATES = 6
 MAX_CONTEXT_CHARS = 6500
 AGENT_ENTRY_MAX_CONTEXT_CHARS = 12000
-PROMPT_INGRESS = Path.home() / ".evolving-profile" / "audit" / "prompt-ingress.jsonl"
-TASK_STATE_ROOT = Path.home() / ".evolving-profile" / "task-state"
+PROMPT_INGRESS = None
+TASK_STATE_ROOT = None
+
+
+def receipt_root() -> Path:
+    return Path(RECEIPT_ROOT) if RECEIPT_ROOT else _ep_paths.audit_root() / "guidance-entry-receipts"
+
+
+def prompt_ingress() -> Path:
+    return Path(PROMPT_INGRESS) if PROMPT_INGRESS else _ep_paths.audit_root() / "prompt-ingress.jsonl"
+
+
+def task_state_root() -> Path:
+    return Path(TASK_STATE_ROOT) if TASK_STATE_ROOT else _ep_paths.state_root() / "task-state"
 
 
 # A very short message in a session that already has an active task is almost
@@ -92,12 +106,12 @@ class SessionDeliveryLedger:
 def reset_session_delivery(session_id: str, root: Path | None = None) -> None:
     """Forget what was delivered: the host dropped or rewrote the conversation."""
     try:
-        (Path(root or TASK_STATE_ROOT) / (hashlib.sha256(str(session_id).encode()).hexdigest() + '.delivered.json')).unlink(missing_ok=True)
+        (Path(root or task_state_root()) / (hashlib.sha256(str(session_id).encode()).hexdigest() + '.delivered.json')).unlink(missing_ok=True)
     except OSError:
         pass
     try:
         from lib.injection_layout import reset as reset_injection_ledger
-        reset_injection_ledger(Path(root or TASK_STATE_ROOT), session_id)
+        reset_injection_ledger(Path(root or task_state_root()), session_id)
     except Exception:
         pass
 
@@ -115,12 +129,12 @@ def _active_context(hook_input: dict, current_prompt: str) -> str:
     if supplied:
         return supplied
     session_id = str(hook_input.get("session_id") or "").strip()
-    if not session_id or not PROMPT_INGRESS.is_file():
+    if not session_id or not prompt_ingress().is_file():
         return ""
     try:
         # Read a bounded tail: it contains the most recent ingress rows while
         # avoiding a full history scan at UserPromptSubmit.
-        with PROMPT_INGRESS.open("rb") as stream:
+        with prompt_ingress().open("rb") as stream:
             stream.seek(0, 2)
             stream.seek(max(0, stream.tell() - 512_000))
             rows = stream.read().decode("utf-8", errors="ignore").splitlines()
@@ -478,7 +492,7 @@ def _task_state_context(task_state: dict, session_id: str, budget: int) -> str:
     # Full state remains in the local task store and the entry receipt. The
     # current user message is already visible to the Agent, so do not repeat it.
     block.pop('current_message', None)
-    block.update(projection_truncated=True, full_state_file=str(TASK_STATE_ROOT / (hashlib.sha256(session_id.encode()).hexdigest()+'.json')))
+    block.update(projection_truncated=True, full_state_file=str(task_state_root() / (hashlib.sha256(session_id.encode()).hexdigest()+'.json')))
     for limit in (160, 80, 40):
         preview = {key:(value if key in ('version','continuation','projection_truncated','full_state_file')
                         else (str(value) if isinstance(value,str) else json.dumps(value,ensure_ascii=False))[:limit])
@@ -512,7 +526,7 @@ def prepare_agent_owned_entry(hook_input: dict, prompt: str, *, memory_policy: s
     task_state=None;session_id=str(hook_input.get('session_id') or '').strip()
     if session_id:
         try:
-            task_state=TaskStateStore(TASK_STATE_ROOT).record(
+            task_state=TaskStateStore(task_state_root()).record(
                 session_id,prompt,hook_input.get('turn_id'),invocation,
                 continuation=bool(request['task'].get('continuation')) and policy['history_allowed'],
             )
@@ -535,7 +549,7 @@ def prepare_agent_owned_entry(hook_input: dict, prompt: str, *, memory_policy: s
                 candidate_request['max_candidates']=max(int(candidate_request.get('max_candidates') or 0),ANNOTATE_MIN_CANDIDATES)
             guidance_result=_call_preference(candidate_request)
             remaining=max(0,AGENT_ENTRY_MAX_CONTEXT_CHARS-len(context)-400)
-            ledger=SessionDeliveryLedger(TASK_STATE_ROOT,session_id) if session_id else None
+            ledger=SessionDeliveryLedger(task_state_root(),session_id) if session_id else None
             goal=str((task_state or {}).get('current_objective') or '')
             tier_injection=_tier_injection(hook_input)
             guidance_context,guidance_rendered=render_entry(guidance_result,prompt,max_chars=remaining,include_instruction=False,ledger=ledger,
@@ -564,7 +578,7 @@ def prepare_agent_owned_entry(hook_input: dict, prompt: str, *, memory_policy: s
         'result':guidance_result,'context_chars':len(context),'context_sha256':hashlib.sha256(context.encode()).hexdigest(),'error':None,
     }
     try:
-        RECEIPT_ROOT.mkdir(parents=True,exist_ok=True);target=RECEIPT_ROOT/(hashlib.sha256(invocation.encode()).hexdigest()+'.json');temporary=target.with_suffix('.tmp')
+        receipt_root().mkdir(parents=True,exist_ok=True);target=receipt_root()/(hashlib.sha256(invocation.encode()).hexdigest()+'.json');temporary=target.with_suffix('.tmp')
         temporary.write_text(json.dumps(receipt,ensure_ascii=False,indent=2),encoding='utf-8');temporary.replace(target)
     except OSError:pass
     return {'result':None,'context':context,'receipt':receipt}
@@ -577,7 +591,7 @@ def run_entry_check(hook_input: dict, prompt: str, *, memory_policy: str = "allo
     session_id = str(hook_input.get("session_id") or "").strip()
     if session_id:
         try:
-            task_state = TaskStateStore(TASK_STATE_ROOT).record(
+            task_state = TaskStateStore(task_state_root()).record(
                 session_id, prompt, hook_input.get("turn_id"), invocation,
                 continuation=bool(request["task"].get("continuation")),
             )
@@ -637,8 +651,8 @@ def run_entry_check(hook_input: dict, prompt: str, *, memory_policy: str = "allo
         "error": error,
     }
     try:
-        RECEIPT_ROOT.mkdir(parents=True, exist_ok=True)
-        target = RECEIPT_ROOT / (hashlib.sha256(invocation.encode()).hexdigest() + ".json")
+        receipt_root().mkdir(parents=True, exist_ok=True)
+        target = receipt_root() / (hashlib.sha256(invocation.encode()).hexdigest() + ".json")
         temporary = target.with_suffix(".tmp")
         temporary.write_text(json.dumps(receipt, ensure_ascii=False, indent=2), encoding="utf-8")
         temporary.replace(target)

@@ -16,7 +16,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "guidance"))
 from runtime_settings import load_runtime_settings
 
 PROVIDER_PATH = Path(__file__).resolve().parents[2] / "config/jev-provider.json"
-ROOT = Path.home() / ".evolving-profile/audit/jev"
+def jev_root():
+    from .ep_paths import audit_root
+    return audit_root() / "jev"
+
 DEFAULT_SCOPES = json.loads(PROVIDER_PATH.read_text(encoding="utf-8"))["scopes"]
 QUESTIONS = {
     "internal_memory": {
@@ -72,8 +75,8 @@ def caller_view(receipt):
 
 def audit_external_review(receipt, binding):
     if receipt.get("calls"):
-        ROOT.mkdir(parents=True, exist_ok=True)
-        with (ROOT / "reviews.jsonl").open("a", encoding="utf-8") as stream:
+        jev_root().mkdir(parents=True, exist_ok=True)
+        with (jev_root() / "reviews.jsonl").open("a", encoding="utf-8") as stream:
             stream.write(json.dumps({**receipt, "effect": "audit_only" if receipt.get("mode") == "shadow" else "advisory", "purposes": ["external_rag"], "at": datetime.datetime.now(datetime.timezone.utc).isoformat(), "check_id": binding.get("check_id"), "tool": "rag_search"}, ensure_ascii=False) + "\n")
 
 
@@ -97,7 +100,7 @@ def review(purposes, state, settings=None, *, root=None):
     provider = json.loads(PROVIDER_PATH.read_text(encoding="utf-8"))
     body = {"model": provider["model"], "state": state, "questions": questions}
     signature = hashlib.sha256(json.dumps([body, mode, hashlib.sha256(key.encode()).hexdigest()], ensure_ascii=False, sort_keys=True).encode()).hexdigest()
-    root = Path(root or ROOT)
+    root = Path(root or jev_root())
     cache = root / (signature + ".json")
     try:
         saved = json.loads(cache.read_text())
