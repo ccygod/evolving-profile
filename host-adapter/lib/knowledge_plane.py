@@ -87,6 +87,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "aliases": [],
     # 外部库派生状态覆写表：[{mount, path 或 glob, status, volatility, note}]，见 _overrides()
     "overrides": [],
+    # 治理层开关与阈值（I1–I8、I11），默认值与说明见 lib/kb_governance.py 的 GOV_DEFAULTS；不写这一项等于全部取默认
+    "governance": {},
     # 请求类型路由：命中 patterns（“A+B”为组合词）且不含 exclude 时，提示先读 read 里的方法论文档。
     # 例：{"id": "explain", "name": "讲解知识", "patterns": [...], "exclude": [...],
     #      "read": [{"mount": "ai-training", "path": "...", "section": "..."}], "note": "..."}
@@ -2009,7 +2011,9 @@ def review_accept(path: str, target: str | None = None, host: str = "console") -
     _clear_review_state(path)
     audit("write", "accept", host=host, path=path, target=dest_rel, commit=commit, kb_id=added_id or fm.get("id"))
     index_build(m["id"], vectors=True)
-    return {"ok": True, "commit": commit, "target": dest_rel, "kb_id": added_id or fm.get("id"), "log": log[-2000:]}
+    res = {"ok": True, "commit": commit, "target": dest_rel, "kb_id": added_id or fm.get("id"), "log": log[-2000:]}
+    _gov_after_accept(m, path, res, host)
+    return res
 
 
 def _accept_merge(root: Path, m: dict, w: dict, src: Path, merge_rel: str, host: str, path: str) -> dict:
@@ -2042,7 +2046,21 @@ def _accept_merge(root: Path, m: dict, w: dict, src: Path, merge_rel: str, host:
     out = {"ok": True, "commit": commit, "target": merge_rel, "kb_id": kb_id, "mode": "merge", "log": log[-2000:]}
     if _control_plane(root, merge_rel):
         out["golden"] = _golden_after(f"auto:{commit} {merge_rel}")
+    _gov_after_accept(m, path, out, host)
     return out
+
+
+def _gov_after_accept(m: dict, inbox_rel: str, res: dict, host: str) -> None:
+    """生效后的治理动作（合并账本、补别名、取代标记、增量矛盾查）。任何失败都不影响提案已经生效这件事。"""
+    gov = _gov()
+    if not gov:
+        return
+    try:
+        _self = sys.modules[__name__]
+        gov.on_accept(_self, inbox_rel, res, host)
+        gov.incremental_hook(_self, str(res.get("target") or ""), m["id"])
+    except Exception as error:
+        audit("write", "governance_error", host=host, path=inbox_rel, error=str(error)[:300])
 
 
 def review_reject(path: str, reason: str, host: str = "console") -> dict:
@@ -3057,9 +3075,9 @@ def _pending_items(cfg: dict) -> list[dict]:
 
 def propose(title: str, body: str, host: str = "console", target_kb_id: str | None = None, sources: list[str] | None = None,
             check_id: str | None = None, ops: list[dict] | None = None, explain: str | None = None,
-            config_changes: list[dict] | None = None) -> dict:
+            config_changes: list[dict] | None = None, supersedes: str | None = None) -> dict:
     res = _propose(title, body, host=host, target_kb_id=target_kb_id, sources=sources, check_id=check_id, ops=ops,
-                   explain=explain, config_changes=config_changes)
+                   explain=explain, config_changes=config_changes, supersedes=supersedes)
     # 规则放在动作发生的地方才会被执行（2026-12-14 回放：写在说明书里的规则 6 次都没被打开）。
     # 这两句原本只在说明书 g-09 / g-28 / g-29 里，现在随提案结果一起返回。只提醒、不拦截（r-15：新护栏先只告警）。
     if res.get("ok") and host not in ("console", "test", "auto"):
@@ -3092,9 +3110,21 @@ def _guide_read_recently(host: str, check_id: str | None) -> bool:
     return False
 
 
+def _gov():
+    """治理层（lib/kb_governance.py）：懒加载，加载失败时知识平面照常工作。"""
+    try:
+        from . import kb_governance as g
+    except ImportError:
+        try:
+            import kb_governance as g  # type: ignore
+        except ImportError:
+            return None
+    return g
+
+
 def _propose(title: str, body: str, host: str = "console", target_kb_id: str | None = None, sources: list[str] | None = None,
              check_id: str | None = None, ops: list[dict] | None = None, explain: str | None = None,
-             config_changes: list[dict] | None = None) -> dict:
+             config_changes: list[dict] | None = None, supersedes: str | None = None) -> dict:
     cfg = load_config()
     routing = cfg.get("routing") or {}
     if host not in (routing.get("allowed_hosts") or []):
@@ -3145,6 +3175,20 @@ def _propose(title: str, body: str, host: str = "console", target_kb_id: str | N
     if needs_explain and len(explain) < EXPLAIN_MIN_CHARS:
         raise ValueError(f"explain_required:配置类和控制面提案必须附采纳前讲解（explain，≥{EXPLAIN_MIN_CHARS} 字）：按《高吸收讲解协议》"
                          "写清这是什么、为什么改、采纳前后同一场景会有什么不同、比喻及其失效点、风险与怎么撤销")
+    gov_route = None
+    gov = _gov()
+    if gov and config_changes is None and not ops:
+        _self = sys.modules[__name__]
+        g = gov.gcfg(_self, cfg)
+        if g["dedupe_enabled"]:  # I1：能从现有文件直接查到的纯重复，自动驳回并写明重复于哪篇
+            verdict = gov.dedupe_check(_self, title, body, target_kb_id, cfg)
+            if verdict:
+                gov.log_auto_reject(_self, host, title, verdict)
+                return {"ok": False, "error": "duplicate_proposal", "auto_rejected": True, **verdict}
+        if g["route_enabled"]:  # I2：取代 / 并列 / 融合 / 新建
+            gov_route = gov.route_proposal(_self, title, body, target_kb_id, supersedes, cfg)
+        elif supersedes:
+            raise ValueError("supersedes_disabled:取代路由未开启（governance.route_enabled）")
     prefix = (w.get("prefixes") or {}).get(host, f"{host}-")
     slug = re.sub(r"[\\/:*?\"<>|\s]+", "-", title)[:60].strip("-")
     name = f"{prefix}{_ep_time.today().strftime('%Y%m%d')}-{slug}.md"
@@ -3159,6 +3203,11 @@ def _propose(title: str, body: str, host: str = "console", target_kb_id: str | N
     fm_lines += [f"  - {s}" for s in (sources or [f"proposed-by:{host}"])]
     if target_kb_id:
         fm_lines.append(f"target: {target_kb_id}")
+    if gov_route and gov_route["decision"] == "supersede":
+        fm_lines.append(f"supersedes: {gov_route['supersedes']}")
+    if gov_route and gov_route["decision"] == "parallel" and gov_route["related"]:
+        fm_lines.append("related:")
+        fm_lines += [f"  - {r}" for r in gov_route["related"]]
     if config_changes is not None:
         fm_lines.append("kind: config")
     fm_lines.append("---")
@@ -3191,6 +3240,9 @@ def _propose(title: str, body: str, host: str = "console", target_kb_id: str | N
           check_id=check_id or None, target_kb_id=target_kb_id or None,
           evidence={k: evidence.get(k) for k in ("basis", "units", "days", "hosts", "score")} if evidence else None)
     extra = {"evidence": evidence} if evidence else {}
+    if gov_route:
+        extra["route"] = {k: gov_route.get(k) for k in ("decision", "similar", "advice") if gov_route.get(k)}
+        extra["route"]["ledger_id"] = gov.ledger_pending(sys.modules[__name__], rel, gov_route, title, host)
     if config_changes is not None and _human_gate(cfg):
         return {"ok": True, "path": rel, "commit": commit, "applied": False, "kind": "config",
                 "note": "配置类提案不会自动生效：已放进控制台「知识库 → 审核与撤销」，用户展开看讲解与影响后点“采纳”；24 小时内可撤销。"}
@@ -3317,7 +3369,26 @@ def status(host: str = "console") -> dict:
                            "native_search": m.get("native_search") or None, "rules_docs": m.get("rules_docs") or [],
                            "write_note": m.get("write_note") or ""} for m in cfg["mounts"]],
             "guide": {"kb_id": "kb-meta-003", "path": "meta/沉淀与提炼说明书.md",
-                      "read_first_when": "用户明确要求把内容沉淀 / 提炼 / 整理进 EP 知识库时，动手前先读完"}}
+                      "read_first_when": "用户明确要求把内容沉淀 / 提炼 / 整理进 EP 知识库时，动手前先读完"},
+            "governance": _governance_status(cfg)}
+
+
+def _governance_status(cfg: dict) -> dict:
+    """治理层开关与最近一次报告摘要（读缓存，不现算：现算要遍历全部文档）。完整报告：kb-governance.py report。"""
+    gov = _gov()
+    if not gov:
+        return {"available": False}
+    g = gov.gcfg(sys.modules[__name__], cfg)
+    cache = KP_ROOT / "governance-report.json"
+    last = None
+    if cache.exists():
+        try:
+            last = json.loads(cache.read_text(encoding="utf-8"))
+        except Exception:
+            last = None
+    return {"available": True, "switches": {k: g[k] for k in ("route_enabled", "dedupe_enabled", "signals_enabled", "reports_enabled",
+                                                              "cadence_enabled", "contradiction_enabled")},
+            "last_report": last}
 
 
 def qmd_compare(query: str, limit: int = 8) -> dict:
@@ -4043,7 +4114,20 @@ def rule_ledger(days: int = 180) -> dict:
             "counts": {k: sum(1 for r in items if r["kind"] == k) for k in sorted(RULE_KINDS)},
             "workarounds": [r["rule"] for r in items if r["kind"] == "model_workaround"],
             "retire_candidates": retire,
-            "budget": {"limit": budget or None, "live": per_doc, "full": [d for d, n in per_doc.items() if budget and n >= budget]}}
+            "budget": {"limit": budget or None, "live": per_doc, "full": [d for d, n in per_doc.items() if budget and n >= budget]},
+            "doc_usage": _gov_signals(days)}
+
+
+def _gov_signals(days: int) -> dict | None:
+    """I3：生效文档的使用信号（被读、被纠正）。只读汇总，开关 governance.signals_enabled（默认开）。"""
+    gov = _gov()
+    try:
+        if gov and gov.gcfg(sys.modules[__name__])["signals_enabled"]:
+            sig = gov.doc_signals(sys.modules[__name__], days=max(int(days), 30))
+            return {"totals": sig["totals"], "items": sig["items"][:20], "window_days": sig["window_days"]}
+    except Exception as error:
+        return {"error": str(error)[:200]}
+    return None
 
 
 REPLAY_RESULTS_PATH = KP_ROOT / "replay-results.jsonl"
@@ -4607,6 +4691,8 @@ def meta_review(days: int = 30) -> dict:
         "stale_refs": stale, "source_checks": unverified,
         "replay": {"cases": len(cases), "corrections_without_case": [n["id"] for n in replay_todo][:20]},
         "paired_replay": paired,
+        "doc_usage": _gov_signals(days),
+        "zero_triage": _gov_zero_triage(days),
         "evidence_docs": EVIDENCE_DOCS,
         "how_to_revise": ("据此修订元认知时：先 kb_read 目标文档和《RSI 防退化与跨模型演进通则》（kb-20261213-004），"
                           "提完补丁请用另一家的模型审（你是 Claude 就交给 Codex，反之亦然）：同一模型自审会放过自己的盲区；"
@@ -4656,7 +4742,28 @@ def inbox_autoapply(host: str = "auto") -> dict:
     return {"ok": True, "applied": applied, "blocked": blocked}
 
 
+def _gov_zero_triage(days: int) -> dict | None:
+    """I6：零结果分流（缺别名 / 缺内容 / 软零结果），复盘里随 reading 一起看。只读，开关 governance.reports_enabled。"""
+    gov = _gov()
+    try:
+        if gov and gov.gcfg(sys.modules[__name__])["reports_enabled"]:
+            z = gov.zero_triage(sys.modules[__name__], days=int(days))
+            return {"counts": z["counts"], **{k: z[k][:10] for k in ("missing_alias", "missing_content", "soft_zero")}}
+    except Exception as error:
+        return {"error": str(error)[:200]}
+    return None
+
+
+def governance(what: str = "summary", **kw) -> dict:
+    """治理层统一入口：merge_ledger / merge_undo / review_ack / dependencies / drift / zero_triage / signals / cadence / contradictions / method_quality / full_report。"""
+    gov = _gov()
+    if not gov:
+        return {"ok": False, "error": "governance_unavailable"}
+    return gov.dispatch(sys.modules[__name__], what, **kw)
+
+
 ACTIONS = {
+    "governance": governance,
     "inbox_autoapply": inbox_autoapply,
     "verify_sources": verify_sources, "stale_refs": stale_refs,
     "meta_note": meta_note,
