@@ -502,9 +502,13 @@ def main(
                                                               source_hosts={row.get("host") for row in guard_locators if row.get("host")},
                                                               config=governance),
                                           "tier": guard["action"], "tier_basis": "write_guard"}
-            if signal_merge_on:  # F2：来源会话在结果信号表里的信号，只作证据，不改判定；对不上则原样
-                proposal, signal_block = outcome.attach_to_proposal(
-                    proposal, session_ids + outcome.session_ids_from_refs(proposal.get("evidence_refs")))
+            if signal_merge_on:  # F2：来源会话在结果信号表里的信号，只作证据，不改判定；对不上或读失败则原样（绝不阻塞发布）
+                try:
+                    merged_proposal, signal_block = outcome.attach_to_proposal(
+                        proposal, session_ids + outcome.session_ids_from_refs(proposal.get("evidence_refs")))
+                except Exception:
+                    merged_proposal, signal_block = proposal, None
+                proposal = merged_proposal
                 if signal_block:
                     state.setdefault("outcome_signals", {})[review["id"]] = {
                         k: signal_block[k] for k in ("strongest", "strongest_weight", "total_weight", "silent_sessions")}
