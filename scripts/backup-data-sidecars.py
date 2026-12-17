@@ -6,6 +6,9 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
+sys.path.insert(0,str(Path(__file__).resolve().parent))
+import ep7_state_paths as ep7  # EP 7.0 new state: one list shared with health-watch, retention and release-check
+
 SCHEMA='evolving-profile.data-sidecars.v1'
 FILES=(
  'process-memory/records.json',
@@ -21,7 +24,7 @@ FILES=(
  'knowledge-plane/correction-candidates.jsonl','knowledge-plane/regression-candidates.jsonl',
  'knowledge-plane/replay-results.jsonl','knowledge-plane/review-state.json','knowledge-plane/source-checks.json',
  'knowledge-plane/bundle-status.json',
-)
+)+ep7.BACKUP_FILES
 TREES={'context/coverage':{'.json','.sqlite','.sqlite3'},
        'claude-code/rollouts':{'.jsonl'},'claude-code/transcripts':{'.jsonl'},
        'claude-code/rollouts-pending':{'.jsonl'},
@@ -30,7 +33,7 @@ EXCLUDED={
  'audit/':'prior build/release copies and operational audits; original evidence retained via data stores and referenced sources',
  'runtime/,bin/,releases/,profiles/':'programs, installations, environments and credentials',
  'config/,codex.json,host-integrations/,LaunchAgents,host client settings':'system and client configuration; reconfigure separately',
- 'backups/,migration-archive/,eval/':'old backup sets, migration copies and test artifacts',
+ 'backups/,migration-archive/,eval/ (except the 7.0 eval state listed in ep7_state_paths)':'old backup sets, migration copies and test artifacts',
  'logs/,codex/state/,task-state/,process-memory/workspaces/':'logs and reconstructable retrieval/TTL/session caches',
  'catalog/,control-plane/*cache*,guidance-v1/semantic-vectors.json':'rebuildable indexes and embeddings',
  'guidance-v1/worker-runs/,receipts/,instruction-receipts/':'operational delivery/run history, not active guidance records',
@@ -277,6 +280,10 @@ def permitted_archive_path(name):
  relative=name[3:]
  if '..' in Path(relative).parts:return False
  if relative in FILES or relative in {'memory-os/capture/capture-replay-baseline.json','restore-metadata/pg-source-dependencies.json'}:return True
+ if relative.startswith(ep7.CONFIG_ARCHIVE_DIR+'/'):return relative.count('/')==1 and relative.split('/',1)[1] in set(ep7.CONFIG_NAMES)|set(ep7.LOCAL_CONFIG_NAMES)
+ for tree,suffixes in ep7.BACKUP_TREES.items():
+  if relative.startswith(tree+'/') and Path(relative).suffix in suffixes:
+   return not any(part.startswith('.') or any(marker in part for marker in ('.pre-','.bak','.tmp')) for part in Path(relative).parts)
  if relative.startswith('context/coverage/') and Path(relative).suffix in {'.json','.sqlite','.sqlite3'}:
   return not any(part.startswith('.') or any(marker in part for marker in ('.pre-','.bak','.tmp')) for part in Path(relative).parts)
  if re.fullmatch(r'knowledge-plane/bundles/[A-Za-z0-9._-]+[.]bundle',relative) and not relative.rsplit('/',1)[1].startswith('.'):return True
@@ -521,7 +528,7 @@ def build(state_root,home_root,output,report_path,*,capture_snapshot=None,core_s
              'ep-claude-transcripts':state_root/'claude-code/transcripts'}
  with tempfile.TemporaryDirectory(prefix='.data-sidecars-',dir=output.parent) as temp:
   stage=Path(temp)
-  def add(source,archive_path,category,*,expected_sha=None,expected_bytes=None):
+  def add(source,archive_path,category,*,expected_sha=None,expected_bytes=None,scan_refs=True):
    source=Path(source)
    if str(source) in selected:return selected[str(source)]
    owner=state_root if source.is_relative_to(state_root) else next((p for p in host_roots.values() if source.is_relative_to(p)),None)
@@ -540,7 +547,7 @@ def build(state_root,home_root,output,report_path,*,capture_snapshot=None,core_s
    os.chmod(target,0o600)
    row={'archive_path':archive_path,'source_locator':str(source),'category':category,'bytes':size,'sha256':digest,'snapshot':snap}
    rows.append(row);selected[str(source)]=row
-   if source.suffix=='.json':
+   if source.suffix=='.json' and scan_refs:
     with target.open() as stream:value=json.load(stream)
     references(value,paths,ids);raw_references(value,raw_hashes)
    return row
@@ -576,6 +583,24 @@ def build(state_root,home_root,output,report_path,*,capture_snapshot=None,core_s
      if source.suffix in suffixes and not any(marker in filename for marker in ('.pre-','.bak','.tmp')):
       if name.startswith('claude-code/'):owned_sources.add(source)
       else:add(source,'ep/'+str(source.relative_to(state_root)),'coverage_data')
+  # EP 7.0 new state: evaluation bank and results, turn traces, model tiers, preference backfill workdir. Evaluation
+  # output and traces are not evidence sources, so their JSON is not scanned for source references.
+  ep7_included=[];ep7_skipped_config=[]
+  for name in ep7.BACKUP_TREES:
+   root=state_root/name
+   if not root.exists():continue
+   if root.is_symlink():raise ValueError('symlink_not_allowed')
+   for directory,dirs,files in os.walk(root,followlinks=False):
+    dirs[:]=[d for d in dirs if not d.startswith('.')]
+    for filename in sorted(files):
+     source=Path(directory)/filename
+     if source.suffix in ep7.BACKUP_TREES[name] and not any(marker in filename for marker in ('.pre-','.bak','.tmp')):
+      add(source,'ep/'+str(source.relative_to(state_root)),'ep7_state',scan_refs=False);ep7_included.append(str(source.relative_to(state_root)))
+  for filename in ep7.CONFIG_NAMES+ep7.LOCAL_CONFIG_NAMES:
+   source=state_root/('config' if filename in ep7.LOCAL_CONFIG_NAMES else 'runtime/config')/filename
+   if not source.is_file():continue
+   if ep7.config_has_secret(source.read_text(encoding='utf-8',errors='replace')):ep7_skipped_config.append(filename);continue
+   add(source,'ep/'+ep7.CONFIG_ARCHIVE_DIR+'/'+filename,'ep7_config',scan_refs=False);ep7_included.append(ep7.CONFIG_ARCHIVE_DIR+'/'+filename)
   if pg_source_locators:
    pg_path=Path(pg_source_locators);pg_metadata=json.loads(pg_path.read_text())
    if pg_metadata.get('schema')!='evolving-profile.pg-source-dependencies.v1':raise ValueError('pg_source_dependencies_invalid')
@@ -671,6 +696,8 @@ def build(state_root,home_root,output,report_path,*,capture_snapshot=None,core_s
    'unavailable_source_references':[r for r in source_coverage['unresolved_details'] if r['classification'].startswith(('preexisting_','unresolved_'))],
    'source_coverage':'selected_original_record_witnesses_for_available_EP_sources; host_execution_logs_excluded; preexisting_unavailable_sources_not_fabricated',
    'excluded_system_components':EXCLUDED,
+   'ep7_state':{'included_tree_and_config_files':len(ep7_included),'config_skipped_for_secret_like_content':ep7_skipped_config,
+    'backed_up_lists':'ep7_state_paths.BACKUP_FILES, BACKUP_TREES, CONFIG_NAMES','not_backed_up_by_design':ep7.NOT_BACKED_UP},
    'consistency':'Each SQLite is an online-backup snapshot; JSON files are stable opened-file copies; JSONL files are complete prefixes. Components are sequential snapshots, not a cross-database atomic point.',
    'restore':{'namespace_bindings':{'ep':'EP_STATE_ROOT','source-witnesses':'EP_STATE_ROOT/source-witnesses'},
       'required_external_artifacts':['same-set PostgreSQL custom dump','same-set capture SQLite snapshot'],
@@ -679,7 +706,8 @@ def build(state_root,home_root,output,report_path,*,capture_snapshot=None,core_s
        'Restore sidecar SQLite snapshots without old WAL/SHM; verify source witnesses. Materialize only into a new isolated EP source root; never overwrite native host history.',
        'Apply explicit old-to-projected locator mappings through an owning source migration. Existing automatic native relocation does not accept arbitrary projection roots.',
        'Prepare a NEW capture restore copy with --replay-capture and the pre-PostgreSQL baseline; do not trust later delivered statuses. Preserve blocked rows and attempts/idempotency identities.',
-       'Revalidate scope, permissions, source paths/revisions and accepted summaries before enabling workers.'],
+       'Revalidate scope, permissions, source paths/revisions and accepted summaries before enabling workers.',
+       'EP 7.0 state: ep/eval/memory-golden (bank + results; contains personal data), ep/eval/outcome-signals and ep/eval/utility (SQLite snapshots, restore without WAL/SHM), ep/audit/turn-traces (append-only; restore before any new trace is written), ep/model-tiers, ep/mechanisms, ep/guidance-v1/preference-review-queue.json and ep/guidance-v1/preference-backfill, ep/knowledge-plane governance ledgers. Copy them back under EP_STATE_ROOT with the same relative path while workers are stopped; ep/config-7/* are reference copies of the release config files (compare with the installed config, do not overwrite blindly).'],
       'operational_credential_files_included':False,'encryption_key_included':False,
       'original_data_may_contain_sensitive_text':True,'programs_and_host_settings_included':False}}
   (stage/'DATA_MANIFEST.json').write_text(json.dumps(manifest,ensure_ascii=False,indent=2));os.chmod(stage/'DATA_MANIFEST.json',0o600)

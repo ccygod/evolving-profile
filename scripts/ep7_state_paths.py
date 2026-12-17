@@ -1,0 +1,177 @@
+"""EP 7.0 新增状态的单一清单：备份、受保护路径、保留策略和发版检查都读这一份。
+
+所有路径都是相对状态目录（默认 ~/.evolving-profile）的相对路径。新增 7.0 状态时只改这里，
+备份（backup-data-sidecars.py）、受保护路径（ep-health-watch.py）、保留（ep-trace-lifecycle.py）
+和备份覆盖检查（release-check.py）会一起跟上；test_ep7_state_paths.py 校验它们的口径一致。
+
+只有数据，没有副作用：本模块不读写文件系统（除 existing_ep7_paths 只读检查存在性）。
+"""
+from __future__ import annotations
+
+import os
+import re
+from pathlib import Path
+
+# ---------------------------------------------------------------- 备份：单个文件（相对状态目录）
+# .sqlite/.sqlite3 走 SQLite 在线备份，.json/.jsonl 走稳定副本（jsonl 只取完整行前缀）。
+BACKUP_FILES = (
+    # B 尺子与信号：题库（含个人信息，只进加密备份）、效用闭环
+    "eval/memory-golden/golden.jsonl",
+    "eval/memory-golden/process-memory-candidates.jsonl",
+    "eval/outcome-signals/signals.sqlite",
+    "eval/utility/credits.sqlite",
+    "eval/utility/router-shadow.jsonl",
+    "eval/utility/arbiter-labels.jsonl",
+    # J 机制登记的验证与休眠状态
+    "mechanisms/verification.json",
+    "mechanisms/dormant.json",
+    # I 知识库治理层新增账本（合并/取代账本、提案检查、复核记录、矛盾扫描）
+    "knowledge-plane/merge-ledger.jsonl",
+    "knowledge-plane/proposal-checks.jsonl",
+    "knowledge-plane/doc-reviews.jsonl",
+    "knowledge-plane/contradictions.jsonl",
+    # F 偏好评审队列与续跑缓存（缓存里是已花过模型费用的评审结论）
+    "guidance-v1/preference-review-queue.json",
+    "guidance-v1/publication-review-cache.json",
+)
+
+# ---------------------------------------------------------------- 备份：目录树（目录 -> 允许的后缀）
+BACKUP_TREES = {
+    "eval/memory-golden/results": {".json", ".jsonl"},        # 评测结果，保留全部
+    "eval/utility/replay": {".json", ".jsonl"},                # 配对重放结果
+    "audit/turn-traces": {".jsonl", ".gz"},                    # 只追加的轮次轨迹（含压缩归档）
+    "model-tiers": {".json", ".jsonl"},                        # 校准、榜单先验、告警
+    "guidance-v1/preference-backfill": {".json", ".jsonl"},    # 偏好回填工作目录（含按批回退所需的前像）
+}
+
+# ---------------------------------------------------------------- 备份：配置（来源 runtime/config，归档名 ep/config-7/<名>）
+# 这些是 7.0 新增或被调过的契约配置；密钥类字段命中时整份跳过并在报告里列出。
+CONFIG_NAMES = (
+    "eval-gate.json",
+    "mechanism-registry.json",
+    "model-tiers.json",
+    "utility.json",
+    "recall-policy.json",
+)
+# 状态目录 config/ 下用户本地的保留策略配置
+LOCAL_CONFIG_NAMES = ("trace-retention.json",)
+CONFIG_ARCHIVE_DIR = "config-7"
+_SECRET_KEY = re.compile(r"(?i)(api[_-]?key|secret|password|passwd|token|authorization|private[_-]?key)")
+_ENV_NAME = re.compile(r"^[A-Z][A-Z0-9_]{2,}$")
+_SECRET_VALUE = re.compile(r"(?<![A-Za-z0-9])(?:sk-|gsk_)[A-Za-z0-9]{12,}|AKIA[0-9A-Z]{16}|BEGIN (?:RSA|OPENSSH|EC) PRIVATE KEY")
+
+# ---------------------------------------------------------------- 受保护路径（清理工具与代理不得删除；消失即告警）
+PROTECTED = (
+    "eval/memory-golden/golden.jsonl",
+    "eval/memory-golden/results",
+    "eval/memory-golden/process-memory-candidates.jsonl",
+    "eval/outcome-signals/signals.sqlite",
+    "eval/utility",
+    "audit/turn-traces",
+    "model-tiers",
+    "mechanisms",
+    "knowledge-plane/merge-ledger.jsonl",
+    "knowledge-plane/proposal-checks.jsonl",
+    "knowledge-plane/doc-reviews.jsonl",
+    "knowledge-plane/contradictions.jsonl",
+    "guidance-v1/preference-review-queue.json",
+    "guidance-v1/publication-review-cache.json",
+    "guidance-v1/preference-backfill",
+)
+
+# ---------------------------------------------------------------- 有意不备份的 7.0 状态（可重建或临时），登记以便覆盖检查不误报
+NOT_BACKED_UP = {
+    "eval/memory-golden/work*": "题库整理的临时脚本与草稿（work、work-b……任何 work 开头的目录）",
+    "eval/memory-golden/validate.py": "题库校验脚本（源码仓里有 memory-eval.py 的同等功能）",
+    "eval/memory-golden/retarget-ids.txt": "题库整理的临时清单",
+    "eval/storage-bench": "存储基准的一次性产物",
+    "knowledge-plane/governance-report.json": "治理报告缓存，kb-governance.py report --write-cache 可重建",
+    "mechanisms/launchd.out.log": "日志",
+    "model-tiers/launchd.out.log": "日志",
+    "model-tiers/launchd.err.log": "日志",
+}
+
+# 7.0 状态所在的顶层区域；覆盖检查只在这些区域里找"存在但没被备份"的文件。
+SCAN_ROOTS = ("eval/memory-golden", "eval/outcome-signals", "eval/utility", "audit/turn-traces", "model-tiers",
+              "mechanisms", "guidance-v1/preference-backfill")
+SCAN_SKIP_MARKERS = (".pre-", ".bak", ".tmp", ".lock", "-wal", "-shm", ".DS_Store")
+
+
+def state_root() -> Path:
+    return Path(os.environ.get("EVOLVING_PROFILE_STATE_ROOT") or Path.home() / ".evolving-profile")
+
+
+def is_backed_up(relative: str) -> bool:
+    """某个相对路径是否被 7.0 备份清单覆盖（精确文件，或在受备份目录树内且后缀被允许）。"""
+    rel = relative.replace("\\", "/").lstrip("/")
+    if rel in BACKUP_FILES:
+        return True
+    suffix = Path(rel).suffix
+    for tree, suffixes in BACKUP_TREES.items():
+        if rel.startswith(tree + "/") and suffix in suffixes:
+            return True
+    return False
+
+
+def config_has_secret(text: str) -> bool:
+    """配置里出现密钥式键名（且值非空非占位）或密钥式取值时返回 True，用于决定整份跳过。"""
+    import json
+
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return True  # 读不懂的配置不进备份清单
+
+    def walk(node) -> bool:
+        if isinstance(node, dict):
+            for key, value in node.items():
+                if _SECRET_KEY.search(str(key)) and isinstance(value, str) and len(value.strip()) >= 16 \
+                        and not _ENV_NAME.match(value.strip()) and not value.startswith(("$", "env:", "ENV:")):
+                    return True  # 环境变量名（EP_X_API_KEY）与请求头名不算密钥
+                if walk(value):
+                    return True
+        elif isinstance(node, list):
+            return any(walk(item) for item in node)
+        elif isinstance(node, str):
+            return bool(_SECRET_VALUE.search(node))
+        return False
+
+    return walk(data)
+
+
+def existing_ep7_paths(root: Path | None = None) -> list[str]:
+    """状态目录下现在真实存在的 7.0 文件（相对路径）；只读，跳过临时与备份副本。"""
+    base = Path(root) if root else state_root()
+    found: list[str] = []
+    for scan in SCAN_ROOTS:
+        top = base / scan
+        if not top.exists():
+            continue
+        for directory, dirs, names in os.walk(top, followlinks=False):
+            dirs[:] = [d for d in dirs if not d.startswith(".")]
+            for name in sorted(names):
+                if any(marker in name for marker in SCAN_SKIP_MARKERS):
+                    continue
+                found.append(str((Path(directory) / name).relative_to(base)))
+    for rel in BACKUP_FILES:
+        if (base / rel).is_file() and rel not in found:
+            found.append(rel)
+    return sorted(set(found))
+
+
+def _not_backed_up(rel: str, key: str) -> bool:
+    if key.endswith("*"):                       # 结尾带 * 表示前缀匹配（按路径文本，不要求分隔符）
+        return rel.startswith(key[:-1])
+    return rel == key or rel.startswith(key.rstrip("/") + "/")
+
+
+def uncovered(root: Path | None = None) -> list[str]:
+    """存在、但既不在备份清单、也没登记为"有意不备份"的 7.0 文件。"""
+    out = []
+    for rel in existing_ep7_paths(root):
+        if is_backed_up(rel):
+            continue
+        if any(_not_backed_up(rel, k) for k in NOT_BACKED_UP):
+            continue
+        out.append(rel)
+    return out

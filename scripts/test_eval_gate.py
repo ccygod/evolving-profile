@@ -170,3 +170,12 @@ def test_hook_script_in_temp_repo(tmp_path):
     run("git", "add", "config/recall-policy.json")
     bad = run("git", "commit", "-q", "-m", "改检索配置")
     assert bad.returncode != 0 and "拒绝" in bad.stdout + bad.stderr
+
+
+def test_full_mode_selects_every_group_without_sampling():
+    qs = [{"id": f"{g}{i}", "group": g} for g in ("anchor", "dev", "holdout", "trap") for i in range(5)]
+    ev = gate.full_evaluation(CONFIG["evaluation"], qs, repeats=1)
+    chosen = gate.select_gate_questions(qs, ev)
+    assert {q["id"] for q in chosen} == {q["id"] for q in qs}
+    assert ev["repeats"] == 1 and gate.full_evaluation(CONFIG["evaluation"], qs)["repeats"] == CONFIG["evaluation"]["repeats"]
+    assert len(gate.select_gate_questions(qs, CONFIG["evaluation"])) < len(qs)   # 默认模式仍是锚点加小抽样

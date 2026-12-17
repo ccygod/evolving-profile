@@ -67,3 +67,69 @@ python3 benchmarks/run_personamem.py \
 ### Key A/B Engineering Findings (Production Split-Model Architecture)
 1. **Cheap local ingestion + EP `read_source` + Frontier Host Agent (real production EP architecture)** achieved **94.6% (35/37)** strictly blind on **PersonaMem-32K** (**100%** on 4/6 categories: Preference Evolution 9/9, New Ideas 6/6, Preference Recs 5/5, Generalizing 4/4) at **164.5 ms** p50 latency and **100% source attribution**—surpassing published Hindsight (86.6%) and Mem0/RAG baselines on this 3-context sample.
 2. **Original-source readback (`read_source`) + chronological ordering** pushed **LongMemEval-S** from **41.7%** (2-iter `/reflect`) and **66.7%** (raw `/recall`) up to **91.7% (11/12)** with **100% accuracy on 5/6 categories** at **102.5 ms** p50 latency.
+
+## EP 7.0 reproducible runs
+
+`run_7_0.py` wraps the two runners above and bakes in the constraints for 7.0: an isolated bank, `EP_SYNTHETIC_TYPE=eval`, nothing written to the main bank, and a token estimate before anything runs. **It is dry-run by default and starts no model call.**
+
+```bash
+# 1. Dry run: prints the commands, the API switch set each profile needs, the token estimate and the compare commands.
+python3 benchmarks/run_7_0.py --bench both --profile all --limit 30 \
+  --dataset /path/to/longmemeval_s_cleaned.json \
+  --questions-csv /path/to/questions_32k.csv --contexts-jsonl /path/to/shared_contexts_32k.jsonl
+
+# 2. Start a separate API instance for one profile (prints the launch recipe; the script never starts it for you).
+python3 benchmarks/run_7_0.py --print-api-launch --profile p70-read
+
+# 3. Run one profile against that instance (needs a budget at least the estimate).
+python3 benchmarks/run_7_0.py --execute --profile p70-read --api-url http://127.0.0.1:12110 \
+  --api-started-with p70-read --budget-tokens 3000000 --limit 30 ...same dataset flags...
+```
+
+### Switch combinations
+
+Only API-process switches are in scope: both runners call the API's `/memories/recall` and the document readback directly, so hook-side delivery and injection (`config/recall-policy.json`) are not on the measured path.
+
+| Profile | What it is | `EVOLVING_PROFILE_API_*` switches |
+| --- | --- | --- |
+| `p62` | 6.2-equivalent control, run the same day on the same data | `MEMORY_SUPERSESSION_ENABLED`, `RECALL_CJK_BM25`, `RECALL_VALUE_CHANNEL`, `RECALL_SEMANTIC_EXACT`, `RECALL_STABLE_ORDERING`, `RECALL_COVERAGE_REPORT` all `false` |
+| `p70-default` | What a 7.0 install does with no switch set | none set (only the default-on stable ordering is active) |
+| `p70-read` | 7.0 read-path switches all on | the same six, all `true` |
+
+Both benchmarks are English. The CJK keyword arm and the typed-value arm are expected to make little difference here; a null result on these two benchmarks says nothing about the Chinese read path (that is measured by the memory-side evaluation, `host-adapter/memory-eval.py`).
+
+### Isolation
+
+- The child processes carry `EP_SYNTHETIC_TYPE=eval`. Each runner creates its own `bench-lme-*` / `bench-pmem-*` bank and deletes it at the end (`--keep-bank` is never passed).
+- The target API must not be the production API (`127.0.0.1:12088`): an ephemeral bank on the production API still writes to the production database and triggers its background model work. `--execute` refuses it unless `--allow-shared-api` is given. The recommended target is a separate API instance on its own port and its own test database.
+- Outputs go to `benchmarks/results/7.0/<profile>/` and are never overwritten; each gets a `.meta.json` with the profile, API switches, dataset hashes, commit and the evidence boundary.
+
+### Expected token cost
+
+Estimates, printed by the dry run. The read side comes from the measured mean context of the 2026-11-28 runs; the ingestion side (EP's fact extraction while writing the sessions) was not recorded then and is estimated at about 3.5K tokens per session plus 30% output.
+
+| Run | Questions | Per profile | Of which read side (measured basis) |
+| --- | --- | --- | --- |
+| LongMemEval-S, `--limit 12` | 12 | about 0.75M | 0.29M |
+| LongMemEval-S, `--limit 30` | 30 | about 1.9M | 0.72M |
+| PersonaMem-32K, `--limit 30 --max-contexts 3` | 30 | about 1.1M | 0.96M |
+| PersonaMem-32K, `--limit 37 --max-contexts 3` | 37 | about 1.3M | 1.19M |
+| Both benchmarks at 30, one profile | 60 | about 3.0M | — |
+| Both benchmarks at 30, three profiles | 180 | about 8.9M | — |
+
+Run one profile at a time and keep the `p62` control: without it a difference cannot be told from model and judge drift.
+
+### Comparing with the 6.2 results
+
+The historical files sample questions deterministically (rotating over question types and taking the first N), so a `--limit 30` run contains the same first 12 or 30 questions. `compare_results.py` pairs by `question_id`:
+
+```bash
+python3 benchmarks/compare_results.py benchmarks/results/longmemeval_s_ep_sota_12q.json benchmarks/results/7.0/p70-read/longmemeval-30q.json
+python3 benchmarks/compare_results.py benchmarks/results/7.0/p62/longmemeval-30q.json benchmarks/results/7.0/p70-read/longmemeval-30q.json
+```
+
+It reports fixed and broken questions, an exact McNemar p value, and a verdict by the 7.0 rule: fixed:broken of 6:0 or 8:1 counts as an improvement; a mean-accuracy gap of a few points does not. The comparison with the 2026-11-28 file is only valid if the model, judge model, `--budget`, `--max-sessions` / `--chunk-turns` and dataset version are the same (check `config` in both files); otherwise use the same-day `p62` control.
+
+### How to label results (evidence boundary)
+
+Every published number must carry: sample size and sampling rule, the profile and API switches, the reader and judge model, whether the answering agent was the cheap local model or a frontier host agent, and the statement written into each `.meta.json`: a single run on one person's machine, only the API read/write path is measured, not a formal leaderboard submission, no extrapolation. The `ep_sota_host_agent` row in the table above used a frontier host agent as the answerer and is not comparable with runs that use the local reader. Results that did not run end to end (errors in the file) are reported with the error count, never silently dropped.

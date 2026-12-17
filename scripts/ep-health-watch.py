@@ -9,6 +9,8 @@ Checks (each yields ok/warn/critical plus details):
   stale_adapters   running evolving_profile_controller_mcp.py older than the newest adapter/guidance .py
   audit_disk       size of ~/.evolving-profile/audit and of any single live audit/*.jsonl
   console_assets   every /_next/static file the console home page references must be served (200)
+  injection_probe  verdict written by ep-injection-probe.py (hook chain driven with a synthetic prompt, no model):
+                   failed steps and a stale report are critical
   storage_budget   per top-level area (Postgres via pg_database_size, backups, audit, ...) vs the max_bytes budget in
                    config/retention-registry.json, plus 7-day growth from control-plane/storage-history.jsonl
 
@@ -592,6 +594,20 @@ def _knowledge_paths(home):
         return {}
 
 
+def _ep7_paths(home):
+    """EP 7.0 state that must not disappear (evaluation bank and results, turn traces, model tiers, ledgers...).
+
+    The list lives in ep7_state_paths.py next to this script so backup, retention and this check agree. A
+    missing module only drops the extra paths; it must not stop the health run."""
+    try:
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import ep7_state_paths
+    except Exception:
+        return {}
+    base = Path(home) / ".evolving-profile"
+    return {str(base / rel): {"ep7-state"} for rel in ep7_state_paths.PROTECTED}
+
+
 def check_protected_paths(plist_dir=None, manifest=None, home=None):
     """A path our own services depend on must not disappear.
 
@@ -604,6 +620,8 @@ def check_protected_paths(plist_dir=None, manifest=None, home=None):
     manifest = Path(manifest or home / ".evolving-profile" / "state" / "protected-paths.json")
     referenced = _referenced_paths(plist_dir, home)
     for path, owners in _knowledge_paths(home).items():
+        referenced.setdefault(path, set()).update(owners)
+    for path, owners in _ep7_paths(home).items():
         referenced.setdefault(path, set()).update(owners)
     try:
         known = json.loads(manifest.read_text(encoding="utf-8")).get("paths", {})
@@ -630,6 +648,44 @@ def check_protected_paths(plist_dir=None, manifest=None, home=None):
                             f"{path} existed before and is gone, but {', '.join(owners)} still depends on it; "
                             "restore it before those services restart"))
     return result(worst(alerts), alerts, tracked=len(paths), missing=[p for p, _ in missing][:10])
+
+
+# ---------------------------------------------------------------- injection probe (PRD C7)
+PROBE_STATE = EP / "state" / "injection-probe.json"
+PROBE_MIN_STALE_SECONDS = 15 * 60
+
+
+def check_injection_probe(state_path=None, now=None):
+    """Silent-failure alarm for the injection chain.
+
+    ep-injection-probe.py runs on its own timer, drives the real hook entry with a synthetic prompt (no model)
+    and writes its verdict to state/injection-probe.json. This check turns that verdict into the usual alerts, so
+    de-duplication and the 6-hour re-notify come from the existing machinery. A missing file means the probe is
+    not installed yet (ok); a file that stopped being refreshed means the probe itself died (critical)."""
+    path = Path(state_path or PROBE_STATE)
+    now = now or now_utc()
+    if not path.exists():
+        return result("ok", [], present=False, note="injection probe not installed or never ran")
+    data = json.loads(path.read_text(encoding="utf-8"))
+    alerts = []
+    ts = parse_ts(data.get("generated_at"))
+    interval = float(data.get("interval_seconds") or 300)
+    limit = max(3 * interval, PROBE_MIN_STALE_SECONDS)
+    age = (now - ts).total_seconds() if ts else None
+    if age is None or age > limit:
+        alerts.append(alert("injection_probe:stale", "critical",
+                            f"injection probe has not reported for {round(age / 60) if age else '?'} min "
+                            f"(expected every {round(interval / 60, 1)} min); the probe or its timer is not running"))
+    if data.get("status") == "failed":
+        failed = data.get("failed_steps") or ["unknown"]
+        detail = "; ".join(f"{n}: {str((data.get('steps') or {}).get(n, {}).get('detail') or '')[:100]}" for n in failed[:3])
+        for name in failed:
+            alerts.append(alert(f"injection_probe:failed:{name}", "critical",
+                                f"injection chain check '{name}' failed ({data.get('consecutive_failures', 1)} in a row since "
+                                f"{data.get('first_failed_at')}): {detail}"))
+    return result(worst(alerts), alerts, probe_status=data.get("status"), generated_at=data.get("generated_at"),
+                  age_seconds=round(age) if age is not None else None, failed_steps=data.get("failed_steps"),
+                  consecutive_failures=data.get("consecutive_failures"), last_ok_at=data.get("last_ok_at"))
 
 
 # ---------------------------------------------------------------- orchestration
@@ -718,6 +774,7 @@ def main() -> int:
     checks["storage_budget"] = run_check("storage_budget", check_storage_budget, env)
     checks["console_assets"] = run_check("console_assets", check_console_assets)
     checks["protected_paths"] = run_check("protected_paths", check_protected_paths)
+    checks["injection_probe"] = run_check("injection_probe", check_injection_probe)
 
     alerts = [a for c in checks.values() for a in c["alerts"]]
     status = worst(alerts)

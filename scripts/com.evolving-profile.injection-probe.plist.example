@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- 样例，不自动安装。注入链路静默失效探针（PRD C7），每 300 秒一次，不调模型。
+     安装前把 /ABS/PATH/TO 换成你的状态目录的绝对路径（与 ep-health-watch 的 plist 同一目录结构），再手动：
+       cp 本文件 ~/Library/LaunchAgents/com.evolving-profile.injection-probe.plist
+       launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.evolving-profile.injection-probe.plist
+     周期改这里的 StartInterval，同时把 --interval-seconds 改成同一个数（巡检据此判断探针是否停摆）。
+     断链后最迟约一个周期加一次探测耗时就写进 state/injection-probe.json 并触发一次健康巡检。 -->
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.evolving-profile.injection-probe</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/ABS/PATH/TO/.evolving-profile/runtime/python-3.11/bin/python</string>
+    <string>/ABS/PATH/TO/.evolving-profile/bin/ep-injection-probe.py</string>
+    <string>--interval-seconds</string><string>300</string>
+  </array>
+  <key>WorkingDirectory</key><string>/ABS/PATH/TO/.evolving-profile/probe-workspace</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>EP_SYNTHETIC_TYPE</key><string>hook_probe</string>
+    <key>EVOLVING_PROFILE_STATE_ROOT</key><string>/ABS/PATH/TO/.evolving-profile</string>
+  </dict>
+  <key>StartInterval</key><integer>300</integer>
+  <key>RunAtLoad</key><true/>
+  <key>ProcessType</key><string>Background</string>
+  <key>StandardOutPath</key><string>/ABS/PATH/TO/.evolving-profile/logs/injection-probe.stdout.log</string>
+  <key>StandardErrorPath</key><string>/ABS/PATH/TO/.evolving-profile/logs/injection-probe.error.log</string>
+</dict>
+</plist>

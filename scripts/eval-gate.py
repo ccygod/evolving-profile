@@ -6,6 +6,7 @@
 
   eval-gate.py compare 变更前.json 变更后.json     给两个评测结果文件，直接裁决
   eval-gate.py run [--baseline 文件]                对当前工作区跑 anchor 组 + 固定小抽样，再与基线比较
+  eval-gate.py run --full [--baseline 文件] [--repeats N]   发版模式：题库里每一组、每一题都跑（不抽样），再与指定基线比较
   eval-gate.py gate --staged | --files a b ...       先看是否触及受保护路径：没触及直接放行，触及就 run
   eval-gate.py paths --staged | --files a b ...      只列出触及的受保护路径
 
@@ -115,6 +116,15 @@ def fixed_sample(questions: list[dict], *, groups, size: int, seed: str) -> list
     pool = [q for q in questions if q.get("group") in set(groups or [])]
     pool.sort(key=lambda q: hashlib.sha256(f"{seed}:{q['id']}".encode()).hexdigest())
     return pool[:max(0, int(size))]
+
+
+def full_evaluation(evaluation: dict, questions: list[dict], repeats: int | None = None) -> dict:
+    """发版模式：题库里出现过的每一组、每一题都跑，不抽样；重复次数沿用配置，可用 repeats 覆盖。"""
+    out = {**evaluation, "groups": sorted({q.get("group") for q in questions if q.get("group")}),
+           "sample": {"groups": [], "size": 0, "seed": ""}}
+    if repeats:
+        out["repeats"] = int(repeats)
+    return out
 
 
 def select_gate_questions(questions: list[dict], evaluation: dict) -> list[dict]:
@@ -250,6 +260,8 @@ def cmd_run(args, config, repo) -> dict:
         return _verdict(INSUFFICIENT, [f"题库不存在：{bank.name}"], [], config)
     questions, problems = me.load_bank(bank)
     evaluation = config["evaluation"]
+    if getattr(args, "full", False):
+        evaluation = full_evaluation(evaluation, questions, getattr(args, "repeats", None))
     chosen = select_gate_questions(questions, evaluation)
     mechanical = bank_checks(problems, questions, chosen, config["mechanical"])
     mechanical += run_tests(config["mechanical"].get("tests"), repo)
@@ -316,6 +328,8 @@ def main(argv=None, *, run_impl=None) -> int:
             p.add_argument("--gate-dir")
             p.add_argument("--baseline")
             p.add_argument("--quiet", action="store_true")
+            p.add_argument("--full", action="store_true", help="发版模式：跑全部题组与全部题目，不抽样")
+            p.add_argument("--repeats", type=int, help="覆盖每题重复次数（默认取配置）")
     args = ap.parse_args(argv)
     repo = Path(args.repo) if args.repo else repo_root()
     try:
