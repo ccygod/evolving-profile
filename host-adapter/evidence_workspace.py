@@ -417,13 +417,15 @@ def _annotate_page(state,memories,page_size):
     for row in memories:
         recall_delivery.annotate_row(row,level=row.get('relevance_level'),admitted=bool(row.pop('_admitted',True)),
                                      reasons=row.get('relevance_reasons'),lifecycle_meta=lifecycle.get(row['id']))
+    for _rank,row in enumerate(memories):row['_rank']=_rank  # 检索名次（置信排序之前）
     memories,dropped=recall_delivery.dedupe_verbatim(memories)
     memories=recall_delivery.order_by_confidence(memories)
     recall_delivery.fit_budget(memories,state['query'],char_budget=int(settings['char_budget']),
                                preview_chars=int(settings['preview_chars']),min_item_chars=int(settings['min_item_chars']),
-                               low_preview_chars=settings.get('low_confidence_preview_chars'))
+                               low_preview_chars=settings.get('low_confidence_preview_chars'),
+                               low_top_rank=recall_delivery.low_conf_top_rank(settings))
     for row in memories:
-        row.pop('_full_text',None)
+        row.pop('_full_text',None);row.pop('_rank',None)
         recall_delivery.lean_row(row)
     recall_delivery.annotate_utility(memories,host=os.environ.get('EVOLVING_PROFILE_HOST_ID'))
     discovered=len(state.get('raw_memory_ids') or state.get('memory_ids') or [])

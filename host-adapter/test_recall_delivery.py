@@ -244,3 +244,19 @@ def test_host_generated_source_note():
     assert note in lifecycle_notes({"ep_host_generated_source": True})
     assert note not in lifecycle_notes({"ep_host_generated_source": "false"})
     assert lifecycle_notes({}) == []
+
+
+def test_low_confidence_top_rank_gets_normal_preview_and_is_off_by_default(monkeypatch):
+    from lib import recall_delivery as rd
+    text = "无关开头。" * 5 + "关键内容在这里，命中词苹果出现。" + "后面的话。" * 200
+
+    def rows():
+        return [{"id": f"r{i}", "confidence": "low", "_rank": i, "text": text, "_full_text": text} for i in range(4)]
+    base = rd.fit_budget(rows(), "苹果", char_budget=100000, preview_chars=1200, min_item_chars=240, low_preview_chars=120)
+    assert all(len(r["text"]) <= 130 for r in base)  # 默认：低置信全部短预览
+    split = rd.fit_budget(rows(), "苹果", char_budget=100000, preview_chars=1200, min_item_chars=240, low_preview_chars=120, low_top_rank=2)
+    assert [len(r["text"]) > 400 for r in split] == [True, True, False, False]
+    monkeypatch.delenv(rd.ENV_LOW_TOP_RANK, raising=False)
+    assert rd.low_conf_top_rank({}) == 0 and rd.low_conf_top_rank({"low_confidence_top_rank": 20}) == 20
+    monkeypatch.setenv(rd.ENV_LOW_TOP_RANK, "7")
+    assert rd.low_conf_top_rank({}) == 7
