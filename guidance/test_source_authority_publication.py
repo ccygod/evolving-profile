@@ -523,3 +523,29 @@ def test_semantic_review_failures_cannot_be_replaced_by_deterministic_success(
     semantic[field] = value
     with pytest.raises(ValueError, match="semantic_review"):
         publication_review(proposal, semantic_review=semantic)
+
+
+@pytest.mark.parametrize("added,should_hold", [
+    ({"ep_supersession_checked_at": "2026-12-17T01:00:00Z"}, False),     # 取代链在线一轮写的簿记键
+    ({"ep_supersession_recorded_at": "2026-12-17T01:00:00Z"}, False),
+    ({"ep_source_authority": "user_stated"}, True),                      # 权威等级变了：要搁置
+    ({"ep_superseded_by": "other-memory"}, True),                         # 取代状态变了：要搁置
+    ({"source_role": "assistant"}, True),                                # 来源角色变了：要搁置
+])
+def test_revalidation_ignores_only_bookkeeping_metadata(monkeypatch, added, should_hold):
+    import publish_observation_guidance as publish
+
+    source = _source("doc", "请先核对原始验收证据。", "message-a")
+
+    def read(path, timeout=30):
+        if "/memories/" in path:
+            return {"state": "valid", "document_id": "doc", "updated_at": "r1",
+                    "metadata": {**source["memory_metadata"], **added}}
+        return {"bank_id": "bank", "document_id": "doc", "original_text": source["source_text"]}
+
+    monkeypatch.setattr(publish, "get", read)
+    if should_hold:
+        with pytest.raises(ValueError, match="source_changed"):
+            publish.revalidate_sources([source], "bank")
+    else:
+        assert publish.revalidate_sources([source], "bank") == [source]

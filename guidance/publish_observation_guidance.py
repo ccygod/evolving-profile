@@ -112,6 +112,16 @@ def source_payload(candidate: dict, source_map: dict, bank_id: str, with_memory:
     }
 
 
+#: Metadata the online supersession pass (and similar bookkeeping) rewrites without changing the source itself.
+#: Comparing these would shelve a reviewed candidate as "source_changed_since_independent_review" for nothing.
+#: Text, source role/quote, authority level and the supersession state keys are still compared.
+_BOOKKEEPING_METADATA_KEYS = frozenset({"ep_supersession_checked_at", "ep_supersession_recorded_at", "ep_coexist_log"})
+
+
+def _review_relevant_metadata(item: dict) -> dict:
+    return {key: value for key, value in _source_metadata(item).items() if key not in _BOOKKEEPING_METADATA_KEYS}
+
+
 def revalidate_sources(sources: list[dict], bank_id: str) -> list[dict]:
     """Check current memory/author state and exact original snapshot after review."""
     for source in sources:
@@ -129,7 +139,7 @@ def revalidate_sources(sources: list[dict], bank_id: str) -> list[dict]:
             or memory.get("bank_id", bank_id) != bank_id
             or (memory.get("updated_at") or memory.get("mentioned_at"))
             != source.get("memory_revision")
-            or _source_metadata(memory) != _source_metadata(source)
+            or _review_relevant_metadata(memory) != _review_relevant_metadata(source)
         ):
             raise ValueError("source_changed_since_independent_review")
         if memory.get("chunk_id"):
