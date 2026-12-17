@@ -7,15 +7,22 @@ delta retain) therefore never sees the overlap, extraction re-reads the same tur
 same fact text is inserted again — then consolidation folds every copy into the same
 observation, inflating its ``proof_count`` as if the user had said it N times.
 
-The guard drops an extracted fact before it is written when a live memory in the same bank
-already has exactly the same text and fact type AND comes from the same provenance: an
-overlapping session id, the same source content hash, or the same source document. Identical
-text from a different session is kept: that is an independent mention, not a re-import.
+The guard drops an extracted fact before it is written when a memory in the same bank already
+has exactly the same text and fact type AND comes from the same provenance: an overlapping
+session id, the same source content hash, or the same source document. Identical text from a
+different session is kept: that is an independent mention, not a re-import.
+
+"A memory" includes superseded ones (review A1, 2026-12-17): an old value A that was superseded
+by B is still the same statement from the same session. Counting only live rows let an
+overlapping batch re-insert A as a fresh, live row (and, being "newer", even supersede B on the
+next pass). ``EVOLVING_PROFILE_API_EXACT_DEDUP_INCLUDE_SUPERSEDED=0`` restores the live-only
+lookup.
 """
 
 from __future__ import annotations
 
 import json
+import os
 from dataclasses import dataclass
 from typing import Any
 
@@ -94,13 +101,22 @@ def duplicate_mask(
     return mask
 
 
+ENV_INCLUDE_SUPERSEDED = "EVOLVING_PROFILE_API_EXACT_DEDUP_INCLUDE_SUPERSEDED"
+
+
+def include_superseded() -> bool:
+    """Whether superseded rows count as "already stored" (default on; see the module docstring)."""
+    return os.environ.get(ENV_INCLUDE_SUPERSEDED, "1").strip().lower() not in ("0", "false", "no", "off")
+
+
 async def fetch_existing(pool: Any, fq_table, bank_id: str, texts: list[str]) -> list[tuple[str, str, Provenance]]:
     wanted = sorted({normalize(t) for t in texts if normalize(t)})
     if not wanted:
         return []
+    live_only = "" if include_superseded() else " AND superseded_by_id IS NULL"
     sql = (
         f"SELECT text, fact_type, metadata, document_id FROM {fq_table('memory_units')} "
-        f"WHERE bank_id = $1 AND btrim(text) = ANY($2::text[]) AND superseded_by_id IS NULL"
+        f"WHERE bank_id = $1 AND btrim(text) = ANY($2::text[]){live_only}"
     )
     if hasattr(pool, "acquire"):
         async with pool.acquire() as conn:
