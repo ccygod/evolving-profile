@@ -1,0 +1,167 @@
+"""每轮注入的排布与去重（EP 7.0 M2，PRD C1/C2/C8）。
+
+annotate 档做三件事，legacy 档原样返回（逐字节不变）：
+1. 分区排布：本轮 check_id 绑定一行在最前（锚点，宿主从尾部截断也不丢），随后是不变的固定前缀
+   （使用说明标记、入口说明、目录地图、知识库导航），偏好候选、任务状态、候选记忆放中间，
+   路由护栏放末尾。锚点与护栏因此落在首尾，候选在中间。
+2. 固定前缀去掉逐轮变化的字段（目录地图的"距核对 N 秒"、知识库块上的 check_id 属性），
+   让同一会话里它们跨轮字节不变，利于宿主侧提示缓存。
+3. 本会话已送达且未变化的固定块，换成一行常量标记，不再重复整段（会话账本放在任务状态目录，
+   压缩/新会话时随 reset_session_delivery 一起清掉）。
+
+配置：config/recall-policy.json 的 delivery.injection.mode（缺省 legacy），环境变量
+EVOLVING_PROFILE_INJECTION_MODE 可覆盖。
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+from pathlib import Path
+
+MODES = ("legacy", "annotate")
+ENV_MODE = "EVOLVING_PROFILE_INJECTION_MODE"
+REDELIVER_AFTER_PROMPTS = 12
+
+# 固定前缀里的块（按这个顺序排）；同名块内容不变时可以去重
+STABLE_ORDER = ("evolving_profile_memory_use_instruction", "evolving_profile_guidance_entry:navigation",
+                "evolving_profile_navigation_map", "ep_knowledge_plane")
+DEDUPABLE = frozenset({"evolving_profile_guidance_entry:navigation", "evolving_profile_navigation_map", "ep_knowledge_plane"})
+# 末尾的护栏与锚点
+TAIL_ORDER = ("evolving_profile_memory_route",)
+
+_OPEN = re.compile(r"<([A-Za-z_][\w\-]*)((?:\s+[\w\-:]+=\"[^\"]*\")*)\s*(/?)>")
+
+
+def injection_mode(env=None, manifest: dict | None = None) -> str:
+    env = os.environ if env is None else env
+    forced = str(env.get(ENV_MODE) or "").strip().casefold()
+    if forced in MODES:
+        return forced
+    if manifest is None:
+        try:
+            from .recall_relevance import policy_manifest
+            manifest = policy_manifest()
+        except Exception:  # noqa: BLE001
+            manifest = {}
+    value = (((manifest or {}).get("delivery") or {}).get("injection") or {}).get("mode")
+    return value if value in MODES else "legacy"
+
+
+def split_blocks(text: str) -> list[tuple[str, str]]:
+    """把注入正文切成顶层块：[(块名, 原文)]；块外的零散文字记为 ('text', 原文)。"""
+    out, pos = [], 0
+    while pos < len(text):
+        m = _OPEN.search(text, pos)
+        if not m:
+            out.append(("text", text[pos:]))
+            break
+        if m.start() > pos:
+            out.append(("text", text[pos:m.start()]))
+        name = m.group(1)
+        if m.group(3) == "/":
+            end = m.end()
+        else:
+            close = text.find("</" + name + ">", m.end())
+            if close < 0:
+                out.append(("text", text[m.start():]))
+                break
+            end = close + len(name) + 3
+        body = text[m.start():end]
+        if name == "evolving_profile_guidance_entry":
+            name += ":navigation" if 'mode="navigation_plus_get_preference_candidate_packet"' in m.group(0) else ":preferences"
+        out.append((name, body))
+        pos = end
+    return [(n, b) for n, b in out if not (n == "text" and not b.strip())]
+
+
+def normalize_stable(name: str, body: str) -> str:
+    """固定前缀去掉逐轮变化的字段。"""
+    if name == "evolving_profile_navigation_map":
+        body = re.sub(r"；?距核对\s*\d+\s*秒", "", body)
+        # 实体计数随入库逐轮增长，换成不带数字的说法（导航含义不变）
+        body = re.sub(r"\d+\s*个可按名称查目录", "其余实体可按名称查目录", body)
+    if name == "ep_knowledge_plane":
+        body = re.sub(r'\s+check_id="[0-9a-f]{32}"', "", body, count=1)
+    return body
+
+
+def _marker(name: str) -> str:
+    tag = name.split(":", 1)[0]
+    mode = ' mode="navigation_plus_get_preference_candidate_packet"' if name.endswith(":navigation") else ""
+    return f'<{tag}{mode} deduped="与本会话此前送达的版本相同，仍然有效，不再重复"/>'
+
+
+class InjectionLedger:
+    """本会话已送达的固定块（只存块名与哈希，不存正文）。"""
+
+    def __init__(self, root: Path | None, session_id: str | None):
+        self.path = None
+        self.prompt_count, self.items = 0, {}
+        if root is None or not session_id or session_id == "unknown":
+            return
+        self.path = Path(root) / (hashlib.sha256(str(session_id).encode()).hexdigest() + ".injection.json")
+        try:
+            value = json.loads(self.path.read_text(encoding="utf-8"))
+            self.prompt_count = int(value.get("prompt_count") or 0)
+            self.items = dict(value.get("items") or {})
+        except (OSError, ValueError, TypeError):
+            pass
+        self.prompt_count += 1
+
+    def seen(self, name: str, digest: str) -> bool:
+        entry = self.items.get(name)
+        return bool(self.path and entry and entry.get("sha") == digest
+                    and self.prompt_count - int(entry.get("at_prompt") or 0) < REDELIVER_AFTER_PROMPTS)
+
+    def mark(self, name: str, digest: str) -> None:
+        if self.path:
+            self.items[name] = {"sha": digest, "at_prompt": self.prompt_count}
+
+    def save(self) -> None:
+        if not self.path:
+            return
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self.path.with_suffix(".tmp")
+            tmp.write_text(json.dumps({"prompt_count": self.prompt_count, "items": self.items}), encoding="utf-8")
+            tmp.replace(self.path)
+        except OSError:
+            pass
+
+
+def reset(root: Path, session_id: str) -> None:
+    try:
+        (Path(root) / (hashlib.sha256(str(session_id).encode()).hexdigest() + ".injection.json")).unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def arrange(context: str, *, ledger: InjectionLedger | None = None) -> tuple[str, str, dict]:
+    """annotate 档排布。返回 (前缀+中段, 末尾护栏与锚点, 统计)。末尾单独返回，便于宿主限长时先保它。
+    账本只在内存里更新；真正写出时由调用方 ledger.save()。"""
+    blocks = split_blocks(context)
+    stable, middle, tail = {}, [], {}
+    deduped = []
+    for name, body in blocks:
+        if name in STABLE_ORDER and name not in stable:
+            body = normalize_stable(name, body)
+            digest = hashlib.sha256(body.encode()).hexdigest()
+            if ledger is not None and name in DEDUPABLE:
+                if ledger.seen(name, digest):
+                    body = _marker(name)
+                    deduped.append(name)
+                else:
+                    ledger.mark(name, digest)
+            stable[name] = body
+        elif name in TAIL_ORDER and name not in tail:
+            tail[name] = body
+        else:
+            middle.append(body)
+    head = [stable[n] for n in STABLE_ORDER if n in stable]
+    end = [tail[n] for n in TAIL_ORDER if n in tail]
+    stats = {"blocks": [n for n, _ in blocks], "deduped": deduped,
+             "stable_prefix_chars": sum(len(b) + 1 for b in head), "middle_chars": sum(len(b) + 1 for b in middle),
+             "tail_chars": sum(len(b) + 1 for b in end)}
+    return "\n".join(head + middle), "\n".join(end), stats

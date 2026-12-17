@@ -102,7 +102,7 @@ def adaptive_recall_hint(policy: dict[str, Any], arguments: dict[str, Any], *, p
     enabled = advanced["adaptive_enabled"] and provider_status == "ok"
     # Only documented retrieval inputs are public; credentials/unknown inputs
     # cannot be echoed. Preserve every hard constraint in an expansion path.
-    fields = {"query", "facets", "bank_alias", "budget", "max_tokens", "types", "temporal_window", "prefer_observations", "max_results", "force_deep", "model_family", "model_version", "capability_fingerprint", "toolchain", "task_archetype", "primary_context", "kind", "include_unverified", "check_id", "workspace_id", "limit"}
+    fields = {"query", "facets", "bank_alias", "budget", "max_tokens", "types", "temporal_window", "prefer_observations", "max_results", "force_deep", "model_family", "model_version", "capability_fingerprint", "toolchain", "task_archetype", "primary_context", "kind", "include_unverified", "check_id", "workspace_id", "limit", "include_superseded", "as_of"}
     preserved = {key: copy.deepcopy(value) for key, value in arguments.items() if key in fields}
     return {"decision_owner": "answering_agent", "enabled": enabled, "allowed_levels": allowed, "expansion_levels": expansion if enabled else [],
             "allowed_tool_arguments": [{**preserved, "minimum_relevance": level} for level in expansion] if enabled else [],

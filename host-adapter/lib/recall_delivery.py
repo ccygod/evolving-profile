@@ -1,0 +1,287 @@
+"""召回结果怎么交给模型：legacy（闸门拒绝）与 annotate（标注不拒绝）两档（EP 7.0 M2，PRD C1/C3/D1）。
+
+设计取向（PRD 第 3 节第 3、4、10 条）：
+- 宁多勿漏、但要干净。annotate 档不再因为"字面相关度低"把候选扔掉，而是保留、排在高置信
+  候选之后，并逐条标明置信度、来源等级、时间、被降级的原因和取代/冲突状态，取舍交给模型。
+- 只有三类可以硬过滤：已被取代的旧值（API 默认隐藏，可用 include_superseded 打开）、逐字重复、
+  明确的安全/隐私禁区（权限拒绝、作用域硬拒绝、已撤回）。
+- 闸门这类"替模型做判断"的机制登记在 config/recall-policy.json 的 delivery.mechanisms 里，写明它补的
+  是哪种模型短板、怎么关；按模型能力档覆盖的入口是 mode_for_model()。
+
+配置读取顺序：环境变量 EVOLVING_PROFILE_RECALL_DELIVERY_MODE（评测 A/B 用）> 模型档覆盖 > 策略文件
+delivery.mode > 缺省 legacy。策略文件没有 delivery 段时一律 legacy，所以只更新代码不会改变运行侧行为。
+"""
+from __future__ import annotations
+
+import copy
+import os
+import re
+from typing import Any, Iterable
+
+MODES = ("legacy", "annotate")
+ENV_MODE = "EVOLVING_PROFILE_RECALL_DELIVERY_MODE"
+
+DEFAULT_ANNOTATE = {
+    "max_results": 60,
+    "api_max_tokens": 6000,
+    "char_budget": 24000,
+    "preview_chars": 1200,
+    "min_item_chars": 240,
+}
+
+# API 的 ep_source_authority → 给模型看的短标签
+SOURCE_AUTHORITY_LABELS = {
+    "user_stated": "用户本人陈述",
+    "user_confirmed": "用户确认过",
+    "unknown_legacy": "旧数据·来源未标注",
+    "assistant_unconfirmed": "助手陈述·用户未确认",
+    "external_text": "外部文本转述",
+    "system_inferred": "系统归纳",
+}
+
+CONFIDENCE_BY_LEVEL = {"strong": "high", "medium": "medium", "weak": "low", "none": "low", "unknown": "low"}
+CONFIDENCE_RANK = {"high": 0, "medium": 1, "low": 2}
+
+# 相关度判定的原因码 → 给模型看的降级说明
+DOWNGRADE_NOTES = {
+    "below_minimum_relevance": "相关度低于默认门槛",
+    "no_meaningful_content_relation": "无明显字面关联，可能是同义或语义相关",
+    "only_ambiguous_cjk_atom_overlap": "只有零散字词与问题重合",
+    "facet_relation_missing_main_subject": "未出现问题的主体词",
+    "specific_subject_not_established_by_parent_or_partial_overlap": "与问题主体不完全匹配",
+    "requested_short_subject_absent_from_content": "未出现问题点名的对象",
+    "requested_literal_absent_from_content": "未包含问题要求的原词",
+    "requested_subject_or_local_workflow_not_established": "可能属于别的项目或流程，与问题主体不完全匹配",
+    "only_generic_source_handling_or_unestablished_content_relation": "只在处理方式上相似，内容关联未确认",
+    "no_readable_candidate_content": "正文为空，无法判断相关度",
+    "query_has_no_meaningful_content_anchors": "问题里没有可比对的实词，无法判断相关度",
+    "classification_relation_unavailable": "无法判断相关度",
+    "background_disabled": "仅作背景参考",
+    "transferable_methods_disabled": "是别处可借鉴的方法，不是本对象的记录",
+    "scope_verification_required": "所属范围未核实",
+    "relevance_below_policy": "相关度判定偏低",
+}
+
+HARD_FILTER_REASONS = frozenset({"hard_scope_or_permission_denied"})
+
+
+# ---------------------------------------------------------------- 配置
+
+def delivery_config(manifest: dict | None = None) -> dict:
+    """策略文件里的 delivery 段（没有就是 legacy 默认值）。"""
+    if manifest is None:
+        try:
+            from .recall_relevance import policy_manifest
+            manifest = policy_manifest()
+        except Exception:  # noqa: BLE001 — 配置坏了不能拖垮读路径
+            manifest = {}
+    raw = (manifest or {}).get("delivery") or {}
+    mode = raw.get("mode") if raw.get("mode") in MODES else "legacy"
+    annotate = {**DEFAULT_ANNOTATE, **{k: v for k, v in (raw.get("annotate") or {}).items() if k in DEFAULT_ANNOTATE}}
+    tiers = [row for row in raw.get("model_tiers") or [] if isinstance(row, dict) and row.get("mode") in MODES and row.get("match")]
+    return {"mode": mode, "annotate": annotate, "model_tiers": tiers, "configured": bool(raw)}
+
+
+def mode_for_model(model_id: str | None, config: dict | None = None) -> str:
+    """按宿主/模型能力档覆盖投递档位。默认都走配置的 mode；弱模型档将来可在
+    delivery.model_tiers 里配回 legacy（更严的过滤），例如 {"match": "haiku-3", "mode": "legacy"}。"""
+    config = config or delivery_config()
+    value = str(model_id or "")
+    for row in config.get("model_tiers") or []:
+        try:
+            if re.search(str(row["match"]), value, re.I):
+                return row["mode"]
+        except re.error:
+            continue
+    return config.get("mode", "legacy")
+
+
+def resolve_delivery_mode(model_id: str | None = None, *, env=None, config: dict | None = None) -> str:
+    env = os.environ if env is None else env
+    forced = str(env.get(ENV_MODE) or "").strip().casefold()
+    if forced in MODES:
+        return forced
+    if model_id is None:
+        try:
+            from .host_identity import resolve_model_id
+            model_id = resolve_model_id("mcp")
+        except Exception:  # noqa: BLE001
+            model_id = None
+    return mode_for_model(model_id, config)
+
+
+def annotate_settings(config: dict | None = None) -> dict:
+    return copy.deepcopy((config or delivery_config())["annotate"])
+
+
+# ---------------------------------------------------------------- 逐条标注
+
+def source_authority_label(metadata: dict | None) -> str | None:
+    level = (metadata or {}).get("ep_source_authority")
+    return SOURCE_AUTHORITY_LABELS.get(str(level)) if level else None
+
+
+def confidence_for(level: str | None, *, admitted: bool) -> str:
+    value = CONFIDENCE_BY_LEVEL.get(str(level or "unknown"), "low")
+    return value if admitted else "low"
+
+
+def downgrade_note(reasons: Iterable[str] | str | None) -> str:
+    if isinstance(reasons, str):
+        reasons = [reasons]
+    for reason in reasons or []:
+        key = str(reason or "").split(":", 1)[0]
+        if key in DOWNGRADE_NOTES:
+            return DOWNGRADE_NOTES[key]
+    return DOWNGRADE_NOTES["relevance_below_policy"]
+
+
+def _date(value: Any) -> str | None:
+    text = str(value or "").strip()
+    return text[:10] if re.match(r"\d{4}-\d{2}-\d{2}", text) else None
+
+
+def _ids(value: Any) -> list[str]:
+    return [part.strip() for part in str(value or "").split(",") if part.strip()]
+
+
+def lifecycle_notes(metadata: dict | None, *, superseded_by: Any = None) -> list[str]:
+    """API 的取代/冲突/待复核标注翻成模型看得懂的短句。"""
+    meta = metadata or {}
+    notes = []
+    replaced = _ids(meta.get("ep_supersedes"))
+    if replaced:
+        when = _date(meta.get("ep_supersedes_at"))
+        notes.append(f"此值取代了 {len(replaced)} 条旧记录" + (f"（{when} 起）" if when else "") + "：" + "、".join(replaced[:3]))
+    newer = str(superseded_by or meta.get("ep_superseded_by") or "").strip()
+    if newer:
+        when = _date(meta.get("ep_superseded_at") or meta.get("ep_valid_to"))
+        notes.append("这是已被取代的旧值" + (f"（{when} 起失效）" if when else "") + f"，新值见 {newer}")
+    conflicts = _ids(meta.get("ep_conflict_with"))
+    if conflicts:
+        notes.append("与另一条记录冲突，两条都保留：" + "、".join(conflicts[:3]))
+    if str(meta.get("ep_needs_review") or "").strip().casefold() == "true":
+        notes.append("它所依据的原始记录已被取代，这条归纳待复核")
+    return notes
+
+
+def annotate_row(row: dict, *, level: str | None, admitted: bool, reasons=None, lifecycle_meta: dict | None = None) -> dict:
+    """给一条候选加统一的标注字段（不改正文）。"""
+    meta = dict(row.get("metadata")) if isinstance(row.get("metadata"), dict) else {}
+    meta.update(lifecycle_meta or {})
+    row["confidence"] = confidence_for(level, admitted=admitted)
+    label = source_authority_label(meta)
+    if label:
+        row["source_authority"] = label
+    if not row.get("mentioned_at") and row.get("occurred_start"):
+        row["time"] = str(row["occurred_start"])[:19]
+    if not admitted:
+        row["downgrade_reason"] = downgrade_note(reasons)
+    notes = lifecycle_notes(meta, superseded_by=row.get("superseded_by"))
+    if notes:
+        row["lifecycle"] = notes
+    return row
+
+
+# ---------------------------------------------------------------- 去重与预算
+
+def _norm_text(text: str) -> str:
+    return re.sub(r"\s+", "", str(text or "")).casefold()
+
+
+def dedupe_verbatim(rows: list[dict]) -> tuple[list[dict], list[str]]:
+    """逐字重复只留第一条（硬过滤三类之一）。"""
+    seen, kept, dropped = set(), [], []
+    for row in rows:
+        key = _norm_text(row.get("_full_text") or row.get("text"))
+        if key and key in seen:
+            dropped.append(str(row.get("id")))
+            continue
+        seen.add(key)
+        kept.append(row)
+    return kept, dropped
+
+
+_SENTENCE = re.compile(r"[^。！？!?；;\n]+[。！？!?；;]?")
+
+
+def _query_terms(query: str) -> list[str]:
+    terms = re.findall(r"[A-Za-z0-9][A-Za-z0-9_.\-]{1,}", str(query or ""))
+    for run in re.findall(r"[㐀-鿿]{2,}", str(query or "")):
+        terms.extend(run[i:i + 2] for i in range(len(run) - 1))
+    return list(dict.fromkeys(t.casefold() for t in terms))
+
+
+def key_sentence_excerpt(text: str, query: str, limit: int) -> tuple[str, bool]:
+    """超长正文压到 limit 字以内：保留开头一句，再按与问题的词重合度挑句子，保持原顺序。"""
+    text = str(text or "")
+    if len(text) <= limit:
+        return text, False
+    sentences = [m.group(0) for m in _SENTENCE.finditer(text) if m.group(0).strip()]
+    if not sentences:
+        return text[:limit], True
+    terms = _query_terms(query)
+    scored = sorted(range(len(sentences)), key=lambda i: (-sum(1 for t in terms if t in sentences[i].casefold()), i))
+    chosen, used = {0}, len(sentences[0])
+    for i in scored:
+        if i in chosen:
+            continue
+        if used + len(sentences[i]) + 1 > limit:
+            continue
+        chosen.add(i)
+        used += len(sentences[i]) + 1
+    parts, last = [], -1
+    for i in sorted(chosen):
+        if last >= 0 and i != last + 1:
+            parts.append("…")
+        parts.append(sentences[i])
+        last = i
+    excerpt = "".join(parts)
+    return (excerpt[:limit] if len(excerpt) > limit else excerpt) + "…", True
+
+
+def fit_budget(rows: list[dict], query: str, *, char_budget: int, preview_chars: int, min_item_chars: int) -> list[dict]:
+    """先按每条 preview_chars 取关键句；总量超预算时等比压缩每条，不砍掉后面的条目。"""
+    def full(row):
+        return str(row.get("_full_text") if row.get("_full_text") is not None else row.get("text") or "")
+    per_item = preview_chars
+    total = sum(min(len(full(r)), per_item) for r in rows)
+    if rows and total > char_budget:
+        per_item = max(min_item_chars, char_budget // len(rows))
+    for row in rows:
+        text, cut = key_sentence_excerpt(full(row), query, per_item)
+        row["text"] = text
+        row["text_truncated"] = cut
+    return rows
+
+
+def confidence_header(rows: list[dict], discovered: int) -> dict:
+    """包头：诚实说明这一页是什么。"""
+    counts = {level: sum(1 for r in rows if r.get("confidence") == level) for level in ("high", "medium", "low")}
+    if not rows:
+        note = "检索没有发现候选。" if not discovered else "发现的候选全部因权限、撤回或重复被排除。"
+    elif not counts["high"] and not counts["medium"]:
+        note = "以下均为低置信候选：都与问题有部分关联但没有直接命中，可能不是要找的内容，请逐条核对。"
+    elif counts["low"]:
+        note = f"前 {counts['high'] + counts['medium']} 条为高/中置信；其后 {counts['low']} 条为低置信候选，已标明降级原因，按需取用。"
+    else:
+        note = "以下均为高/中置信候选。"
+    return {"counts": counts, "all_low_confidence": bool(rows) and not counts["high"] and not counts["medium"], "note": note,
+            "semantics": "confidence 是检索侧对内容关联的判断，不是事实核实；关键结论仍需 read_source 回读原文。"}
+
+
+def lean_row(row: dict) -> dict:
+    """annotate 档逐条去掉重复的固定字段（公共说明放包头），把篇幅留给正文。"""
+    if row.get("authority") == "unverified_source_claim; fact type is not speaker authority":
+        row.pop("authority")
+    if row.get("state") == "valid":
+        row.pop("state")
+    day = str(row.get("mentioned_at") or "")[:10]
+    for key in ("occurred_start", "occurred_end"):
+        if day and str(row.get(key) or "")[:10] == day:
+            row.pop(key)
+    return row
+
+
+def order_by_confidence(rows: list[dict]) -> list[dict]:
+    return sorted(rows, key=lambda r: CONFIDENCE_RANK.get(r.get("confidence"), 2))

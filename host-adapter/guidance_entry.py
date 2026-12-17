@@ -95,6 +95,11 @@ def reset_session_delivery(session_id: str, root: Path | None = None) -> None:
         (Path(root or TASK_STATE_ROOT) / (hashlib.sha256(str(session_id).encode()).hexdigest() + '.delivered.json')).unlink(missing_ok=True)
     except OSError:
         pass
+    try:
+        from lib.injection_layout import reset as reset_injection_ledger
+        reset_injection_ledger(Path(root or TASK_STATE_ROOT), session_id)
+    except Exception:
+        pass
 
 
 def _continuation_only(text: str) -> bool:
@@ -269,11 +274,35 @@ def _entry_relevant(prompt: str, item: dict) -> bool:
     return True
 
 
-def render_entry(result: dict, prompt: str = "", *, max_chars=None, include_instruction=True, ledger=None) -> tuple[str, dict]:
+ANNOTATE_MIN_CANDIDATES = 12
+POINTER_CHARS = 36
+
+
+def _preference_relevance(prompt: str, row: dict) -> str:
+    """与主动检索共用的相关度判定（lib/recall_relevance.classify_candidate，PRD C3）。"""
+    from lib.recall_relevance import classify_candidate
+    text = ' '.join(str(row.get(key) or '') for key in ('text', 'content', 'applies_when', 'exceptions'))
+    try:
+        return classify_candidate(prompt, {'text': text})['level']
+    except Exception:  # noqa: BLE001 — 判定失败按相关处理，宁多勿漏
+        return 'weak'
+
+
+def _pointer(row: dict) -> str:
+    when = row.get('applies_when')
+    when = '、'.join(map(str, when)) if isinstance(when, list) else str(when or row.get('text') or '')
+    when = when.replace('<', '&lt;').replace('\n', ' ')
+    return str(row.get('id') or '') + '（' + (when[:POINTER_CHARS] + ('…' if len(when) > POINTER_CHARS else '')) + '）'
+
+
+def render_entry(result: dict, prompt: str = "", *, max_chars=None, include_instruction=True, ledger=None,
+                 relevance: bool = False) -> tuple[str, dict]:
     """Pack whole records; the receipt describes exactly the emitted bodies.
 
     With a ``ledger``, records the session already holds are named in one line
     instead of repeated, and an entry with nothing new to say renders as ''.
+    With ``relevance`` (annotate 档, PRD C2/C3)，候选偏好按与本轮提问的相关度选：相关的全文注入，
+    判为无关的不占正文位置，只列编号与适用条件摘要，仍可用 read_preference_unit 读取。
     """
     budget = MAX_CONTEXT_CHARS if max_chars is None else max(0, int(max_chars))
     manual = instruction_block('user-prompt-submit') + '\n' if include_instruction else ''
@@ -287,13 +316,16 @@ def render_entry(result: dict, prompt: str = "", *, max_chars=None, include_inst
     groups = (('候选偏好', result.get('included') or [], included),
               ('稳定协作骨架', [x for x in result.get('stable_profile') or [] if str(x.get('id')) not in selected_ids], stable),
               ('融合心智模型', result.get('model_sections') or [], models))
-    repeated = []
+    repeated, pointers = [], []
     for kind, rows, emitted in groups:
         for row in rows:
             identity = str(row.get('id') or row.get('section_id') or '')
             text = str(row.get('text') or row.get('content') or '')
             if ledger is not None and text and ledger.still_delivered(row):
                 repeated.append(identity)
+                continue
+            if relevance and kind == '候选偏好' and _preference_relevance(prompt, row) in ('none', 'unknown'):
+                pointers.append(row)
                 continue
             body = f'- {kind} {identity}：{text}'
             for field, label in (('scope','作用范围'),('applies_when','适用条件'),('exceptions','例外'),('effect_on_action','行动影响')):
@@ -309,8 +341,14 @@ def render_entry(result: dict, prompt: str = "", *, max_chars=None, include_inst
     summary = f'coverage={coverage}；{len(stable)} 条稳定协作骨架；{len(included)} 条候选偏好已写入本轮上下文；{len(models)} 个模型章节；{len(deferred)} 条未读。\n'
     if repeated:
         summary += f'另有 {len(repeated)} 条本会话此前已送达且未变化，仍然有效，不再重复。\n'
-    value = manual + start + summary + '\n'.join(bodies) + footer
-    if ledger is not None and not bodies and not deferred:
+    pointer_line = ''
+    if pointers:
+        pointer_line = ('\n另有 ' + str(len(pointers)) + ' 条候选偏好与本轮提问字面关联不明显，未展开：'
+                        + '；'.join(_pointer(row) for row in pointers) + '。需要时用 read_preference_unit 按编号读。')
+        if used + len(pointer_line) > budget:
+            pointer_line = '\n另有 ' + str(len(pointers)) + ' 条候选偏好与本轮提问字面关联不明显，未展开；可用 Get Preference 读取。'
+    value = manual + start + summary + '\n'.join(bodies) + pointer_line + footer
+    if ledger is not None and not bodies and not deferred and not pointers:
         # Nothing new for the Agent to read: say nothing rather than a header.
         value = manual
     if len(value) > budget:
@@ -319,9 +357,18 @@ def render_entry(result: dict, prompt: str = "", *, max_chars=None, include_inst
         coverage = 'entry_budget_unavailable'
     if ledger is not None and value:
         ledger.mark(stable + included + models)
-    return value, {'stable_profile':stable,'included':included,'preference_candidates':included,
+    extra = {'withheld_low_relevance': [str(row.get('id') or '') for row in pointers]} if relevance else {}
+    return value, {'stable_profile':stable,'included':included,'preference_candidates':included,**extra,
         'model_sections':models,'deferred':deferred,'coverage':coverage,'already_delivered_this_session':repeated,
         'budget':dict(result.get('budget') or {}),'next_cursor':result.get('next_cursor')}
+
+
+def _injection_annotate() -> bool:
+    try:
+        from lib.injection_layout import injection_mode
+        return injection_mode() == 'annotate'
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def format_context(result: dict, prompt: str = "") -> str:
@@ -396,10 +443,14 @@ def prepare_agent_owned_entry(hook_input: dict, prompt: str, *, memory_policy: s
     if request.get('memory_policy') != 'forbidden' and not simple_self_contained(prompt):
         try:
             candidate_request=dict(request,max_tokens=5000)
+            relevance=_injection_annotate()
+            if relevance:
+                # 相关的都给：候选数不设成每轮固定的小上限，按相关度决定展开还是只列编号
+                candidate_request['max_candidates']=max(int(candidate_request.get('max_candidates') or 0),ANNOTATE_MIN_CANDIDATES)
             guidance_result=_call_preference(candidate_request)
             remaining=max(0,AGENT_ENTRY_MAX_CONTEXT_CHARS-len(context)-400)
             ledger=SessionDeliveryLedger(TASK_STATE_ROOT,session_id) if session_id else None
-            guidance_context,guidance_rendered=render_entry(guidance_result,prompt,max_chars=remaining,include_instruction=False,ledger=ledger)
+            guidance_context,guidance_rendered=render_entry(guidance_result,prompt,max_chars=remaining,include_instruction=False,ledger=ledger,relevance=relevance)
             if remaining and guidance_context:
                 context += '\n' + guidance_context
             if ledger is not None:

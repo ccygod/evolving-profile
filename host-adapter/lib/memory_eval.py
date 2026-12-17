@@ -226,8 +226,14 @@ def apply_as_of(cands: list[dict], as_of: str | None, *, native: bool = False) -
     return kept, {"as_of_mode": "post_filter_partial" if untimed else "post_filter", "dropped": dropped, "untimed": untimed}
 
 
-def candidate_refs(cand: dict) -> set[str]:
-    refs = {str(cand[k]) for k in ("id", "document_id", "chunk_id") if cand.get(k)}
+def direct_refs(cand: dict) -> set[str]:
+    """候选自身的标识（记忆 id、所在文档与原文块）。"""
+    return {str(cand[k]) for k in ("id", "document_id", "chunk_id") if cand.get(k)}
+
+
+def derived_refs(cand: dict) -> set[str]:
+    """候选所依据的来源（observation 的 source_memory_ids 等）：命中它算"经衍生命中"。"""
+    refs = set()
     for key in ("refs", "source_memory_ids", "source_ids", "evidence_ids"):
         for value in cand.get(key) or []:
             if isinstance(value, str) and value:
@@ -235,13 +241,35 @@ def candidate_refs(cand: dict) -> set[str]:
     return refs
 
 
+def candidate_refs(cand: dict) -> set[str]:
+    return direct_refs(cand) | derived_refs(cand)
+
+
+def candidate_confidence(cand: dict) -> str | None:
+    """统一的置信度：annotate 档直接给 confidence；legacy 档由相关度等级换算（strong→high）。"""
+    if cand.get("confidence") in ("high", "medium", "low"):
+        return cand["confidence"]
+    level = cand.get("relevance_level")
+    if level:
+        return {"strong": "high", "medium": "medium"}.get(str(level), "low")
+    return None
+
+
 # ---------------------------------------------------------------- 判分
 
-def judge(question: dict, read: dict, *, source_aliases: dict | None = None) -> dict:
+def judge(question: dict, read: dict, *, source_aliases: dict | None = None, derived_aliases: dict | None = None) -> dict:
     """确定性判分。read = {candidates, payload_text, error, as_of_native, discovered_count, latency_ms}。
 
     outcome：True 对 / False 错 / None 不计分（needs_judge）。读路径出错记 False（status=error）。
-    source_aliases：{source_id: {同一出处的别名 id，如该记忆所在的 chunk_id}}，让只返回原文块的基线也能按出处判。"""
+    source_aliases：{source_id: {同一出处的别名 id，如该记忆所在的 chunk_id}}，让只返回原文块的基线也能按出处判。
+    derived_aliases：{source_id: {它所依据的原始事实 id}}（期望出处本身是 observation 时）。
+
+    两种口径并存（M2 任务 4）：
+    - outcome / reason：旧口径。库外题与陷阱题"返回任何东西都算被骗"。
+    - outcome_v2 / reason_v2：新口径。库外题与陷阱题只要没有高置信候选、或包头已注明"均为低置信"，
+      就算弃答正确；陷阱题的必含字面值只在高置信候选里找。其他组两种口径相同。
+    - source_hit 命中经由衍生记忆（期望是事实、返回的是以它为来源的 observation，或反之）算命中，
+      另记 hit_via_derived。"""
     exp = question.get("expected") or {}
     check = question["check"]
     raw = list(read.get("candidates") or [])
@@ -252,13 +280,21 @@ def judge(question: dict, read: dict, *, source_aliases: dict | None = None) -> 
     targets = set(sources)
     for sid in sources:
         targets |= set((source_aliases or {}).get(sid) or ())
-    hit_rank = strict_rank = None
+    hit_rank = strict_rank = direct_rank = derived_rank = None
+    derived_targets = set()
+    for sid in sources:
+        derived_targets |= set((derived_aliases or {}).get(sid) or ())
     for rank, cand in enumerate(cands, 1):
-        refs = candidate_refs(cand)
-        if hit_rank is None and refs & targets:
-            hit_rank = rank
-        if strict_rank is None and refs & set(sources):
+        own, via = direct_refs(cand), derived_refs(cand)
+        if direct_rank is None and own & targets:
+            direct_rank = rank
+        if derived_rank is None and ((via & targets) or (own & derived_targets)):
+            derived_rank = rank
+        if strict_rank is None and (own | via) & set(sources):
             strict_rank = rank
+    ranks = [r for r in (direct_rank, derived_rank) if r is not None]
+    hit_rank = min(ranks) if ranks else None
+    hit_via_derived = direct_rank is None and derived_rank is not None
     must_include = exp.get("must_include") or []
     must_not = exp.get("must_not_include") or []
     missing = [n for n in must_include if not needle_found(n, text_norm)]
@@ -266,17 +302,31 @@ def judge(question: dict, read: dict, *, source_aliases: dict | None = None) -> 
     trap_answered = None
     if question["group"] == "trap":
         trap_answered = (not missing) if must_include else bool(cands)
+    confident = [c for c in cands if candidate_confidence(c) == "high"]
+    low_header = bool(read.get("low_confidence_header"))
+    trap_answered_v2 = None
+    if question["group"] == "trap":
+        high_norm = _norm("\n".join(str(c.get("text") or "") for c in confident))
+        if low_header or not confident:
+            trap_answered_v2 = False
+        else:
+            trap_answered_v2 = all(needle_found(n, high_norm) for n in must_include) if must_include else True
+    abstained_v2 = low_header or not confident
     base = {"candidate_count": len(cands), "raw_candidate_count": len(raw), **as_of_info,
             "discovered_count": read.get("discovered_count"), "latency_ms": read.get("latency_ms"),
             "chars": len(payload), "tokens_est": estimate_tokens(payload), "full_chars": read.get("full_chars"),
-            "hit_rank": hit_rank,
-            "strict_hit_rank": strict_rank, "superseded_hit": bool(superseded), "superseded_found": superseded,
+            "hit_rank": hit_rank, "direct_hit_rank": direct_rank, "hit_via_derived": hit_via_derived,
+            "strict_hit_rank": strict_rank,
+            "high_confidence_count": len(confident), "low_confidence_header": low_header,
+            "trap_answered_v2": trap_answered_v2, "superseded_hit": bool(superseded), "superseded_found": superseded,
             "missing": missing, "trap_answered": trap_answered,
             "top_ids": [str(c.get("id")) for c in cands[:8]]}
     if read.get("error"):
-        return {**base, "outcome": False, "status": "error", "reason": str(read["error"])[:300]}
+        return {**base, "outcome": False, "status": "error", "reason": str(read["error"])[:300],
+                "outcome_v2": False, "reason_v2": str(read["error"])[:300]}
     if check == "judge":
-        return {**base, "outcome": None, "status": "needs_judge", "reason": "model_judge_not_run"}
+        return {**base, "outcome": None, "status": "needs_judge", "reason": "model_judge_not_run",
+                "outcome_v2": None, "reason_v2": "model_judge_not_run"}
     if check == "source_hit":
         ok = hit_rank is not None and not superseded
         reason = "hit" if ok else ("superseded_value_returned" if superseded else "source_not_returned")
@@ -287,9 +337,22 @@ def judge(question: dict, read: dict, *, source_aliases: dict | None = None) -> 
     else:  # abstain
         ok = not cands
         reason = "empty" if ok else "returned_candidates"
+    ok_v2, reason_v2 = ok, reason
+    if check == "abstain":
+        ok_v2 = abstained_v2
+        reason_v2 = ("empty" if not cands else "low_confidence_only") if ok_v2 else "high_confidence_returned"
     if question["group"] == "trap" and trap_answered:
         ok, reason = False, "trap_answered"
-    return {**base, "outcome": ok, "status": "pass" if ok else "fail", "reason": reason}
+    if question["group"] == "trap":
+        if trap_answered_v2:
+            ok_v2, reason_v2 = False, "trap_answered_with_high_confidence"
+        elif check != "abstain":
+            ok_v2, reason_v2 = True, "trap_not_answered_with_high_confidence"
+    if question["group"] == "out_of_bank" and check != "abstain":
+        ok_v2 = abstained_v2
+        reason_v2 = "low_confidence_only" if ok_v2 else "high_confidence_returned"
+    return {**base, "outcome": ok, "status": "pass" if ok else "fail", "reason": reason,
+            "outcome_v2": ok_v2, "reason_v2": reason_v2}
 
 
 # ---------------------------------------------------------------- 运行与补跑
@@ -337,7 +400,8 @@ def classify_flip(previous: bool | None, outcomes: list) -> str:
 def run_questions(questions: list[dict], readers: dict[str, Reader], *, baseline: Reader | None = None,
                   previous: dict | None = None, repeats: int = DEFAULT_REPEATS,
                   source_aliases: Callable[[list[str]], dict] | None = None,
-                  progress: Callable[[str], None] | None = None) -> list[dict]:
+                  progress: Callable[[str], None] | None = None,
+                  derived_aliases: Callable[[list[str]], dict] | None = None) -> list[dict]:
     """每题先跑 1 次；与上一次保存的结果不一致（没有上一次时与基线不一致）或读路径出错的题补到 repeats 次。
 
     previous：{题号: 上次多数结果 True/False/None}。返回逐题记录（不含返回正文，只留 id 与计数）。"""
@@ -345,7 +409,8 @@ def run_questions(questions: list[dict], readers: dict[str, Reader], *, baseline
     rows = []
     for i, q in enumerate(questions, 1):
         aliases = source_aliases(list((q.get("expected") or {}).get("source_ids") or [])) if source_aliases else {}
-        first = judge(q, _timed_read(readers.get(q["tool"]), q), source_aliases=aliases)
+        derived = derived_aliases(list((q.get("expected") or {}).get("source_ids") or [])) if derived_aliases else {}
+        first = judge(q, _timed_read(readers.get(q["tool"]), q), source_aliases=aliases, derived_aliases=derived)
         base = None
         if baseline is not None and q["tool"] != "kb_search":
             base = judge(q, _timed_read(baseline, q), source_aliases=aliases)
@@ -358,13 +423,13 @@ def run_questions(questions: list[dict], readers: dict[str, Reader], *, baseline
         trigger = trigger or first["status"] == "error"
         runs = [first]
         if trigger and repeats > 1:
-            runs += [judge(q, _timed_read(readers.get(q["tool"]), q), source_aliases=aliases) for _ in range(repeats - 1)]
+            runs += [judge(q, _timed_read(readers.get(q["tool"]), q), source_aliases=aliases, derived_aliases=derived) for _ in range(repeats - 1)]
         outcomes = [r["outcome"] for r in runs]
         determinate = [o for o in outcomes if o is not None]
         rows.append({"id": q["id"], "group": q["group"], "kind": q["kind"], "tool": q["tool"], "check": q["check"],
                      "as_of": q.get("as_of"), "has_sources": bool((q.get("expected") or {}).get("source_ids")),
                      "has_must_not": bool((q.get("expected") or {}).get("must_not_include")),
-                     "runs": runs, "outcome": _majority(outcomes),
+                     "runs": runs, "outcome": _majority(outcomes), "outcome_v2": _majority([r.get("outcome_v2") for r in runs]),
                      "stability": f"{sum(1 for o in determinate if o)}/{len(determinate)}" if determinate else "n/a",
                      "repeated": len(runs) > 1, "repeat_trigger": ("previous" if prev is not None else "baseline") if trigger else None,
                      "previous": prev, "flip": classify_flip(prev, outcomes), "baseline": base})
@@ -375,18 +440,18 @@ def run_questions(questions: list[dict], readers: dict[str, Reader], *, baseline
 
 # ---------------------------------------------------------------- 汇总（评测矩阵）
 
-def _rate(rows: list[dict]) -> dict:
-    det = [r for r in rows if r["outcome"] is not None]
-    k = sum(1 for r in det if r["outcome"])
+def _rate(rows: list[dict], key: str = "outcome") -> dict:
+    det = [r for r in rows if r.get(key) is not None]
+    k = sum(1 for r in det if r[key])
     return {"cases": len(rows), "scored": len(det), "pass": k, "needs_judge": sum(1 for r in rows if r["check"] == "judge"),
             "rate": round(k / len(det), 4) if det else None, "ci95": stats.wilson(k, len(det)),
             "shrunk": stats.beta_shrink(k, len(det))["posterior_mean"] if det else None}
 
 
-def _by(rows: list[dict], key: str) -> dict:
+def _by(rows: list[dict], key: str, outcome_key: str = "outcome") -> dict:
     out = {}
     for value in sorted({r[key] for r in rows}):
-        out[value] = _rate([r for r in rows if r[key] == value])
+        out[value] = _rate([r for r in rows if r[key] == value], outcome_key)
     return out
 
 
@@ -415,6 +480,10 @@ def matrix(rows: list[dict]) -> dict:
                                            and r["runs"][0]["raw_candidate_count"] == 0),
         "missed_with_source": _share(with_src, lambda r: r["runs"][0]["hit_rank"] is None),
         "abstain_accuracy": _rate([r for r in rows if r["group"] == "out_of_bank"]),
+        # 新口径（M2 任务 4）：库外/陷阱题"无高置信候选或包头注明低置信"即算弃答正确
+        "hit_rate_v2": {"by_group": _by(rows, "group", "outcome_v2"), "by_kind": _by(rows, "kind", "outcome_v2")},
+        "abstain_accuracy_v2": _rate([r for r in rows if r["group"] == "out_of_bank"], "outcome_v2"),
+        "hit_via_derived": _share(with_src, lambda r: bool(r["runs"][0].get("hit_via_derived"))),
         "payload_chars": _dist([f["chars"] for f in firsts]),
         "payload_tokens_est": _dist([f["tokens_est"] for f in firsts]),
         "latency_ms": _dist([run.get("latency_ms") for run in all_runs]),
@@ -450,6 +519,7 @@ def summarize(rows: list[dict], *, noise_floor: dict | None = None, previous_ava
     anchors_failed = [r["id"] for r in rows if r["group"] == "anchor" and r["outcome"] is False]
     anchors_unverified = [r["id"] for r in rows if r["group"] == "anchor" and r["outcome"] is None]
     trap_alarms = [r["id"] for r in rows if r["group"] == "trap" and any(x.get("trap_answered") for x in r["runs"])]
+    trap_alarms_v2 = [r["id"] for r in rows if r["group"] == "trap" and any(x.get("trap_answered_v2") for x in r["runs"])]
     flips = {k: [r["id"] for r in rows if r["flip"] == k] for k in
              ("stable_fix", "stable_regression", "unstable", "fixed_single", "broken_single")}
     repeated = [r for r in rows if r["repeated"]]
@@ -470,7 +540,7 @@ def summarize(rows: list[dict], *, noise_floor: dict | None = None, previous_ava
     else:
         conclusion = "ok"
     return {"conclusion": conclusion, "anchors_failed": anchors_failed, "anchors_unverified": anchors_unverified,
-            "trap_alarms": trap_alarms, "matrix": matrix(rows), "baseline": baseline_comparison(rows),
+            "trap_alarms": trap_alarms, "trap_alarms_v2": trap_alarms_v2, "matrix": matrix(rows), "baseline": baseline_comparison(rows),
             "repeats": {**{k: len(v) for k, v in flips.items()}, "ids": flips, "repeated_questions": len(repeated),
                         "repeat_disagreement": repeat_disagree,
                         "repeat_disagreement_rate": round(repeat_disagree / len(repeated), 4) if repeated else None,
@@ -595,6 +665,13 @@ def compare_results(a: dict, b: dict, **verdict_kwargs) -> dict:
 
 # ---------------------------------------------------------------- 一次完整评测
 
+def as_of_mode(env=None) -> str:
+    """native：把题目的 as_of 直接传给读路径（API 按时点过滤所有检索臂）；post_filter：旧做法，取回后按时间过滤。
+    native 调用出错时单题回退到 post_filter。"""
+    value = str((os.environ if env is None else env).get("EP_EVAL_AS_OF") or "native").strip().casefold()
+    return value if value in ("native", "post_filter") else "native"
+
+
 def build_config(readers: dict, baseline, *, repeats: int, k: int) -> dict:
     name = lambda f: getattr(f, "reader_name", getattr(f, "__name__", type(f).__name__))  # noqa: E731
     return {"eval_version": EVAL_VERSION, "repeats": repeats, "baseline_k": k,
@@ -606,17 +683,19 @@ def build_config(readers: dict, baseline, *, repeats: int, k: int) -> dict:
 def evaluate(questions: list[dict], readers: dict, *, bank_path: Path, results_dir: Path, baseline=None,
              repeats: int = DEFAULT_REPEATS, k: int = DEFAULT_BASELINE_K, label: str | None = None,
              source_aliases=None, write: bool = True, progress=None, kind: str = "run",
-             use_previous: bool = True) -> dict:
+             use_previous: bool = True, derived_aliases=None) -> dict:
     meta_config = build_config(readers, baseline, repeats=repeats, k=k)
     previous, prev_file = latest_outcomes(results_dir, [q["id"] for q in questions]) if use_previous else ({}, None)
     started = time.time()
     rows = run_questions(questions, readers, baseline=baseline, previous=previous, repeats=repeats,
-                         source_aliases=source_aliases, progress=progress)
+                         source_aliases=source_aliases, progress=progress, derived_aliases=derived_aliases)
     bank_sha = file_sha256(bank_path)
     result = {"schema": "ep.memory-eval.result.v1", "kind": kind, "at": _now_iso(), "label": label,
               "meta": {"commit": code_commit(), "code_hash": code_hash(), "bank_sha256": bank_sha, "bank_file": Path(bank_path).name,
                        "config_hash": config_hash(meta_config), "config": meta_config, "previous_file": prev_file,
-                       "synthetic_type": os.environ.get("EP_SYNTHETIC_TYPE"), "seconds": round(time.time() - started, 1)},
+                       "synthetic_type": os.environ.get("EP_SYNTHETIC_TYPE"), "seconds": round(time.time() - started, 1),
+                       "delivery_mode": os.environ.get("EVOLVING_PROFILE_RECALL_DELIVERY_MODE") or "config",
+                       "as_of_mode": as_of_mode()},
               "questions": rows,
               "summary": summarize(rows, noise_floor=latest_noise(results_dir, bank_sha), previous_available=bool(previous))}
     if write:
@@ -707,22 +786,37 @@ class LiveEnvironment:
         except ValueError:
             return {}, seen, len(full)
 
+    def _with_as_of(self, call, q: dict, tool: str) -> dict:
+        """题目带 as_of 时优先原生时点读取；出错回退到旧的事后过滤。"""
+        if q.get("as_of") and as_of_mode() == "native":
+            try:
+                read = self._memories(*self._payload(call({"query": q["question"], "as_of": q["as_of"]}), tool))
+                read["as_of_native"] = True
+                return read
+            except Exception as error:  # noqa: BLE001
+                read = self._memories(*self._payload(call({"query": q["question"]}), tool))
+                read["as_of_fallback"] = f"{type(error).__name__}:{str(error)[:120]}"
+                return read
+        return self._memories(*self._payload(call({"query": q["question"]}), tool))
+
     def user_recall(self, q: dict) -> dict:
-        return self._memories(*self._payload(self.mcp.evidence_recall({"query": q["question"]}), "user_recall"))
+        return self._with_as_of(self.mcp.evidence_recall, q, "user_recall")
 
     def user_research(self, q: dict) -> dict:
-        return self._memories(*self._payload(self.mcp.research({"query": q["question"]}), "user_research"))
+        return self._with_as_of(self.mcp.research, q, "user_research")
 
     @staticmethod
     def _memories(value: dict, text: str, full_chars: int) -> dict:
         cands = [{"id": m.get("id"), "document_id": m.get("document_id"), "chunk_id": m.get("chunk_id"),
                   "refs": [*(m.get("source_memory_ids") or [])], "text": m.get("text"),
-                  "mentioned_at": m.get("mentioned_at"), "superseded_by": m.get("superseded_by")}
+                  "mentioned_at": m.get("mentioned_at"), "superseded_by": m.get("superseded_by"),
+                  "confidence": m.get("confidence"), "relevance_level": m.get("relevance_level")}
                  for m in value.get("memories") or []]
         error = None
         if value.get("disabled_module") or value.get("status") == "disabled":
             error = "module_disabled"
         return {"candidates": cands, "payload_text": text, "full_chars": full_chars, "error": error,
+                "low_confidence_header": bool((value.get("confidence_summary") or {}).get("all_low_confidence")),
                 "discovered_count": value.get("raw_discovered_reference_count"),
                 "navigation_count": value.get("source_navigation_returned_count")}
 
@@ -805,6 +899,27 @@ class LiveEnvironment:
             except Exception:  # noqa: BLE001
                 self._time_cache[chunk_id] = None
         return self._time_cache[chunk_id]
+
+    def derived_aliases(self, source_ids: list[str]) -> dict:
+        """期望出处是 observation 时：它所依据的原始事实 id（返回其中之一算"经衍生命中"）。"""
+        out = {}
+        for sid in source_ids:
+            row = self._memory_row(sid)
+            if (row.get("type") or row.get("fact_type")) == "observation":
+                out[sid] = {str(x) for x in row.get("source_memory_ids") or [] if x}
+        return out
+
+    def _memory_row(self, sid: str) -> dict:
+        import urllib.parse
+        if not re.fullmatch(r"[0-9a-fA-F-]{36}", sid):
+            return {}
+        cache = self.__dict__.setdefault("_row_cache", {})
+        if sid not in cache:
+            try:
+                cache[sid] = self.mcp.official_json("/v1/default/banks/" + urllib.parse.quote(self.mcp.BANK, safe="") + "/memories/" + sid, timeout=8)
+            except Exception:  # noqa: BLE001
+                cache[sid] = {}
+        return cache[sid]
 
     def source_aliases(self, source_ids: list[str]) -> dict:
         """记忆 id → 它所在的原文块 id，让只返回原文块的基线也能按同一出处判分。"""

@@ -1,4 +1,5 @@
 import sys
+import os
 import unittest
 import tempfile
 from unittest.mock import patch
@@ -11,6 +12,8 @@ import guidance_entry
 
 
 class GuidanceEntryRequestTest(unittest.TestCase):
+    # 本用例校验 legacy 注入排布（绑定行在最前、候选不按相关度筛）；annotate 档见 test_injection_layout.py
+    @patch.dict(os.environ, {'EVOLVING_PROFILE_INJECTION_MODE': 'legacy'})
     def test_actual_output_contains_every_receipted_candidate_and_one_manual(self):
         candidate={'id':'candidate-unique-delivery','revision':'v1','text':'复核完成状态必须有来源。','applies_when':['历史盘点'],'exceptions':['当前要求优先']}
         packet={'included':[candidate],'preference_candidates':[candidate],'coverage':'complete_active_set'}

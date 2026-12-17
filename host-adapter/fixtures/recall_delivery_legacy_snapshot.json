@@ -1,0 +1,1136 @@
+{
+ "projected": {
+  "boundary": "这些是待判断的证据，不是最终答案、执行授权或完整 Bank 清单。当前 Prompt 与更高优先级指令优先。旧来源可作历史证据，不自动代表当前状态。",
+  "claim_verification": "not_performed",
+  "discovered_reference_count": 3,
+  "memories": [
+   {
+    "authority": "unverified_source_claim; fact type is not speaker authority",
+    "document_id": "doc-a",
+    "id": "11111111-1111-4111-8111-111111111111",
+    "mentioned_at": "2026-10-01T09:00:00+00:00",
+    "state": "valid",
+    "text": "星河小学智慧教室项目第一版报价为 48 万元。",
+    "type": "world"
+   },
+   {
+    "authority": "unverified_source_claim; fact type is not speaker authority",
+    "document_id": "doc-f",
+    "id": "66666666-6666-4666-8666-666666666666",
+    "mentioned_at": "2026-11-01T09:00:00+00:00",
+    "state": "valid",
+    "text": "背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。",
+    "type": "observation"
+   },
+   {
+    "authority": "unverified_source_claim; fact type is not speaker authority",
+    "document_id": "doc-g",
+    "id": "77777777-7777-4777-8777-777777777777",
+    "mentioned_at": "2026-11-02T09:00:00+00:00",
+    "state": "valid",
+    "text": "星河小学智慧教室报价更新为 52 万元。",
+    "type": "world"
+   }
+  ],
+  "mode": "official_discovery_evidence_only",
+  "next_action": {
+   "reason": "候选分页已读完不代表问题覆盖完整；未证实的概括应按其不同要点继续查原始证据，不需要所有原话逐字采用同一总结措辞。",
+   "tool": "research_or_find_sources_if_gaps"
+  },
+  "offset": 0,
+  "query": "星河小学 智慧教室 报价",
+  "query_completion": "candidate_set_read_not_bank_exhaustive",
+  "remaining_candidate_count": 0,
+  "research_id": "<volatile>",
+  "retrieval_execution_status": "complete",
+  "semantic_coverage": "not_independently_verified"
+ },
+ "recall_bodies": [
+  {
+   "budget": "high",
+   "max_tokens": 2400,
+   "prefer_observations": false,
+   "query": "星河小学 智慧教室 报价"
+  }
+ ],
+ "search": {
+  "boundary": "这些是待判断的证据，不是最终答案、执行授权或完整 Bank 清单。当前 Prompt 与更高优先级指令优先。旧来源可作历史证据，不自动代表当前状态。",
+  "claim_verification": "not_performed",
+  "delivery": {
+   "answer_use": "not_measured",
+   "host_visibility": "unknown",
+   "transport": "mcp_tool_result"
+  },
+  "discovered_reference_count": 3,
+  "discovery_seconds": "<volatile>",
+  "evidence_chain": {
+   "answer_used": "not_measured",
+   "independently_verified": "not_measured",
+   "reason_codes": [],
+   "schema": "ep.evidence_chain_receipt.v1",
+   "stages": {
+    "admitted": {
+     "count": 3,
+     "status": "observed"
+    },
+    "answer_used": {
+     "count": null,
+     "status": "not_measured"
+    },
+    "delivered": {
+     "count": 3,
+     "status": "observed"
+    },
+    "discovered": {
+     "count": 7,
+     "status": "observed"
+    },
+    "independently_verified": {
+     "count": null,
+     "status": "not_measured"
+    },
+    "navigable": {
+     "count": 0,
+     "status": "observed"
+    },
+    "source_read": {
+     "count": 3,
+     "status": "observed"
+    }
+   },
+   "status": "observed"
+  },
+  "facet_receipts": [
+   {
+    "budget": "high",
+    "full_query_preserved": true,
+    "invalid_reference_ids": [],
+    "max_tokens": 2400,
+    "query": "星河小学 智慧教室 报价",
+    "record_ids": [
+     "11111111-1111-4111-8111-111111111111",
+     "22222222-2222-4222-8222-222222222222",
+     "33333333-3333-4333-8333-333333333333",
+     "44444444-4444-4444-8444-444444444444",
+     "55555555-5555-4555-8555-555555555555",
+     "66666666-6666-4666-8666-666666666666",
+     "77777777-7777-4777-8777-777777777777"
+    ],
+    "seconds": "<volatile>",
+    "source_role_rank": false,
+    "status": "returned",
+    "upstream_query": "星河小学 智慧教室 报价"
+   }
+  ],
+  "filtered": [],
+  "history_discovery": {
+   "api_call_count": 0,
+   "continuation_hints": [],
+   "coverage": "not_bank_exhaustive",
+   "deadline_exhausted": false,
+   "deadline_seconds": 12.0,
+   "deferred_source_locators": [],
+   "document_receipts": [],
+   "main_query": "星河小学 智慧教室 报价",
+   "max_documents": 24,
+   "max_facts_per_document": 100,
+   "max_new_candidates": 600,
+   "max_source_pages_per_version": 3,
+   "outside_temporal_window_count": 0,
+   "source_receipts": [],
+   "status": "not_applicable",
+   "temporal_window": null,
+   "unknown_temporal_count": 0,
+   "version_terms": []
+  },
+  "invalid_reference_ids": [],
+  "memories": [
+   {
+    "authority": "unverified_source_claim; fact type is not speaker authority",
+    "candidate_role": "source_claim",
+    "chunk_id": "chunk-a",
+    "document_id": "doc-a",
+    "evidence_role": "source_claim_requires_verification",
+    "execution_eligible": null,
+    "fact_type": null,
+    "hard_scope_match": null,
+    "id": "11111111-1111-4111-8111-111111111111",
+    "mentioned_at": "2026-10-01T09:00:00+00:00",
+    "metadata": {
+     "ep_source_authority": "user_stated"
+    },
+    "occurred_end": null,
+    "occurred_start": null,
+    "permission_status": null,
+    "primary_context": null,
+    "recall_strength": "direct",
+    "relationship": "contextual_answer",
+    "relevance": {
+     "matched_anchors": [],
+     "reason": "Literal overlap is a navigation signal, not a relevance verdict.",
+     "state": "agent_decides"
+    },
+    "relevance_level": "strong",
+    "relevance_match_signals": {
+     "answered_problem_concepts": [],
+     "classifier": "content_relation_heuristic",
+     "concrete_procedure": false,
+     "content_fields_only": true,
+     "environment_and_path_anchors_removed": true,
+     "facet_matched_terms": [
+      "小学",
+      "慧教",
+      "慧教室",
+      "报价",
+      "教室",
+      "星河",
+      "星河小",
+      "星河小学",
+      "智慧",
+      "智慧教",
+      "智慧教室",
+      "河小",
+      "河小学"
+     ],
+     "generic_support_matches": [],
+     "main_has_subject_anchors": false,
+     "main_matched_terms": [],
+     "main_query_used": false,
+     "matched_concepts": [],
+     "matched_terms": [
+      "小学",
+      "慧教",
+      "慧教室",
+      "报价",
+      "教室",
+      "星河",
+      "星河小",
+      "星河小学",
+      "智慧",
+      "智慧教",
+      "智慧教室",
+      "河小",
+      "河小学"
+     ],
+     "query_coverage": 1.0,
+     "query_term_count": 13,
+     "requested_problem_concepts": [],
+     "shared_subject_anchors": [
+      "慧教室",
+      "星河小",
+      "星河小学",
+      "智慧教",
+      "智慧教室",
+      "河小学"
+     ],
+     "short_subject_anchors": [],
+     "specific_subject_witness": {
+      "contract": "literal_compound_or_explicit_verified_alias_not_formal_identity_inference",
+      "matched": true,
+      "matched_compounds": [],
+      "specific": false,
+      "verified_alias": false
+     },
+     "task_scope_alignment": {
+      "blocked": false,
+      "local_workflows": [],
+      "owner_hints_authority": "audit_only_not_identity_or_mismatch_proof",
+      "requested_subjects": [],
+      "source_content_relation": false,
+      "source_relation_terms": [],
+      "source_task_requested": false,
+      "subject_hits": [],
+      "transferable_source_method": false,
+      "uncertain_subject_phrases": [],
+      "workflow_hits": []
+     }
+    },
+    "relevance_reasons": [
+     "direct_subject_or_procedure_content_match"
+    ],
+    "relevance_score": 1.0,
+    "scope_required": null,
+    "scope_status": "unknown",
+    "scope_verification": null,
+    "source_locator": {
+     "chunk_id": "chunk-a",
+     "document_id": "doc-a",
+     "memory_id": "11111111-1111-4111-8111-111111111111"
+    },
+    "source_memory_ids": null,
+    "state": "valid",
+    "superseded_by": null,
+    "tags": null,
+    "temporal_role": "unknown",
+    "temporal_status": null,
+    "text": "星河小学智慧教室项目第一版报价为 48 万元。",
+    "text_truncated": false,
+    "time_validity": null,
+    "truth_status": null,
+    "type": "world"
+   },
+   {
+    "authority": "unverified_source_claim; fact type is not speaker authority",
+    "candidate_role": "source_claim",
+    "chunk_id": "chunk-f",
+    "document_id": "doc-f",
+    "evidence_role": "source_claim_requires_verification",
+    "execution_eligible": null,
+    "fact_type": null,
+    "hard_scope_match": null,
+    "id": "66666666-6666-4666-8666-666666666666",
+    "mentioned_at": "2026-11-01T09:00:00+00:00",
+    "metadata": {
+     "ep_source_authority": "system_inferred"
+    },
+    "occurred_end": null,
+    "occurred_start": null,
+    "permission_status": null,
+    "primary_context": null,
+    "recall_strength": "direct",
+    "relationship": "contextual_answer",
+    "relevance": {
+     "matched_anchors": [],
+     "reason": "Literal overlap is a navigation signal, not a relevance verdict.",
+     "state": "agent_decides"
+    },
+    "relevance_level": "strong",
+    "relevance_match_signals": {
+     "answered_problem_concepts": [],
+     "classifier": "content_relation_heuristic",
+     "concrete_procedure": false,
+     "content_fields_only": true,
+     "environment_and_path_anchors_removed": true,
+     "facet_matched_terms": [
+      "小学",
+      "慧教",
+      "慧教室",
+      "报价",
+      "教室",
+      "星河",
+      "星河小",
+      "星河小学",
+      "智慧",
+      "智慧教",
+      "智慧教室",
+      "河小",
+      "河小学"
+     ],
+     "generic_support_matches": [],
+     "main_has_subject_anchors": false,
+     "main_matched_terms": [],
+     "main_query_used": false,
+     "matched_concepts": [],
+     "matched_terms": [
+      "小学",
+      "慧教",
+      "慧教室",
+      "报价",
+      "教室",
+      "星河",
+      "星河小",
+      "星河小学",
+      "智慧",
+      "智慧教",
+      "智慧教室",
+      "河小",
+      "河小学"
+     ],
+     "query_coverage": 1.0,
+     "query_term_count": 13,
+     "requested_problem_concepts": [],
+     "shared_subject_anchors": [
+      "慧教室",
+      "星河小",
+      "星河小学",
+      "智慧教",
+      "智慧教室",
+      "河小学"
+     ],
+     "short_subject_anchors": [],
+     "specific_subject_witness": {
+      "contract": "literal_compound_or_explicit_verified_alias_not_formal_identity_inference",
+      "matched": true,
+      "matched_compounds": [],
+      "specific": false,
+      "verified_alias": false
+     },
+     "task_scope_alignment": {
+      "blocked": false,
+      "local_workflows": [],
+      "owner_hints_authority": "audit_only_not_identity_or_mismatch_proof",
+      "requested_subjects": [],
+      "source_content_relation": false,
+      "source_relation_terms": [],
+      "source_task_requested": false,
+      "subject_hits": [],
+      "transferable_source_method": false,
+      "uncertain_subject_phrases": [],
+      "workflow_hits": []
+     }
+    },
+    "relevance_reasons": [
+     "direct_subject_or_procedure_content_match"
+    ],
+    "relevance_score": 1.0,
+    "scope_required": null,
+    "scope_status": "unknown",
+    "scope_verification": null,
+    "source_locator": {
+     "chunk_id": "chunk-f",
+     "document_id": "doc-f",
+     "memory_id": "66666666-6666-4666-8666-666666666666"
+    },
+    "source_memory_ids": [
+     "11111111-1111-4111-8111-111111111111"
+    ],
+    "state": "valid",
+    "superseded_by": null,
+    "tags": null,
+    "temporal_role": "unknown",
+    "temporal_status": null,
+    "text": "背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。背景铺垫。",
+    "text_truncated": true,
+    "time_validity": null,
+    "truth_status": null,
+    "type": "observation"
+   },
+   {
+    "authority": "unverified_source_claim; fact type is not speaker authority",
+    "candidate_role": "source_claim",
+    "chunk_id": "chunk-g",
+    "document_id": "doc-g",
+    "evidence_role": "source_claim_requires_verification",
+    "execution_eligible": null,
+    "fact_type": null,
+    "hard_scope_match": null,
+    "id": "77777777-7777-4777-8777-777777777777",
+    "mentioned_at": "2026-11-02T09:00:00+00:00",
+    "metadata": {
+     "ep_conflict_with": "22222222-2222-4222-8222-222222222222",
+     "ep_source_authority": "user_stated",
+     "ep_supersedes": "11111111-1111-4111-8111-111111111111",
+     "ep_supersedes_at": "2026-11-02T09:00:00+00:00"
+    },
+    "occurred_end": null,
+    "occurred_start": null,
+    "permission_status": null,
+    "primary_context": null,
+    "recall_strength": "direct",
+    "relationship": "contextual_answer",
+    "relevance": {
+     "matched_anchors": [],
+     "reason": "Literal overlap is a navigation signal, not a relevance verdict.",
+     "state": "agent_decides"
+    },
+    "relevance_level": "strong",
+    "relevance_match_signals": {
+     "answered_problem_concepts": [],
+     "classifier": "content_relation_heuristic",
+     "concrete_procedure": false,
+     "content_fields_only": true,
+     "environment_and_path_anchors_removed": true,
+     "facet_matched_terms": [
+      "小学",
+      "慧教",
+      "慧教室",
+      "报价",
+      "教室",
+      "星河",
+      "星河小",
+      "星河小学",
+      "智慧",
+      "智慧教",
+      "智慧教室",
+      "河小",
+      "河小学"
+     ],
+     "generic_support_matches": [],
+     "main_has_subject_anchors": false,
+     "main_matched_terms": [],
+     "main_query_used": false,
+     "matched_concepts": [],
+     "matched_terms": [
+      "小学",
+      "慧教",
+      "慧教室",
+      "报价",
+      "教室",
+      "星河",
+      "星河小",
+      "星河小学",
+      "智慧",
+      "智慧教",
+      "智慧教室",
+      "河小",
+      "河小学"
+     ],
+     "query_coverage": 1.0,
+     "query_term_count": 13,
+     "requested_problem_concepts": [],
+     "shared_subject_anchors": [
+      "慧教室",
+      "星河小",
+      "星河小学",
+      "智慧教",
+      "智慧教室",
+      "河小学"
+     ],
+     "short_subject_anchors": [],
+     "specific_subject_witness": {
+      "contract": "literal_compound_or_explicit_verified_alias_not_formal_identity_inference",
+      "matched": true,
+      "matched_compounds": [],
+      "specific": false,
+      "verified_alias": false
+     },
+     "task_scope_alignment": {
+      "blocked": false,
+      "local_workflows": [],
+      "owner_hints_authority": "audit_only_not_identity_or_mismatch_proof",
+      "requested_subjects": [],
+      "source_content_relation": false,
+      "source_relation_terms": [],
+      "source_task_requested": false,
+      "subject_hits": [],
+      "transferable_source_method": false,
+      "uncertain_subject_phrases": [],
+      "workflow_hits": []
+     }
+    },
+    "relevance_reasons": [
+     "direct_subject_or_procedure_content_match"
+    ],
+    "relevance_score": 1.0,
+    "scope_required": null,
+    "scope_status": "unknown",
+    "scope_verification": null,
+    "source_locator": {
+     "chunk_id": "chunk-g",
+     "document_id": "doc-g",
+     "memory_id": "77777777-7777-4777-8777-777777777777"
+    },
+    "source_memory_ids": null,
+    "state": "valid",
+    "superseded_by": null,
+    "tags": null,
+    "temporal_role": "unknown",
+    "temporal_status": null,
+    "text": "星河小学智慧教室报价更新为 52 万元。",
+    "text_truncated": false,
+    "time_validity": null,
+    "truth_status": null,
+    "type": "world"
+   }
+  ],
+  "mode": "official_discovery_evidence_only",
+  "next_action": {
+   "reason": "候选分页已读完不代表问题覆盖完整；未证实的概括应按其不同要点继续查原始证据，不需要所有原话逐字采用同一总结措辞。",
+   "tool": "research_or_find_sources_if_gaps"
+  },
+  "next_offset": null,
+  "offset": 0,
+  "query": "星河小学 智慧教室 报价",
+  "query_completion": "candidate_set_read_not_bank_exhaustive",
+  "raw_discovered_reference_count": 7,
+  "record_facets": {
+   "11111111-1111-4111-8111-111111111111": [
+    "星河小学 智慧教室 报价"
+   ],
+   "66666666-6666-4666-8666-666666666666": [
+    "星河小学 智慧教室 报价"
+   ],
+   "77777777-7777-4777-8777-777777777777": [
+    "星河小学 智慧教室 报价"
+   ]
+  },
+  "relevance_audit": {
+   "advanced": {
+    "adaptive_enabled": true,
+    "allow_background": true,
+    "allow_transferable_methods": true,
+    "historical_mode": "reference_only",
+    "scope_unknown_mode": "keep_navigation"
+   },
+   "audit_scope": "discovered_candidates_not_entire_bank",
+   "configuration_source": "global_default",
+   "configured_level": "weak",
+   "decisions": [
+    {
+     "candidate_role": "source_claim",
+     "evidence_role": "source_claim_requires_verification",
+     "exclusion_reason": null,
+     "execution_eligible": false,
+     "id": "11111111-1111-4111-8111-111111111111",
+     "kept": true,
+     "level": "strong",
+     "match_signals": {
+      "answered_problem_concepts": [],
+      "classifier": "content_relation_heuristic",
+      "concrete_procedure": false,
+      "content_fields_only": true,
+      "environment_and_path_anchors_removed": true,
+      "facet_matched_terms": [
+       "小学",
+       "慧教",
+       "慧教室",
+       "报价",
+       "教室",
+       "星河",
+       "星河小",
+       "星河小学",
+       "智慧",
+       "智慧教",
+       "智慧教室",
+       "河小",
+       "河小学"
+      ],
+      "generic_support_matches": [],
+      "main_has_subject_anchors": false,
+      "main_matched_terms": [],
+      "main_query_used": false,
+      "matched_concepts": [],
+      "matched_terms": [
+       "小学",
+       "慧教",
+       "慧教室",
+       "报价",
+       "教室",
+       "星河",
+       "星河小",
+       "星河小学",
+       "智慧",
+       "智慧教",
+       "智慧教室",
+       "河小",
+       "河小学"
+      ],
+      "query_coverage": 1.0,
+      "query_term_count": 13,
+      "requested_problem_concepts": [],
+      "shared_subject_anchors": [
+       "慧教室",
+       "星河小",
+       "星河小学",
+       "智慧教",
+       "智慧教室",
+       "河小学"
+      ],
+      "short_subject_anchors": [],
+      "specific_subject_witness": {
+       "contract": "literal_compound_or_explicit_verified_alias_not_formal_identity_inference",
+       "matched": true,
+       "matched_compounds": [],
+       "specific": false,
+       "verified_alias": false
+      },
+      "task_scope_alignment": {
+       "blocked": false,
+       "local_workflows": [],
+       "owner_hints_authority": "audit_only_not_identity_or_mismatch_proof",
+       "requested_subjects": [],
+       "source_content_relation": false,
+       "source_relation_terms": [],
+       "source_task_requested": false,
+       "subject_hits": [],
+       "transferable_source_method": false,
+       "uncertain_subject_phrases": [],
+       "workflow_hits": []
+      }
+     },
+     "reasons": [
+      "direct_subject_or_procedure_content_match"
+     ],
+     "relationship": "contextual_answer",
+     "scope_status": "unknown",
+     "score": 1.0,
+     "temporal_role": "unknown",
+     "truth_status": "unknown"
+    },
+    {
+     "candidate_role": "mechanism_discussion",
+     "evidence_role": "source_claim_requires_verification",
+     "exclusion_reason": "only_ambiguous_cjk_atom_overlap",
+     "execution_eligible": false,
+     "id": "22222222-2222-4222-8222-222222222222",
+     "kept": false,
+     "level": "none",
+     "match_signals": {
+      "classifier": "content_relation_heuristic",
+      "content_fields_only": true,
+      "environment_and_path_anchors_removed": true,
+      "facet_matched_terms": [
+       "教室"
+      ],
+      "generic_support_matches": [],
+      "main_has_subject_anchors": false,
+      "main_matched_terms": [],
+      "main_query_used": false,
+      "matched_concepts": [],
+      "matched_terms": [
+       "教室"
+      ],
+      "query_term_count": 13,
+      "short_subject_anchors": [],
+      "specific_subject_witness": {
+       "contract": "literal_compound_or_explicit_verified_alias_not_formal_identity_inference",
+       "matched": false,
+       "matched_compounds": [],
+       "specific": false,
+       "verified_alias": false
+      },
+      "task_scope_alignment": {
+       "blocked": false,
+       "local_workflows": [],
+       "owner_hints_authority": "audit_only_not_identity_or_mismatch_proof",
+       "requested_subjects": [],
+       "source_content_relation": false,
+       "source_relation_terms": [],
+       "source_task_requested": false,
+       "subject_hits": [],
+       "transferable_source_method": false,
+       "uncertain_subject_phrases": [],
+       "workflow_hits": []
+      }
+     },
+     "reasons": [
+      "only_ambiguous_cjk_atom_overlap"
+     ],
+     "relationship": "unrelated",
+     "scope_status": "unknown",
+     "score": 0.0,
+     "temporal_role": "unknown",
+     "truth_status": "unknown"
+    },
+    {
+     "candidate_role": "source_claim",
+     "evidence_role": "source_claim_requires_verification",
+     "exclusion_reason": "no_meaningful_content_relation",
+     "execution_eligible": false,
+     "id": "33333333-3333-4333-8333-333333333333",
+     "kept": false,
+     "level": "none",
+     "match_signals": {
+      "classifier": "content_relation_heuristic",
+      "content_fields_only": true,
+      "environment_and_path_anchors_removed": true,
+      "facet_matched_terms": [],
+      "generic_support_matches": [],
+      "main_has_subject_anchors": false,
+      "main_matched_terms": [],
+      "main_query_used": false,
+      "matched_concepts": [],
+      "matched_terms": [],
+      "query_term_count": 13,
+      "short_subject_anchors": [],
+      "specific_subject_witness": {
+       "contract": "literal_compound_or_explicit_verified_alias_not_formal_identity_inference",
+       "matched": false,
+       "matched_compounds": [],
+       "specific": false,
+       "verified_alias": false
+      },
+      "task_scope_alignment": {
+       "blocked": false,
+       "local_workflows": [],
+       "owner_hints_authority": "audit_only_not_identity_or_mismatch_proof",
+       "requested_subjects": [],
+       "source_content_relation": false,
+       "source_relation_terms": [],
+       "source_task_requested": false,
+       "subject_hits": [],
+       "transferable_source_method": false,
+       "uncertain_subject_phrases": [],
+       "workflow_hits": []
+      }
+     },
+     "reasons": [
+      "no_meaningful_content_relation"
+     ],
+     "relationship": "unrelated",
+     "scope_status": "unknown",
+     "score": 0.0,
+     "temporal_role": "unknown",
+     "truth_status": "unknown"
+    },
+    {
+     "candidate_role": "source_claim",
+     "evidence_role": "navigation_only",
+     "exclusion_reason": "hard_scope_or_permission_denied",
+     "execution_eligible": false,
+     "id": "44444444-4444-4444-8444-444444444444",
+     "kept": false,
+     "level": "strong",
+     "match_signals": {
+      "answered_problem_concepts": [],
+      "classifier": "content_relation_heuristic",
+      "concrete_procedure": false,
+      "content_fields_only": true,
+      "environment_and_path_anchors_removed": true,
+      "facet_matched_terms": [
+       "小学",
+       "慧教",
+       "慧教室",
+       "报价",
+       "教室",
+       "星河",
+       "星河小",
+       "星河小学",
+       "智慧",
+       "智慧教",
+       "智慧教室",
+       "河小",
+       "河小学"
+      ],
+      "generic_support_matches": [],
+      "main_has_subject_anchors": false,
+      "main_matched_terms": [],
+      "main_query_used": false,
+      "matched_concepts": [],
+      "matched_terms": [
+       "小学",
+       "慧教",
+       "慧教室",
+       "报价",
+       "教室",
+       "星河",
+       "星河小",
+       "星河小学",
+       "智慧",
+       "智慧教",
+       "智慧教室",
+       "河小",
+       "河小学"
+      ],
+      "query_coverage": 1.0,
+      "query_term_count": 13,
+      "requested_problem_concepts": [],
+      "shared_subject_anchors": [
+       "慧教室",
+       "星河小",
+       "星河小学",
+       "智慧教",
+       "智慧教室",
+       "河小学"
+      ],
+      "short_subject_anchors": [],
+      "specific_subject_witness": {
+       "contract": "literal_compound_or_explicit_verified_alias_not_formal_identity_inference",
+       "matched": true,
+       "matched_compounds": [],
+       "specific": false,
+       "verified_alias": false
+      },
+      "task_scope_alignment": {
+       "blocked": false,
+       "local_workflows": [],
+       "owner_hints_authority": "audit_only_not_identity_or_mismatch_proof",
+       "requested_subjects": [],
+       "source_content_relation": false,
+       "source_relation_terms": [],
+       "source_task_requested": false,
+       "subject_hits": [],
+       "transferable_source_method": false,
+       "uncertain_subject_phrases": [],
+       "workflow_hits": []
+      }
+     },
+     "reasons": [
+      "direct_subject_or_procedure_content_match"
+     ],
+     "relationship": "contextual_answer",
+     "scope_status": "denied",
+     "score": 1.0,
+     "temporal_role": "unknown",
+     "truth_status": "unknown"
+    },
+    {
+     "candidate_role": "source_claim",
+     "evidence_role": "source_claim_requires_verification",
+     "exclusion_reason": "no_meaningful_content_relation",
+     "execution_eligible": false,
+     "id": "55555555-5555-4555-8555-555555555555",
+     "kept": false,
+     "level": "none",
+     "match_signals": {
+      "classifier": "content_relation_heuristic",
+      "content_fields_only": true,
+      "environment_and_path_anchors_removed": true,
+      "facet_matched_terms": [],
+      "generic_support_matches": [],
+      "main_has_subject_anchors": false,
+      "main_matched_terms": [],
+      "main_query_used": false,
+      "matched_concepts": [],
+      "matched_terms": [],
+      "query_term_count": 13,
+      "short_subject_anchors": [],
+      "specific_subject_witness": {
+       "contract": "literal_compound_or_explicit_verified_alias_not_formal_identity_inference",
+       "matched": false,
+       "matched_compounds": [],
+       "specific": false,
+       "verified_alias": false
+      },
+      "task_scope_alignment": {
+       "blocked": false,
+       "local_workflows": [],
+       "owner_hints_authority": "audit_only_not_identity_or_mismatch_proof",
+       "requested_subjects": [],
+       "source_content_relation": false,
+       "source_relation_terms": [],
+       "source_task_requested": false,
+       "subject_hits": [],
+       "transferable_source_method": false,
+       "uncertain_subject_phrases": [],
+       "workflow_hits": []
+      }
+     },
+     "reasons": [
+      "no_meaningful_content_relation"
+     ],
+     "relationship": "unrelated",
+     "scope_status": "unknown",
+     "score": 0.0,
+     "temporal_role": "unknown",
+     "truth_status": "unknown"
+    },
+    {
+     "candidate_role": "source_claim",
+     "evidence_role": "source_claim_requires_verification",
+     "exclusion_reason": null,
+     "execution_eligible": false,
+     "id": "66666666-6666-4666-8666-666666666666",
+     "kept": true,
+     "level": "strong",
+     "match_signals": {
+      "answered_problem_concepts": [],
+      "classifier": "content_relation_heuristic",
+      "concrete_procedure": false,
+      "content_fields_only": true,
+      "environment_and_path_anchors_removed": true,
+      "facet_matched_terms": [
+       "小学",
+       "慧教",
+       "慧教室",
+       "报价",
+       "教室",
+       "星河",
+       "星河小",
+       "星河小学",
+       "智慧",
+       "智慧教",
+       "智慧教室",
+       "河小",
+       "河小学"
+      ],
+      "generic_support_matches": [],
+      "main_has_subject_anchors": false,
+      "main_matched_terms": [],
+      "main_query_used": false,
+      "matched_concepts": [],
+      "matched_terms": [
+       "小学",
+       "慧教",
+       "慧教室",
+       "报价",
+       "教室",
+       "星河",
+       "星河小",
+       "星河小学",
+       "智慧",
+       "智慧教",
+       "智慧教室",
+       "河小",
+       "河小学"
+      ],
+      "query_coverage": 1.0,
+      "query_term_count": 13,
+      "requested_problem_concepts": [],
+      "shared_subject_anchors": [
+       "慧教室",
+       "星河小",
+       "星河小学",
+       "智慧教",
+       "智慧教室",
+       "河小学"
+      ],
+      "short_subject_anchors": [],
+      "specific_subject_witness": {
+       "contract": "literal_compound_or_explicit_verified_alias_not_formal_identity_inference",
+       "matched": true,
+       "matched_compounds": [],
+       "specific": false,
+       "verified_alias": false
+      },
+      "task_scope_alignment": {
+       "blocked": false,
+       "local_workflows": [],
+       "owner_hints_authority": "audit_only_not_identity_or_mismatch_proof",
+       "requested_subjects": [],
+       "source_content_relation": false,
+       "source_relation_terms": [],
+       "source_task_requested": false,
+       "subject_hits": [],
+       "transferable_source_method": false,
+       "uncertain_subject_phrases": [],
+       "workflow_hits": []
+      }
+     },
+     "reasons": [
+      "direct_subject_or_procedure_content_match"
+     ],
+     "relationship": "contextual_answer",
+     "scope_status": "unknown",
+     "score": 1.0,
+     "temporal_role": "unknown",
+     "truth_status": "unknown"
+    },
+    {
+     "candidate_role": "source_claim",
+     "evidence_role": "source_claim_requires_verification",
+     "exclusion_reason": null,
+     "execution_eligible": false,
+     "id": "77777777-7777-4777-8777-777777777777",
+     "kept": true,
+     "level": "strong",
+     "match_signals": {
+      "answered_problem_concepts": [],
+      "classifier": "content_relation_heuristic",
+      "concrete_procedure": false,
+      "content_fields_only": true,
+      "environment_and_path_anchors_removed": true,
+      "facet_matched_terms": [
+       "小学",
+       "慧教",
+       "慧教室",
+       "报价",
+       "教室",
+       "星河",
+       "星河小",
+       "星河小学",
+       "智慧",
+       "智慧教",
+       "智慧教室",
+       "河小",
+       "河小学"
+      ],
+      "generic_support_matches": [],
+      "main_has_subject_anchors": false,
+      "main_matched_terms": [],
+      "main_query_used": false,
+      "matched_concepts": [],
+      "matched_terms": [
+       "小学",
+       "慧教",
+       "慧教室",
+       "报价",
+       "教室",
+       "星河",
+       "星河小",
+       "星河小学",
+       "智慧",
+       "智慧教",
+       "智慧教室",
+       "河小",
+       "河小学"
+      ],
+      "query_coverage": 1.0,
+      "query_term_count": 13,
+      "requested_problem_concepts": [],
+      "shared_subject_anchors": [
+       "慧教室",
+       "星河小",
+       "星河小学",
+       "智慧教",
+       "智慧教室",
+       "河小学"
+      ],
+      "short_subject_anchors": [],
+      "specific_subject_witness": {
+       "contract": "literal_compound_or_explicit_verified_alias_not_formal_identity_inference",
+       "matched": true,
+       "matched_compounds": [],
+       "specific": false,
+       "verified_alias": false
+      },
+      "task_scope_alignment": {
+       "blocked": false,
+       "local_workflows": [],
+       "owner_hints_authority": "audit_only_not_identity_or_mismatch_proof",
+       "requested_subjects": [],
+       "source_content_relation": false,
+       "source_relation_terms": [],
+       "source_task_requested": false,
+       "subject_hits": [],
+       "transferable_source_method": false,
+       "uncertain_subject_phrases": [],
+       "workflow_hits": []
+      }
+     },
+     "reasons": [
+      "direct_subject_or_procedure_content_match"
+     ],
+     "relationship": "contextual_answer",
+     "scope_status": "unknown",
+     "score": 1.0,
+     "temporal_role": "unknown",
+     "truth_status": "unknown"
+    }
+   ],
+   "effective_level": "weak",
+   "excluded_count": 4,
+   "exclusion_reasons": {
+    "hard_scope_or_permission_denied": 1,
+    "no_meaningful_content_relation": 2,
+    "only_ambiguous_cjk_atom_overlap": 1
+   },
+   "global_level": "weak",
+   "kept_count": 3,
+   "level_counts": {
+    "medium": 0,
+    "none": 3,
+    "strong": 4,
+    "unknown": 0,
+    "weak": 0
+   },
+   "live_page_rejected_count": 0,
+   "next_offset": null,
+   "offset": 0,
+   "plane": "user_memory",
+   "plane_setting": "inherit",
+   "policy_version": "recall-relevance.v1",
+   "reason": "explained_content_relation_before_pagination",
+   "reasons": [
+    "configured_minimum_relevance"
+   ],
+   "requested_applied": false,
+   "requested_level": null,
+   "returned_count": 3,
+   "score_semantics": "ordinal_content_relation_not_vector_probability"
+  },
+  "remaining_candidate_count": 0,
+  "research_id": "<volatile>",
+  "retrieval_execution_status": "complete",
+  "scope_filter": {
+   "anchors": [],
+   "mode": "not_applied",
+   "rejected": [],
+   "rejected_count": 0
+  },
+  "semantic_coverage": "not_independently_verified",
+  "source_audit": {
+   "argument": "memory_id",
+   "requirement": "关键结论须回读原文核对作者、范围、时间、否定与来源权威；助手建议、工具诊断不能冒充用户指示。",
+   "tool": "read_source"
+  },
+  "source_navigation": [],
+  "source_navigation_boundary": "Bodyless source locators only; excluded from admitted facts and weak body counts. Subject relation and claims need independent read_source review.",
+  "source_navigation_reference_count": 0,
+  "source_navigation_returned_count": 0,
+  "source_state_checked_at": "<volatile>",
+  "strategy": "official_parallel_recall",
+  "tool_call_count": 1,
+  "unavailable": []
+ }
+}

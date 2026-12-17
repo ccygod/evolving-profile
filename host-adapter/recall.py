@@ -328,6 +328,39 @@ def _host_inline_limit():
     return host_limit(host, overrides if isinstance(overrides, dict) else None)
 
 
+_ARRANGED: dict = {}
+
+
+def _arranged_entry(combined: str, binding: str, *, record: bool) -> str:
+    """annotate 档（PRD C1/C8）：check_id 绑定一行在最前，紧接着是跨轮不变的固定前缀，候选在中间，路由护栏在末尾；
+    本会话已送达且未变化的固定块只留一行标记。同一进程内同一段正文只排一次，回执与真实输出一致。"""
+    from lib import injection_layout
+    key = combined + "\x1f" + binding
+    if key not in _ARRANGED:
+        session_id = str((CURRENT_HOOK_INPUT or {}).get("session_id") or "")
+        try:
+            from guidance_entry import TASK_STATE_ROOT
+        except Exception:  # noqa: BLE001
+            TASK_STATE_ROOT = None
+        ledger = injection_layout.InjectionLedger(TASK_STATE_ROOT, session_id)
+        head, tail, stats = injection_layout.arrange(combined, ledger=ledger)
+        _ARRANGED[key] = (head + ("\n" + tail if head and tail else tail), stats, ledger)
+    body, stats, ledger = _ARRANGED[key]
+    if record:
+        ledger.save()
+    try:
+        # 宿主限长时压缩整段（含路由块的压缩步骤）；check_id 绑定不参与压缩，且总在最前，
+        # 宿主从尾部截断时也不会丢（锚点在首、路由护栏在尾）。
+        from lib.host_fit import fit_to_limit
+        limit = _host_inline_limit()
+        body, fit = fit_to_limit(body, limit - len(binding) - 1 if limit and binding else limit)
+        if record and (fit["steps"] or not fit["fits"]):
+            _record_host_fit(fit)
+    except Exception:
+        pass
+    return (binding + "\n" if binding else "") + body
+
+
 def _with_entry_guidance(context: str = "", *, record: bool = False) -> str:
     combined = ENTRY_GUIDANCE_CONTEXT + ("\n" + str(context or "") if ENTRY_GUIDANCE_CONTEXT and context else str(context or ""))
     # Bind before lengthy instructions/candidates can be truncated by a host.
@@ -336,6 +369,12 @@ def _with_entry_guidance(context: str = "", *, record: bool = False) -> str:
               'Use this ID for every EP tool call and follow-up read in this Prompt, not a later Prompt. '
               'Candidate return, original-source readback and verified outcome are separate.'
               '</ep_prompt_binding>\n') if match else ''
+    try:
+        from lib.injection_layout import injection_mode
+        if injection_mode() == "annotate":
+            return _arranged_entry(combined, prefix.strip(), record=record)
+    except Exception:
+        pass  # 排布失败时退回原排布，注入本身不能因此丢失
     # A host that keeps only a preview of a long context loses the candidates and
     # route hint behind the navigation map, so arrive inside the limit instead.
     try:

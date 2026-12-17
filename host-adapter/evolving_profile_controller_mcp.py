@@ -41,6 +41,7 @@ from lib.external_rag import search_external_rag
 from lib.jev_judge import project_tool_review, review as jev_review, caller_view as jev_caller_view, audit_external_review
 from lib.process_memory import ProcessMemoryStore, compute_intervention, OUTCOMES, INDEPENDENT_VERIFIERS
 from lib.recall_relevance import resolve_min_relevance, apply_relevance_policy, classify_candidate, adaptive_recall_hint
+from lib import recall_delivery
 from lib.process_memory_evaluation import evaluate_ab, transfer_gate, build_revalidation_queue
 from lib.personal_records import search as search_personal_record_index
 from runtime_settings import load_runtime_settings, module_enabled, route_policy
@@ -1080,7 +1081,9 @@ def audit_thread_history(args):
 RESEARCH_TOOL = {
     'name':'user_research',
     'description':'复杂历史知识路线。单次recall不足、多主题时间线或关联闭包时建立可分页证据工作区，由当前Agent继续分面、翻页和原文核对。对象未定时保留竞争假设，不把候选名称、预算拆分或阶段预填成已知事实；找到一版不等于排除其他版本。默认不生成长期模型，也不是简单任务或每轮必经步骤。',
-    'inputSchema':{'type':'object','additionalProperties':False,'properties':{'query':{'type':'string','description':'原问题及当前对话确定的背景、范围和未解缺口；不虚构背景，不把预期答案写入查询。'}},'required':['query']},
+    'inputSchema':{'type':'object','additionalProperties':False,'properties':{'query':{'type':'string','description':'原问题及当前对话确定的背景、范围和未解缺口；不虚构背景，不把预期答案写入查询。'},
+        'include_superseded':{'type':'boolean','default':False,'description':'默认隐藏已被新值取代的旧记录；梳理变化过程时设为 true。'},
+        'as_of':{'type':'string','description':'可选：按某个时间点读取当时的状态（ISO 时间）。'}},'required':['query']},
     'annotations':{'readOnlyHint':True,'openWorldHint':False},
 }
 RESEARCH_PAGE_TOOL = {
@@ -1123,7 +1126,9 @@ TOOL = {
             "types": {"type":"array","items":{"type":"string","enum":["world","experience","observation"]},"description":"限定事实类型；空数组按未限定处理。"},
             "temporal_window": {"type":"object","additionalProperties":False,"properties":{"start":{"type":"string"},"end":{"type":"string"}},"required":["start","end"],"description":"时间检索信号，不冒充严格过滤。"},
             "prefer_observations": {"type":"boolean","default":False,"description":"同时检索观察和底层事实时减少同源重复。"},
-            "max_results":{"type":"integer","minimum":1,"maximum":20,"default":6,"description":"本页最多返回多少条候选预览；更多使用read_research分页，完整原文使用read_source。"},
+            "max_results":{"type":"integer","minimum":1,"maximum":60,"description":"本页最多返回多少条候选预览（默认由服务端策略决定）；更多使用read_research分页，完整原文使用read_source。"},
+            "include_superseded":{"type":"boolean","default":False,"description":"默认隐藏已被新值取代的旧记录；问“以前是多少”“什么时候改的”时设为 true，结果会标明谁取代了谁。"},
+            "as_of":{"type":"string","description":"可选：按某个时间点读取当时的状态（ISO 时间，如 2026-11-01 或 2026-11-01T12:00:00+08:00）；只返回那时已知且尚未被取代的记录。"},
         },
         "allOf": [{"if": {"properties": {"force_deep": {"const": True}}, "required": ["force_deep"]},
                    "then": {"not": {"required": ["facets"]}}}],
@@ -2558,6 +2563,26 @@ def _recall_controls(result: dict, policy: dict, arguments: dict) -> dict:
     return result
 
 
+def _lifecycle_args(args):
+    """取代链与时点读取参数（API 的 include_superseded / as_of）；缺省时不出现在上游请求里。"""
+    include=args.get('include_superseded',False)
+    if type(include) is not bool:raise ValueError('include_superseded must be a boolean')
+    as_of=args.get('as_of')
+    if as_of is not None:
+        try:datetime.datetime.fromisoformat(str(as_of).strip().replace('Z','+00:00'))
+        except ValueError:raise ValueError('as_of must be an ISO-8601 time such as 2026-11-01 or 2026-11-01T12:00:00+08:00') from None
+        as_of=str(as_of).strip()
+        if len(as_of)==10:as_of+='T23:59:59+08:00'
+    return {'include_superseded':include,'as_of':as_of}
+
+
+def _delivery_defaults(mode):
+    """legacy 档保持原来的 6 条 / 2400 token；annotate 档用策略文件 delivery.annotate 的值。"""
+    if mode!='annotate':return {'max_results':6,'max_tokens':2400}
+    settings=recall_delivery.annotate_settings()
+    return {'max_results':int(settings['max_results']),'max_tokens':int(settings['api_max_tokens'])}
+
+
 def research(args,page=False):
     disabled = runtime_disabled('facts', 'retrieve')
     if disabled: return disabled
@@ -2566,7 +2591,9 @@ def research(args,page=False):
     if page:
         result=read_page(BANK,args.get('research_id'),args.get('offset'),official_json,root,relevance_policy=policy)
     else:
-        result=search(BANK,args.get('query'),official_json,root,facets=args.get('facets'),budget='high',max_tokens=2400,page_size=6,relevance_policy=policy)
+        mode=recall_delivery.resolve_delivery_mode();defaults=_delivery_defaults(mode)
+        result=search(BANK,args.get('query'),official_json,root,facets=args.get('facets'),budget='high',max_tokens=defaults['max_tokens'],page_size=defaults['max_results'],relevance_policy=policy,
+            delivery_mode=mode,**_lifecycle_args(args))
         result['guidance_view']=guidance_value({})
     result['scenario_followup']=scenario_followup(result)
     result['adapter_version']=VERSION
@@ -2590,9 +2617,11 @@ def evidence_recall(args):
         result=discover(BANK,args.get('query'),official_json,root,relevance_policy=policy)
     else:
         if args.get('bank_alias','personal')!='personal':raise ValueError('unauthorized bank alias')
+        mode=recall_delivery.resolve_delivery_mode();defaults=_delivery_defaults(mode)
         result=search(BANK,args.get('query'),official_json,root,facets=args.get('facets'),
-            budget=args.get('budget','high'),max_tokens=args.get('max_tokens',2400),types=(args.get('types') or None),
-            temporal_window=args.get('temporal_window'),prefer_observations=args.get('prefer_observations',False),page_size=args.get('max_results',6),relevance_policy=policy)
+            budget=args.get('budget','high'),max_tokens=args.get('max_tokens',defaults['max_tokens']),types=(args.get('types') or None),
+            temporal_window=args.get('temporal_window'),prefer_observations=args.get('prefer_observations',False),page_size=args.get('max_results',defaults['max_results']),relevance_policy=policy,
+            delivery_mode=mode,**_lifecycle_args(args))
     result['guidance_view']=guidance_value({})
     result['scenario_followup']=scenario_followup(result)
     result['adapter_version']=VERSION

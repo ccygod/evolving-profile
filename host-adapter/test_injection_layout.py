@@ -1,0 +1,119 @@
+"""M2 C1/C2/C8：每轮注入的排布、跨轮去重与候选偏好按相关度选。夹具全部虚构。"""
+import os
+import sys
+import tempfile
+from pathlib import Path
+from unittest.mock import patch
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+
+import recall  # noqa: E402
+import guidance_entry  # noqa: E402
+from lib import injection_layout as il  # noqa: E402
+
+
+def entry_context(seconds=70):
+    return (
+        '<evolving_profile_memory_use_instruction version="v" sha256="s" deduped="full text delivered at SessionStart of this session"/>\n'
+        '<evolving_profile_navigation_map mode="local_index_before_agent_choice">\n轻量地图：虚构目录。\n'
+        f'Bank：5 个实体；已核对源版本；距核对 {seconds} 秒。\n</evolving_profile_navigation_map>\n'
+        '<evolving_profile_guidance_entry version="v" mode="navigation_plus_get_preference_candidate_packet">入口说明（固定）。</evolving_profile_guidance_entry>\n'
+        '<evolving_profile_guidance_entry version="v" mode="forced_task_guidance_check">\n- 候选偏好 p1：虚构偏好</evolving_profile_guidance_entry>\n'
+        '<evolving_profile_task_state>\n{"current_objective":"虚构任务"}\n</evolving_profile_task_state>'
+    )
+
+
+def route(check):
+    return (f'<evolving_profile_memory_route check_id="{check}">\n本轮已执行低成本目录探针：{{}}\n单点历史问题必须实际调用 user_recall。\n'
+            '</evolving_profile_memory_route>\n'
+            f'<ep_knowledge_plane check_id="{check}">\n知识库可查：虚构库。\n</ep_knowledge_plane>')
+
+
+MEMORIES = '<evolving_profile_memories>\n以下是候选：\n<evolving_profile_memory_packet priority="reference_only">\n- 虚构记忆\n</evolving_profile_memory_packet>\n</evolving_profile_memories>'
+
+
+def emit(check, seconds, session, root, mode):
+    recall._ARRANGED.clear()
+    with patch.object(recall, 'ENTRY_GUIDANCE_CONTEXT', entry_context(seconds) + '\n' + route(check)), \
+         patch.object(recall, 'CURRENT_HOOK_INPUT', {'session_id': session}), \
+         patch.object(guidance_entry, 'TASK_STATE_ROOT', Path(root)), \
+         patch.dict(os.environ, {il.ENV_MODE: mode, 'EVOLVING_PROFILE_HOST_ID': 'codex'}):
+        return recall._with_entry_guidance(MEMORIES, record=True)
+
+
+A, B = 'a' * 32, 'b' * 32
+
+
+def test_legacy_layout_is_unchanged():
+    with tempfile.TemporaryDirectory() as root:
+        out = emit(A, 70, 's1', root, 'legacy')
+    combined = entry_context(70) + '\n' + route(A) + '\n' + MEMORIES
+    binding = (f'<ep_prompt_binding check_id="{A}">Use this ID for every EP tool call and follow-up read in this Prompt, '
+               'not a later Prompt. Candidate return, original-source readback and verified outcome are separate.</ep_prompt_binding>\n')
+    assert out == binding + combined
+
+
+def test_annotate_puts_stable_prefix_first_candidates_middle_guardrails_last():
+    with tempfile.TemporaryDirectory() as root:
+        out = emit(A, 70, 's1', root, 'annotate')
+    names = [n for n, _ in il.split_blocks(out)]
+    assert names[:5] == ['ep_prompt_binding', 'evolving_profile_memory_use_instruction', 'evolving_profile_guidance_entry:navigation',
+                         'evolving_profile_navigation_map', 'ep_knowledge_plane']
+    assert names[-1] == 'evolving_profile_memory_route'
+    assert A in out[:300]  # 绑定在开头，尾部截断不丢
+    assert names.index('evolving_profile_memories') < names.index('evolving_profile_memory_route')
+    assert '距核对' not in out and f'<ep_knowledge_plane check_id' not in out
+    assert out.count(A) == 2  # 路由块与绑定行各一次
+
+
+def test_annotate_prefix_is_byte_stable_and_deduped_across_turns():
+    with tempfile.TemporaryDirectory() as root:
+        first = emit(A, 70, 's1', root, 'annotate')
+        second = emit(B, 95, 's1', root, 'annotate')
+        third = emit('c' * 32, 130, 's1', root, 'annotate')
+        other_session = emit(B, 95, 's2', root, 'annotate')
+    # 第二轮起固定块换成常量标记；第二、三轮的固定前缀逐字节相同
+    assert 'deduped="与本会话此前送达的版本相同' in second and '轻量地图' not in second
+    # 除第一行的 check_id 绑定外，固定前缀逐字节相同
+    prefix = lambda text: text.split('\n', 1)[1].split('<evolving_profile_guidance_entry version="v" mode="forced_task_guidance_check">')[0]  # noqa: E731
+    assert prefix(second) == prefix(third)
+    assert '轻量地图' in first and '轻量地图' in other_session
+    # 会话重置（压缩/新会话）后重新送全文
+    with tempfile.TemporaryDirectory() as root:
+        emit(A, 70, 's1', root, 'annotate')
+        guidance_entry.reset_session_delivery('s1', Path(root))
+        assert '轻量地图' in emit(B, 80, 's1', root, 'annotate')
+
+
+def test_annotate_fits_host_limit_with_binding_last():
+    big = MEMORIES.replace('- 虚构记忆', '- 虚构记忆' * 3000)
+    recall._ARRANGED.clear()
+    with tempfile.TemporaryDirectory() as root, \
+         patch.object(recall, 'ENTRY_GUIDANCE_CONTEXT', entry_context() + '\n' + route(A)), \
+         patch.object(recall, 'CURRENT_HOOK_INPUT', {'session_id': 's'}), \
+         patch.object(guidance_entry, 'TASK_STATE_ROOT', Path(root)), \
+         patch.object(recall, '_host_inline_limit', lambda: 9000), \
+         patch.object(recall.Path, 'home', return_value=Path(root)), \
+         patch.dict(os.environ, {il.ENV_MODE: 'annotate'}):
+        out = recall._with_entry_guidance(big, record=True)
+    assert out.startswith(f'<ep_prompt_binding check_id="{A}">')  # 压缩步骤不截候选正文（与 legacy 相同），只保证锚点在首
+
+
+def test_missing_config_means_legacy():
+    assert il.injection_mode(env={}, manifest={}) == 'legacy'
+    assert il.injection_mode(env={il.ENV_MODE: 'annotate'}, manifest={}) == 'annotate'
+    assert il.injection_mode(env={}, manifest={'delivery': {'injection': {'mode': 'annotate'}}}) == 'annotate'
+
+
+def test_preferences_are_selected_by_relevance_not_fixed_count():
+    rows = [{'id': 'pref-ppt', 'text': '制作演示文稿时字号不小于 18 磅', 'applies_when': ['制作演示文稿或幻灯片']},
+            {'id': 'pref-word', 'text': 'Word 文档修订用蓝色括号标注', 'applies_when': ['Word 文档修订']}]
+    result = {'included': rows, 'stable_profile': [], 'model_sections': [], 'coverage': 'complete_active_set'}
+    text, rendered = guidance_entry.render_entry(result, '帮我把这份演示文稿的幻灯片字号调大', include_instruction=False, relevance=True)
+    assert [r['id'] for r in rendered['included']] == ['pref-ppt']
+    assert rendered['withheld_low_relevance'] == ['pref-word']
+    assert '- 候选偏好 pref-ppt' in text and 'pref-word（Word 文档修订）' in text and 'read_preference_unit' in text
+    # legacy：不筛
+    text, rendered = guidance_entry.render_entry(result, '帮我把这份演示文稿的幻灯片字号调大', include_instruction=False)
+    assert [r['id'] for r in rendered['included']] == ['pref-ppt', 'pref-word'] and 'withheld_low_relevance' not in rendered
