@@ -110,3 +110,20 @@ def test_the_kill_switch_stops_every_write(tmp_path, monkeypatch):
     monkeypatch.setattr(agy, 'OFF', off)
     assert agy.sync(tmp_path / 'brain', tmp_path / 'rollouts') == {'disabled_by_switch': 1}
     assert not (tmp_path / 'rollouts').exists()
+
+
+def test_only_explicit_user_input_is_a_request_and_leading_ep_blocks_are_stripped(tmp_path):
+    block = '<evolving_profile_memories check_id="chk-9">\n偏好：表格\n</evolving_profile_memories>'
+    entries = [
+        step(0, 'USER_INPUT', 'USER_EXPLICIT', f'<USER_REQUEST>\n{block}\n把封面换成蓝色\n</USER_REQUEST>'),
+        step(1, 'PLANNER_RESPONSE', 'MODEL', '封面已换成蓝色。'),
+        step(2, 'USER_INPUT', 'SYSTEM', '<USER_REQUEST>\n系统代发的假请求\n</USER_REQUEST>'),
+        step(3, 'PLANNER_RESPONSE', 'MODEL', '收到。'),
+        step(4, 'USER_INPUT', 'USER_EXPLICIT', f'<USER_REQUEST>\n{block}\n</USER_REQUEST>'),
+    ]
+    sid, _ = transcript(tmp_path / 'brain', entries)
+    root = tmp_path / 'rollouts'
+    assert agy.sync(tmp_path / 'brain', root) == {'written': 1}
+    text = ''.join(p.read_text(encoding='utf-8') for p in root.rglob('rollout-*.jsonl'))
+    assert '把封面换成蓝色' in text
+    assert 'evolving_profile_memories' not in text and '系统代发的假请求' not in text
