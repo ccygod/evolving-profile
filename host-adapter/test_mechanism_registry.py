@@ -156,3 +156,46 @@ def test_cli_list_and_check(capsys):
     assert cli.main(["check", "--json", "--today", "2026-12-17"]) == 0
     assert json.loads(capsys.readouterr().out)["ok"] is True
     assert cli.main(["export-delivery"]) == 0
+
+
+# ------------------------------------------------------------ 并入治理层后的补登
+
+def test_utility_mechanisms_match_utility_json():
+    util = json.loads((mr.REPO_ROOT / "config" / "utility.json").read_text(encoding="utf-8"))["mechanisms"]
+    assert mr.export_utility_mechanisms(REG) == util
+
+
+def test_preference_governance_switches_all_registered():
+    gov = json.loads((mr.REPO_ROOT / "guidance" / "preference_governance.json").read_text(encoding="utf-8"))["switches"]
+    ids = {m["id"] for m in REG["mechanisms"]}
+    assert {"pref_" + k for k in gov} <= ids
+
+
+def test_kb_governance_switches_all_registered():
+    import re
+    text = (mr.REPO_ROOT / "host-adapter" / "lib" / "kb_governance.py").read_text(encoding="utf-8")
+    keys = re.findall(r'^\s+"(\w+_enabled)":', text.split("GOV_DEFAULTS")[1].split("}")[0], re.M)
+    assert keys and {"kb_" + k[:-8] for k in keys} <= {m["id"] for m in REG["mechanisms"]}
+
+
+def test_family_prefix_registers_whole_family_and_ignore_list(tmp_path):
+    reg = make_repo(tmp_path, with_unregistered=False, drop_switch=True)
+    (tmp_path / "pkg" / "fam.py").write_text('A = "EP_PREF_FOO_MODE"\nB = "EP_PREF_BAR_ENABLED"\nC = "EP_PREF_"\nD = "EP_PREF_CFG_MODE"\n', encoding="utf-8")
+    reg["mechanisms"] = [reg["mechanisms"][0]]
+    assert len(mr.check(reg, repo=tmp_path, root=tmp_path, today="2026-01-02")["problems"]["unregistered_switch"]) == 3
+    reg["mechanisms"][0]["switch"]["family_prefix"] = "EP_PREF_"
+    reg["scan"]["config_key_ignore"] = [{"pattern": "^EP_PREF_$", "reason": "前缀字面量"}]
+    assert mr.check(reg, repo=tmp_path, root=tmp_path, today="2026-01-02")["ok"]
+
+
+def test_status_and_field_aliases(tmp_path):
+    reg = make_repo(tmp_path)
+    rows = {r["id"]: r for r in mr.list_rows(reg, root=tmp_path, today="2026-06-01")}
+    assert rows["alpha"]["status"] == "dormant_suggested" and rows["alpha"]["expires_at"] == "2026-04-01"
+    assert rows["alpha"]["last_verified_at"] == "2026-01-01" and rows["beta"]["status"] == "active"
+    reg["mechanisms"][0].pop("last_verified")
+    reg["mechanisms"][0]["last_verified_at"] = "2026-05-01"
+    assert mr.effective_verification(reg["mechanisms"][0])["last_verified"] == "2026-05-01"
+    reg["sunset"]["auto_dormant"] = True
+    mr.sunset_report(reg, today="2026-09-01", root=tmp_path, write=True)
+    assert mr.list_rows(reg, root=tmp_path, today="2026-09-01")[0]["status"] == "dormant"

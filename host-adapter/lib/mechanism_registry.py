@@ -78,7 +78,8 @@ def is_dormant(mechanism_id: str, root=None) -> bool:
 
 def effective_verification(mech: dict, state: dict | None = None) -> dict:
     over = (state or {}).get(mech["id"]) or {}
-    return {"last_verified": over.get("last_verified") or mech.get("last_verified"),
+    ver = (over.get("last_verified") or over.get("last_verified_at") or mech.get("last_verified") or mech.get("last_verified_at"))
+    return {"last_verified": ver, "last_verified_at": ver,
             "basis": over.get("basis") or mech.get("verified_basis"), "result": over.get("result")}
 
 
@@ -106,6 +107,20 @@ def export_delivery_mechanisms(registry: dict | None = None) -> dict:
     return {m["id"]: dict(m["legacy_delivery"]) for m in registry["mechanisms"] if m.get("legacy_delivery")}
 
 
+def status_of(mech: dict, registry: dict, *, root=None, today=None, state: dict | None = None) -> str:
+    """统一状态名（与规则日落一致）：active / dormant_suggested / dormant。"""
+    if mech["id"] in dormant_state(root):
+        return "dormant"
+    exp = expiry_date(mech, registry, state if state is not None else verification_state(root))
+    return "dormant_suggested" if mech.get("kind") == "model_workaround" and exp and exp < _today(today) else "active"
+
+
+def export_utility_mechanisms(registry: dict | None = None) -> list[dict]:
+    """config/utility.json mechanisms 段同形状的列表（只含带 legacy_utility 的项，保持原顺序）。"""
+    registry = registry or load_registry()
+    return [dict(m["legacy_utility"]) for m in registry["mechanisms"] if m.get("legacy_utility")]
+
+
 def list_rows(registry: dict | None = None, *, root=None, today=None) -> list[dict]:
     registry = registry or load_registry()
     state = verification_state(root)
@@ -116,7 +131,9 @@ def list_rows(registry: dict | None = None, *, root=None, today=None) -> list[di
         rows.append({"id": m["id"], "name": m["name"], "kind": m["kind"], "judgement": m.get("judgement"),
                      "switch": (m.get("switch") or {}).get("type"), "switch_key": (m.get("switch") or {}).get("key") or (m.get("switch") or {}).get("marker"),
                      "default_on_tiers": m.get("default_on_tiers", []), "last_verified": effective_verification(m, state)["last_verified"],
-                     "expires": exp.isoformat() if exp else None,
+                     "expires": exp.isoformat() if exp else None, "expires_at": exp.isoformat() if exp else None,
+                     "last_verified_at": effective_verification(m, state)["last_verified"],
+                     "status": status_of(m, registry, root=root, today=today, state=state),
                      "expired": bool(exp and exp < _today(today)), "dormant": m["id"] in dormant,
                      "files": [loc["file"] for loc in m.get("locations", [])]})
     return rows
@@ -161,7 +178,7 @@ def scan_switches(repo: Path, registry: dict) -> dict[str, list[str]]:
     scan = registry["scan"]
     key_re = re.compile(scan["key_regex"])
     suffix = re.compile(scan["switch_suffix"])
-    infra = [re.compile(i["pattern"]) for i in scan.get("infra_patterns", [])]
+    infra = [re.compile(i["pattern"]) for i in [*scan.get("infra_patterns", []), *scan.get("config_key_ignore", [])]]
     src = _Source(repo, scan)
     found: dict[str, list[str]] = {}
     for path in src.files():
@@ -169,6 +186,11 @@ def scan_switches(repo: Path, registry: dict) -> dict[str, list[str]]:
             if suffix.search(key) and not any(p.search(key) for p in infra):
                 found.setdefault(key, []).append(str(path.relative_to(repo)))
     return found
+
+
+def family_prefixes(registry: dict) -> set[str]:
+    """前缀型环境变量（如 EP_PREF_<名>、EP_UTILITY_*）：按家族登记一次，前缀下的键都算已登记。"""
+    return {m["switch"]["family_prefix"] for m in registry["mechanisms"] if (m.get("switch") or {}).get("family_prefix")}
 
 
 def registered_keys(registry: dict) -> set[str]:
@@ -243,8 +265,9 @@ def check(registry: dict | None = None, *, repo: Path | str | None = None, root=
         if exp and exp < _today(today):
             problems["expired"].append({"id": m["id"], "expired_on": exp.isoformat(), "last_verified": effective_verification(m, state)["last_verified"]})
     keys = registered_keys(registry)
+    prefixes = family_prefixes(registry)
     for key, files in sorted(scan_switches(repo, registry).items()):
-        if key not in keys:
+        if key not in keys and not any(key.startswith(pre) and key != pre for pre in prefixes):
             problems["unregistered_switch"].append({"key": key, "files": sorted(set(files))[:3]})
     counts = {k: len(v) for k, v in problems.items()}
     return {"problems": problems, "info": info, "counts": counts, "ok": not any(counts.values()), "mechanisms": len(registry["mechanisms"])}
@@ -307,7 +330,7 @@ def sunset_report(registry: dict | None = None, *, today=None, root=None, passiv
             continue
         ev = evaluate_renewal(m, cells) if passive is not None else {"result": "insufficient", "reason": "未提供对照数据"}
         action = "renew" if ev["result"] == "gain" else "dormant"
-        items.append({"id": m["id"], "expired_on": exp.isoformat(), "evidence": ev, "suggested_action": action,
+        items.append({"id": m["id"], "status": "dormant_suggested", "expires_at": exp.isoformat(), "expired_on": exp.isoformat(), "evidence": ev, "suggested_action": action,
                       "reason": "到期且有对照证据支持续验" if action == "renew" else "到期未续验：" + ev["reason"]})
     auto = bool((registry.get("sunset") or {}).get("auto_dormant"))
     report = {"day": day.isoformat(), "auto_dormant": auto, "items": items, "applied": []}
