@@ -20,7 +20,11 @@ from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-_GUIDANCE_SRC = os.environ.get("EVOLVING_PROFILE_GUIDANCE_SRC") or os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "guidance")
+_PARENT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+# In the source tree guidance/ is a sibling; in an installed state root events/ sits beside runtime/.
+_GUIDANCE_SRC = os.environ.get("EVOLVING_PROFILE_GUIDANCE_SRC") or next(
+    (path for path in (os.path.join(_PARENT, "guidance"), os.path.join(_PARENT, "runtime", "guidance")) if os.path.isdir(path)),
+    os.path.join(_PARENT, "guidance"))
 if _GUIDANCE_SRC not in sys.path:
     sys.path.insert(0, _GUIDANCE_SRC)
 from llm_budget_guard import call_model, chat_completions_url  # noqa: E402
