@@ -168,7 +168,7 @@ export function gateLabel(gate: DataGate): string {
 
 // ---------------------------------------------------------------- 宿主归因（API：llm-requests/by-host）
 
-export type HostGroup = { host_id: string | null; host_model_id: string | null; count: number; errors: number; input_tokens: number; output_tokens: number; total_tokens: number };
+export type HostGroup = { host_id?: string | null; host_model_id?: string | null; count: number; errors: number; input_tokens: number; output_tokens: number; total_tokens: number };
 
 /** 宿主标识的人话：null 是归因功能上线前的旧记录，background:<类型> 是后台任务。 */
 export function describeHost(hostId: string | null | undefined): { label: string; kind: "host" | "background" | "legacy" } {

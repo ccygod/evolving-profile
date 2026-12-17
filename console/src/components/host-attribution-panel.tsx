@@ -6,10 +6,11 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { bankApi } from "@/lib/bank-url";
 import { pct, summarizeHostGroups, type HostGroup } from "@/lib/ep7";
 import { Badge, Empty, Stat } from "@/components/ep7-ui";
+import type { LlmRequestByHostResponse } from "@evolving-profile/client";
 
 const PERIODS = [{ value: "1d", label: "今天" }, { value: "7d", label: "近 7 天" }, { value: "30d", label: "近 30 天" }];
 
-type Response = { period: string; start: string; groups: HostGroup[] };
+type Response = LlmRequestByHostResponse;
 
 /** 宿主归因：模型调用按“哪个宿主、哪个宿主模型触发”汇总。只读，数据来自 API 的 llm-requests/by-host。 */
 export function HostAttributionPanel({ bankId }: { bankId: string }) {

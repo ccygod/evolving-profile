@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { dataplaneBankUrl, getDataplaneHeaders } from "@/lib/evolving-client";
+import { evolvingProfileClient } from "@/lib/evolving-client";
 
 export const dynamic = "force-dynamic";
 
@@ -11,16 +11,14 @@ export async function GET(request: Request, { params }: { params: Promise<{ bank
     if (page !== null && !/^[1-9][0-9]*$/.test(page)) {
       return NextResponse.json({ error: "page must be a positive integer" }, { status: 400 });
     }
-    const query = page ? `?page=${page}` : "";
-    const response = await fetch(dataplaneBankUrl(bankId, `/mental-models/${encodeURIComponent(mentalModelId)}/pages${query}`), {
-      headers: getDataplaneHeaders(), cache: "no-store",
-    });
-    const body = await response.json().catch(() => ({ detail: response.statusText }));
-    if (!response.ok) {
-      return NextResponse.json({ error: typeof body?.detail === "string" ? body.detail : "Failed to read mental model pages" }, { status: response.status });
-    }
+    const body = await evolvingProfileClient.getMentalModelPages(bankId, mentalModelId, { page: page ? Number(page) : undefined });
     return NextResponse.json(body, { status: 200 });
   } catch (error) {
+    const status = (error as { statusCode?: number })?.statusCode;
+    if (status && status >= 400 && status < 500) {
+      const details = (error as { details?: unknown }).details;
+      return NextResponse.json({ error: typeof details === "string" ? details : "Failed to read mental model pages" }, { status });
+    }
     console.error("Error reading mental model pages:", error);
     return NextResponse.json({ error: "Failed to read mental model pages" }, { status: 500 });
   }

@@ -6,12 +6,13 @@ import { CompactMarkdown } from "@/components/compact-markdown";
 import { bankApi } from "@/lib/bank-url";
 import { useBank } from "@/lib/bank-context";
 import type { Json } from "@/lib/ep7";
+import type { MentalModelPagesResponse } from "@evolving-profile/client";
 
 /** 一页至多 10000 字：先看目录，再逐页读；整篇读取仍在“内容”页签。只读。 */
 export function MentalModelPagesTab({ bankId, mentalModelId }: { bankId: string; mentalModelId: string }) {
-  const [toc, setToc] = useState<Json | null>(null);
+  const [toc, setToc] = useState<MentalModelPagesResponse | null>(null);
   const [page, setPage] = useState<number | null>(null);
-  const [pageData, setPageData] = useState<Json | null>(null);
+  const [pageData, setPageData] = useState<MentalModelPagesResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
@@ -58,7 +59,7 @@ export function MentalModelPagesTab({ bankId, mentalModelId }: { bankId: string;
       </div>
       {error && <div className="text-xs text-red-600">{error}</div>}
       {pageData?.page === page && <>
-        <div className="rounded-lg border bg-muted/30"><CompactMarkdown className="p-4">{pageData.markdown}</CompactMarkdown></div>
+        <div className="rounded-lg border bg-muted/30"><CompactMarkdown className="p-4">{pageData.markdown ?? ""}</CompactMarkdown></div>
         {(pageData.page_entries as Json[]).length > 0 && <div>
           <div className="mb-1.5 text-xs font-semibold">本页条目（{(pageData.page_entries as Json[]).length}）</div>
           <div className="overflow-x-auto"><table className="w-full text-xs"><thead><tr className="text-left text-muted-foreground"><th className="py-1">条目</th><th>所在节</th><th>来源</th><th>确认时间</th><th>复核</th></tr></thead>
