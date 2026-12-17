@@ -3,7 +3,7 @@ import json
 import os
 
 from adapters import codex
-from adapters._common import count, load_line, new_stats
+from adapters._common import clean_user_text, count, load_line, new_stats
 
 
 def classify_line(role, content):
@@ -22,6 +22,24 @@ def classify_line(role, content):
     return None
 
 
+def clean_message(role, content, host, stats):
+    """classify_line plus the shared user-role treatment (strip leading EP blocks, flag host-generated texts).
+
+    Returns (event_type, row_role, body, tool, automated), None for an unmapped role, or False when the user
+    text was nothing but injected blocks (the caller drops the row; counted in ``stats``)."""
+    res = classify_line(role, content)
+    if res is None:
+        return None
+    et, row_role, body, tool = res
+    automated = False
+    if et == "user_message":
+        body, kind = clean_user_text(body, host, stats)
+        if body is None:
+            return False
+        automated = bool(kind)
+    return et, row_role, body, tool, automated
+
+
 def parse(path, host, stats=None):
     stats = new_stats(stats)
     session_id = os.path.splitext(os.path.basename(path))[0]
@@ -36,13 +54,15 @@ def parse(path, host, stats=None):
             if not isinstance(d, dict):
                 count(stats["unmapped"], "transcript/non_object")
                 continue
-            res = classify_line(d.get("role"), d.get("content"))
+            res = clean_message(d.get("role"), d.get("content"), host, stats)
             if res is None:
                 count(stats["unmapped"], "transcript/role=%s" % d.get("role"))
                 continue
-            et, role, body, tool = res
+            if res is False:
+                continue
+            et, role, body, tool, automated = res
             seq += 1
-            yield {
+            row = {
                 "host": host, "source_kind": "ep_transcript", "time_quality": "unknown",
                 "session_id": session_id, "seq": seq, "turn_key": None,
                 "event_type": et, "role": role, "occurred_at": None,
@@ -50,3 +70,6 @@ def parse(path, host, stats=None):
                 "is_sidechain": False, "source_uri": path, "source_locator": str(lineno),
                 "native_key": str(lineno),
             }
+            if automated:
+                row["is_automated"] = True
+            yield row

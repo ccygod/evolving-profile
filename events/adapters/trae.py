@@ -3,7 +3,7 @@ import json
 import os
 
 from adapters import codex
-from adapters._common import count, load_line, new_stats
+from adapters._common import clean_user_text, count, load_line, new_stats
 from envelope import redact, tool_target
 
 
@@ -31,10 +31,10 @@ def parse(path, stats=None):
                 session_id = raw.get("session_id") or raw.get("sessionId")
                 cwd = raw.get("cwd") or raw.get("workspaceFolder")
 
-            def make(event_type, role, body=None, tool=None, suffix=""):
+            def make(event_type, role, body=None, tool=None, suffix="", automated=False):
                 nonlocal seq
                 seq += 1
-                return {
+                row = {
                     "host": "trae", "source_kind": "hook_live", "time_quality": "hook",
                     "session_id": session_id, "seq": seq, "turn_key": None,
                     "event_type": event_type, "role": role, "occurred_at": ts,
@@ -42,6 +42,9 @@ def parse(path, stats=None):
                     "is_sidechain": False, "source_uri": path, "source_locator": str(lineno),
                     "native_key": "%s:%s%s" % (fname, lineno, suffix),
                 }
+                if automated:
+                    row["is_automated"] = True
+                return row
 
             if kind == "tool-events":
                 tool = {"name": d.get("tool_name"), "call_id": d.get("tool_use_id"),
@@ -56,7 +59,15 @@ def parse(path, stats=None):
             if ev == "session":
                 yield make("session_start", "system")
             elif ev == "recall":
-                yield make("user_message", "user", raw.get("prompt"))
+                prompt = raw.get("prompt")
+                if isinstance(prompt, str):
+                    # The hook payload can carry what the host assembled, not only what was typed.
+                    prompt, generated = clean_user_text(prompt, "trae", stats)
+                    if prompt is None:
+                        continue
+                    yield make("user_message", "user", prompt, automated=bool(generated))
+                else:
+                    yield make("user_message", "user", prompt)
             elif ev == "posttool":
                 name = raw.get("toolName")
                 resp = raw.get("toolResponse") if isinstance(raw.get("toolResponse"), dict) else {}

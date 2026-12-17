@@ -83,3 +83,13 @@ def test_workbuddy_teammate_runs_are_skipped_and_reports_are_not_requests(tmp_pa
     source = read_session_source(sid, tmp_path / 'w', max_chars=100000)
     assert [m['role'] for m in source['messages']] == ['user', 'assistant']
     assert source['messages'][-1]['text'] == '收到，汇总如下。'
+
+
+def test_leading_ep_blocks_left_in_old_events_do_not_reach_the_summary_source(tmp_path):
+    block = '<evolving_profile_memories check_id="chk-9">\n偏好：表格\n</evolving_profile_memories>'
+    dialogue = [event('user', block + '\n把端口改成 9000', 1), event('assistant', '已改。', 2),
+                event('user', block, 3), event('assistant', '好的。', 4)]
+    root = tmp_path / 'trae'
+    assert lr.write_session('trae', 'abc', dialogue, root=root)['rollout'] == 'written'
+    text = next(root.rglob('rollout-*.jsonl')).read_text(encoding='utf-8')
+    assert '把端口改成 9000' in text and 'evolving_profile_memories' not in text

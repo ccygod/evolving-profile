@@ -4,7 +4,8 @@ import os
 import re
 from datetime import datetime
 
-from adapters._common import count, new_stats
+from adapters._common import clean_user_text, count, new_stats
+from adapters.codex import CODEX_GENERATED_PREFIXES, CODEX_GENERATED_TAGS
 from adapters.ep_transcript import classify_line
 
 BANK = os.environ.get("EVOLVING_PROFILE_BANK_ID", "default")
@@ -163,11 +164,21 @@ def parse(conn, since_id=None, stats=None):
             if key in seen_keys:
                 key = "%s:%s" % (key, seq)
             seen_keys.add(key)
+            # seq and key are fixed above on purpose: dropping a row must not shift the ids of the later rows.
+            automated = False
+            if et == "user_message":
+                if isinstance(tool, dict) and tool.get("unsplit") is True:
+                    automated = True      # whole document text, role unknown: nobody can say the user wrote it
+                else:
+                    body, generated = clean_user_text(body, "document", stats, CODEX_GENERATED_TAGS, CODEX_GENERATED_PREFIXES)
+                    if body is None:
+                        continue
+                    automated = bool(generated)
             if n_outer > 1:
                 session = "%s#%s" % (doc_id, o)
             else:
                 session = sid or doc_id
-            yield {
+            row = {
                 "host": host or "unknown", "source_kind": "document_replay",
                 "time_quality": "native" if ts else "doc_created",
                 "session_id": session, "seq": seq, "turn_key": None,
@@ -176,4 +187,7 @@ def parse(conn, since_id=None, stats=None):
                 "is_sidechain": False, "source_uri": "documents:" + doc_id, "source_locator": key,
                 "native_key": key,
             }
+            if automated:
+                row["is_automated"] = True
+            yield row
     cur.close()

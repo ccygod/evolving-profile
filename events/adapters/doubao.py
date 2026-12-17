@@ -18,7 +18,7 @@ import json
 import os
 import re
 
-from adapters._common import count, load_line, new_stats
+from adapters._common import clean_user_text, count, load_line, new_stats
 
 _TURN = re.compile(r"^## \[([^\]]+)\][^\n]*\n(.*?)(?=^## \[|\Z)", re.M | re.S)
 _ASSIGNED_BY = re.compile(r"^- Assigned by:\s*(\S+)", re.M)
@@ -93,15 +93,25 @@ def parse(path, stats=None):
                 rows.append((lineno, d))
     seq = 0
 
-    def make(event_type, role, ts, locator, body=None, tool=None, suffix="", native_time=False):
+    def make(event_type, role, ts, locator, body=None, tool=None, suffix="", native_time=False, automated=False):
         nonlocal seq
         seq += 1
-        return {"host": "doubao", "source_kind": "native_file",
+        row = {"host": "doubao", "source_kind": "native_file",
                 "time_quality": "native" if native_time else "unknown",
                 "session_id": conversation, "seq": seq, "turn_key": None, "event_type": event_type,
                 "role": role, "occurred_at": ts, "project_path": None, "body": body or None, "tool": tool,
                 "is_sidechain": False, "source_uri": path, "source_locator": locator,
                 "native_key": "%s:%s:%s%s" % (label, agent, locator, suffix)}
+        if automated:
+            row["is_automated"] = True
+        return row
+
+    def user_event(ts, locator, text, native_time):
+        """A user request or mid-run user message; EP blocks that rode along are stripped first."""
+        text, generated = clean_user_text(text, "doubao", stats)
+        if text is None:
+            return None
+        return make("user_message", "user", ts, locator, text, native_time=native_time, automated=bool(generated))
 
     # Align by text, not position: the trajectory may hold the first request too, and messages typed
     # mid-run appear there without a "需求" block, while some requests exist only in assignment.md.
@@ -121,7 +131,9 @@ def parse(path, stats=None):
         for k in range(limit):
             if k not in used and not emitted[k] and turns[k][1]:
                 emitted[k] = True
-                yield make("user_message", "user", turns[k][0], "assignment:%d" % (k + 1), turns[k][1], native_time=True)
+                ev = user_event(turns[k][0], "assignment:%d" % (k + 1), turns[k][1], True)
+                if ev is not None:
+                    yield ev
 
     first = min(matched.values()) if matched else len(turns)
     yield from requests_before(first if rows and rows[0][1].get("role") == "user" else max(first, 1))
@@ -134,7 +146,9 @@ def parse(path, stats=None):
                 ts = turns[matched[lineno]][0]
             text = _text(d.get("content"))
             if text:
-                yield make("user_message", "user", ts, str(lineno), text, native_time=lineno in matched)
+                ev = user_event(ts, str(lineno), text, lineno in matched)
+                if ev is not None:
+                    yield ev
             continue
         if role == "assistant":
             for idx, call in enumerate(d.get("tool_calls") or []):

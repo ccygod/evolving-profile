@@ -24,6 +24,8 @@ from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 
+from . import host_block_strip as _strip
+
 BASE = Path.home() / '.evolving-profile' / 'host-rollouts'
 OFF = BASE / 'rollout.off'
 SETTLE = 1200
@@ -103,6 +105,9 @@ def write_session(host, session_id, events, *, root, now=None, settle=SETTLE):
             return {'rollout': 'settling'}
         messages = [(e['role'], e['body'].strip(), _iso(e['occurred_at'])) for e in events
                     if e['role'] in ('user', 'assistant') and isinstance(e.get('body'), str) and e['body'].strip()]
+        # Events stored before the adapters stripped EP blocks may still carry one at the start of a user text.
+        messages = [(r, _strip.strip_host_blocks(t, delivered=None).strip() if r == 'user' else t, ts) for r, t, ts in messages]
+        messages = [m for m in messages if m[1]]
         first_user = next((text for role, text, _ in messages if role == 'user'), '')
         if first_user.startswith(TEAMMATE):
             return {'rollout': 'skipped_subagent'}

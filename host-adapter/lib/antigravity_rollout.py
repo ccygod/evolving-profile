@@ -28,6 +28,8 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
+from . import host_block_strip as _strip
+
 BRAIN = Path.home() / '.gemini' / 'antigravity' / 'brain'
 BASE = Path.home() / '.evolving-profile' / 'antigravity'
 ROOT = BASE / 'rollouts'
@@ -121,7 +123,9 @@ def read_messages(transcript):
         if not ts or not isinstance(content, str):
             continue
         if entry.get('type') == 'USER_INPUT':
-            text = _user_text(content)
+            if entry.get('source') not in (None, 'USER_EXPLICIT'):
+                continue            # the user role is not always the user: only explicit input is a request
+            text = _strip.strip_host_blocks(_user_text(content), delivered=None).strip()   # EP blocks that rode along
             if text:
                 messages.append(('user', text, ts))
         elif entry.get('type') == 'PLANNER_RESPONSE' and content.strip():
