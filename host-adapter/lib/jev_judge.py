@@ -14,6 +14,11 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "guidance"))
 from runtime_settings import load_runtime_settings
+try:
+    from .llm_entry import BACKGROUND, FOREGROUND, BudgetPaused, call_model
+except ImportError:  # run as a script (the Console pipes a state through stdin)
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from lib.llm_entry import BACKGROUND, FOREGROUND, BudgetPaused, call_model
 
 PROVIDER_PATH = Path(__file__).resolve().parents[2] / "config/jev-provider.json"
 ROOT = Path.home() / ".evolving-profile/audit/jev"
@@ -110,7 +115,11 @@ def review(purposes, state, settings=None, *, root=None):
     started = time.monotonic()
     try:
         timeout = max(.5, min(8, float(judge.get("timeout_ms") or 5000) / 1000))
-        with urllib.request.urlopen(request, timeout=timeout) as response:
+        # Single model entry: daily budget, usage log with caller. Shadow reviews run off the request path
+        # (background: refused when the budget is spent); assist reviews have a person waiting (foreground,
+        # never refused). One attempt either way, so the timeout above stays the real upper bound.
+        priority = BACKGROUND if mode == "shadow" else FOREGROUND
+        with call_model(request, timeout=timeout, caller="jev_judge", priority=priority, max_attempts=1) as response:
             result = json.loads(response.read(100000).decode())
         answers = result.get("answers") or {}
         valid = {}
@@ -121,6 +130,8 @@ def review(purposes, state, settings=None, *, root=None):
         if len(valid) != len(questions):
             raise ValueError("invalid_judge_response")
         receipt.update(status="ok", answers=valid, model=result.get("model"), usage=result.get("usage") or {}, fallback=None)
+    except BudgetPaused as error:
+        receipt.update(status="unavailable", error_type="BudgetPaused", budget_tier=error.tier)
     except (urllib.error.URLError, TimeoutError, ValueError, OSError, TypeError) as error:
         receipt.update(status="unavailable", error_type=type(error).__name__)
     receipt.update(calls=1, latency_ms=round((time.monotonic() - started) * 1000), cached_at=time.time(), at=datetime.datetime.now(datetime.timezone.utc).isoformat())

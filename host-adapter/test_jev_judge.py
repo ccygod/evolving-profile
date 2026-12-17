@@ -110,3 +110,44 @@ def test_shadow_review_runs_off_the_request_path(monkeypatch):
     assert out["status"] == "shadow_async" and out["calls"] == 0
     assert started.wait(5)  # the review still runs, in the background
     release.set()
+
+
+def test_jev_call_goes_through_single_entry_with_caller_and_priority(monkeypatch, tmp_path):
+    import lib.jev_judge as jj
+    seen = []
+    def fake_entry(request, timeout=None, *, caller, priority, **kw):
+        seen.append((caller, priority, kw.get("max_attempts"), timeout))
+        raise urllib.error.URLError("fixture")
+    monkeypatch.setattr(jj, "call_model", fake_entry)
+    def settings(mode):
+        return {"retrieval_models": {"judge": {"enabled": True, "mode_policy": mode, "api_key": "k",
+                "scopes": {"internal_memory": True}}}}
+    jj.review(["internal_memory"], {"n": 1}, settings("shadow"), root=tmp_path)
+    jj.review(["internal_memory"], {"n": 2}, settings("assist"), root=tmp_path)
+    assert [s[:3] for s in seen] == [("jev_judge", "background", 1), ("jev_judge", "foreground", 1)]
+    assert all(s[3] <= 8 for s in seen)
+
+
+def test_budget_pause_degrades_to_rules_receipt(monkeypatch, tmp_path):
+    import lib.jev_judge as jj
+    def paused(*a, **kw):
+        raise jj.BudgetPaused("hard_cap", "jev_judge")
+    monkeypatch.setattr(jj, "call_model", paused)
+    s = {"retrieval_models": {"judge": {"enabled": True, "mode_policy": "shadow", "api_key": "k", "scopes": {"internal_memory": True}}}}
+    out = jj.review(["internal_memory"], {}, s, root=tmp_path)
+    assert out["status"] == "unavailable" and out["error_type"] == "BudgetPaused" and out["fallback"] == "rules"
+
+
+def test_jev_usage_is_logged_with_caller(monkeypatch, tmp_path):
+    import lib.jev_judge as jj
+    import lib.llm_entry as entry
+    log = tmp_path / "usage.jsonl"
+    real = entry.call_model
+    monkeypatch.setattr(jj, "call_model", lambda req, timeout=None, **kw: real(req, timeout, path=log, opener=lambda r, timeout=None: JevJudgeTests().response(), **kw))
+    monkeypatch.setattr(entry, "ensure_background_allowed", lambda **kw: None, raising=False)
+    import llm_budget_guard
+    monkeypatch.setattr(llm_budget_guard, "ensure_background_allowed", lambda **kw: None)
+    s = {"retrieval_models": {"judge": {"enabled": True, "mode_policy": "assist", "api_key": "k", "scopes": {"internal_memory": True}}}}
+    out = jj.review(["internal_memory"], {"x": 1}, s, root=tmp_path / "c")
+    assert out["status"] == "ok"
+    assert json.loads(log.read_text().splitlines()[0])["caller"] == "jev_judge"
