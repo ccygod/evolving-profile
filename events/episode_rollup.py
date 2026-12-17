@@ -229,6 +229,8 @@ def write_level(*, level: str, key: str, children: list[dict], store, root: str,
     if row and row.get("status") in ("ok", "rebuilt") and row.get("input_hash") == h:
         return {"action": "skipped", "calls": 0}
     doc = build_level(children, level=level, key=key, project=project, now=now, llm=llm, repair=repair)
+    # 覆盖写之前先取出用户手改的行（与旧 generate 路径同一做法）：改过的行和"用户确认"段原样保留在新文件末尾
+    user_lines = sm.user_edited_lines(root, rel_path)
     version = (row.get("version") or 0) + 1 if row else 1
     fm = {"level": level, "key": key, "version": version, "period": "%s~%s" % period if period[0] != period[1] else period[0],
           "children": len(doc["children"]), "degraded_children": len(doc["degraded_children"]), "model": model,
@@ -237,7 +239,10 @@ def write_level(*, level: str, key: str, children: list[dict], store, root: str,
     with sm._WRITE_LOCK:
         os.makedirs(os.path.dirname(full), exist_ok=True)
         with open(full, "w", encoding="utf-8") as fh:
-            fh.write(sm.render_front_matter(fm) + "\n" + body_of(doc))
+            body = body_of(doc)
+            if user_lines:
+                body = body.rstrip("\n") + "\n\n" + sm.USER_SECTION + "\n" + "\n".join(user_lines) + "\n"
+            fh.write(sm.render_front_matter(fm) + "\n" + body)
         sm._git(root, "add", "-A")
         sm._git(root, "commit", "-q", "-m", "summary: %s %s v%d" % (level, key, version))
         commit = sm._git(root, "rev-parse", "HEAD").strip()
@@ -245,7 +250,7 @@ def write_level(*, level: str, key: str, children: list[dict], store, root: str,
                      period_start=period[0], period_end=period[1], project_keys=project_keys, model=model,
                      prompt_version=ROLLUP_VERSION, git_commit=commit, valid_ratio=1.0, status="ok", generated_at=now)
     return {"action": "written", "calls": doc["stats"]["calls"], "version": version, "children": len(doc["children"]),
-            "degraded_children": len(doc["degraded_children"])}
+            "degraded_children": len(doc["degraded_children"]), "user_lines_kept": len(user_lines)}
 
 
 def dry_run_from_files(root: str) -> dict:

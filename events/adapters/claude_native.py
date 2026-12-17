@@ -1,5 +1,6 @@
 """Claude Code native transcript translator."""
 import json
+import os
 
 from adapters._common import UnmappedRowType, count, load_line, new_stats, unmapped  # noqa: F401
 
@@ -13,6 +14,64 @@ IGNORED_ROWS = {"system", "attachment", "summary", "file-history-snapshot", "que
                 "cost-state", "mode", "file-history-delta", "tools-used", "pr-link", "relocated",
                 "derived-from", "data-flow-records", "data-flow-incomplete"}
 IGNORED_BLOCKS = {"thinking", "redacted_thinking", "image"}
+COMPACT_SUMMARY_PREFIX = "This session is being continued from a previous conversation"
+
+
+def _load_block_strip():
+    """按路径加载 host-adapter/lib/host_block_strip.py（events 与 host-adapter 分开安装）；取不到返回 None，调用方不剥。"""
+    import importlib.util
+    here = os.path.dirname(os.path.abspath(__file__))
+    for path in (os.path.join(here, "..", "..", "host-adapter", "lib", "host_block_strip.py"),
+                 os.path.join(here, "..", "..", "runtime", "host-adapter", "lib", "host_block_strip.py"),
+                 os.path.expanduser("~/.evolving-profile/runtime/host-adapter/lib/host_block_strip.py")):
+        if os.path.isfile(path):
+            try:
+                spec = importlib.util.spec_from_file_location("ep_host_block_strip_claude_native", path)
+                module = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(module)
+                if hasattr(module, "Delivered"):
+                    return module
+            except Exception:  # noqa: BLE001
+                continue
+    return None
+
+
+_BLOCK_STRIP = _load_block_strip()
+
+
+def _is_task_notification(text):
+    return (text.startswith("<task-notification>") and "<task-id>" in text
+            and ("<status>" in text or "<event>" in text) and "</task-notification>" in text)
+
+
+def _is_subagent_hand_back(text):
+    return ((text.startswith("Another Claude session sent a message:") and "<agent-message " in text and "[Subagent hand-back]" in text)
+            or (text.startswith("<agent-message ") and "[Subagent hand-back]" in text))
+
+
+def _user_text_of(d):
+    msg = d.get("message") or {}
+    content = msg.get("content")
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "\n".join(str(b.get("text") or "") for b in content if isinstance(b, dict) and b.get("type") == "text")
+    return ""
+
+
+def _build_delivered(lines):
+    """本会话送达记录：同一转录里用户条目开头位置的注入块（注入总在最前面）。"""
+    if _BLOCK_STRIP is None:
+        return None
+    delivered = _BLOCK_STRIP.Delivered()
+    for _lineno, line in lines:
+        try:
+            d = json.loads(line)
+        except Exception:  # noqa: BLE001
+            continue
+        if isinstance(d, dict) and d.get("type") == "user" and not d.get("isMeta"):
+            delivered.observe_leading(_user_text_of(d))
+    return delivered
 MAPPED_BLOCKS = {"user": {"text", "tool_result"}, "assistant": {"text", "tool_use"}}
 
 
@@ -31,11 +90,16 @@ def parse(path, strict=False, stats=None):
     with open(path, "rb") as fh:
         data = fh.read()
     if True:
-        for lineno, line in codex._split(data):
+        all_lines = list(codex._split(data))
+        delivered = _build_delivered(all_lines)
+        boundary_pending = False
+        for lineno, line in all_lines:
             d = load_line(line, path, lineno, stats)
             if d is None:
                 continue
             typ = d.get("type")
+            if (typ == "system" and d.get("subtype") == "compact_boundary") or isinstance(d.get("compactMetadata"), dict):
+                boundary_pending = True
             if typ in IGNORED_ROWS:
                 count(stats["ignored"], typ)
                 continue
@@ -59,6 +123,7 @@ def parse(path, strict=False, stats=None):
             if typ == "assistant" and d.get("promptId"):
                 turn = d["promptId"]
             uuid = d.get("uuid")
+            adjacent_to_boundary, boundary_pending = boundary_pending, False
 
             def make(event_type, role, idx, body=None, tool=None):
                 nonlocal seq
@@ -90,6 +155,29 @@ def parse(path, strict=False, stats=None):
                     txt = str(b.get("text") or "").strip()
                     if not txt:
                         count(stats["ignored"], "claude/empty_user_text")
+                        continue
+                    # 用户角色不等于用户写的：先剥开头的宿主/EP 注入块（中段的块只剥对上送达记录的），再认信封与续接摘要
+                    if _BLOCK_STRIP is not None:
+                        part = {}
+                        txt = _BLOCK_STRIP.strip_host_blocks(txt, delivered=delivered, stats=part).strip()
+                        for key, value in part.items():
+                            if value:
+                                count(stats["ignored"], "claude/host_blocks/%s" % key, value)
+                        if txt and _BLOCK_STRIP.has_unclosed_leading_block(txt):
+                            count(stats["ignored"], "claude/WARN_unclosed_host_block_kept")
+                    if not txt:
+                        count(stats["ignored"], "claude/empty_user_text")
+                        continue
+                    flag = d.get("isCompactSummary")
+                    summary = (flag is True) if flag is not None else (txt.startswith(COMPACT_SUMMARY_PREFIX) and adjacent_to_boundary)
+                    if summary:
+                        count(stats["ignored"], "claude/compact_summary")
+                        continue
+                    if _is_task_notification(txt):
+                        count(stats["ignored"], "claude/host_envelope/task_notification")
+                        continue
+                    if _is_subagent_hand_back(txt):
+                        yield make("assistant_message", "assistant", idx, txt)
                         continue
                     yield make("user_message", "user", idx, txt)
                 elif typ == "user" and bt == "tool_result":

@@ -9,7 +9,10 @@
 模型调用：走 summarize.call_llm -> guidance.llm_budget_guard.call_model（background 优先级，受每日预算护栏）。
   护栏暂停（BudgetPaused）时干净退出（退出码 75），已写出的纪要保留，下次从库里重新选取即续跑（断点就是 summaries 表本身）。
 失败分类：可重试（超时、网络、429、5xx）与不可重试（400/401/403/404 等）。连续 3 次不可重试失败停下并报状态码类别（退出码 3），
-  连续 5 次可重试失败也停下（退出码 75）。从不打印地址与凭据。持续失败的会话 24 小时内不再重试。
+  连续 5 次可重试失败也停下（退出码 75）。从不打印地址与凭据。
+  非模型异常（输出校验、本地错误等）也计入连续不可重试失败，连续 3 次同样停下（exit 3），不会每个会话都白调一次模型直到预算用完。
+  失败计数按"同一批事件"累计：同一会话、同一个最后事件时间连续失败 3 次后，24 小时内不再选取；
+  会话有了新事件就重新计数并可立即再选（不是失败一次就冷却一天）。
 并发：整次运行有进程锁（重叠的调度直接退出）；每个会话另有文件锁，避免同一会话被两个进程同时生成。
 六栏格式由 EP_EPISODE_SIX_COLUMN 决定，两种格式都能跑；day/week/project 汇总见 chain_rollup（EP_EPISODE_ROLLUP）。
 状态目录：<EVOLVING_PROFILE_STATE_ROOT 或 ~/.evolving-profile>/state/summarize-schedule/（可用 EP_SCHEDULE_STATE_DIR 覆盖）。
@@ -265,11 +268,12 @@ def backlog_table(pending: list[dict], cands_all: list[dict], now: datetime, nig
 # ------------------------------------------------------------------ 运行
 def _record(state, c, result, now, err=None):
     st = state.get(c["key"], {})
+    same_batch = st.get("last_at") == c["last_at"].isoformat()   # 必须在覆盖 last_at 之前比较：换了新事件，失败次数清零
     st["last_at"] = c["last_at"].isoformat()
     if err is None:
         st.update(result=result, fails=0, next_try=None, err=None)
     else:
-        st["fails"] = (st.get("fails", 0) if st.get("last_at") == c["last_at"].isoformat() else 0) + 1
+        st["fails"] = (st.get("fails", 0) if same_batch else 0) + 1
         st.update(result="error", err=err, next_try=(now + FAIL_COOLDOWN).isoformat())
     state[c["key"]] = st
 
@@ -320,6 +324,10 @@ def run_pending(chosen, *, runner, now, workers=2, budget_tokens=None, counter=N
                     cat = "error_" + type(e).__name__
                     res["error_categories"][cat] = res["error_categories"].get(cat, 0) + 1
                     _record(state, c, None, now, err=cat)
+                    # 非模型异常（输出校验、本地错误）按不可重试计入连续失败，否则每个会话都会照常调一次模型
+                    consec_block, consec_retry = consec_block + 1, 0
+                    if consec_block >= MAX_CONSEC_BLOCKING:
+                        res["stopped"] = "blocked:" + cat
                     continue
                 consec_block = consec_retry = 0
                 if r.get("action") == "locked":

@@ -136,3 +136,36 @@ def test_write_level_is_idempotent_and_uses_store(tmp_path):
 def test_switch_off_keeps_old_behaviour(monkeypatch):
     monkeypatch.delenv("EP_EPISODE_ROLLUP", raising=False)
     assert er.enabled() is False
+
+
+def test_write_level_keeps_user_edited_lines_when_it_overwrites(tmp_path):
+    """C7：汇总层覆盖写时保留用户手改的行与"用户确认"段（沿用旧 generate 路径的做法）。"""
+    root = str(tmp_path / "sum")
+    sm.git_init(root)
+    store = FakeStore()
+    args = dict(level="day", key="2026-12-17", children=kids()[:1], store=store, root=root, rel_path="day/2026-12-17.md",
+                period=("2026-12-17", "2026-12-17"), project_keys=["演示"], now=NOW)
+    assert er.write_level(**args)["action"] == "written"
+    path = os.path.join(root, "day/2026-12-17.md")
+    text = open(path, encoding="utf-8").read()
+    with open(path, "w", encoding="utf-8") as fh:               # 用户在文件里手写两行：一行加在正文，一行放"用户确认"段
+        fh.write(text.rstrip("\n") + "\n手改的备注：这天的方案以我的批注为准\n\n" + sm.USER_SECTION + "\n用户确认：不要自动合并\n")
+    args["children"] = kids()                                   # 下层变了 -> 会覆盖写
+    out = er.write_level(**args)
+    new_text = open(path, encoding="utf-8").read()
+    assert out["action"] == "written" and out["user_lines_kept"] == 2
+    assert "手改的备注：这天的方案以我的批注为准" in new_text and "用户确认：不要自动合并" in new_text
+    assert new_text.count("手改的备注") == 1 and new_text.count(sm.USER_SECTION) == 1
+    assert es.load_any(new_text)["rollup"]["level"] == "day"    # 内嵌结构仍可解析
+    third = er.write_level(**dict(args, children=kids()[:1]))   # 再次覆盖：仍保留，且不重复
+    assert open(path, encoding="utf-8").read().count("用户确认：不要自动合并") == 1 and third["user_lines_kept"] >= 2
+
+
+def test_write_level_without_user_edits_is_unchanged(tmp_path):
+    root = str(tmp_path / "sum")
+    sm.git_init(root)
+    args = dict(level="day", key="2026-12-17", children=kids(), store=FakeStore(), root=root, rel_path="day/2026-12-17.md",
+                period=("2026-12-17", "2026-12-17"), project_keys=["演示"], now=NOW)
+    out = er.write_level(**args)
+    assert out["user_lines_kept"] == 0
+    assert sm.USER_SECTION not in open(os.path.join(root, "day/2026-12-17.md"), encoding="utf-8").read()
