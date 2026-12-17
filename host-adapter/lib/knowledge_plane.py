@@ -112,6 +112,13 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # 默认关（用户决定，2026-12-16：信任 AI 的沉淀判断，不设人工闸门）。关掉后这些提案同样自动生效，
         # 仍保留：采纳前讲解、密钥与不可见字符检测、体检、生效后自动回归、可撤销。绕开提案直接改文件仍会被提交护栏拦下。
         "control_plane_gate": False,
+        # 证据闸门：不设人工闸门之后，往元认知文档里“新增”条目要过的门槛（收窄、合并、停用不设门槛：
+        # 多一条规则会稀释所有旧规则，少一条不会）。独立证据单位 = 同一宿主同一天，一天里纠正十次也只算一次；
+        # 分数 = 每个单位里最重那条信号的权重之和（用户纠正 / 显式标记 2，事后改写 1，AI 自检 0.5）。
+        # 过线条件：分数 ≥ add_min_score 且跨 ≥ add_min_days 天；或跨 ≥2 个宿主且分数 ≥ cross_host_min_score；
+        # 或补丁标 severity=hard 且有一条锚在用户原话上的信号（硬底线，一次即改）。依据见 kb-20261216-003（信号归因）与 kb-20261216-005（记忆巩固）。
+        "evidence_gate": {"enabled": True, "add_min_score": 3.0, "add_min_days": 2, "cross_host_min_score": 2.0},
+        "rule_budget": 40,  # 每份元认知文档现行条目上限；到顶后新增一条必须同批合并或停用一条。0 = 不限
         "commit_prefix": "kb(review):",
         "undo_window_hours": 24,
     },
@@ -873,6 +880,7 @@ def search(query: str, mounts: list[str] | None = None, type: str | None = None,
     if items:
         # g-05 原本只写在说明书里；检索结果是它真正该出现的地方
         result["next_step"] = "命中的是片段：下结论前用 kb_read 读全文或相关小节（kb_id 优先），引用时带上 kb_id 和 commit。"
+        result["conflict_rule"] = CONFLICT_RULE
     if low_conf:
         result["low_confidence_note"] = "低置信：前几条与问题的语义相似度都偏低，库里很可能没有这方面的内容；换个说法再查一次，仍然如此就按知识缺口处理，不要硬用这些结果。"
     if freshness:
@@ -887,6 +895,10 @@ def search(query: str, mounts: list[str] | None = None, type: str | None = None,
               zero=len(items) == 0, top=[f'{i["mount"]}:{i["path"]}' for i in items[:5]], vector=vector_status,
               hits=_doc_ranks(items), check_id=check_id or None, low_conf=low_conf, vec_top=round(vec_top, 3))
     return result
+
+
+# 过时的文档会被照做并压过事实（kb-20261216-004）；这一句随每次检索和读取返回，不指望调用方记得
+CONFLICT_RULE = "与当前代码、文件实测或用户本轮明确指令冲突时，以后者为准，不要照着文档改好的东西；并用 kb_note 记一条 conflict（rules 填这篇的 kb_id，diagnosis=rule_wrong）。"
 
 
 def read(kb_id: str | None = None, path: str | None = None, mount: str | None = None, section: str | None = None,
@@ -931,9 +943,134 @@ def read(kb_id: str | None = None, path: str | None = None, mount: str | None = 
         body = "\n\n".join(hit) if hit else body
     audit("read", "kb_read", host=host, mount=m["id"], path=row[1], kb_id=fm.get("id"), check_id=check_id or None,
           section=section or None)
-    return {"schema": SCHEMA, "plane": PLANE, "status": "ok", "mount": m["id"], "path": row[1], "abs_path": str(full),
-            "kb_id": fm.get("id"), "frontmatter": fm, "body": body, "commit": _head_commit(str(root), row[1]),
-            "obsidian_uri": f"obsidian://open?path={_quote(str(full))}", "tokens": _est_tokens(body)}
+    out = {"schema": SCHEMA, "plane": PLANE, "status": "ok", "mount": m["id"], "path": row[1], "abs_path": str(full),
+           "kb_id": fm.get("id"), "frontmatter": fm, "body": body, "commit": _head_commit(str(root), row[1]),
+           "obsidian_uri": f"obsidian://open?path={_quote(str(full))}", "tokens": _est_tokens(body),
+           "conflict_rule": CONFLICT_RULE}
+    chk = _source_checks().get(f"{m['id']}:{row[1]}")
+    if chk:
+        out["source_check"] = {k: chk.get(k) for k in ("at", "checked", "ok", "missing", "unknown", "missing_ids")}
+        if chk.get("missing"):
+            out["source_check"]["note"] = "这篇引用的出处里有查不到的（见 missing_ids）：相关结论按未核实对待，不要据此改规则。"
+    elif fm.get("type") == "research" or "调研" in str(fm.get("title") or row[1]):
+        out["source_check"] = {"checked": 0, "note": "这是二手调研，引用的出处还没有做过存在性核对（verify_sources）。其中的数字和结论按未核实对待。"}
+    return out
+
+
+# --------------------------------------------------------------------------- 出处核对（确定性，不问模型）
+SOURCE_CHECKS_PATH = KP_ROOT / "source-checks.json"
+ARXIV_ID_RE = re.compile(r"(?:arxiv[:\s]*|arxiv\.org/(?:abs|pdf|html)/)(\d{4}\.\d{4,5})", re.I)
+DOI_RE = re.compile(r"\b(10\.\d{4,9}/[^\s\"'<>）\]，。；]+)")
+
+
+def _source_checks() -> dict:
+    try:
+        return json.loads(SOURCE_CHECKS_PATH.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def _http_get(url: str, timeout: int = 20) -> tuple[int, str]:
+    import urllib.error
+    import urllib.request
+    req = urllib.request.Request(url, headers={"User-Agent": "kb-source-check/1.0"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return r.status, r.read(2_000_000).decode("utf-8", "replace")
+    except urllib.error.HTTPError as e:
+        return e.code, ""
+    except Exception:
+        return 0, ""
+
+
+def _check_arxiv(ids: list[str]) -> dict:
+    """查 arXiv 编号是否存在并取官方标题。走 DataCite（arXiv 的 DOI 注册处）：arXiv 自己的接口限流很紧。"""
+    out = {}
+    for x in ids:
+        code, text = _http_get("https://api.datacite.org/dois/10.48550/arXiv." + x, timeout=15)
+        if code == 200:
+            try:
+                attrs = json.loads(text)["data"]["attributes"]
+                out[x] = {"status": "ok", "title": str((attrs.get("titles") or [{}])[0].get("title") or "")[:160],
+                          "year": attrs.get("publicationYear")}
+            except (ValueError, KeyError, IndexError, TypeError):
+                out[x] = {"status": "unknown"}
+        else:
+            out[x] = {"status": "missing"} if code == 404 else {"status": "unknown"}
+    return out
+
+
+def _trim_doi(doi: str) -> str:
+    doi = doi.rstrip(".,;:")
+    while doi.endswith(")") and doi.count(")") > doi.count("("):  # 句子里包着 DOI 的右括号不算它的一部分
+        doi = doi[:-1]
+    return doi
+
+
+def _check_doi(doi: str) -> dict:
+    code, text = _http_get("https://doi.org/api/handles/" + doi.rstrip(".,;"), timeout=12)
+    if code == 200 and '"responseCode":1' in text.replace(" ", ""):
+        return {"status": "ok"}
+    return {"status": "missing"} if code == 404 else {"status": "unknown"}
+
+
+def verify_sources(kb_id: str | None = None, path: str | None = None, mount: str | None = None, text: str | None = None,
+                   host: str = "console", claims: dict | None = None) -> dict:
+    """核对一篇文档（或一段文字）引用的 arXiv 编号和 DOI 是否真实存在。只查公开编号，不发送正文。
+
+    只回答“这篇文献存在吗”，不回答“它支持文中的说法吗”——后者要打开原文看。
+    claims（可选）：{arXiv 编号: 文中给它的标题或关键词}，返回时附上官方标题供对照，标题对不上是张冠李戴的信号。
+    """
+    key = None
+    if text is None:
+        doc_ = read(kb_id=kb_id, path=path, mount=mount, host=host)
+        if doc_.get("status") != "ok":
+            return {"ok": False, "error": "doc_not_found"}
+        text, key = doc_["body"], f"{doc_['mount']}:{doc_['path']}"
+    arx = sorted(set(ARXIV_ID_RE.findall(text)))
+    dois = sorted({_trim_doi(d) for d in DOI_RE.findall(text) if not d.startswith("10.48550/")})[:40]  # arXiv 的 DOI 注册在 DataCite，按 arXiv 编号查
+    res = {"arxiv": _check_arxiv(arx) if arx else {}, "doi": {d: _check_doi(d) for d in dois}}
+    for aid, hint in (claims or {}).items():
+        if aid in res["arxiv"]:
+            res["arxiv"][aid]["claimed"] = str(hint)[:160]
+    flat = [v["status"] for grp in res.values() for v in grp.values()]
+    summary = {"at": _now(), "checked": len(flat), "ok": flat.count("ok"), "missing": flat.count("missing"), "unknown": flat.count("unknown"),
+               "missing_ids": [k for grp in res.values() for k, v in grp.items() if v["status"] == "missing"][:40]}
+    if key:
+        allc = _source_checks()
+        allc[key] = summary
+        _ensure_root()
+        SOURCE_CHECKS_PATH.write_text(json.dumps(allc, ensure_ascii=False, indent=1), encoding="utf-8")
+    audit("read", "verify_sources", host=host, doc=key, **{k: summary[k] for k in ("checked", "ok", "missing", "unknown")})
+    return {"ok": True, "doc": key, **summary, "detail": res,
+            "note": "存在 ≠ 支持：这里只确认文献真实存在。查不到的编号按编造或笔误对待；要据此改规则的结论，仍需打开原文核对段落和限定条件。"}
+
+
+STALE_REF_RE = re.compile(r"`([\w\u4e00-\u9fff][\w\u4e00-\u9fff./_-]*\.(?:md|py|json|jsonl|sh|yml|yaml|toml))`")
+
+
+def stale_refs() -> dict:
+    """规则文件里写到的本库路径和 kb_id 还在不在。过时的指路比没有更糟：会被照着做。只查元认知文档和宪章。"""
+    cfg = load_config()
+    m = _primary(cfg)
+    root = Path(m["path"]).expanduser()
+    conn = _db()
+    known = {r[0] for r in conn.execute("SELECT kb_id FROM docs WHERE kb_id IS NOT NULL")}
+    rels = [r[0] for d in META_DOCS if d.get("kb_id") for r in conn.execute("SELECT rel FROM docs WHERE kb_id=?", (d["kb_id"],))]
+    rels += [x for x in ("AGENTS.md", "CLAUDE.md") if (root / x).is_file()]
+    out = []
+    for rel in rels:
+        body = (root / rel).read_text(encoding="utf-8", errors="ignore").split(HISTORY_HEADING, 1)[0]
+        for ref in sorted(set(STALE_REF_RE.findall(body))):
+            if "/" not in ref or ref.startswith(("~", "/", "http")) or "*" in ref or "<" in ref or "YYYY" in ref:
+                continue
+            if not any((Path(x["path"]).expanduser() / ref).exists() for x in cfg["mounts"]):  # 可能指向别的挂载库
+                out.append({"doc": rel, "ref": ref, "kind": "path"})
+        for kid in sorted(set(KBID_RE.findall(_strip_code(body)) + KBID_RE.findall(body))):
+            if kid not in known and not kid.startswith("kb-meta-0") and re.fullmatch(r"kb-\d{8}-\d{3}", kid):
+                out.append({"doc": rel, "ref": kid, "kind": "kb_id"})
+    return {"checked_docs": rels, "stale": out}
+
 
 
 def _quote(value: str) -> str:
@@ -2517,17 +2654,32 @@ def _proposal_detail(root: Path, m: dict, it: dict, text: str) -> dict:
 # 信号权重（飞轮燃料）：带外部锚点的信号重，AI 无锚点的自省轻（自我反思缺外部验证时信噪比很低）。
 # 同一条目累计 ≥2 分才够提按条补丁。
 NOTE_SOURCES = {"agent", "user_marker", "post_edit"}
+# 这次摩擦的根因落在哪：决定下一步是改规则、加规则，还是根本不该动规则
+NOTE_DIAGNOSES = {
+    "not_followed": "规则是对的，但没被照做",
+    "rule_wrong": "规则本身有错、过宽或过时",
+    "rule_missing": "没有规则管这件事",
+    "not_rule": "不是规则的问题（知识盲区、提问不清或一次性需求）",
+}
+DIAGNOSIS_NEXT = {
+    "not_followed": "规则没被照做时不要再加新规则：加了同样不会被照做。攒够后把它挪到动作发生的地方（工具返回值、钩子点名、代码检查），或收窄成更可执行的一句。",
+    "rule_wrong": "规则有错或过时是最该先处理的一类：过时的规则会被照做并压过事实。攒到 1 条外部信号即可提 NARROW 或 DEPRECATE。",
+    "rule_missing": "规则空白先进候选：同类情况在不同日子或不同宿主再出现，够了证据闸门再提 ADD。",
+    "not_rule": "已记为“不是规则的问题”，不计分，不会推动任何修订。",
+}
 
 
 def note_weight(n: dict) -> float:
+    if n.get("diagnosis") == "not_rule":
+        return 0.0  # “不是规则的问题”不计分，哪怕它来自用户纠正：先于下面的来源判断
     if n.get("source") == "user_marker":
         return 2.0  # 用户亲口标记：零误报
     if n.get("kind") == "correction":
         return 2.0  # 用户纠正（AI 代记，但锚在用户原话上）
     if n.get("source") == "post_edit":
         return 1.0  # 生效后被大幅改写：外部摩擦
-    if n.get("kind") == "praise":
-        return 0.0  # 认可不推动修订，只作反例保护
+    if n.get("kind") == "praise" or n.get("diagnosis") == "not_rule":
+        return 0.0  # 认可不推动修订，只作反例保护；“不是规则的问题”不计分
     return 0.5      # AI 自检写的“没覆盖 / 与实际冲突”：无外部锚点，降权
 
 
@@ -2553,9 +2705,21 @@ def capture_user_marker(prompt: str, host: str = "hook", check_id: str | None = 
                      check_id=check_id, source="user_marker")
 
 
+def note_day(n: dict) -> str:
+    """信号算在哪一天：事后补记的按事情发生那天（occurred_at），当场记的按写入时间。"""
+    return str(n.get("occurred_at") or n.get("at") or "")[:10]
+
+
 def meta_note(text: str, kind: str = "gap", rules: list[str] | None = None, evidence: str = "", host: str = "console",
-              check_id: str | None = None, source: str = "agent") -> dict:
-    """记一条元认知信号。不改任何规则：只留证据，复盘时归并，攒够再按条修订（单源不升格）。"""
+              check_id: str | None = None, source: str = "agent", diagnosis: str = "", occurred_at: str | None = None,
+              event: str | None = None) -> dict:
+    """记一条元认知信号。不改任何规则：只留证据，复盘时归并，攒够再按条修订（单源不升格）。
+
+    diagnosis（可选）：not_followed 规则对但没照做 / rule_wrong 规则有错或过时 / rule_missing 没有规则 / not_rule 不是规则的问题。
+    occurred_at / event（可选，从历史对话补记时用，见 mine-friction.py）：occurred_at 是事情发生的时间，
+    证据闸门按它算“哪一天”，否则一次补记的几十条会全部挤在补记当天、只算一个单位；
+    event 是事件的稳定编号，同一编号已记过就原样返回，不重复写。
+    """
     cfg = load_config()
     if host not in ((cfg.get("routing") or {}).get("allowed_hosts") or []):
         raise ValueError(f"host_not_allowed:{host}")
@@ -2573,9 +2737,29 @@ def meta_note(text: str, kind: str = "gap", rules: list[str] | None = None, evid
     nid = "n-" + hashlib.sha1((text + _now()).encode()).hexdigest()[:8]
     if source not in NOTE_SOURCES:
         raise ValueError(f"note_source:{'/'.join(sorted(NOTE_SOURCES))}")
+    diagnosis = (diagnosis or "").strip()
+    if diagnosis and diagnosis not in NOTE_DIAGNOSES:
+        raise ValueError(f"note_diagnosis:{'/'.join(NOTE_DIAGNOSES)}")
     row = {"id": nid, "at": _now(), "kind": kind, "text": text, "rules": rules, "evidence": evidence[:600], "host": host,
            "check_id": check_id or None, "source": source}
+    if diagnosis:
+        row["diagnosis"] = diagnosis
     f = root / NOTES_LOG
+    event = (event or "").strip()
+    if event:
+        if not re.fullmatch(r"[A-Za-z0-9_.:-]{4,64}", event):
+            raise ValueError("note_event:事件编号只能是 4–64 位的字母、数字和 -_.:")
+        for old in _read_jsonl(f):
+            if old.get("event") == event:
+                return {"ok": True, "duplicate": True, "id": old.get("id"), "note": "这个事件已经记过，没有重复写入。"}
+        row["event"] = event
+    if occurred_at:
+        when = _parse_at(occurred_at)
+        if not when:
+            raise ValueError("note_occurred_at:要 ISO 8601 时间，如 2026-12-13T20:26:00-08:00")
+        if when > _dt.datetime.now().astimezone() + _dt.timedelta(minutes=5):
+            raise ValueError("note_occurred_at:发生时间不能晚于现在")
+        row["occurred_at"] = when.isoformat(timespec="seconds")
     f.parent.mkdir(parents=True, exist_ok=True)
     with f.open("a", encoding="utf-8") as fh:
         fh.write(json.dumps(row, ensure_ascii=False) + "\n")
@@ -2586,8 +2770,75 @@ def meta_note(text: str, kind: str = "gap", rules: list[str] | None = None, evid
         return {"ok": False, "error": "pre_commit_refused", "log": log[-2000:]}
     (KP_ROOT / "friction-cache.json").unlink(missing_ok=True)
     audit("write", "meta_note", host=host, id=nid, note_kind=kind, rules=rules, check_id=check_id or None)
-    return {"ok": True, "id": nid, "commit": commit,
-            "note": "已记为元认知信号。不要当场改规则：复盘（kb_reflect）时按涉及条目归并，攒够证据再按条修订；修订提案的 sources 写上 note:" + nid + " 表示已处理。"}
+    return {"ok": True, "id": nid, "commit": commit, "diagnosis": diagnosis or None,
+            "note": "已记为元认知信号。不要当场改规则：复盘（kb_reflect）时按涉及条目归并，攒够证据再按条修订；修订提案的 sources 写上 note:" + nid + " 表示已处理。"
+                    + (DIAGNOSIS_NEXT[diagnosis] if diagnosis else "下次可以带上 diagnosis（规则对但没照做 / 规则有错 / 没有规则 / 不是规则的问题），复盘时能直接分流。")}
+
+
+def _notes_by_id(root: Path, ids) -> dict:
+    ids, out = set(ids), {}
+    f = root / NOTES_LOG
+    if ids and f.exists():
+        for line in f.read_text(encoding="utf-8").splitlines():
+            try:
+                n = json.loads(line)
+            except ValueError:
+                continue
+            if n.get("id") in ids:
+                out[n["id"]] = n
+    return out
+
+
+def _evidence_units(notes) -> dict:
+    """把一组信号折成独立证据：同一宿主同一天算一个单位，取其中最重的一条（一次调试里连续纠正不重复计数）。"""
+    units: dict[tuple, float] = {}
+    diag: dict[str, int] = {}
+    for n in notes:
+        w = note_weight(n)
+        if w <= 0:
+            continue
+        key = (str(n.get("host") or ""), note_day(n))
+        units[key] = max(units.get(key, 0.0), w)
+        d = n.get("diagnosis") or "unspecified"
+        diag[d] = diag.get(d, 0) + 1
+    return {"units": len(units), "days": len({k[1] for k in units}), "hosts": len({k[0] for k in units}),
+            "score": round(sum(units.values()), 2), "user_anchored": any(note_weight(n) >= 2 for n in notes), "diagnosis": diag}
+
+
+def evidence_of(root: Path, sources) -> dict:
+    ids = sorted({i for s in (sources or []) for i in re.findall(r"note:(n-[0-9a-f]{8})", str(s))})
+    found = _notes_by_id(root, ids)
+    ev = _evidence_units(found.values())
+    ev.update({"notes": len(found), "unknown_notes": [i for i in ids if i not in found]})
+    return ev
+
+
+def _evidence_gate(cfg: dict, root: Path, ops: list[dict], sources, host: str) -> dict:
+    """新增条目的证据闸门。不过线直接报错（信号留在待改进记录里继续攒），不做部分放行。"""
+    ev = evidence_of(root, sources)
+    g = ((cfg.get("write") or {}).get("evidence_gate") or {})
+    adds = [o for o in (ops or []) if str(o.get("op") or "").upper() == "ADD"]
+    if not adds or not g.get("enabled", True) or host == "console":
+        ev["basis"] = "not_required"
+        return ev
+    need_score, need_days, cross = float(g.get("add_min_score", 3.0)), int(g.get("add_min_days", 2)), float(g.get("cross_host_min_score", 2.0))
+    d = ev["diagnosis"]
+    if d.get("not_followed", 0) > sum(d.values()) / 2:
+        raise ValueError("evidence_points_to_compliance:引用的信号多数是“规则对但没照做”。再加一条规则同样不会被照做，还会稀释其余规则；"
+                         "改用 NARROW 把原条目写得更可执行，或用 config_changes 的 intent_upsert 让钩子在这类请求上点名要读的文档，"
+                         "能机械判定的交给代码检查。")
+    if all(str(o.get("severity") or "") == "hard" for o in adds) and ev["user_anchored"]:
+        ev["basis"] = "hard_one_shot"
+    elif ev["hosts"] >= 2 and ev["score"] >= cross:
+        ev["basis"] = "cross_host"
+    elif ev["score"] >= need_score and ev["days"] >= need_days:
+        ev["basis"] = "repeated"
+    else:
+        raise ValueError(f"evidence_insufficient:新增条目的证据不够（现有 {ev['units']} 个独立证据单位、跨 {ev['days']} 天、{ev['hosts']} 个宿主、合计 {ev['score']} 分；"
+                         f"需要 ≥{need_score:g} 分且跨 ≥{need_days} 天，或跨 ≥2 个宿主且 ≥{cross:g} 分）。"
+                         "sources 里用 note:<id> 引用依据的信号；还不够就先不提，同类情况再出现时继续用 kb_note 记。"
+                         "数据破坏、编造这类硬底线可给该条补丁加 severity=hard，凭一条锚在用户原话上的信号（用户纠正或“元认知：”标记）即可。")
+    return ev
 
 
 def _meta_signals(root: Path, since_iso: str) -> dict:
@@ -2756,7 +3007,7 @@ def lag_metrics(days: int = 90) -> dict:
     since = _since(days)
     sig = _meta_signals(root, since.isoformat())
     rows = [r for r in _read_jsonl(AUDIT_PATH) if (_parse_at(r.get("at")) or since) >= since]
-    corr = sorted((n for n in sig["notes"] if n.get("kind") == "correction"), key=lambda n: str(n.get("at") or ""))
+    corr = sorted((n for n in sig["notes"] if n.get("kind") == "correction"), key=lambda n: str(n.get("occurred_at") or n.get("at") or ""))
     seen, recur = set(), 0
     for n in corr:
         rules = set(n.get("rules") or [])
@@ -2847,6 +3098,7 @@ def _propose(title: str, body: str, host: str = "console", target_kb_id: str | N
         if re.search(pat, body) or re.search(pat, title):
             raise ValueError("secret_detected_refused")
     patch_notes = None
+    evidence = None
     explain = (explain or "").strip()
     if config_changes is not None:
         if target_kb_id or ops:
@@ -2862,7 +3114,15 @@ def _propose(title: str, body: str, host: str = "console", target_kb_id: str | N
                 raise ValueError("patch_only_doc:目标文档已改为按条修订，请用 ops 提交 ADD/NARROW/MERGE/DEPRECATE（每批最多 3 条），"
                                  "body 写修订理由与依据信号，不要整篇重写")
             rationale = body.strip()
+            evidence = _evidence_gate(cfg, root, ops, sources, host)
+            live_before = len(_entry_blocks(target_body.splitlines()))
             body, patch_notes = apply_rule_patch(target_body, ops, core_locked=_human_gate(cfg))
+            live_after = len(_entry_blocks(body.splitlines()))
+            budget = int(w.get("rule_budget") or 0)
+            if budget and live_after > budget and live_after > live_before and host != "console":
+                raise ValueError(f"rule_budget_exceeded:这份文档现行 {live_before} 条，上限 {budget} 条。新增一条必须在同一批里合并（MERGE）或停用（DEPRECATE）一条："
+                                 "先看规则台账里长期没有信号、已被工具层替代或回放不再复现的条目。")
+            evidence["live_rules"] = {"before": live_before, "after": live_after, "budget": budget or None}
             _explain_rationale = rationale
             sources = list(sources or []) + [f"patch: {'; '.join(patch_notes)}", f"rationale: {rationale[:300]}"]
     elif ops:
@@ -2917,7 +3177,9 @@ def _propose(title: str, body: str, host: str = "console", target_kb_id: str | N
             audit("write", "propose_refused", host=host, title=title, log=log[-1500:])
             return {"ok": False, "error": "pre_commit_refused", "log": log[-3000:]}
     audit("write", "propose", host=host, path=rel, title=title, commit=commit, similar_rejected=similar,
-          check_id=check_id or None, target_kb_id=target_kb_id or None)
+          check_id=check_id or None, target_kb_id=target_kb_id or None,
+          evidence={k: evidence.get(k) for k in ("basis", "units", "days", "hosts", "score")} if evidence else None)
+    extra = {"evidence": evidence} if evidence else {}
     if config_changes is not None and _human_gate(cfg):
         return {"ok": True, "path": rel, "commit": commit, "applied": False, "kind": "config",
                 "note": "配置类提案不会自动生效：已放进控制台「知识库 → 审核与撤销」，用户展开看讲解与影响后点“采纳”；24 小时内可撤销。"}
@@ -2925,11 +3187,11 @@ def _propose(title: str, body: str, host: str = "console", target_kb_id: str | N
         auto = inbox_autoapply(host=host)
         mine = next((x for x in auto["applied"] if x["path"] == rel), None)
         why = next((x["reason"] for x in auto["blocked"] if x["path"] == rel), None)
-        return {"ok": True, "path": rel, "commit": commit, "similar_rejected": similar,
+        return {**extra, "ok": True, "path": rel, "commit": commit, "similar_rejected": similar,
                 "applied": bool(mine), "target": (mine or {}).get("target"), "mode": (mine or {}).get("mode"),
                 "apply_commit": (mine or {}).get("commit"), "blocked_reason": why,
                 "note": "已自动生效，可在控制台「知识库 → 审核与撤销」24 小时内撤销。" if mine else f"被安全检查拦下，留在 inbox：{why}"}
-    return {"ok": True, "path": rel, "commit": commit, "similar_rejected": similar,
+    return {**extra, "ok": True, "path": rel, "commit": commit, "similar_rejected": similar,
             "note": "提案已写入 inbox，等待人工审核；与已拒提案相似时请在正文说明差异。" if similar else "提案已写入 inbox，等待人工审核。"}
 
 
@@ -3718,7 +3980,10 @@ def _ledger_labels(root: Path) -> dict:
 def rule_ledger(days: int = 180) -> dict:
     """规则台账：每条现行元认知条目的类别、出生模型、起源案例，以及近期有害 / 有用信号与回放案例数。只读。
 
-    有害分 = 指向该条目的纠正、显式标记、事后改写、AI 自检信号按权重相加；有用 = 用户认可。
+    有害分 = 指向该条目的纠正、显式标记、事后改写、AI 自检信号按权重相加；evidence 是把这些信号折成独立证据后的结果
+    （同一宿主同一天算一个单位）。“有用”分三层、互不相加：helpful = 用户认可（最弱，认可常与迎合同时出现）；
+    replay_verified = 起源案例回放里“去掉它就复发、留着就不复发”的案例数（唯一能说明因果的一层）；
+    replay_unreproduced = 去掉它也不再出错的案例数（当前模型下这条可能已经不需要）。没被纠正不等于有用，所以不计。
     类别 model_workaround（弥补模型短板的补丁）在换主力模型时要做成组关闭回放；domain_invariant（你的私有约定）不随模型变。
     """
     import datetime as _dt
@@ -3728,13 +3993,20 @@ def rule_ledger(days: int = 180) -> dict:
     labels = _ledger_labels(root)
     sig = _meta_signals(root, since)
     cases = _read_replay_cases(root)
+    verdicts = _replay_verdicts()
     rules = {}
     for rid, kb_id in _meta_doc_rules(cfg).items():
         lab = labels.get(rid) or {}
+        mine = [c.get("id") for c in cases if rid in (c.get("rules") or [])]
+        got = [verdicts[c] for c in mine if c in verdicts]
         rules[rid] = {"rule": rid, "doc": kb_id, "kind": lab.get("kind") or "unlabeled",
                       "origin_model": lab.get("origin_model") or "", "origin_case": lab.get("origin_case") or "",
                       "note": lab.get("note") or "", "harmful": 0.0, "helpful": 0, "last_signal": "",
-                      "replay_cases": sum(1 for c in cases if rid in (c.get("rules") or []))}
+                      "replay_cases": len(mine),
+                      "replay_verified": sum(1 for v in got if v["verdict"] == "verified"),
+                      "replay_unreproduced": sum(1 for v in got if v["verdict"] == "unreproduced"),
+                      "replay_not_fixed": sum(1 for v in got if v["verdict"] == "not_fixed")}
+    open_by: dict[str, list] = {}
     for n in sig["notes"]:
         for rid in n.get("rules") or []:
             r = rules.get(rid)
@@ -3744,11 +4016,47 @@ def rule_ledger(days: int = 180) -> dict:
                 r["helpful"] += 1
             else:
                 r["harmful"] += note_weight(n)
+                if not n.get("resolved"):
+                    open_by.setdefault(rid, []).append(n)
             r["last_signal"] = max(r["last_signal"], str(n.get("at") or ""))
+    for rid, r in rules.items():
+        r["evidence"] = _evidence_units(open_by.get(rid, []))
     items = sorted(rules.values(), key=lambda r: (-r["harmful"], r["rule"]))
+    # 可以考虑退役的：回放显示去掉也不再出错，且近期没有任何信号指向它。只列候选，停用仍走按条补丁
+    retire = [r["rule"] for r in items if r["replay_unreproduced"] and not r["replay_verified"] and not r["harmful"]]
+    budget = int(((cfg.get("write") or {}).get("rule_budget")) or 0)
+    per_doc: dict[str, int] = {}
+    for r in items:
+        per_doc[r["doc"]] = per_doc.get(r["doc"], 0) + 1
     return {"window_days": days, "items": items,
             "counts": {k: sum(1 for r in items if r["kind"] == k) for k in sorted(RULE_KINDS)},
-            "workarounds": [r["rule"] for r in items if r["kind"] == "model_workaround"]}
+            "workarounds": [r["rule"] for r in items if r["kind"] == "model_workaround"],
+            "retire_candidates": retire,
+            "budget": {"limit": budget or None, "live": per_doc, "full": [d for d, n in per_doc.items() if budget and n >= budget]}}
+
+
+REPLAY_RESULTS_PATH = KP_ROOT / "replay-results.jsonl"
+
+
+def _replay_verdicts() -> dict:
+    """每个起源案例最近一次回放的裁决。A = 没有这条补丁，B = 有。
+    verified：A 多数失败且 B 不失败（补丁确实在起作用）；unreproduced：A 也不怎么失败（当前模型下可能已不需要）；
+    not_fixed：有补丁仍失败。"""
+    out = {}
+    for row in _read_jsonl(REPLAY_RESULTS_PATH, 2000):
+        cond = row.get("conditions") or {}
+        a, b = cond.get("A") or {}, cond.get("B") or {}
+        if row.get("kind") == "paired" or not row.get("case") or "fail" not in a or "fail" not in b:
+            continue  # 任务级配对回放（带 / 不带知识库）另由 paired_summary 读，不算单条补丁的裁决
+        if a["fail"] < 2:
+            verdict = "unreproduced"
+        elif b["fail"] == 0:
+            verdict = "verified"
+        else:
+            verdict = "not_fixed"
+        out[row["case"]] = {"verdict": verdict, "at": row.get("at"), "runs": row.get("runs"), "model": row.get("model"),
+                            "a_fail": a["fail"], "b_fail": b["fail"]}
+    return out
 
 
 def ledger_label(rule: str, kind: str, origin_model: str = "", origin_case: str = "", note: str = "",
@@ -3803,9 +4111,19 @@ def _read_replay_cases(root: Path) -> list[dict]:
 REPLAY_CHECKS = {"contains", "not_contains", "read", "judge"}
 
 
+REPLAY_CASE_KINDS = {"origin", "task"}
+
+
 def replay_case_add(prompt: str, check: dict, rules: list[str] | None = None, note_id: str = "", base_commit: str = "",
-                    host: str = "console", mode: str = "cold", context: list | None = None) -> dict:
+                    host: str = "console", mode: str = "cold", context: list | None = None,
+                    kind: str = "origin", task_at: str = "") -> dict:
     """存一个起源案例：当时的提问 + 一条能机器判定的检查 + 出事时的知识库版本。
+
+    kind：origin（默认，引出某条修订的那次失败，供“无补丁 / 有补丁”对照）或 task（一个历史任务，
+          供 meta-replay.py --paired 做“不带知识库 / 带知识库”配对回放）。task 案例的检查要按回答本身判对错
+          （contains / not_contains / judge）；read 型检查在不带知识库时必然不过，配对结果没有信息量。
+    task_at：任务发生的时间（ISO）。给了它而没给 base_commit 时，取该时刻之前的最后一个提交，
+          保证回放用的知识库里没有事后写的排错笔记（防泄题）。
 
     mode：cold（默认，回放时只发原话，还原出事现场）或 guided（回放时提醒先读宪章与说明书）。
     context：出事前的对话 [{role: user|assistant, text}]，回放时排在原话前面——长对话里“以为自己已经知道”
@@ -3827,6 +4145,11 @@ def replay_case_add(prompt: str, check: dict, rules: list[str] | None = None, no
             raise ValueError("secret_detected_refused")
     if mode not in ("cold", "guided"):
         raise ValueError("mode:cold/guided")
+    if kind not in REPLAY_CASE_KINDS:
+        raise ValueError(f"case_kind:{'/'.join(sorted(REPLAY_CASE_KINDS))}")
+    when = _parse_at(task_at) if str(task_at or "").strip() else None
+    if str(task_at or "").strip() and not when:
+        raise ValueError("task_at:ISO 时间，如 2026-12-14T15:00:00-08:00")
     turns = []
     for t in context or []:
         role, text = str((t or {}).get("role") or ""), str((t or {}).get("text") or "").strip()
@@ -3839,13 +4162,22 @@ def replay_case_add(prompt: str, check: dict, rules: list[str] | None = None, no
         if any(re.search(pat, t["text"]) for t in turns):
             raise ValueError("secret_detected_refused")
     root = Path(_primary(cfg)["path"]).expanduser()
-    base = (base_commit or "").strip() or _git(str(root), "rev-parse", "--short", "HEAD").stdout.strip()
+    base = (base_commit or "").strip()
+    if not base and when:  # 任务发生之前的最后一个提交
+        base = _git(str(root), "rev-list", "-1", "--abbrev-commit", "--before=" + when.isoformat(), "HEAD").stdout.strip()
+        if not base:
+            raise ValueError("task_at_before_first_commit")
+    base = base or _git(str(root), "rev-parse", "--short", "HEAD").stdout.strip()
     if _git(str(root), "cat-file", "-e", base + "^{commit}").returncode != 0:
         raise ValueError("base_commit_not_found")
     cid = "c-" + hashlib.sha1((prompt + _now()).encode()).hexdigest()[:8]
     row = {"id": cid, "at": _now(), "prompt": prompt, "check": {"type": check["type"], "value": str(check["value"]).strip()[:600]},
            "rules": [str(r).strip() for r in (rules or []) if str(r).strip()][:8], "note_id": note_id or "",
            "base_commit": base, "host": host, "mode": mode}
+    if kind != "origin":
+        row["kind"] = kind
+    if when:
+        row["task_at"] = when.isoformat()
     if turns:
         row["context"] = turns
     f = root / REPLAY_LOG
@@ -3861,6 +4193,84 @@ def replay_case_add(prompt: str, check: dict, rules: list[str] | None = None, no
     return {"ok": True, "id": cid, "commit": commit}
 
 
+PAIRED_OUTCOMES = {"both_pass": "两边都对", "both_fail": "两边都错", "kb_helps": "带了才对", "kb_hurts": "带了反而错",
+                   "inconclusive": "判不出"}
+PAIRED_WINDOW_DAYS = 90
+
+
+def _paired_tally(passes: list) -> dict:
+    return {"pass": sum(1 for p in passes if p is True), "fail": sum(1 for p in passes if p is False),
+            "invalid": sum(1 for p in passes if p is None)}
+
+
+def paired_disagree(without_kb: list, with_kb: list) -> bool:
+    """两边到目前为止的结果是否不一致（或有没判出来的），需要继续补跑。每项是 True / False / None。"""
+    seen = list(without_kb) + list(with_kb)
+    return not without_kb or not with_kb or None in seen or len(set(seen)) != 1
+
+
+def paired_outcome(without_kb: list, with_kb: list) -> dict:
+    """同一个任务不带 / 带知识库的配对结果（kb-20261216-001）。每边按有效运行的多数判对错；
+    stable = 两边各自的有效运行全部一致且没有无效运行（“稳定做对”比“做对过一次”更能说明问题）。
+    任一边没有有效运行或对错打平 → inconclusive。"""
+    a, b = _paired_tally(without_kb), _paired_tally(with_kb)
+    if a["pass"] == a["fail"] or b["pass"] == b["fail"]:
+        outcome = "inconclusive"
+    else:
+        a_ok, b_ok = a["pass"] > a["fail"], b["pass"] > b["fail"]
+        outcome = ("both_pass" if b_ok else "kb_hurts") if a_ok else ("kb_helps" if b_ok else "both_fail")
+    stable = outcome != "inconclusive" and all(not t["invalid"] and not (t["pass"] and t["fail"]) for t in (a, b))
+    return {"outcome": outcome, "label": PAIRED_OUTCOMES[outcome], "stable": stable, "without_kb": a, "with_kb": b}
+
+
+def paired_suspects(runs: list[dict]) -> list[dict]:
+    """带知识库那一边做错的运行里读过哪些文档（嫌疑清单，只是线索）。runs: [{pass, reads: ["Read: 路径", ...]}]。
+    passed_runs 是同一篇在做对的运行里也被读到的次数：做对做错都读了的，嫌疑更小。"""
+    bad: dict[str, int] = {}
+    good: dict[str, int] = {}
+    for run in runs or []:
+        docs = {str(r)[5:].strip() for r in run.get("reads") or [] if str(r).startswith("Read:") and str(r)[5:].strip()}
+        bucket = bad if run.get("pass") is False else good if run.get("pass") is True else None
+        for d in docs if bucket is not None else ():
+            bucket[d] = bucket.get(d, 0) + 1
+    return sorted(({"path": d, "failed_runs": n, "passed_runs": good.get(d, 0)} for d, n in bad.items()),
+                  key=lambda x: (x["passed_runs"] - x["failed_runs"], x["path"]))
+
+
+def paired_summary(days: int = PAIRED_WINDOW_DAYS) -> dict:
+    """近 N 天任务级配对回放的汇总（每个案例只取最近一次）。只读，只做提示。"""
+    since = _since(int(days))
+    latest: dict[str, dict] = {}
+    for row in _read_jsonl(REPLAY_RESULTS_PATH, 2000):
+        if row.get("kind") != "paired" or not row.get("case") or row.get("outcome") not in PAIRED_OUTCOMES:
+            continue
+        at = _parse_at(row.get("at"))
+        if at and at >= since:
+            latest[row["case"]] = row
+    arms = lambda r, k: {f: ((r.get("arms") or {}).get(k) or {}).get(f, 0) for f in ("pass", "fail", "invalid")}  # noqa: E731
+    items = [{"case": r["case"], "at": r.get("at"), "model": r.get("model"), "outcome": r["outcome"],
+              "label": PAIRED_OUTCOMES[r["outcome"]], "stable": bool(r.get("stable")), "base": r.get("base"),
+              "prompt_head": r.get("prompt_head") or "", "check_kb_bound": bool(r.get("check_kb_bound")),
+              "without_kb": arms(r, "without_kb"), "with_kb": arms(r, "with_kb")}
+             for r in sorted(latest.values(), key=lambda r: str(r.get("at") or ""))]
+    flips, docs = [], {}
+    for r in latest.values():
+        if r["outcome"] != "kb_hurts":
+            continue
+        flips.append({"case": r["case"], "at": r.get("at"), "stable": bool(r.get("stable")),
+                      "prompt_head": r.get("prompt_head") or "", "suspects": (r.get("suspects") or [])[:12]})
+        for s in r.get("suspects") or []:
+            d = docs.setdefault(s.get("path"), {"path": s.get("path"), "cases": [], "failed_runs": 0, "passed_runs": 0})
+            d["cases"].append(r["case"])
+            d["failed_runs"] += int(s.get("failed_runs") or 0)
+            d["passed_runs"] += int(s.get("passed_runs") or 0)
+    return {"window_days": int(days), "cases": len(items),
+            "counts": {k: sum(1 for i in items if i["outcome"] == k) for k in PAIRED_OUTCOMES},
+            "items": items, "negative_flips": flips,
+            "suspect_docs": sorted(docs.values(), key=lambda d: (-len(d["cases"]), d["passed_runs"] - d["failed_runs"], str(d["path"])))[:20],
+            "note": "配对回放只比同一任务带与不带知识库的差值；案例只有十来个时不下平均结论，嫌疑文档只是线索，不自动改任何文档。"}
+
+
 FREEZE_MIN_TRIGGERS = 20      # 单库触发少于此数时冻结触发词调参（kb-20261213-009 第四节）
 OBSERVE_MIN_DAYS = 90         # 冷门文档观察期（kb-20261213-010 第五节）
 OBSERVE_MIN_SEARCHES = 150
@@ -3873,6 +4283,11 @@ EVIDENCE_DOCS = [
     {"kb_id": "kb-20261213-009", "topic": "路由钩子与“点名未用”的四类根因"},
     {"kb_id": "kb-20261213-010", "topic": "生命周期、观察期与冷门文档诊断"},
     {"kb_id": "kb-20261214-003", "topic": "飞轮燃料与信号权重、起源案例配对回放、规则硬化阶梯、换模型时淘汰旧补丁"},
+    {"kb_id": "kb-20261216-001", "topic": "知识库有没有让任务变好：配对回放、负增益优先、单人规模测不出什么"},
+    {"kb_id": "kb-20261216-002", "topic": "二手调研怎么核实：出处存在性、存在不等于支持、假独立"},
+    {"kb_id": "kb-20261216-003", "topic": "摩擦四分诊断、独立证据怎么数、新增规则的证据闸门、有用只认回放、条目预算"},
+    {"kb_id": "kb-20261216-004", "topic": "规则放在哪才会被照做：程序强制、动作发生点、常驻越短越好、仲裁条款"},
+    {"kb_id": "kb-20261216-005", "topic": "情景记忆怎么巩固成知识：部分迁移、结构门槛、常见失真"},
 ]
 
 
@@ -4038,8 +4453,8 @@ def meta_review(days: int = 30) -> dict:
     except Exception:  # noqa: BLE001  候选清单算不出来不影响复盘
         promo = []
     if promo:
-        suggestions.append(f"{len(promo)} 篇草稿已被真实任务反复读到（见 promotion_candidates）：列给用户，由用户决定是否改成正式；"
-                           "被用到只说明它有用，不等于内容已核实——单一来源的结论先核对出处再升。")
+        suggestions.append(f"{len(promo)} 篇草稿已被真实任务反复读到（见 promotion_candidates）：被用到只说明它有用，不等于内容已核实。"
+                           "转正前先做两件事：二手调研用 kb_ledger 的 verify_sources 核对出处是否存在；要据以行动的关键结论打开原文核对。核对过的用融合提案把 status 改成 active 并在 sources 里写明核对了什么；没核对的保持草稿。")
     stale_golden = []
     if golden:
         last_at = str(golden[-1].get("at") or "")
@@ -4060,7 +4475,7 @@ def meta_review(days: int = 30) -> dict:
     regress = [r for r in _read_jsonl(REGRESSION_CANDIDATES_PATH, 200) if str(r.get("at", "")) >= since.isoformat()]
     if regress:
         suggestions.append(f"近 {days} 天撤销过 {len(regress)} 次生效（见 regression_candidates）：每一次撤销都说明有一类错误漏过了门禁。"
-                           "请为每条想一道能暴露这类错误的检索问题，由用户在控制台「检索质量」里人工加入黄金题；不要原样照抄撤销的内容。")
+                           "请为每条想一道能暴露这类错误的检索问题，用 kb_propose 的 config_changes（golden_upsert）加入黄金题；不要原样照抄撤销的内容。")
     phase = _observation_phase(conn)
     if use["totals"]["coverage"] is not None and use["totals"]["coverage"] < 0.2:
         cov = round(use["totals"]["coverage"] * 100)
@@ -4079,10 +4494,23 @@ def meta_review(days: int = 30) -> dict:
         corr = sum(1 for n in open_notes if n["kind"] == "correction")
         ripe = [r for r, w in sig["open_by_rule"].items() if w >= 2]
         marked = sum(1 for n in open_notes if n.get("source") == "user_marker")
+        gate = ((load_config().get("write") or {}).get("evidence_gate") or {})
         suggestions.append(f"有 {len(open_notes)} 条未处理的元认知信号（其中用户纠正 {corr} 条、用户显式标记 {marked} 条）。"
-                           "同一条目累计 ≥2 分即可提按条补丁：用户显式标记与用户纠正记 2 分，生效后被大幅改写记 1 分，AI 自检的缺口 / 冲突只记 0.5 分（无外部锚点）"
+                           "收窄、合并、停用：同一条目累计 ≥2 分即可提（用户显式标记与用户纠正记 2 分，生效后被大幅改写记 1 分，AI 自检只记 0.5 分）"
                            + (f"，已够分的条目：{'、'.join(ripe[:6])}" if ripe else "，目前还没有条目够分，继续积累")
-                           + "；补丁的 sources 写 note:<id> 关闭对应信号。")
+                           + f"。新增条目门槛更高：独立证据（同一宿主同一天只算一次）合计 ≥{gate.get('add_min_score', 3):g} 分且跨 ≥{gate.get('add_min_days', 2)} 天，"
+                             f"或跨 2 个宿主 ≥{gate.get('cross_host_min_score', 2):g} 分，不够会被直接拒绝；补丁的 sources 写 note:<id> 关闭对应信号。")
+        dg: dict[str, int] = {}
+        for n in open_notes:
+            dg[n.get("diagnosis") or "unspecified"] = dg.get(n.get("diagnosis") or "unspecified", 0) + 1
+        if dg.get("not_followed"):
+            suggestions.append(f"{dg['not_followed']} 条信号的诊断是“规则对但没照做”：不要为它们加新规则。把对应规则挪到动作发生的地方"
+                               "（钩子点名要读的文档、工具返回值里的一句提醒、能机械判定的代码检查），或收窄成更可执行的一句。")
+        if dg.get("rule_wrong"):
+            suggestions.append(f"{dg['rule_wrong']} 条信号的诊断是“规则有错或过时”：优先处理。过时的规则会被照做并压过眼前的事实，提 NARROW 补适用前提，或直接 DEPRECATE。")
+        if dg.get("unspecified", 0) > len(open_notes) / 2:
+            suggestions.append("多数未处理信号没有诊断。归并时先给每条判一下：规则对但没照做 / 规则有错 / 没有规则 / 不是规则的问题——四种的下一步完全不同，"
+                               "以后记信号时带上 kb_note 的 diagnosis。")
     if sig.get("post_edits"):
         pe = sig["post_edits"]
         suggestions.append(f"近 {days} 天有 {len(pe)} 处自动生效的内容在 24 小时内被改写 ≥30%（{'、'.join(p['file'].split('/')[-1] for p in pe[:4])}）："
@@ -4104,6 +4532,35 @@ def meta_review(days: int = 30) -> dict:
         ledger = rule_ledger(max(int(days), 90))
     except Exception:
         ledger = {"items": [], "counts": {}, "workarounds": []}
+    for k in ("retire_candidates", "budget"):
+        ledger.setdefault(k, [] if k == "retire_candidates" else {"limit": None, "live": {}, "full": []})
+    if ledger["retire_candidates"]:
+        suggestions.append(f"回放显示 {len(ledger['retire_candidates'])} 条规则去掉后也不再出错（{'、'.join(ledger['retire_candidates'][:6])}）："
+                           "当前模型下可能已经不需要。把回放补到 5 次，仍然零复发就提 DEPRECATE；涉及数据安全和事实底线的条目不按这条退役。")
+    if ledger["budget"]["full"]:
+        suggestions.append(f"元认知文档条目已到上限（{ledger['budget']['limit']} 条）：{'、'.join(ledger['budget']['full'])}。"
+                           "再新增必须同批合并或停用一条；先看长期没有信号、已由工具层承担、或回放不再复现的条目。")
+    try:
+        paired = paired_summary(max(int(days), PAIRED_WINDOW_DAYS))
+    except Exception:  # noqa: BLE001  汇总算不出来不影响复盘
+        paired = {"window_days": PAIRED_WINDOW_DAYS, "cases": 0, "counts": {}, "items": [], "negative_flips": [], "suspect_docs": []}
+    if paired["negative_flips"]:
+        shaky = [f["case"] for f in paired["negative_flips"] if not f["stable"]]
+        names = "、".join(str(d["path"]).split("/")[-1] for d in paired["suspect_docs"][:4]) or "带知识库时没有读任何文档"
+        suggestions.append(f"任务级配对回放里有 {len(paired['negative_flips'])} 个任务“不带知识库能做对、带了反而做错”"
+                           f"（{'、'.join(f['case'] for f in paired['negative_flips'][:6])}）。嫌疑文档（做错的那几次读过的）：{names}，"
+                           "完整清单见 paired_replay.suspect_docs。这只是提示，不要据此自动改文档："
+                           + (f"其中 {'、'.join(shaky[:4])} 两边结果还不稳定，先重跑确认；" if shaky else "")
+                           + "逐篇看是过期、互相矛盾，还是高度相关但不含答案，确诊后再按条修订或用融合提案改。")
+    try:
+        stale = stale_refs()["stale"]
+    except Exception:
+        stale = []
+    if stale:
+        suggestions.append(f"规则文件里有 {len(stale)} 处指路已经失效（{'、'.join(x['ref'] for x in stale[:4])}）：过时的指路比没有更糟，会被照着做。用 NARROW 改掉或删掉。")
+    unverified = [{"doc": k, **{f: v.get(f) for f in ("missing", "unknown", "missing_ids", "at")}} for k, v in _source_checks().items() if v.get("missing")]
+    if unverified:
+        suggestions.append(f"{len(unverified)} 篇调研里有查不到的出处（见 source_checks）：引用它们的结论按未核实对待，不要据此新增规则。")
     if ledger["counts"].get("unlabeled"):
         suggestions.append(f"规则台账里有 {ledger['counts']['unlabeled']} 条元认知条目还没标类别：用 ledger_label 标成 domain_invariant（你的私有约定）"
                            "或 model_workaround（弥补模型短板），换主力模型时只对后者做成组关闭回放。")
@@ -4134,14 +4591,17 @@ def meta_review(days: int = 30) -> dict:
         "suggestions": suggestions,
         "regression_candidates": regress[-10:],
         "ledger": {"counts": ledger["counts"], "workarounds": ledger["workarounds"],
-                   "top_harmful": [r for r in ledger["items"] if r["harmful"]][:8]},
+                   "top_harmful": [r for r in ledger["items"] if r["harmful"]][:8],
+                   "retire_candidates": ledger["retire_candidates"], "budget": ledger["budget"]},
+        "stale_refs": stale, "source_checks": unverified,
         "replay": {"cases": len(cases), "corrections_without_case": [n["id"] for n in replay_todo][:20]},
+        "paired_replay": paired,
         "evidence_docs": EVIDENCE_DOCS,
         "how_to_revise": ("据此修订元认知时：先 kb_read 目标文档和《RSI 防退化与跨模型演进通则》（kb-20261213-004），"
                           "提完补丁请用另一家的模型审（你是 Claude 就交给 Codex，反之亦然）：同一模型自审会放过自己的盲区；"
                           "有起源案例的条目再用 meta-replay.py 做“无补丁 / 有补丁”各 3 次对照；"
-                          "并按议题读 evidence_docs 里对应的调研依据（评测 006、按条修订 007、写入护栏 008、钩子 009、生命周期与冷门 010、燃料回放与硬化 kb-20261214-003）；"
-                          "已编号的元认知文档（[g-..]/[r-..]）只能用 kb_propose 的 ops 按条修订（ADD/NARROW/MERGE/DEPRECATE，每批 ≤3 条，核心区不可动），body 写修订理由，target_kb_id 填目标 kb_id，sources 写明依据的信号；只基于单一信号的修改标为候选、不升格；"
+                          "并按议题读 evidence_docs 里对应的调研依据（评测 006、按条修订 007、写入护栏 008、钩子 009、生命周期与冷门 010、燃料回放与硬化 kb-20261214-003、因果度量 kb-20261216-001、调研核实 002、信号归因与证据闸门 003、规则放在哪 004、记忆巩固 005）；"
+                          "已编号的元认知文档（[g-..]/[r-..]）只能用 kb_propose 的 ops 按条修订（ADD/NARROW/MERGE/DEPRECATE，每批 ≤3 条；新增要过证据闸门，条目到上限后进一条必须退一条），body 写修订理由，target_kb_id 填目标 kb_id，sources 写明依据的信号；只基于单一信号的修改标为候选、不升格；"
                           "不放宽已有门禁；改完重跑黄金题集，命中率不得下降。ComfyUI 的 16 号规范按 CV skill 流程修订。"),
     }
 
@@ -4187,12 +4647,14 @@ def inbox_autoapply(host: str = "auto") -> dict:
 
 ACTIONS = {
     "inbox_autoapply": inbox_autoapply,
+    "verify_sources": verify_sources, "stale_refs": stale_refs,
     "meta_note": meta_note,
     "rule_ledger": rule_ledger,
     "lag_metrics": lag_metrics,
     "friction_summary": friction_summary,
     "ledger_label": ledger_label,
     "replay_case_add": replay_case_add,
+    "paired_summary": paired_summary,
     "review_pending": review_pending,
     "meta_review": meta_review,
     "hook_probe": hook_probe,

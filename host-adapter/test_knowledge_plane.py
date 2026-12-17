@@ -700,5 +700,293 @@ class PolicyTest(unittest.TestCase):
 
 
 
+class EvidenceGateTest(unittest.TestCase):
+    """2026-12-16：不设人工闸门之后，新增规则要过证据闸门和条目预算；信号带四分诊断；台账接回放裁决；出处核对。"""
+    setUp = KnowledgePlaneTest.setUp
+    tearDown = KnowledgePlaneTest.tearDown
+
+    def _rules_doc(self, n=2):
+        body = "".join(f"- [g-{i:02d}] 第 {i} 条。\n" for i in range(1, n + 1))
+        (self.vault / "wiki/元规则.md").write_text(
+            f"---\nid: kb-20261213-050\ntype: rule\nstatus: active\nsources: []\n---\n# 元规则\n\n## 一、写\n{body}", encoding="utf-8")
+        _git(self.vault, "add", "-A"); _git(self.vault, "commit", "-qm", "rules")
+        cfg = self.kp.load_config(); cfg["write"]["auto_accept"] = True; self.kp._save_config(cfg)
+        self.kp.index_build(full=True, vectors=False)
+
+    def _note(self, nid, day, host="claude", kind="correction", **extra):
+        f = self.vault / self.kp.NOTES_LOG
+        f.parent.mkdir(parents=True, exist_ok=True)
+        row = {"id": nid, "at": f"{day}T10:00:00+08:00", "kind": kind, "text": "一条用于测试的信号", "rules": ["g-01"], "host": host,
+               "source": "agent", **extra}
+        with f.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+        return f"note:{nid}"
+
+    def test_backfilled_notes_count_on_the_day_they_happened_and_never_twice(self):
+        """从历史对话补记（mine-friction.py）：按发生那天算独立证据；同一事件编号只记一次。"""
+        a = self.kp.meta_note("历史回溯：讲解视频没用上库里提炼的讲解风格", kind="correction", rules=["g-01"], host="antigravity",
+                              occurred_at="2026-12-13T06:26:25-08:00", event="f-b2e34e93a0", diagnosis="rule_missing")
+        b = self.kp.meta_note("历史回溯：讲解手册没按讲解协议写，用户看不懂", kind="correction", rules=["g-01"], host="claude",
+                              occurred_at="2026-12-15T06:30:19-08:00", event="f-689a0333ec", diagnosis="rule_missing")
+        self.assertTrue(a["ok"] and b["ok"])
+        again = self.kp.meta_note("同一件事换了个说法再记一遍也不行", kind="correction", rules=["g-01"], host="antigravity",
+                                  occurred_at="2026-12-13T06:26:25-08:00", event="f-b2e34e93a0")
+        self.assertTrue(again["duplicate"])
+        self.assertEqual(again["id"], a["id"])
+        rows = [json.loads(l) for l in (self.vault / self.kp.NOTES_LOG).read_text(encoding="utf-8").splitlines()]
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(rows[0]["occurred_at"], "2026-12-13T06:26:25-08:00")
+        self.assertNotEqual(rows[0]["at"][:10], "2026-12-13")  # at 仍是写入时间：复盘的“近 30 天”窗口照常看得到
+        ev = self.kp._evidence_units(rows)
+        self.assertEqual((ev["units"], ev["days"], ev["hosts"], ev["score"]), (2, 2, 2, 4.0))
+        # 没有 occurred_at 的老信号照旧按写入时间算
+        self.assertEqual(self.kp.note_day({"at": "2026-12-16T05:00:00-08:00"}), "2026-12-16")
+        with self.assertRaises(ValueError):
+            self.kp.meta_note("发生时间写成了乱码的一条信号", host="claude", occurred_at="上周三")
+        with self.assertRaises(ValueError):
+            self.kp.meta_note("发生时间在未来的一条信号用于测试", host="claude", occurred_at="2099-01-01T00:00:00+08:00")
+        with self.assertRaises(ValueError):
+            self.kp.meta_note("事件编号带空格的一条信号用于测试", host="claude", event="f 1")
+
+    def _add(self, sources, **op):
+        return self.kp.propose("加一条", "理由：同类情况反复出现。", host="claude", target_kb_id="kb-20261213-050", sources=sources,
+                               ops=[{"op": "ADD", "after": "g-01", "text": "When 新情况 → Do 新动作。", **op}], explain="讲解" * 50)
+
+    def test_add_needs_independent_evidence(self):
+        self._rules_doc()
+        with self.assertRaisesRegex(ValueError, "evidence_insufficient"):
+            self._add([])
+        # 同一天纠正三次只算一个独立证据
+        same_day = [self._note(f"n-0000000{i}", "2026-12-10") for i in range(3)]
+        with self.assertRaisesRegex(ValueError, "evidence_insufficient"):
+            self._add(same_day)
+        ok = self._add(same_day + [self._note("n-00000009", "2026-12-12")])
+        self.assertTrue(ok["applied"], ok)
+        self.assertEqual((ok["evidence"]["basis"], ok["evidence"]["units"], ok["evidence"]["days"]), ("repeated", 2, 2))
+        self.assertEqual(ok["evidence"]["live_rules"]["after"], 3)
+
+    def test_cross_host_and_hard_one_shot(self):
+        self._rules_doc()
+        two_hosts = [self._note("n-000000a1", "2026-12-10", kind="gap"), self._note("n-000000a2", "2026-12-10", host="codex")]
+        self.assertEqual(self._add(two_hosts)["evidence"]["basis"], "cross_host")
+        one = [self._note("n-000000b1", "2026-12-11")]
+        with self.assertRaisesRegex(ValueError, "evidence_insufficient"):
+            self._add(one)
+        self.assertEqual(self._add(one, severity="hard")["evidence"]["basis"], "hard_one_shot")
+        weak = [self._note("n-000000c1", "2026-12-12", kind="gap")]  # AI 自检没有锚在用户原话上，不能走硬底线
+        with self.assertRaisesRegex(ValueError, "evidence_insufficient"):
+            self._add(weak, severity="hard")
+
+    def test_not_followed_signals_do_not_buy_a_new_rule(self):
+        self._rules_doc()
+        src = [self._note("n-000000d1", "2026-12-10", diagnosis="not_followed"), self._note("n-000000d2", "2026-12-12", diagnosis="not_followed")]
+        with self.assertRaisesRegex(ValueError, "evidence_points_to_compliance"):
+            self._add(src)
+        # 收窄不设闸门：把原条目写得更可执行正是该做的
+        p = self.kp.propose("收窄", "理由：没被照做。", host="claude", target_kb_id="kb-20261213-050", sources=src,
+                            ops=[{"op": "NARROW", "id": "g-01", "text": "When 要写入 → Do 先读说明书。"}], explain="讲解" * 50)
+        self.assertTrue(p["applied"], p)
+        self.assertEqual(p["evidence"]["basis"], "not_required")
+
+    def test_rule_budget_is_zero_sum(self):
+        self._rules_doc(n=3)
+        cfg = self.kp.load_config(); cfg["write"]["rule_budget"] = 3; self.kp._save_config(cfg)
+        src = [self._note("n-000000e1", "2026-12-10"), self._note("n-000000e2", "2026-12-12")]
+        with self.assertRaisesRegex(ValueError, "rule_budget_exceeded"):
+            self._add(src)
+        p = self.kp.propose("进一退一", "理由：第 3 条已由工具层承担。", host="claude", target_kb_id="kb-20261213-050", sources=src, explain="讲解" * 50,
+                            ops=[{"op": "ADD", "after": "g-01", "text": "When 新情况 → Do 新动作。"}, {"op": "DEPRECATE", "id": "g-03", "reason": "已由工具层承担"}])
+        self.assertTrue(p["applied"], p)
+        self.assertEqual(p["evidence"]["live_rules"], {"before": 3, "after": 3, "budget": 3})
+
+    def test_diagnosis_is_validated_and_not_rule_scores_zero(self):
+        with self.assertRaisesRegex(ValueError, "note_diagnosis"):
+            self.kp.meta_note("一条诊断写错了的信号用于测试", kind="gap", host="claude", diagnosis="whatever")
+        r = self.kp.meta_note("用户问了一个库里本来就没有的冷门参数", kind="gap", rules=["g-01"], host="claude", diagnosis="not_rule")
+        self.assertTrue(r["ok"]); self.assertIn("不计分", r["note"])
+        self.assertEqual(self.kp.note_weight({"kind": "correction", "diagnosis": "not_rule"}), 0.0)  # 用户纠正也一样不计分
+        r2 = self.kp.meta_note("规则写着一律精简，用户这次要展开论证", kind="conflict", rules=["g-01"], host="claude", diagnosis="rule_wrong")
+        root = self.vault
+        ev = self.kp.evidence_of(root, [f"note:{r['id']}", f"note:{r2['id']}", "note:n-ffffffff"])
+        self.assertEqual((ev["units"], ev["score"], ev["unknown_notes"]), (1, 0.5, ["n-ffffffff"]))
+        sug = "\n".join(self.kp.meta_review(30)["suggestions"])
+        self.assertIn("规则有错或过时", sug)
+
+    def test_ledger_reads_replay_verdicts(self):
+        (self.vault / "wiki/元规则.md").write_text("---\nid: kb-meta-003\ntype: rule\nstatus: active\n---\n# 说明书\n\n- [g-01] 甲。\n- [g-02] 乙。\n", encoding="utf-8")
+        _git(self.vault, "add", "-A"); _git(self.vault, "commit", "-qm", "guide")
+        self.kp.index_build(full=True, vectors=False)
+        for rid in ("g-01", "g-02"):
+            self.kp.replay_case_add(f"{rid} 的出事原话", {"type": "contains", "value": "x"}, rules=[rid], host="claude")
+        c1, c2 = [c["id"] for c in self.kp._read_replay_cases(self.vault)]
+        rows = [{"case": c1, "runs": 3, "conditions": {"A": {"pass": 0, "fail": 3}, "B": {"pass": 3, "fail": 0}}},
+                {"case": c2, "runs": 3, "conditions": {"A": {"pass": 3, "fail": 0}, "B": {"pass": 3, "fail": 0}}}]
+        self.kp.REPLAY_RESULTS_PATH.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+        led = self.kp.rule_ledger(90)
+        by = {r["rule"]: r for r in led["items"]}
+        self.assertEqual((by["g-01"]["replay_verified"], by["g-01"]["replay_unreproduced"]), (1, 0))
+        self.assertEqual(led["retire_candidates"], ["g-02"])
+        self.assertIn("去掉后也不再出错", "\n".join(self.kp.meta_review(30)["suggestions"]))
+
+    def test_paired_outcome_four_quadrants(self):
+        po, T, F = self.kp.paired_outcome, True, False
+        self.assertEqual(po([T], [T])["outcome"], "both_pass")
+        self.assertEqual(po([F], [F])["outcome"], "both_fail")
+        self.assertEqual(po([F, F, T], [T, T, T])["outcome"], "kb_helps")
+        hurt = po([T, T, T], [F, F, F])
+        self.assertEqual((hurt["outcome"], hurt["label"], hurt["stable"]), ("kb_hurts", "带了反而错", True))
+        shaky = po([T, T, F], [F, F, T])  # 多数判定，但不算稳定
+        self.assertEqual((shaky["outcome"], shaky["stable"]), ("kb_hurts", False))
+        self.assertEqual(po([T, None, None], [F, F, None])["stable"], False)  # 有作废的运行也不算稳定
+        self.assertEqual(po([None], [T])["outcome"], "inconclusive")  # 一边没有有效运行
+        self.assertEqual(po([T, F], [T, T])["outcome"], "inconclusive")  # 一边对错打平
+        self.assertEqual(po([T, T, T], [F, F, F])["with_kb"], {"pass": 0, "fail": 3, "invalid": 0})
+        # 先各跑 1 次：一致就停，不一致或没判出来就补跑
+        pd = self.kp.paired_disagree
+        self.assertFalse(pd([T], [T]))
+        self.assertFalse(pd([F], [F]))
+        self.assertTrue(pd([T], [F]))
+        self.assertTrue(pd([T], [None]))
+        self.assertTrue(pd([], [T]))
+
+    def test_paired_suspects_lists_docs_read_in_failed_runs(self):
+        runs = [{"pass": False, "reads": ["Read: wiki/过期.md", "Read: AGENTS.md", "Grep: 关键词", "Read: wiki/过期.md"]},
+                {"pass": False, "reads": ["Read: wiki/过期.md"]},
+                {"pass": True, "reads": ["Read: AGENTS.md", "Read: wiki/别的.md"]},
+                {"pass": None, "reads": ["Read: wiki/作废的运行.md"]}]
+        sus = self.kp.paired_suspects(runs)
+        self.assertEqual(sus, [{"path": "wiki/过期.md", "failed_runs": 2, "passed_runs": 0},
+                               {"path": "AGENTS.md", "failed_runs": 1, "passed_runs": 1}])
+        self.assertEqual(self.kp.paired_suspects([{"pass": True, "reads": ["Read: a.md"]}]), [])
+
+    def test_paired_results_feed_meta_review_without_touching_patch_verdicts(self):
+        import datetime
+        now = datetime.datetime.now().astimezone()
+        at = lambda d: (now - datetime.timedelta(days=d)).isoformat(timespec="seconds")  # noqa: E731
+        arm = lambda p, f: {"pass": p, "fail": f, "invalid": 0, "runs": []}  # noqa: E731
+        rows = [
+            {"case": "c-old", "runs": 3, "conditions": {"A": {"pass": 0, "fail": 3}, "B": {"pass": 3, "fail": 0}}},
+            {"kind": "paired", "case": "c-old", "at": at(1), "outcome": "kb_helps", "stable": True,
+             "arms": {"without_kb": arm(0, 3), "with_kb": arm(3, 0)}},
+            {"kind": "paired", "case": "c-hurt", "at": at(5), "outcome": "both_pass", "stable": True,
+             "arms": {"without_kb": arm(1, 0), "with_kb": arm(1, 0)}},
+            {"kind": "paired", "case": "c-hurt", "at": at(2), "outcome": "kb_hurts", "stable": False, "prompt_head": "帮我排个期",
+             "arms": {"without_kb": arm(3, 0), "with_kb": arm(1, 2)},
+             "suspects": [{"path": "wiki/过期排期法.md", "failed_runs": 2, "passed_runs": 0}]},
+            {"kind": "paired", "case": "c-ancient", "at": at(200), "outcome": "kb_hurts", "stable": True,
+             "arms": {"without_kb": arm(3, 0), "with_kb": arm(0, 3)}},
+            # 故意带上 conditions：有 kind=paired 就不能被当成补丁裁决
+            {"kind": "paired", "case": "c-trap", "at": at(1), "outcome": "both_fail", "stable": True,
+             "arms": {"without_kb": arm(0, 1), "with_kb": arm(0, 1)},
+             "conditions": {"A": {"pass": 0, "fail": 3}, "B": {"pass": 3, "fail": 0}}},
+        ]
+        self.kp.REPLAY_RESULTS_PATH.parent.mkdir(parents=True, exist_ok=True)
+        self.kp.REPLAY_RESULTS_PATH.write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in rows) + "\n", encoding="utf-8")
+        verdicts = self.kp._replay_verdicts()
+        self.assertEqual(set(verdicts), {"c-old"})  # 配对结果不进补丁裁决
+        self.assertEqual(verdicts["c-old"]["verdict"], "verified")
+        ps = self.kp.paired_summary(90)
+        self.assertEqual(ps["cases"], 3)  # 每案例只取最近一次；200 天前的不算
+        self.assertEqual((ps["counts"]["kb_helps"], ps["counts"]["kb_hurts"], ps["counts"]["both_fail"], ps["counts"]["both_pass"]), (1, 1, 1, 0))
+        self.assertEqual([f["case"] for f in ps["negative_flips"]], ["c-hurt"])
+        self.assertEqual(ps["suspect_docs"][0]["path"], "wiki/过期排期法.md")
+        mr = self.kp.meta_review(30)  # 复盘窗口 30 天，配对汇总仍看 90 天
+        self.assertEqual(mr["paired_replay"]["window_days"], 90)
+        hint = next(s for s in mr["suggestions"] if "带了反而做错" in s)
+        self.assertIn("过期排期法.md", hint)
+        self.assertIn("不要据此自动改文档", hint)
+        self.assertIn("先重跑确认", hint)  # 不稳定的要先确认
+        self.kp.REPLAY_RESULTS_PATH.write_text(json.dumps(rows[0]) + "\n", encoding="utf-8")
+        mr = self.kp.meta_review(30)
+        self.assertEqual(mr["paired_replay"]["cases"], 0)
+        self.assertFalse(any("带了反而做错" in s for s in mr["suggestions"]))
+
+    def test_task_case_resolves_commit_before_task(self):
+        first = _git(self.vault, "rev-parse", "--short", "HEAD").stdout.strip()
+        env = dict(os.environ, GIT_COMMITTER_DATE="2026-12-10T12:00:00+00:00", GIT_AUTHOR_DATE="2026-12-10T12:00:00+00:00")
+        subprocess.run(["git", "-C", str(self.vault), "commit", "-q", "--amend", "--no-edit"], env=env, check=True)
+        early = _git(self.vault, "rev-parse", "--short", "HEAD").stdout.strip()
+        (self.vault / "wiki/事后排错笔记.md").write_text("---\nid: kb-20261213-050\ntype: note\nstatus: draft\n---\n# 事后写的\n", encoding="utf-8")
+        _git(self.vault, "add", "-A"); _git(self.vault, "commit", "-qm", "事后笔记")
+        self.assertNotEqual(first, "")
+        with self.assertRaises(ValueError):
+            self.kp.replay_case_add("帮我排个期", {"type": "contains", "value": "x"}, host="claude", kind="weird")
+        with self.assertRaises(ValueError):
+            self.kp.replay_case_add("帮我排个期", {"type": "contains", "value": "x"}, host="claude", kind="task", task_at="上周")
+        with self.assertRaises(ValueError):  # 任务早于知识库第一个提交
+            self.kp.replay_case_add("帮我排个期", {"type": "contains", "value": "x"}, host="claude", kind="task", task_at="2020-01-01T00:00:00+00:00")
+        res = self.kp.replay_case_add("帮我排个期", {"type": "contains", "value": "x"}, host="claude", kind="task",
+                                      task_at="2026-12-11T00:00:00+00:00")
+        self.assertTrue(res["ok"])
+        self.kp.replay_case_add("老式起源案例", {"type": "contains", "value": "x"}, host="claude")
+        task, origin = self.kp._read_replay_cases(self.vault)
+        self.assertEqual((task["kind"], task["base_commit"]), ("task", early))  # 取任务之前的提交，不含事后笔记
+        self.assertTrue(task["task_at"].startswith("2026-12-11"))
+        self.assertNotIn("kind", origin)  # 老格式不变
+
+    def test_paired_rounds_escalate_only_on_disagreement(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("meta_replay", HERE / "meta-replay.py")
+        mr = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mr)
+
+        def script(answers):
+            seen = []
+            def run_arm(arm):
+                seen.append(arm)
+                return {"pass": answers[arm][sum(1 for s in seen if s == arm) - 1]}
+            return run_arm, seen
+
+        run_arm, seen = script({"without_kb": [True], "with_kb": [True]})
+        a, b, esc = mr.paired_rounds(run_arm, 3)
+        self.assertEqual((len(a), len(b), esc, seen), (1, 1, False, ["without_kb", "with_kb"]))  # 一致：只花 2 次调用
+        run_arm, seen = script({"without_kb": [True, True, True], "with_kb": [False, False, True]})
+        a, b, esc = mr.paired_rounds(run_arm, 3)
+        self.assertEqual((len(a), len(b), esc, len(seen)), (3, 3, True, 6))  # 不一致：补到各 3 次
+        self.assertEqual(self.kp.paired_outcome([r["pass"] for r in a], [r["pass"] for r in b])["outcome"], "kb_hurts")
+        run_arm, seen = script({"without_kb": [None, True, True], "with_kb": [True, True, True]})
+        self.assertEqual(len(mr.paired_rounds(run_arm, 3)[0]), 3)  # 没判出来也补跑
+        run_arm, seen = script({"without_kb": [True], "with_kb": [False]})
+        self.assertEqual(len(mr.paired_rounds(run_arm, 1)[0]), 1)  # --runs 1 不补
+        # 越界读取：Grep 的搜索目录在 path 里，也要认出来
+        out = json.dumps({"type": "assistant", "message": {"content": [
+            {"type": "tool_use", "name": "Grep", "input": {"pattern": "黄金题", "path": "/live/kb/wiki"}},
+            {"type": "tool_use", "name": "Read", "input": {"file_path": "/tmp/work/wiki/a.md"}}]}}) + "\n" + json.dumps({"type": "result", "result": "答"})
+        got = mr.parse_stream(out, Path("/tmp/work"), ("/live/kb/",))
+        self.assertEqual((got["answer"], got["reads"], got["leaks"]), ("答", ["Grep: 黄金题", "Read: wiki/a.md"], ["/live/kb/wiki"]))
+
+    def test_stale_refs_and_conflict_rule(self):
+        (self.vault / "AGENTS.md").write_text("# 宪章\n\n先读 `wiki/防退化通则.md`，再看 `meta/不存在的文件.md`。\n", encoding="utf-8")
+        st = self.kp.stale_refs()["stale"]
+        self.assertEqual([(x["doc"], x["ref"]) for x in st], [("AGENTS.md", "meta/不存在的文件.md")])
+        self.assertIn("以后者为准", self.kp.read(path="wiki/防退化通则.md", host="claude")["conflict_rule"])
+        self.assertIn("conflict_rule", self.kp.search("经验库为什么会退化", host="claude"))
+
+    def test_verify_sources_marks_missing_ids(self):
+        (self.vault / "wiki/调研.md").write_text(
+            "---\nid: kb-20261213-077\ntype: research\nstatus: draft\n---\n# 调研\n\n见 arXiv:2307.03172 与 arxiv.org/abs/9999.99999，另见 DOI: 10.1016/0378-2166(90)90082-O）。\n", encoding="utf-8")
+        self.kp.index_build(full=True, vectors=False)
+        self.assertIn("还没有做过存在性核对", self.kp.read(kb_id="kb-20261213-077")["source_check"]["note"])
+        seen = []
+
+        def fake(url, timeout=20):
+            seen.append(url)
+            if "2307.03172" in url:
+                return 200, json.dumps({"data": {"attributes": {"titles": [{"title": "Lost in the Middle"}], "publicationYear": 2023}}})
+            if "doi.org/api/handles" in url:
+                return 200, '{"responseCode":1}'
+            return 404, ""
+        orig, self.kp._http_get = self.kp._http_get, fake
+        try:
+            r = self.kp.verify_sources(kb_id="kb-20261213-077", claims={"2307.03172": "Liu 等，中间迷失"})
+        finally:
+            self.kp._http_get = orig
+        self.assertEqual((r["checked"], r["ok"], r["missing_ids"]), (3, 2, ["9999.99999"]))
+        self.assertTrue(any(u.endswith("10.1016/0378-2166(90)90082-O") for u in seen))  # 句末的全角括号不算进 DOI
+        self.assertEqual(r["detail"]["arxiv"]["2307.03172"]["title"], "Lost in the Middle")
+        self.assertIn("按未核实对待", self.kp.read(kb_id="kb-20261213-077")["source_check"]["note"])
+        self.assertEqual(self.kp.meta_review(30)["source_checks"][0]["missing_ids"], ["9999.99999"])
+
+
 if __name__ == "__main__":
     unittest.main()
