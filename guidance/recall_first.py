@@ -345,6 +345,15 @@ def select(repo,request,char_budget=None):
         except Exception:result.update(coverage='cursor_invalidated',errors=['cursor_scope_or_revision_changed']);return result
     loaded={(r.get('id'),r.get('revision'),r.get('content_sha256')) for r in request.get('loaded',[]) if isinstance(r,dict)}
     active_units=[unit for unit in repo.active_units() if unit.get('inject_default') is not False and not scoped_out(unit,task)]
+    # M3 偏好治理（PRD F6/F7）：三个开关默认关，关时读取结果与之前逐字节一致。
+    from preference_governance import governance_view, load_config as _gov_config, switch as _gov_switch, visible_to_host
+    _gov=_gov_config();_host=task.get('host') or task.get('host_id') or request.get('host')
+    _views={}
+    def _view(unit):
+        if unit['id'] not in _views:_views[unit['id']]=governance_view(unit,_gov)
+        return _views[unit['id']]
+    if _gov_switch('assistant_compensation_filter',_gov):
+        active_units=[unit for unit in active_units if visible_to_host(_view(unit),_host,_gov)]
     from profile_projection import stable_profile
     result['stable_profile']=stable_profile(active_units)
     ranked=rank(active_units,task)
@@ -410,6 +419,16 @@ def select(repo,request,char_budget=None):
             if next_offset is None:next_offset=index
             result['deferred'].append({'id':u['id'],'revision':u['revision'],'text':u.get('text',''),'applies_when':u.get('applies_when',[]),'exceptions':u.get('exceptions',[]),'effect_on_action':u.get('effect_on_action',''),'reason':'budget_requires_next_page','requires_read_before_dependent_action':True})
     refs={(u['id'],u['revision']) for u in result['included']+result['already_loaded_valid']}
+    if _gov_switch('governance_view_fields',_gov):
+        by_id={unit['id']:unit for unit in active_units}
+        for item in result['included']:
+            if item['id'] in by_id:item['governance']=_view(by_id[item['id']])
+    if _gov_switch('hard_predicates_always',_gov):
+        # 硬谓词：用户明确的禁令与“忘掉某事”，不参与相关度筛选，任何时候都给（只受审计状态与宿主可见性约束）。
+        result['hard_predicates']=[{'id':u['id'],'revision':u['revision'],'governance':_view(u),
+                                    'guidance_role':'user_hard_predicate','may_override_current_prompt':False}
+                                   for u in active_units if _view(u).get('kind')=='hard_predicate'
+                                   and (u.get('preference_audit') or {}).get('state') in {'approved','restricted'}]
     result['preference_candidates']=[{**item,'status':'candidate_requires_agent_judgment'} for item in result['included']]
     allowed={(u['id'],u['revision']) for u in active_units if (u.get('preference_audit') or {}).get('state') in {'approved','restricted'}}
     # A unit retired as a restatement of a reviewed unit is still reviewed

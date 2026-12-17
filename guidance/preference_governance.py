@@ -221,7 +221,9 @@ def infer_tier(unit: dict, source_projects: list[str] | None = None) -> dict:
     if level in {"task_local", "task"} or unit.get("nature") == "task_local":
         return {"tier": "situational", "basis": "task_local", "project_ids": [project_key(p) for p in projects],
                 "project_labels": [Path(p).name for p in projects]}
-    if len(projects) == 1:
+    explicit_global = level == "global" and unit.get("nature") in {"explicit_requirement", "declared_preference"}
+    if len(projects) == 1 and not explicit_global:
+        # 推断型且证据只来自一个项目：拿不准，先落情境层（F9）。用户明说的全局要求不因来源单一而降级。
         return {"tier": "situational", "basis": "single_source_project", "project_ids": [project_key(projects[0])],
                 "project_labels": [Path(projects[0]).name]}
     if level == "project_scoped":
