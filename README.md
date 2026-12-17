@@ -46,9 +46,9 @@ Most cross-agent memory tools squeeze conversations into flat summaries, dump ke
 3. **Token blowouts** — Traditional memory only has two settings: a thin summary or 10,000 words of raw transcript.
 4. **No lessons learned** — When an agent spends two hours climbing out of a pit, the next session or next tool falls right back in.
 
-**Evolving Profile (EP 6.2)** breaks all four walls with **7 engineered combos** running 100% locally on your machine:
+**Evolving Profile (EP 7.0)** breaks all four walls with **7 engineered combos** running 100% locally on your machine:
 
-| The 7 Combos of EP 6.2 | What It Replaces | What Changes in Practice |
+| The 7 Combos of EP (from 6.2, all carried into 7.0) | What It Replaces | What Changes in Practice |
 | :--- | :--- | :--- |
 | **01. Master Router + Layered Maps** | Blindly dumping memories into context | Scans topic map, preference map & task state first — **fewest tokens, most complete & cleanest memory** |
 | **02. 5D Conditional Preferences** | Flat `"user likes concise"` note | Real-time extraction across **5 dimensions** with explicit conditions, **`hard_guardrail`** & exceptions |
@@ -163,7 +163,7 @@ flowchart LR
         H3["Antigravity / Trae / MCP"]
     end
 
-    subgraph ControlPlane["Evolving Profile 6.2 Control Plane (127.0.0.1)"]
+    subgraph ControlPlane["Evolving Profile 7.0 Control Plane (127.0.0.1)"]
         MCP["Live-Reload MCP & Hook Bridge<br/>Prompt Binding · Schema/Failure Audit"]
         CTRL["QueryController (:12079)<br/>Navigate-First · Budgeted Recall · Readback"]
         PREF["5D Preference Engine (SQLite)<br/>Conditions · Guardrails · Immutable Revisions"]

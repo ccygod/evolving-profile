@@ -227,7 +227,7 @@ README 应该表达的就是这个差异：EP 难以被一个记忆后端替代�
 
 EP 是原创系统；早期存储原型参考了 MIT 协议的上游开源实现，完整版权声明与第三方致谢见 [NOTICE.md](../NOTICE.md)。完整变更见 [CHANGELOG-6.2.md](../CHANGELOG-6.2.md) · [CHANGELOG-6.1.md](../CHANGELOG-6.1.md) · [CHANGELOG-6.0.md](../CHANGELOG-6.0.md)，架构说明见 [docs/ARCHITECTURE-v6.md](ARCHITECTURE-v6.md)（历史 5.1 变更见 [CHANGELOG-5.1.md](../CHANGELOG-5.1.md)）。
 
-产品版本以 [VERSION](../VERSION) 为唯一权威，构建信息见 [发行清单](../config/release-manifest.json)。当前文档与代码所在的分支和标签见[发布记录](RELEASE-LEDGER.md)：`[[待发版补：发布分支与标签]]`；个人镜像见 [`ccygod/evolving-profile`](https://github.com/ccygod/evolving-profile)。
+产品版本以 [VERSION](../VERSION) 为唯一权威，构建信息见 [发行清单](../config/release-manifest.json)。当前文档与代码所在的分支和标签见[发布记录](RELEASE-LEDGER.md)：按 6.x 的惯例发布在 `main` 分支、标签为 `v7.0.0`；本地准备、PR、合并、Tag、GitHub Release 各阶段的实际状态以 7.0.0 条目为准；个人镜像见 [`ccygod/evolving-profile`](https://github.com/ccygod/evolving-profile)。
 
 | 能力 | 当前成熟度与证据 | 仍需验证 |
 | --- | --- | --- |

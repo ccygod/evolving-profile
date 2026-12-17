@@ -4,13 +4,12 @@
 
 This guide targets a new **local macOS installation**. Linux needs platform
 prerequisites checked; native Windows and cloud-host access are not certified.
-The product version is read from [VERSION](../VERSION), which is `5.1.4` in this
-checkout. The current candidate documentation and code are on `release/5.1.4`;
-that branch is the source for this working tree. The immutable `v5.1.4` tag is an
-earlier candidate baseline, and a GitHub Release with downloadable assets has not
-been created. No private Bank, provider account, transcript or model weights are bundled.
+The product version is read from [VERSION](../VERSION), which is `7.0.0` in this
+checkout. The actual state of each release stage (branch, PR, tag, GitHub Release) is
+what the [release ledger](RELEASE-LEDGER.md) says; the old `v5.1.x` tags are historical
+baselines only. No private Bank, provider account, transcript or model weights are bundled.
 
-Use this checkout's `release/5.1.4` branch or a named verified archive; read VERSION
+Use the source at the same commit as this document, or a named verified archive (the historical 5.1.4 candidate steps are in [candidate setup](CANDIDATE-SETUP.md)); read VERSION
 and the release manifest before starting. Do not silently substitute the older tag.
 After setup, the Agent also needs [daily operating guidance](AGENT-USAGE.md).
 After verifying the actual running candidate directory, complete the explicit
@@ -424,8 +423,8 @@ database versions before restoring. UI backup retention does not replace this
 first verified recovery drill. Inspect the cloud toggle on a new install: some
 legacy no-file defaults show a WPS mirror enabled, which does not install an
 uploader. Leave cloud disabled when not chosen; do not start cloud jobs from
-that prefilled state. An installed prior 5.1.x runtime may legitimately differ
-from a staged 5.1.4 candidate checkout: the live source-of-truth integration audit is opt-in
+that prefilled state. An installed older runtime may legitimately differ
+from a staged newer checkout: the live source-of-truth integration audit is opt-in
 (`EP_TEST_LIVE_STATE_AUDIT=1`), not permission to mutate live state to pass tests.
 
 ## Upgrading to 7.0
@@ -444,14 +443,14 @@ Everything new in 7.0 sits behind a switch, so **updating the code alone does no
 5. **Enable write-path and retrieval switches one by one** (API environment file; restart the API and workers afterwards): first `EVOLVING_PROFILE_API_MEMORY_SUPERSESSION_ENABLED=true`,
    then as needed `EVOLVING_PROFILE_API_RECALL_CJK_BM25`, `..._RECALL_VALUE_CHANNEL`, `..._RECALL_SEMANTIC_EXACT`, `..._RECALL_FUSION_WEIGHTS`, `..._MENTAL_MODEL_ENTRIES`.
    What each does and what turning it off means is in [CONFIG-REFERENCE.md](CONFIG-REFERENCE.md). The gain from the retrieval switches is an **offline estimate**; re-measure with your own question bank after enabling.
-   Switches that need a preparation step before they mean anything: the embedding guards (stamp the bank first), `MENTAL_MODEL_ENTRIES` (paginate once), `DERIVED_LIFECYCLE_FILTER` (turn it on together with the supersession switch and after your own consoles or scripts pass `include_superseded=true` where they need history), the process-memory journal (schedule the nightly compaction). See [Operating the 7.0 additions](#operating-the-70-additions).
+   Switches that need a preparation step before they mean anything: the embedding guards (stamp the bank first), `MENTAL_MODEL_ENTRIES` (paginate once), `DERIVED_LIFECYCLE_FILTER` (it takes effect automatically when the supersession switch is on; first make your own consoles or scripts pass `include_superseded=true` where they need history), the process-memory journal (schedule the nightly compaction). See [Operating the 7.0 additions](#operating-the-70-additions).
 6. **Back-filling existing data is a separate manual step**: supersession marks for duplicate memories, model verdicts on conflicting pairs, preference clean-up and failed-ledger clean-up each have a command-line tool.
    **They are dry-run by default and write nothing without `--apply`**, work in batches, resume from a checkpoint and roll back per batch. Read the dry-run report and the token estimate first; they spend background model budget (see the unified entry and the budget guard).
 7. **Background model calls**: scripts outside the API process now go through one entry, and a background call is refused when the budget is exhausted (exit code 75, rerun to resume).
    A script of your own that calls a model endpoint directly is caught by the guard test; switch it to `call_model` in `guidance/llm_budget_guard.py`.
 8. **Knowledge-base backup**: `scripts/backup-kb-bundles.py` packs each git repository mounted in the knowledge plane into a bundle for the daily backup; `ep-health-watch.py` checks its status file.
 9. **Rollback**: turn the switch off and restart; use `--rollback <batch>` on the batch tools; delete the `delivery` section to return to `legacy`. The migrations need no rollback (their downgrades never delete data). Two data-layer steps are needed before going back to **pre-7.0 code** if you used the journal or the supersession chain: fold the process-memory journal back with `host-adapter/process-journal.py compact`, and move retracted or merged observations (`supersession_scope IN ('retracted','merged')`) out of the way, because old code has no lifecycle filter and would return them. `scripts/release-rollback-plan.py` prints the file part of a rollback plus these two data-layer steps in a section that only prints by default (`ROLLBACK_DATA_PREP=1` also runs the journal compaction; the SQL that exports and deletes retracted observations is printed for you to run and the delete is never executed by the script); it checks the target directories first and needs the deploy-record root as an explicit input (`EP_DEPLOY_MANIFESTS_ROOT` or `--manifests`).
-10. The commit-gate hook for the memory-side evaluation is **never installed automatically**; see section 7 of [EVALUATION.md](EVALUATION.md) if you want it.
+10. The gate hook for the memory-side evaluation is **never installed automatically**. If you want it, run `python3 scripts/install-eval-gate-hook.py`: dry-run by default, showing the target path and action; `--apply` installs a `pre-push` hook, `--uninstall --apply` removes it, `--print-hook` prints the hook. The hook blocks a push only when the gate explicitly prints `REJECT`; a time-out (`EP_EVAL_GATE_TIMEOUT`, 180 seconds by default), an unreachable evaluation service, unreadable output or insufficient evidence all let the push through with a notice; `EP_EVAL_GATE_SKIP=1` skips it and `EP_EVAL_GATE_PYTHON` picks the interpreter. The hook directory is shared by all work trees and a `pre-push` hook installed by someone else is never overwritten. See section 7 of [EVALUATION.md](EVALUATION.md).
 
 ## Day-boundary time zone
 
@@ -471,16 +470,19 @@ Everything in this section is optional and off or dry-run unless stated. Paths a
 
 ### Batch tools
 
-All of them are **dry-run unless `--apply` is given**, work in batches, resume from a checkpoint, and write what they changed so a batch can be undone. They spend background model budget only where the table says so. Always pass `--expect-db <database name>` to the ones that write (three of them accept its absence; do not rely on that).
+All of them are **dry-run unless `--apply` is given**, work in batches, resume from a checkpoint, and write what they changed so a batch can be undone. They spend background model budget only where the table says so. Always pass `--expect-db <database name>` to the ones that write (the write modes of `supersession_backfill`, `failure_ledger` and `mental_model_paginate` exit before connecting without it).
 
 | Tool | What it does | Needs a model | Undo |
 | --- | --- | --- | --- |
-| `api/tools/supersession_backfill.py` | Marks duplicate memories as superseded (`--apply duplicates`); asks the model to adjudicate numerically conflicting pairs (`--apply adjudicate`, with a call cap and a screen that drops pairs which are not really the same attribute; a numeric value that is not a version is annotated as conflict instead of hidden, and a version step that is implausible for one subject is kept as conflict). Read the dry-run's pair count and token estimate first | `adjudicate` only | `--rollback <batch>` |
-| `api/tools/failure_ledger.py` | Classifies old failed async operations and marks them cancelled; with `--deployed --api-url` also asks the API to re-queue single memories whose consolidation failed | no | `--undo` |
-| `api/tools/mental_model_paginate.py` | Rewrites mental models into entries and pages (see `MENTAL_MODEL_ENTRIES`) | no | `--restore <backup file>` |
+| `api/tools/supersession_backfill.py` | Marks duplicate memories as superseded (`--apply duplicates`); asks the model to adjudicate numerically conflicting pairs (`--apply adjudicate`, with a call cap and a screen that drops pairs which are not really the same attribute; a numeric value that is not a version is annotated as conflict instead of hidden, and a version step that is implausible for one subject is kept as conflict); writes an external verdict file (`--apply decisions`, through the same guards). Read the dry-run's pair count and token estimate first. Modes that write (`--apply` without `--dry-run`, `--rollback`) require `--expect-db` and exit before connecting without it. Details in [backlog repair tools](#backlog-repair-tools) | `adjudicate` only | `--rollback <batch>` |
+| `api/tools/supersession_dup_audit.py` | Read-only: counts how many groups of already applied duplicate batches would be read backwards, how many were merged across tags, and which batches should be redone (ids and counts only, no text) | no | read-only |
+| `api/tools/failure_ledger.py` | Classifies old failed async operations and marks them cancelled; with `--deployed --api-url` also asks the API to re-queue single memories whose consolidation failed. `--apply` and `--undo` require `--expect-db` | no | `--undo` |
+| `api/tools/mental_model_paginate.py` | Rewrites mental models into entries and pages (see `MENTAL_MODEL_ENTRIES`). `--apply` and `--restore` require `--expect-db` | no | `--restore <backup file>` |
 | `api/tools/stamp_embedding_model.py` | Stamps a bank with the embedding model id (needed by the embedding guards); without `--apply` it only reports `match` / `mismatch` / `unstamped` | no | remove `ep_embedding_model` from the bank config |
 | `api/tools/clean_warm_tier.py`, `api/tools/mine_entity_aliases.py` | Marks orphaned warm-tier rows; mines entity aliases (written as assets only, query-time expansion stays off) | no | `--rollback <batch>` for the aliases |
-| `api/tools/mark_host_generated_sources.py` | Finds memories extracted from a host's **compaction summaries** (a model-written recap that was recorded as if the user had said it) and marks them: `ep_host_generated_source=true`, a batch id, and, where the stored level ranked higher, the authority level `assistant_unconfirmed` (so these rows can no longer replace a user's statement by supersession; nothing is deleted or superseded by the tool). The candidate list comes from a list file and/or a re-conversion of the original sessions (`--selection list\|trace\|union`; `--drop-contradicted` removes list entries whose evidence is found verbatim in the real conversation). A write needs `--apply --expect-db … --manifest <file>`; the manifest is written first, so the batch can be undone | no | `--rollback <manifest> --apply` restores each field, only on rows still carrying this batch id |
+| `api/tools/mark_host_generated_sources.py` | Finds memories that were recorded as if the user had said them although they were not, and marks them: those extracted from a host's **compaction summaries** (`--kind compact_summary`, the default) and the assistant's narration in ledger bridges (`--selection bridge_role`, default `--kind bridge_assistant`). A mark writes `ep_host_generated_source=true`, `ep_host_generated_kind`, a batch id and, where the stored level ranked higher, the authority level `assistant_unconfirmed`; nothing is deleted or superseded by the tool. The candidate list comes from a list file and/or a re-conversion of the original sessions (`--selection list\|trace\|union`; `--drop-contradicted` removes list entries whose evidence is found verbatim in the real conversation). "Is it a summary" is decided exactly as the desktop converter does and is reconciled against the converter's own count at run time. A write needs `--apply --expect-db … --manifest <file>`; the manifest is written first, so the batch can be undone. Details in [backlog repair tools](#backlog-repair-tools) | no | `--rollback <manifest> --apply` restores each field, only on rows still carrying this batch id; `--only-units <file>` undoes only the listed units |
+| `events/backfill_is_automated.py` | Back-fills stored host-generated user-role events with `is_automated=true` (only false to true, only that column). Details in [backlog repair tools](#backlog-repair-tools) | no | `--rollback <manifest> --apply` |
+| `scripts/install-eval-gate-hook.py` | Installs or removes the evaluation gate's `pre-push` hook (upgrade step 10) | no | `--uninstall --apply` |
 | `guidance/preference_backfill.py` | Preference steps `scope`, `adjudicate`, `classify`, `promote`, `rereview` (see the configuration reference) | `--with-model` | `--rollback <batch>` |
 | `scripts/backfill-missing-user-turns.py` | Re-submits user messages that an older desktop converter dropped: finds the original sessions, checks length and hash against a manifest, builds one document per session (the messages plus up to three assistant replies of the same turn) with a deterministic id so a rerun overwrites the same document | the normal retain extraction | `--revert <receipt file> --apply` deletes those documents |
 | `scripts/retain_failed_queue.py` | The replayable queue of failed retain submissions (see `EVOLVING_PROFILE_RETAIN_FAILED_QUEUE`) | no | `abandon` moves an entry aside |
@@ -494,6 +496,108 @@ All of them are **dry-run unless `--apply` is given**, work in batches, resume f
 - **Restore drill.** `api/tools/backup_drill.py` builds a throw-away schema in a **test** database, backs up and restores through the same code as the admin commands and compares field by field. It requires `--expect-db` to equal the connected database and refuses production-looking names. Run it with `--tables covered` after changing the table list.
 - **After a restore, rebuild what is derived**: the process-memory search view (`process-search-view.py build`) and the knowledge-base indexes; they are not part of a backup.
 
+## Switching the tool surface
+
+The four entry tools (`ep_find`, `ep_read`, `ep_status`, `ep_write`) coexist with the old tools; the "surface" decides which tool list a host sees: `legacy` (old tools only, **the repository default**), `both` (old and new, each old tool's description gets a one-line hint to use the new entry) and `facade` (the four entries only). Old names stay callable in every mode, so old-name calls never fail during the switch. Precedence: environment variable `EVOLVING_PROFILE_TOOL_SURFACE_MODE` > the host's value in `tool-surface.json` in the state directory (path overridable with `EVOLVING_PROFILE_TOOL_SURFACE_CONFIG`) > its `default` > `legacy`; an invalid value falls back to `legacy`. The file looks like `{"default": "legacy", "hosts": {"some-host": "both"}}`; after editing it a host needs a new session or an MCP reconnect, and after changing the variable the host must be restarted.
+
+Principle: **`both` before `facade`, one host at a time, verify each step and go back if it is wrong.**
+
+1. **Ship the code**: sync host-adapter's `lib/tool_facade*.py` and `evolving_profile_controller_mcp.py` (the adapter reloads on a code fingerprint change) and `config/mechanism-registry.json`; run `python3 scripts/release-parity.py` first. To see the new tool-usage data, also sync and restart the status service and build and replace the console separately.
+2. **Step one (a host → `both`)**: set that host to `both` and open a new session. Verify: `python3 host-adapter/ep-cli.py tools --mode both` lists old and new tools together; in the session call `ep_find`, `ep_read` and one old name once; the activity log shows a main record plus `facade_channel` child records, and the old-name row carries `via_alias`; the console's tool-usage page shows numbers in the merged and channel views.
+3. **Observe for a day or two**: read the wrong-choice analysis (empty first, then another route), the time-out share of each channel (if the auxiliary channels time out above 5%, raise `aux` in `EVOLVING_PROFILE_FACADE_CHANNEL_TIMEOUTS` to 6) and empty returns in the status service's `/api/ep7/tool-usage` (or the console page). Under heavy concurrent load the primary channel can return nothing without the entry marking the answer `partial`; watch for it.
+4. **Step two (that host → `facade`)**: verify as above; the tool list now holds the four entries plus any write tools still unmapped (`ep_write` absorbs all write tools, so in practice just the four); run a spot check with `memory-eval.py run --via ep_find` on the dev group.
+5. **From step three**: repeat 2–4 for each host. A governed host's write permission still follows the old tool's authorisation: a write tool without it returns `tool_not_authorized` through `ep_write`; nothing is widened.
+6. **Synchronise the instruction files**: once a host is on `facade`, rewrite the EP paragraph of the global instruction file it reads (`CLAUDE.md`, `AGENTS.md`) that still names old tools into the four-entry wording (pass the `check_id` the hook gave on every call; on `outcome=partial` follow `next` once or say plainly that coverage was insufficient); the usage text injected by the hook switches to the short four-entry contract by itself under `both`/`facade`.
+7. **Rollback**: set the host back to `legacy` (or delete the setting or variable) and open a new session; to step back from `facade` to the transition state use `both`. Restore the original instruction text where you changed it. No data is involved.
+
+## Backlog repair tools
+
+All of these are **run by hand, dry-run by default, write a manifest before changing anything, and can be undone batch by batch**; paths are relative to the repository root. Anything that writes takes `--expect-db <database name>` (it must equal the connected database's `current_database()`, which guards against a derived connection string pointing elsewhere). The connection string comes from `--dsn` or `EVOLVING_PROFILE_API_DATABASE_URL`. Back up first, dry-run first, sample first, then `--apply`.
+
+### 1. Source marking (`api/tools/mark_host_generated_sources.py`)
+
+What it does: marks memories that were recorded as the user's statement although the user did not say them. `--selection bridge_role` targets the ledger bridges (source names ending in `-ledger-bridge`):
+
+- tier a: the document has no user block at all (necessarily assistant-sourced);
+- tier b: the document has user blocks, but the unit text opens in an assistant's voice ("assistant / agent"); only selected with `--include-voice-prefix`;
+- tier c: the rest of the mixed documents, **left alone** (stored data cannot tell the speaker; see [known limitations](KNOWN-LIMITATIONS.md)).
+
+Keys written: `ep_host_generated_source=true`, `ep_host_generated_kind=bridge_assistant`, `…_basis` (`no_user_block` for tier a, `text_prefix` for tier b), `ep_source_authority=assistant_unconfirmed`, `ep_source_authority_basis`, `ep_host_generated_prior`. A unit that already has a role or a stored level at write time is skipped.
+
+```bash
+cd api
+python3 tools/mark_host_generated_sources.py --selection bridge_role --bank-id <bank>                      # dry-run: counts per tier, sample unit ids
+python3 tools/mark_host_generated_sources.py --selection bridge_role --bank-id <bank> \
+    --apply --expect-db <database> --manifest <manifest file>                                              # tier a only first
+python3 tools/mark_host_generated_sources.py --selection bridge_role --include-voice-prefix --bank-id <bank> \
+    --apply --expect-db <database> --manifest <another manifest>                                           # then tier b (already marked units are skipped)
+python3 tools/mark_host_generated_sources.py --rollback <manifest> --expect-db <database> --apply          # undo (without --apply it only counts)
+```
+
+- **Dry-run**: without `--apply` the session is forced read-only; it prints unit counts per tier, the read-time classification shift and sample unit ids (ids only, no text).
+- **Manifest**: the JSONL given by `--manifest`, one line per unit with its keys before marking, written to disk before the commit.
+- **Rollback**: `--rollback <manifest> --apply` restores only rows still carrying this batch id; `--only-units <file>` undoes only the listed units (prior values go to `<manifest>.rolledback.jsonl`, location changeable with `--rollback-log`); after a partial undo a whole-batch rollback does not touch what is already undone.
+- **Re-checking an old batch**: `--compare-manifest <manifest> [--revoke-out file]` is read-only, re-selects with today's rules and reports how many units are no longer selected (`no_longer_selected`); if non-zero use the `--revoke-out` file with `--rollback … --only-units`. `--kind` changes what the mark means (`compact_summary`, `host_envelope`, `bridge_assistant`); each manifest record carries `kind`.
+
+### 2. Event auto-entry back-fill (`events/backfill_is_automated.py`)
+
+What it does: adapters now flag entries that a host generates but files under the user role as `is_automated=true`, but event replay uses `ON CONFLICT DO NOTHING`, so older rows are not updated. This tool re-decides every stored `user_message` event with **the same functions** the adapters call, changes only `false` to `true`, only that column, and never the body.
+
+```bash
+cd events
+python3 backfill_is_automated.py                       # dry-run: counts by host, source and category, event keys only
+python3 backfill_is_automated.py --host <host> ...     # do it host by host
+python3 backfill_is_automated.py --apply --expect-db <database> --manifest <manifest file>
+python3 backfill_is_automated.py --rollback <manifest> --expect-db <database> --apply
+```
+
+- **Dry-run**: a read-only session; run it again after writing, `would_flag_total` should be 0.
+- **Manifest**: every event key, host, category and prior value, written before the commit; batched transactions (`--batch-size`, 500 by default), resumable, rows are re-decided under lock before writing and skipped if they no longer match.
+- **Rollback**: `--rollback <manifest> --apply` puts the prior value back (only rows still flagged).
+- **Downstream to recompute**: the handoff card queries `NOT is_automated` live and changes at once; `ledger-rollout-sync` rewrites session files for hosts such as WorkBuddy by `NOT is_automated`, overwriting when the bytes change, so watch for double ingestion if the retention pipeline reads them as new versions; the work ledger and summaries decide by prefix rules themselves and need no recomputation.
+- **Not recomputable**: Antigravity's "source is not USER_EXPLICIT" rule (the source is not stored) and Claude Code's "a continuation-summary prefix counts only next to a compaction boundary" (stored events carry no boundary; the generic rule is applied).
+
+### 3. Redoing duplicate batches (`api/tools/supersession_backfill.py` plus `supersession_dup_audit.py`)
+
+What it does: duplicate batches applied with the old logic have keepers without a last-affirmed time and without tag-aware grouping. The new code keeps the keeper's first-mentioned time, records a same-authority copy from another session with a later time as a "re-affirmation", adds the tag set to the grouping key, and a rollback clears the re-affirmation record.
+
+```bash
+cd api
+# 1) read-only audit: which batches are affected
+python3 tools/supersession_dup_audit.py --bank-id <bank> --expect-db <database> --out <report.json>
+# prints reversal_risk_groups, cross_scope_groups, batches_to_redo, reversal_risk_by_batch; zero groups means nothing to redo
+# 2) for each batch in batches_to_redo: roll back, then redo with the new code
+python3 tools/supersession_backfill.py --bank-id <bank> --expect-db <database> --rollback <batch> --journal <rollback journal>
+python3 tools/supersession_backfill.py --bank-id <bank> --expect-db <database> --apply duplicates \
+    --checkpoint <new checkpoint> --journal <journal>
+```
+
+- **Dry-run**: `supersession_dup_audit.py` is read-only by itself; `supersession_backfill.py` without `--apply` prints a read-only report (`--dry-run --samples 30 --out report.json`).
+- **Manifest**: `--journal` appends every write, `--checkpoint` records resume progress.
+- **Rollback**: `--rollback <batch>` (any batch: duplicates, decisions, adjudicate) runs in one transaction by default; rows whose pointers a later batch changed are skipped and listed in the report. A rollback now also restores conflict reasons, supersession times, check marks and the validity end that existed before the write.
+- **Order**: ship the new code, roll back and redo, and only then run the backlog adjudication (`--apply adjudicate`).
+- **Revived old values**: old values that overlapping batches re-wrote before the fix (a current row written after a superseded row with the same session metadata and text) do not disappear by themselves; a read-only SQL count over superseded rows, session metadata and creation time after the recorded supersession time tells you whether to deal with them.
+
+### 4. Verdict replay (`supersession_backfill.py --apply adjudicate` and `--apply decisions`)
+
+What it does: contradictory values in the store are adjudicated by the model (`adjudicate`, background priority under the daily budget, costs tokens) or by an external verdict file (`decisions`, one line per pair: `{"old": ID, "new": ID, "verdict": "supersede|conflict|coexist", "reason": "..."}`). **Both paths go through the three backlog guards**: same day with unreliable order, implausible version span, non-version values annotated as conflict only; "same day" is judged in Asia/Shanghai; `decisions` judges on the full text.
+
+```bash
+cd api
+python3 tools/supersession_backfill.py --bank-id <bank> --apply adjudicate --dry-run \
+    --checkpoint adj.json --verdicts-out verdicts.jsonl --attribute price           # lists pairs and token estimate, no model
+python3 tools/supersession_backfill.py --bank-id <bank> --expect-db <database> --apply adjudicate --max-calls 40 \
+    --attribute price --checkpoint adj.json --journal adj-journal.jsonl --verdicts-out verdicts.jsonl   # small first batch
+python3 tools/supersession_backfill.py --bank-id <bank> --expect-db <database> --apply decisions --decisions verdicts.jsonl
+python3 tools/supersession_backfill.py --bank-id <bank> --expect-db <database> --rollback <batch>
+```
+
+- **Dry-run**: `--dry-run` together with `--apply adjudicate` only lists pairs and the token estimate; no model, no writes.
+- **Manifest**: `--verdicts-out` appends one line per pair (verdict, action after the guards, reasons); `--journal` records writes; `--checkpoint` resumes, pairs that already have a verdict are skipped on re-runs.
+- **Budget**: when the daily budget trips (`--pause-at downgrade|hard_cap`, default the downgrade line) it writes what it has, records the pause in the checkpoint and exits 0; run the same command after the reset.
+- **Rollback**: `--rollback <batch>`; read `verdicts.jsonl` first, roll back the whole batch if it looks wrong, then scale up.
+- **Replaying the same verdict log** gives the same result, because the log already holds the verdicts after the guards.
+
 ## Export, import and backup
 
 `export-bank` / `import-bank` (and the document-subset export / import endpoints, which share the code) carry the 7.0 lifecycle state since archive format **v2**:
@@ -503,6 +607,6 @@ All of them are **dry-run unless `--apply` is given**, work in batches, resume f
 - The embedding stamp travels with the bank row. After import the report says `match`, `mismatch` or `unstamped`; on `mismatch` dense retrieval for that bank stays off (if the guard is on) until you have confirmed that every vector comes from the new model and re-stamped with `stamp_embedding_model.py`.
 - Compatibility: **v1 archives still import** (everything current, as before); **v2 archives are refused by older code** on purpose, because older code would silently drop the chain. `EVOLVING_PROFILE_API_TRANSFER_LIFECYCLE=0` makes export write the v1 layout and import ignore lifecycle fields. A bank stored outside SQL gets only the fields readable from its store object, and the import skips the SQL-only re-mapping with a stated reason.
 - What is not carried: facts that have no document (they were never exported); warm records whose unit is not in the archive. Both are counted in the export log.
-- Remaining gap: if an import is interrupted, the supersession pointers of documents already imported may be missing; run a full import again into a fresh bank.
+- After an interrupted import, re-running with `skip` matches the skipped documents' source ids back to existing units (same document, trimmed original text and fact type, unique matches only) and fills supersession pointers that are still empty; the report counts them as `lifecycle.units_recovered_from_skipped`. The target bank itself must not exist, so an interrupted whole-bank import still means deleting the bank and starting again.
 
 The OpenAPI document is exported by `evolving-client/scripts/export-openapi.py` and a guard test fails when the committed specification lags the code; the TypeScript client (`evolving-client`) is regenerated from it (`getLlmRequestsByHost`, `listMemories({ includeSuperseded })`, paged mental-model reads, `as_of`, `coverage`). Rebuild the client's `dist` (`npm run build -w @evolving-profile/client`) and the console after pulling.

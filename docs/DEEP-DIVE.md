@@ -247,7 +247,7 @@ EP is an original system; its early storage primitives drew on MIT-licensed upst
 
 Product version comes from [VERSION](../VERSION); channel/build metadata comes from
 the checked [release manifest](../config/release-manifest.json). The branch and tag that hold
-the current documentation and code are recorded in the [release ledger](RELEASE-LEDGER.md): `[[TBD-AT-RELEASE: release branch and tag]]`; mirrored on [`ccygod/evolving-profile`](https://github.com/ccygod/evolving-profile).
+the current documentation and code are recorded in the [release ledger](RELEASE-LEDGER.md): by 6.x practice 7.0.0 is released on the `main` branch with tag `v7.0.0`; the actual state of each stage (local preparation, PR, merge, tag, GitHub Release) is whatever the 7.0.0 entry says; mirrored on [`ccygod/evolving-profile`](https://github.com/ccygod/evolving-profile).
 
 | Area | Current evidence | Still needs validation |
 | --- | --- | --- |
