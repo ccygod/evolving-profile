@@ -5,6 +5,7 @@ Openclaw HindsightClient (client.js), adapted for Python stdlib.
 """
 
 import json
+import re
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -41,6 +42,27 @@ def _validate_api_url(url: str) -> str:
     return url.rstrip("/")
 
 
+HEADER_SYNTHETIC = "X-EP-Synthetic"
+
+
+def attribution_request_headers(entry: str = "api_client", hook_input: dict | None = None, env=None) -> dict:
+    """宿主归因头；永不抛异常（拿不到时返回空，不影响请求本身）。"""
+    headers: dict = {}
+    try:
+        from lib.host_identity import attribution_headers
+        headers.update(attribution_headers(entry, hook_input, env))
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        from lib.synthetic_traffic import declared_type
+        synthetic = declared_type(env)
+        if synthetic:
+            headers[HEADER_SYNTHETIC] = re.sub(r"[^A-Za-z0-9._:-]", "", synthetic)[:40] or "other"
+    except Exception:  # noqa: BLE001
+        pass
+    return headers
+
+
 class HindsightClient:
     """HTTP client for the Hindsight API."""
 
@@ -62,6 +84,9 @@ class HindsightClient:
         if self.api_token:
             headers["Authorization"] = f"Bearer {self.api_token}"
         headers.update(self.request_headers)
+        # A6：宿主归因请求头（X-EP-Host、X-EP-Host-Model）；合成流量再带 X-EP-Synthetic。调用方显式给的头优先。
+        for key, value in attribution_request_headers().items():
+            headers.setdefault(key, value)
         return headers
 
     def _request(self, method: str, path: str, body: Optional[dict] = None, timeout: int = DEFAULT_TIMEOUT) -> dict:

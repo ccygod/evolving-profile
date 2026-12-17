@@ -1312,12 +1312,54 @@ def _begin_tool_call(params, message_id, *, started_at=None, bind_prompt=True):
             'caller_context':{key:meta[key] for key in ('session_id','turn_id') if isinstance(meta.get(key),str)},
             'binding_at_start':_prompt_binding_for_check_id(args.get('check_id'),started_at) if bind_prompt else {'state':'unbound_invalid_arguments'}}
 
+CLIENT_INFO: dict = {}
+
+
 def _resolve_host_id():
+    """环境变量 > （开关开时）initialize.clientInfo 推断 > unidentified:mcp_controller（原来是字面量 unknown）。
+    clientInfo 的真实名字还没有日志佐证，默认只记录不判断（EVOLVING_PROFILE_MCP_CLIENTINFO_HOST=on 才用它推宿主）。"""
     for key in ("EVOLVING_PROFILE_HOST_ID", "HOST_ID", "EP_HOST_ID"):
         val = str(os.environ.get(key) or "").strip()
         if val:
             return val
-    return "unknown"
+    try:
+        from lib.host_identity import host_from_client_info, unidentified
+        if str(os.environ.get('EVOLVING_PROFILE_MCP_CLIENTINFO_HOST') or '').strip().casefold() in ('1', 'on', 'true', 'yes'):
+            guessed = host_from_client_info(CLIENT_INFO)
+            if guessed:
+                return guessed
+        return unidentified('mcp_controller')
+    except Exception:
+        return "unknown"
+
+
+def _attribution_headers():
+    """A6：控制器直连 API 的请求也带宿主归因头；宿主取 _resolve_host_id()。"""
+    try:
+        from lib.client import attribution_request_headers
+        from lib.host_identity import HEADER_HOST
+        headers = attribution_request_headers('mcp_controller')
+        headers[HEADER_HOST] = re.sub(r'[^A-Za-z0-9._:@+/<>-]', '', _resolve_host_id())[:120] or headers.get(HEADER_HOST, '')
+        return headers
+    except Exception:
+        return {}
+
+
+def _record_client_info(params):
+    """只记录 initialize 的 clientInfo（名字与版本，截断），供以后核对宿主名映射。"""
+    global CLIENT_INFO
+    info = (params or {}).get('clientInfo') if isinstance(params, dict) else None
+    CLIENT_INFO = {k: str(v)[:80] for k, v in (info or {}).items() if k in ('name', 'version', 'title')} if isinstance(info, dict) else {}
+    try:
+        target = Path.home() / '.evolving-profile/audit/mcp-client-info.jsonl'
+        if target.exists() and target.stat().st_size > 1_000_000:
+            target.replace(target.with_suffix('.jsonl.1'))
+        with target.open('a', encoding='utf-8') as stream:
+            stream.write(json.dumps({'at': datetime.datetime.now(datetime.timezone.utc).isoformat(), 'client_info': CLIENT_INFO,
+                                     'host_env': str(os.environ.get('EVOLVING_PROFILE_HOST_ID') or ''), 'pid': os.getpid()},
+                                    ensure_ascii=False) + '\n')
+    except OSError:
+        pass
 
 
 def _record_failed_tool_call(tool, args, error, event_at):
@@ -1985,7 +2027,7 @@ def official_json(path,body=None,timeout=15):
         raise ValueError('source API must be the local trusted service')
     request=urllib.request.Request(upstream+path,
         data=json.dumps(body,ensure_ascii=False).encode() if body is not None else None,
-        headers={'Content-Type':'application/json','X-Memory-Client':'codex-evidence-workspace'},
+        headers={**_attribution_headers(),'Content-Type':'application/json','X-Memory-Client':'codex-evidence-workspace'},
         method='POST' if body is not None else 'GET')
     try:
         with urllib.request.urlopen(request,timeout=timeout) as response:payload=response.read(8*1024*1024+1)
@@ -2779,6 +2821,7 @@ def governed_recall(args):
         "X-Memory-Role": "codex",
         "X-Memory-Client": "codex-agent-mcp",
         "X-Memory-Prompt-Origin": "agent_tool_call",
+        **_attribution_headers(),
     }
     if args.get("force_deep"):
         headers["X-Memory-Force-Deep"] = "1"
@@ -3096,6 +3139,7 @@ for line in (_stdin_lines() if __name__ == "__main__" else ()):
         method = request.get("method")
         message_id = request.get("id")
         if method == "initialize":
+            _record_client_info(request.get("params"))
             try:record_instruction(Path.home()/'.evolving-profile/guidance-v1/instruction-receipts','mcp_initialize_prepared','mcp-server',{'pid':os.getpid()})
             except Exception:pass
             reply(message_id, {"protocolVersion": "2024-11-05", "capabilities": {"tools": {}}, "serverInfo": {"name": "evolving-profile-controller-mcp", "version": VERSION}, "instructions": _surface_instructions()})
