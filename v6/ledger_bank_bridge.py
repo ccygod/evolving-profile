@@ -36,6 +36,33 @@ MAX_MSG_CHARS = 4000
 MAX_BATCH_CHARS = 12000
 MIN_MSG_CHARS = 8
 HOST_LABEL = {"antigravity": "Antigravity", "doubao": "豆包"}
+# Role attribution on retain. Without ``source_attribution_required`` the API does not record who said a fact
+# (metadata.source_role), so assistant self-reports fell to ``unknown_legacy`` (ranked ABOVE assistant_unconfirmed)
+# and could outrank or supersede what the user said. Set EP_LEDGER_BRIDGE_ROLE_ATTRIBUTION=0 to go back.
+ATTRIBUTION_REQUIRED = "role_quote_v1"
+
+
+def role_attribution_enabled() -> bool:
+    return os.environ.get("EP_LEDGER_BRIDGE_ROLE_ATTRIBUTION", "1").strip().lower() not in ("0", "false", "off", "no")
+
+
+def build_content(src: dict[str, Any], batch: list[tuple], *, per_message_record: bool = True) -> str:
+    """The retain text of one batch: a source_record line, then one ``[role: ...]`` block per message.
+
+    The block header carries the ledger seq and time (``[role: user; seq: 12; at: ...]``), which the API's
+    source parser reads as the message's own source record, so every fact can be tied to one message and its role."""
+    record = f"[source_record: {json.dumps(src, ensure_ascii=False)}]"
+    body = [record]
+    for seq, role, at, text, _p in batch:
+        if per_message_record:
+            stamp = at.astimezone(timezone.utc).isoformat() if hasattr(at, "astimezone") else str(at)
+            header = f"[role: {role}; seq: {seq}; at: {stamp}]"
+        else:
+            header = f"[role: {role}]"
+        body.append(f"{header}\n{text}\n[{role}:end]")
+    if per_message_record and len(body) > 1:
+        body[0:2] = [record + "\n" + body[1]]      # the parser takes a source_record only when it sits right above a role header
+    return "\n\n".join(body)
 
 
 def _connect(dsn: str | None):
@@ -154,7 +181,8 @@ def run(*, bank: str, hosts: tuple[str, ...], state_path: Path, api_base: str, d
                    FROM ep_events.events
                    WHERE host=%s AND session_id=%s AND seq > %s
                      AND event_type IN ('user_message','assistant_message')
-                     AND NOT coalesce(is_sidechain, false) AND coalesce(body,'') <> ''
+                     AND NOT coalesce(is_sidechain, false) AND NOT coalesce(is_automated, false)
+                     AND coalesce(body,'') <> ''
                    ORDER BY seq""",
                 (host, sid, int(rec["seq"])),
             )
@@ -175,10 +203,8 @@ def run(*, bank: str, hosts: tuple[str, ...], state_path: Path, api_base: str, d
                        "recorded_at": batch[0][2].astimezone(timezone.utc).isoformat(),
                        "time_semantics": "host_recorded_time_not_claim_valid_time",
                        "capture": "ep_events ledger bridge"}
-                body = [f"[source_record: {json.dumps(src, ensure_ascii=False)}]"]
-                for _s, role, _t, text, _p in batch:
-                    body.append(f"[role: {role}]\n{text}\n[{role}:end]")
-                content = "\n\n".join(body)
+                attribute = role_attribution_enabled()
+                content = build_content(src, batch, per_message_record=attribute)
                 digest = hashlib.sha256(f"{host}:{sid}:{first}:{last}:{content}".encode()).hexdigest()
                 label = HOST_LABEL.get(host, host)
                 name = os.environ.get("EP_USER_DISPLAY_NAME", "").strip()
@@ -195,6 +221,8 @@ def run(*, bank: str, hosts: tuple[str, ...], state_path: Path, api_base: str, d
                     "tags": tags,
                     "document_id": f"{host}-ledger-{sid[:8]}-{digest[:12]}",
                 }
+                if attribute:
+                    item["metadata"]["source_attribution_required"] = ATTRIBUTION_REQUIRED
                 summary["messages"] += len(batch)
                 if dry_run:
                     summary.setdefault("preview", []).append(
