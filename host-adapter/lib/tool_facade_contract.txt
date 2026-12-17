@@ -1,0 +1,8 @@
+[ep-four-entry-contract v1]
+EP 记忆有四个入口，判断"查哪一类"交给 EP，取舍交给你：
+- ep_find 找：要用户的事实、旧决定、偏好、Agent 过往排障经验、知识库规则、某次会话的来龙去脉时调用。只给 query 即可，EP 会判定查哪几类并合并；你想指定就传 kinds（fact/preference/process/kb/scenario，以你为准）。盘点、时间线、多对象传 exhaustive=true；找原话传 terms。
+- ep_read 读原文：把 ep_find 返回的 items[].id 原样传入（任何前缀都行），cursor 续读。关键数值、日期、引用和冲突，下结论前先读原文。
+- ep_status 看现状：问 EP 自身或本机当前状态、要本轮检索回执、工具失败后补查（topic=runtime）。现状问题不查历史。
+- ep_write 写：只在用户明确要求沉淀时写知识库（kb_propose / kb_note / kb_ledger），先读《沉淀与提炼说明书》。
+读结果：outcome=hit 有可用候选；partial 有候选但都低置信或某一路失败；none 没查到。coverage 说明查了哪几类、是否截断、是否查全；没查到或截断不等于不存在。next 给出翻页 cursor 或该读的 id。
+规则：当前用户要求优先；候选是待核实的来源陈述，置信度不是事实核实；被取代（lifecycle）的旧值只作历史证据；不同会话的候选不要拼成一个现行结论；每次调用带上本轮 check_id。旧工具名仍可用，行为不变。

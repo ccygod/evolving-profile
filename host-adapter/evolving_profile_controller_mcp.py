@@ -1204,7 +1204,7 @@ def _bounded_relevance_audit(audit):
 
 def _tool_plane(tool, args):
     if tool == 'rag_search': return 'external_rag'
-    if tool in {'kb_search', 'kb_read', 'kb_propose', 'kb_status', 'kb_reflect', 'kb_note', 'kb_ledger'}: return 'knowledge'
+    if tool in {'kb_search', 'kb_read', 'kb_propose', 'kb_status', 'kb_reflect', 'kb_note', 'kb_ledger', 'ep_write'}: return 'knowledge'
     if tool in {'agent_recall', 'agent_research'} or tool.startswith(('read_agent_', 'search_agent_', 'prepare_agent_', 'write_agent_', 'record_agent_', 'promote_agent_', 'revalidate_agent_', 'evaluate_agent_', 'manage_agent_')):
         return 'agent_process'
     if tool in {'read_scenario_summary', 'read_context_summary', 'search_scenario_summary', 'search_scenario_contexts', 'scenario_gate'}:
@@ -1272,11 +1272,11 @@ def _route_receipt_counts(receipt):
     checked = []
     for event in events:
         tool = str(event.get('tool') or '')
-        if tool in {'user_recall','user_research','read_source','find_sources','agent_recall','agent_research','audit_thread_history'}:
+        if tool in {'user_recall','user_research','read_source','find_sources','agent_recall','agent_research','audit_thread_history','ep_find','ep_read'}:
             checked.append(tool)
     checked = list(dict.fromkeys(checked))
     skipped = [tool for tool in mandatory if tool not in checked]
-    candidate_events = [event for event in events if event.get('tool') in {'user_recall','user_research','agent_recall','agent_research','recall','research'}]
+    candidate_events = [event for event in events if event.get('tool') in {'user_recall','user_research','agent_recall','agent_research','recall','research','ep_find'}]
     source_reads = sum(int(event.get('source_read_count') or 0) for event in events)
     returned = sum(int(event.get('returned_count') or 0) for event in candidate_events)
     if not mandatory and not candidate_events:
@@ -1350,6 +1350,7 @@ def _record_failed_tool_call(tool, args, error, event_at):
         event['error_type'] = type(exc).__name__
         event['error_traceback'] = [f"{Path(f.filename).name}:{f.lineno} {f.name}: {mask_text(str(f.line or ''))[:160]}" for f in frames]
     event['argument_shape'] = {k: type(v).__name__ for k, v in (args.items() if isinstance(args, dict) else [])}
+    event.update(_alias_fields(tool, args))
     event['adapter'] = {'pid': os.getpid(), 'started_at': globals().get('_STARTED_AT'),
                         'code_fingerprint': globals().get('_BOOT_FINGERPRINT')}
     try:
@@ -1552,7 +1553,17 @@ _VERBOSE_OPTION = {'type': 'boolean', 'default': False,
 
 def _advertised_schemas():
     tools=[TOOL, RESEARCH_TOOL, RESEARCH_PAGE_TOOL, SOURCE_TOOL, FIND_SOURCES_TOOL, EXHAUSTIVE_SEARCH_TOOL, THREAD_AUDIT_TOOL, GUIDANCE_TOOL, CHECK_TOOL, GUIDANCE_UNIT_TOOL, MEMORY_INSTRUCTIONS_TOOL,CATALOG_LIST_TOOL,CATALOG_SEARCH_TOOL,CATALOG_READ_TOOL,EVIDENCE_DECISION_TOOL,TASK_STATE_TOOL,SCENARIO_SUMMARY_TOOL,SCENARIO_GATE_TOOL,SCENARIO_CONTEXT_SEARCH_TOOL,EXTERNAL_RAG_TOOL,PERSONAL_RECORD_TOOL,JEV_RISK_TOOL,AGENT_TRAJECTORY_TOOL,AGENT_DRAFT_TOOL,AGENT_PROMOTION_TOOL,AGENT_RECALL_TOOL,AGENT_RESEARCH_TOOL,AGENT_READ_TOOL,AGENT_CONTEXT_TOOL,AGENT_WORKSPACE_TOOL,AGENT_REVALIDATION_TOOL,AGENT_EVALUATION_TOOL,AGENT_ROLLOUT_TOOL,AGENT_CAPABILITY_TOOL] + KB_TOOLS + ([PREFERENCE_TOOL, RUNTIME_GUIDANCE_TOOL] if PREFERENCE_TOOL and RUNTIME_GUIDANCE_TOOL else [])
+    try:
+        from lib.tool_facade_surface import FACADE_TOOLS
+        tools = tools + FACADE_TOOLS
+    except Exception:
+        pass
     return {t['name']: t.get('inputSchema') for t in tools if isinstance(t, dict) and t.get('name')}
+
+
+def _advertised_tool_list():
+    """旧工具全集（不含四入口、未按宿主过滤），供占用统计与命令行 ep tools 使用。"""
+    return [TOOL, RESEARCH_TOOL, RESEARCH_PAGE_TOOL, SOURCE_TOOL, FIND_SOURCES_TOOL, EXHAUSTIVE_SEARCH_TOOL, THREAD_AUDIT_TOOL, GUIDANCE_TOOL, CHECK_TOOL, GUIDANCE_UNIT_TOOL, MEMORY_INSTRUCTIONS_TOOL,CATALOG_LIST_TOOL,CATALOG_SEARCH_TOOL,CATALOG_READ_TOOL,EVIDENCE_DECISION_TOOL,TASK_STATE_TOOL,SCENARIO_SUMMARY_TOOL,SCENARIO_GATE_TOOL,SCENARIO_CONTEXT_SEARCH_TOOL,EXTERNAL_RAG_TOOL,PERSONAL_RECORD_TOOL,JEV_RISK_TOOL,AGENT_TRAJECTORY_TOOL,AGENT_DRAFT_TOOL,AGENT_PROMOTION_TOOL,AGENT_RECALL_TOOL,AGENT_RESEARCH_TOOL,AGENT_READ_TOOL,AGENT_CONTEXT_TOOL,AGENT_WORKSPACE_TOOL,AGENT_REVALIDATION_TOOL,AGENT_EVALUATION_TOOL,AGENT_ROLLOUT_TOOL,AGENT_CAPABILITY_TOOL] + KB_TOOLS + ([PREFERENCE_TOOL, RUNTIME_GUIDANCE_TOOL] if PREFERENCE_TOOL and RUNTIME_GUIDANCE_TOOL else [])
 
 
 def _record_schema_drift(name, arguments):
@@ -1696,7 +1707,7 @@ def reply(message_id, result=None, error=None):
             if unit:
                 unit_id = unit.get('id') or unit.get('unit_id') or args.get('id')
                 if unit_id and str(unit_id) not in guidance_items: guidance_items.append(str(unit_id))
-            memories=value.get('memories') or value.get('records') or []
+            memories=value.get('memories') or value.get('records') or (value.get('items') if tool in ('ep_find','ep_read') else None) or []
             discovered=value.get('discovered_reference_count')
             if discovered is None:discovered=value.get('candidate_count')
             activity_root=Path.home()/'.evolving-profile/audit/mcp-tool-activity.jsonl'
@@ -1724,8 +1735,9 @@ def reply(message_id, result=None, error=None):
                    'hook_invocation_id':binding.get('hook_invocation_id'),'binding_state':binding.get('state'),
                    'latest_hook_invocation_id':binding.get('latest_hook_invocation_id'),
                    'research_id':value.get('research_id'),'candidate_count':discovered,
-                   'returned_count':_returned_count(value,tool),
-                   'source_read_count':1 if tool.endswith('read_source') and _returned_count(value,tool) else 0,
+                   'returned_count':_returned_count(value,tool) or _facade_returned_count(value,tool),
+                   'source_read_count':1 if (tool.endswith('read_source') and _returned_count(value,tool)) or (tool=='ep_read' and _facade_returned_count(value,tool)) else 0,
+                   **_alias_fields(tool,args),
                    'memory_ids':[item.get('id') or item.get('process_memory_id') for item in memories if isinstance(item,dict) and (item.get('id') or item.get('process_memory_id'))][:100],
                    'memory_id':(value.get('memory') or {}).get('id') or args.get('memory_id'),'guidance_ids':guidance_items[:100],
                    'original_message_readback_count':value.get('original_message_readback_count',0),
@@ -1793,8 +1805,9 @@ def reply(message_id, result=None, error=None):
                                'hook_invocation_id':binding.get('hook_invocation_id'),'binding_state':binding.get('state'),
                                'route':value.get('route') or value.get('mode') or tool,
                                'research_id':value.get('research_id'),'candidate_count':value.get('discovered_reference_count') if value.get('discovered_reference_count') is not None else value.get('candidate_count'),
-                               'returned_count':_returned_count(value,tool),'next_offset':value.get('next_offset'),
-                               'source_read_count':1 if tool.endswith('read_source') and _returned_count(value,tool) else 0,
+                               'returned_count':_returned_count(value,tool) or _facade_returned_count(value,tool),'next_offset':value.get('next_offset'),
+                               'via_alias':_alias_fields(tool,args).get('via_alias'),
+                               'source_read_count':1 if (tool.endswith('read_source') and _returned_count(value,tool)) or (tool=='ep_read' and _facade_returned_count(value,tool)) else 0,
                                'memory_id':(value.get('memory') or {}).get('id'),
                                'guidance_ids':guidance_items[:100],
                                'original_message_readback_count':value.get('original_message_readback_count',0),
@@ -1803,7 +1816,7 @@ def reply(message_id, result=None, error=None):
                                'mapping_items':_process_mapping_items(value),
                                'returned_content_snapshot':snapshot,
                                **_source_navigation_fields(value),
-                               'memory_ids':[item.get('id') or item.get('process_memory_id') for item in (value.get('memories') or value.get('records') or []) if isinstance(item,dict) and (item.get('id') or item.get('process_memory_id'))][:100],
+                               'memory_ids':[item.get('id') or item.get('process_memory_id') for item in (value.get('memories') or value.get('records') or (value.get('items') if tool in ('ep_find','ep_read') else None) or []) if isinstance(item,dict) and (item.get('id') or item.get('process_memory_id'))][:100],
                                'delivery':value.get('delivery') or {},
                                'scenario_ids':[item.get('scenario_id') for item in (value.get('items') or []) if isinstance(item,dict) and item.get('scenario_id')][:20],
                                **_scenario_activity_fields(value),
@@ -2803,6 +2816,175 @@ def governed_recall(args):
 
 
 # ---------------------------------------------------------------------------
+# EP 7.0 T3/T5：四入口（ep_find / ep_read / ep_status / ep_write）与兼容层。
+# 新入口在进程内直接调用上面各旧工具的实现函数（不走 MCP 往返）；旧工具名保留，
+# 行为不变。暴露方式三态 legacy/both/facade 见 lib/tool_facade_surface.py。
+# ---------------------------------------------------------------------------
+def _unwrap_tool_reply(value):
+    """旧实现返回的 MCP content 包 -> 结果字典；isError 打标让四入口记进 coverage。"""
+    if not isinstance(value, dict) or not isinstance(value.get('content'), list):
+        return value
+    text = ''.join(part.get('text', '') for part in value['content'] if isinstance(part, dict))
+    try:
+        parsed = json.loads(text) if text else {}
+    except ValueError:
+        parsed = {'text': text}
+    if not isinstance(parsed, dict):
+        parsed = {'value': parsed}
+    if value.get('isError'):
+        parsed['_is_error'] = True
+    return parsed
+
+
+def _exhaustive_search_value(args):
+    from lib.exhaustive_query import exhaustive_search
+    return exhaustive_search(
+        start_date=args.get('start_date'), end_date=args.get('end_date'), keywords=args.get('keywords'),
+        project=args.get('project'), host=args.get('host'), fact_types=args.get('fact_types'),
+        entity_category=args.get('entity_category'), time_mode=str(args.get('time_mode') or 'either'),
+        group_by=str(args.get('group_by') or 'project'), limit=int(args.get('limit') or 10),
+        offset=int(args.get('offset') or 0), include_summaries=bool(args.get('include_summaries', True)),
+        match_mode=str(args.get('match_mode') or 'any'), bank_id=BANK,
+        include_all_banks=bool(args.get('include_all_banks', False)), sections=args.get('sections') or None,
+        group_limit=int(args.get('group_limit') or 30), max_output_chars=int(args.get('max_output_chars') or 24000),
+    )
+
+
+def _chunk_read_value(args):
+    """字面检索命中的原文块（没有锚定记忆时）：只读 API GET /v1/default/chunks/{id}。"""
+    cid = str(args.get('chunk_id') or '').strip()
+    if not cid:
+        raise ValueError('chunk_id is required')
+    offset, limit = int(args.get('offset') or 0), int(args.get('max_chars') or 8000)
+    if offset < 0 or not 200 <= limit <= 30000:
+        raise ValueError('invalid chunk pagination: offset must be >= 0, max_chars 200..30000')
+    try:
+        record = official_json('/v1/default/chunks/' + urllib.parse.quote(cid, safe=''))
+    except urllib.error.HTTPError as error:
+        if error.code == 404:
+            return {'status': 'not_found', 'chunk_id': cid}
+        raise
+    if record.get('bank_id') != BANK or record.get('chunk_id') != cid:
+        raise ValueError('source_identity_mismatch')
+    text = mask_text(str(record.get('chunk_text') or ''))
+    end = min(len(text), offset + limit)
+    return {'status': 'found', 'chunk_id': cid, 'document_id': record.get('document_id'), 'text': text[offset:end],
+            'offset': offset, 'total_chars': len(text), 'next_offset': end if end < len(text) else None}
+
+
+def _personal_record_read_value(args):
+    from lib import personal_records
+    wanted = str(args.get('record_id') or '')
+    data = personal_records._load(personal_records._path(None))
+    row = next((r for r in data.get('records', []) if r.get('record_id') == wanted), None)
+    return {'status': 'found' if row else 'not_found', 'record': row}
+
+
+def _route_receipt_value(args):
+    check_id = str(args.get('check_id') or '').strip()
+    root = Path(os.environ.get('EVOLVING_PROFILE_ROUTE_RECEIPT_ROOT', str(Path.home()/'.evolving-profile/audit/memory-route-receipts')))
+    binding = _prompt_binding_for_check_id(check_id, datetime.datetime.now(datetime.timezone.utc).isoformat())
+    try:
+        receipt = json.loads(_route_receipt_path(root, check_id, binding).read_text(encoding='utf-8'))
+    except (OSError, ValueError, TypeError):
+        return {'status': 'not_found', 'check_id': check_id, 'binding_state': binding.get('state')}
+    events = [{key: event.get(key) for key in ('tool', 'at', 'failed', 'returned_count', 'via_alias')}
+              for event in receipt.get('tool_events') or [] if isinstance(event, dict)]
+    return {'status': 'found', 'check_id': check_id, 'recommended_route': receipt.get('recommended_route'),
+            'delivery_state': receipt.get('delivery_state'), 'returned_count': receipt.get('returned_count'),
+            'coverage_contract': receipt.get('coverage_contract'), 'unresolved': receipt.get('unresolved'), 'tool_events': events}
+
+
+def _facade_backend():
+    """旧工具名 -> 实现函数（收参数字典，返回结果字典）。"""
+    def wrap(fn):
+        return lambda args: _unwrap_tool_reply(fn(dict(args or {})))
+    def kb(name):
+        return lambda args: _kb_call(name, args)
+    return {
+        'user_recall': wrap(evidence_recall), 'user_research': wrap(research),
+        'read_research': wrap(lambda a: research(a, page=True)),
+        'find_sources': wrap(find_sources), 'read_source': wrap(read_source),
+        'ep_exhaustive_search': _exhaustive_search_value,
+        'user_preference': wrap(preference), 'read_preference': wrap(read_preference),
+        'read_preference_unit': wrap(preference_unit), 'refresh_runtime_guidance': wrap(runtime_guidance),
+        'read_memory_instructions': wrap(memory_instructions),
+        'agent_recall': wrap(search_agent_process_memory), 'agent_research': wrap(research_agent_process_memory),
+        'read_agent_process_memory': wrap(read_agent_process_memory),
+        'search_scenario_summary': wrap(search_scenario_summary), 'read_scenario_summary': wrap(read_context_summary),
+        'scenario_gate': wrap(scenario_gate),
+        'catalog_list': wrap(lambda a: catalog_result('catalog_list', a)),
+        'catalog_search': wrap(lambda a: catalog_result('catalog_search', a)),
+        'catalog_read': wrap(lambda a: catalog_result('catalog_read', a)),
+        'kb_search': kb('kb_search'), 'kb_read': kb('kb_read'), 'kb_status': kb('kb_status'),
+        'kb_reflect': kb('kb_reflect'), 'kb_propose': kb('kb_propose'), 'kb_note': kb('kb_note'), 'kb_ledger': kb('kb_ledger'),
+        'personal_record_search': lambda a: search_personal_record_index(str(a.get('query') or ''), limit=int(a.get('limit') or 20)),
+        'personal_record_read': _personal_record_read_value,
+        'rag_search': lambda a: search_external_rag(str(a.get('query') or ''), limit=int(a.get('limit') or 8), min_relevance=a.get('minimum_relevance')),
+        'memory_check': lambda a: memory_check_route(a),
+        'chunk_read': _chunk_read_value, 'route_receipt': _route_receipt_value,
+    }
+
+
+def _research_exists(research_id):
+    root = Path(os.environ.get('EVOLVING_PROFILE_RESEARCH_ROOT', str(DEFAULT_ROOT)))
+    try:
+        return (root/(str(uuid.UUID(str(research_id)))+'.json')).is_file()
+    except ValueError:
+        return False
+
+
+def _tool_surface():
+    from lib.tool_facade_surface import resolve_surface
+    return resolve_surface()
+
+
+def _apply_tool_surface(tools):
+    from lib.tool_facade_surface import apply_surface
+    return apply_surface(tools, _tool_surface()['mode'])
+
+
+def _surface_instructions():
+    from lib.tool_facade_surface import instructions_for
+    try:
+        return instructions_for(_tool_surface()['mode'], GUIDANCE_INSTRUCTIONS)
+    except Exception:
+        return GUIDANCE_INSTRUCTIONS
+
+
+def facade_call(name, args):
+    """四入口的 MCP 实现：返回 MCP content 包。"""
+    from lib import tool_facade
+    from lib.tool_facade_surface import contract_text
+    value = tool_facade.dispatch(name, args, _facade_backend(), verbose=RESPONSE_VERBOSE, surface=_tool_surface(),
+                                 contract_text=contract_text(), research_exists=_research_exists)
+    value['adapter_version'] = VERSION
+    return {'content': [{'type': 'text', 'text': json.dumps(value, ensure_ascii=False, default=str)}],
+            'isError': False}
+
+
+def _alias_fields(tool, args):
+    """活动日志：旧名调用计数（via_alias）与参数摘要（只记名字、类型、长度）。"""
+    try:
+        from lib.tool_facade_surface import LEGACY_MAP
+        from lib.tool_facade import summarize_arguments
+        surface = _tool_surface()
+        entry = LEGACY_MAP.get(str(tool or ''))
+        return {'via_alias': bool(entry), 'alias_of': entry[0] if entry else None,
+                'tool_surface': surface.get('mode'), 'argument_summary': summarize_arguments(args)}
+    except Exception:
+        return {}
+
+
+def _facade_returned_count(value, tool):
+    try:
+        from lib.tool_facade import returned_count
+        return returned_count(value, tool)
+    except Exception:
+        return 0
+
+
+# ---------------------------------------------------------------------------
 # Live code reload (2026-11-24). Hosts (Codex, Claude, Antigravity, ...) keep
 # this stdio server alive for days, so a deploy used to leave them running old
 # code (an Antigravity adapter kept the pre-fix preference reader for 4+ days).
@@ -2916,15 +3098,20 @@ for line in (_stdin_lines() if __name__ == "__main__" else ()):
         if method == "initialize":
             try:record_instruction(Path.home()/'.evolving-profile/guidance-v1/instruction-receipts','mcp_initialize_prepared','mcp-server',{'pid':os.getpid()})
             except Exception:pass
-            reply(message_id, {"protocolVersion": "2024-11-05", "capabilities": {"tools": {}}, "serverInfo": {"name": "evolving-profile-controller-mcp", "version": VERSION}, "instructions": GUIDANCE_INSTRUCTIONS})
+            reply(message_id, {"protocolVersion": "2024-11-05", "capabilities": {"tools": {}}, "serverInfo": {"name": "evolving-profile-controller-mcp", "version": VERSION}, "instructions": _surface_instructions()})
         elif method == "notifications/initialized":
             continue
         elif method == "tools/list":
             tools=[TOOL, RESEARCH_TOOL, RESEARCH_PAGE_TOOL, SOURCE_TOOL, FIND_SOURCES_TOOL, EXHAUSTIVE_SEARCH_TOOL, THREAD_AUDIT_TOOL, GUIDANCE_TOOL, CHECK_TOOL, GUIDANCE_UNIT_TOOL, MEMORY_INSTRUCTIONS_TOOL,CATALOG_LIST_TOOL,CATALOG_SEARCH_TOOL,CATALOG_READ_TOOL,EVIDENCE_DECISION_TOOL,TASK_STATE_TOOL,SCENARIO_SUMMARY_TOOL,SCENARIO_GATE_TOOL,SCENARIO_CONTEXT_SEARCH_TOOL,EXTERNAL_RAG_TOOL,PERSONAL_RECORD_TOOL,JEV_RISK_TOOL,AGENT_TRAJECTORY_TOOL,AGENT_DRAFT_TOOL,AGENT_PROMOTION_TOOL,AGENT_RECALL_TOOL,AGENT_RESEARCH_TOOL,AGENT_READ_TOOL,AGENT_CONTEXT_TOOL,AGENT_WORKSPACE_TOOL,AGENT_REVALIDATION_TOOL,AGENT_EVALUATION_TOOL,AGENT_ROLLOUT_TOOL,AGENT_CAPABILITY_TOOL] + KB_TOOLS + ([PREFERENCE_TOOL, RUNTIME_GUIDANCE_TOOL] if PREFERENCE_TOOL and RUNTIME_GUIDANCE_TOOL else [])
+            tools=_apply_tool_surface(tools)
             from lib.host_integration.policy import governed_mode,filter_tools
             reply(message_id, {'tools':_with_verbose_option(filter_tools(tools) if governed_mode() else tools)})
         elif method == "tools/call":
             params = request.get("params") or {}
+            if params.get('arguments') is not None and not isinstance(params.get('arguments'), dict):
+                # T1：参数不是对象时原先在 _begin_tool_call 里抛 ValueError、记成 internal；改为调用契约错误
+                CURRENT_TOOL_CALL = _begin_tool_call({'name': params.get('name')}, message_id, bind_prompt=False)
+                raise GuidanceInputError('arguments', 'an object, e.g. {"query":"…"}')
             # ``verbose`` belongs to the transport, not to any tool: take it off
             # before validation so no tool has to know about it.
             if isinstance(params.get('arguments'), dict):
@@ -3002,28 +3189,7 @@ for line in (_stdin_lines() if __name__ == "__main__" else ()):
                 value = search_personal_record_index(str(args.get('query') or ''), limit=int(args.get('limit') or 20))
                 reply(message_id, {'content':[{'type':'text','text':json.dumps(value,ensure_ascii=False)}], 'isError':False})
             elif params.get('name') == 'ep_exhaustive_search':
-                from lib.exhaustive_query import exhaustive_search
-                args = params.get('arguments') or {}
-                value = exhaustive_search(
-                    start_date=args.get('start_date'),
-                    end_date=args.get('end_date'),
-                    keywords=args.get('keywords'),
-                    project=args.get('project'),
-                    host=args.get('host'),
-                    fact_types=args.get('fact_types'),
-                    entity_category=args.get('entity_category'),
-                    time_mode=str(args.get('time_mode') or 'either'),
-                    group_by=str(args.get('group_by') or 'project'),
-                    limit=int(args.get('limit') or 10),
-                    offset=int(args.get('offset') or 0),
-                    include_summaries=bool(args.get('include_summaries', True)),
-                    match_mode=str(args.get('match_mode') or 'any'),
-                    bank_id=BANK,
-                    include_all_banks=bool(args.get('include_all_banks', False)),
-                    sections=args.get('sections') or None,
-                    group_limit=int(args.get('group_limit') or 30),
-                    max_output_chars=int(args.get('max_output_chars') or 24000),
-                )
+                value = _exhaustive_search_value(params.get('arguments') or {})
                 reply(message_id, {'content':[{'type':'text','text':json.dumps(value,ensure_ascii=False)}], 'isError':False})
             elif params.get('name') in {'kb_search', 'kb_read', 'kb_propose', 'kb_status', 'kb_reflect', 'kb_note', 'kb_ledger'}:
                 _kb_value = _kb_call(params.get('name'), params.get('arguments') or {})
@@ -3066,6 +3232,8 @@ for line in (_stdin_lines() if __name__ == "__main__" else ()):
                 reply(message_id,research(params.get('arguments') or {},page=params['name']=='read_research'))
             elif params.get("name") in ("user_recall", "recall"):
                 reply(message_id, evidence_recall(params.get("arguments") or {}))
+            elif params.get('name') in ('ep_find', 'ep_read', 'ep_status', 'ep_write'):
+                reply(message_id, facade_call(params['name'], params.get('arguments') or {}))
             else:
                 raise ValueError("unknown tool")
         else:
@@ -3077,7 +3245,10 @@ for line in (_stdin_lines() if __name__ == "__main__" else ()):
             failed_name = str((request.get('params') or {}).get('name') or '') if isinstance(request, dict) else ''
             if not isinstance(exc, GuidanceInputError) and failed_name in {'user_recall', 'user_research', 'user_preference', 'agent_recall', 'agent_research', 'recall', 'research', 'read_research', 'get_preference', 'read_source'}:
                 failed_args = (request.get('params') or {}).get('arguments') or {}
-                objective = str(failed_args.get('query') or failed_args.get('task', {}).get('objective') or 'EP工具调用失败后的运行恢复')
+                failed_args = failed_args if isinstance(failed_args, dict) else {}
+                failed_task = failed_args.get('task')
+                failed_task = failed_task if isinstance(failed_task, dict) else {'objective': failed_task} if isinstance(failed_task, str) else {}
+                objective = str(failed_args.get('query') or failed_task.get('objective') or 'EP工具调用失败后的运行恢复')
                 recovery_result = runtime_guidance({
                     'task': {'objective': objective, 'current_user_message': objective, 'phase': 'verify'},
                     'runtime_event': {'capability': failed_name, 'tool': failed_name, 'failure': str(exc)[:240], 'occurrence': 1, 'required_for': 'current_ep_request'},

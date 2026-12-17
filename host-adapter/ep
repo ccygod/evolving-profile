@@ -1,0 +1,6 @@
+#!/bin/sh
+# EP 本机命令行入口（EP 7.0 T4）：ep --help 列出全部子命令。实现见同目录 ep-cli.py。
+here="$(cd "$(dirname "$0")" && pwd)"
+py="${EP_PYTHON:-$HOME/.evolving-profile/runtime/python-3.11/bin/python}"
+[ -x "$py" ] || py="$(command -v python3)"
+exec "$py" "$here/ep-cli.py" "$@"

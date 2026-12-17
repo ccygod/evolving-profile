@@ -6,11 +6,13 @@ READ_TOOLS=frozenset({'memory_check','user_preference','refresh_runtime_guidance
     'read_source','find_sources','catalog_list','catalog_search','catalog_read',
     'search_scenario_summary','read_scenario_summary','scenario_gate','agent_recall','agent_research',
     'read_agent_process_memory','rag_search','personal_record_search','ep_exhaustive_search',
-    'kb_search','kb_read','kb_status','kb_reflect'})
+    'kb_search','kb_read','kb_status','kb_reflect',
+    # EP 7.0 T3 四入口（读）；内部只转调上面这些只读实现
+    'ep_find','ep_read','ep_status'})
 # 知识平面（EP 知识库）的提案写入：只写主库 inbox/，经人工审核才进 wiki/。
 # EVOLVING_PROFILE_ACCESS_MODE=read-only 保护的是记忆平面，不限制知识库沉淀；
 # Agent 是否沉淀、怎么沉淀，由它在用户明确指令下先读知识库《沉淀与提炼说明书》后自行判断。
-INBOX_WRITE_TOOLS=frozenset({'kb_propose','kb_note','kb_ledger'})  # kb_note / kb_ledger 只追加信号、标签与案例，不改规则正文
+INBOX_WRITE_TOOLS=frozenset({'kb_propose','kb_note','kb_ledger','ep_write'})  # ep_write 只转调左边三个  # kb_note / kb_ledger 只追加信号、标签与案例，不改规则正文
 
 
 def governed_mode():

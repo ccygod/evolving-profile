@@ -1,0 +1,957 @@
+"""EP 7.0 T3 四入口：ep_find（找）、ep_read（读原文）、ep_status（看现状）、ep_write（写）。
+
+内部不走 MCP 往返：调用方（MCP 适配器、命令行、评测）传入 ``backend``——旧工具名 -> 实现函数，
+函数收旧工具的参数字典、返回解析后的结果字典（不是 MCP content 包）。所以旧工具能做到的查询，
+新入口都能用对应参数做到：本模块只负责"选哪几个旧实现、怎么拼参数、怎么把结果归一成统一结构"。
+
+统一返回（四个入口一样）：
+  outcome   hit 命中 / partial 部分（有结果但都低置信，或计划内某一路失败）/ none 无
+  items[]   n 本次序号、id 稳定编号（可直接交给 ep_read）、kind 类型、via 来自哪个旧实现、
+            confidence 置信度、source_tier 来源等级、time、lifecycle 生命周期标注、title、preview
+  coverage  查了哪几类、各返回多少、是否截断、是否查全、哪一路失败
+  next      下一步建议：翻页游标或该读哪个 id
+  check_id  原样带回
+"""
+from __future__ import annotations
+
+import base64
+import json
+import re
+from concurrent.futures import ThreadPoolExecutor
+from typing import Any, Callable
+
+from lib import tool_router
+
+SCHEMA = "ep.facade.v1"
+ENTRY_NAMES = ("ep_find", "ep_read", "ep_status", "ep_write")
+DEFAULT_PREVIEW_CHARS = 1200  # 与召回 annotate 档的逐条预览上限一致，避免二次截断
+MAX_IDS = 20
+Backend = dict[str, Callable[[dict], dict]]
+_CONF_RANK = {"high": 0, "medium": 1, None: 2, "low": 3}
+_UUID = re.compile(r"^[0-9a-fA-F]{8}-?[0-9a-fA-F]{4}-?[0-9a-fA-F]{4}-?[0-9a-fA-F]{4}-?[0-9a-fA-F]{12}$")
+
+
+class FacadeArgumentError(ValueError):
+    """调用契约错误：错误信息带一个正确示例；适配器按 -32602 / caller_contract 返回。"""
+
+    def __init__(self, field: str, expected: str, example: str = ""):
+        self.field, self.expected, self.example = field, expected, example
+        super().__init__(f"{field} must be {expected}" + (f"; e.g. {example}" if example else ""))
+
+
+# ---------------------------------------------------------------- 参数校验与归一
+
+def _text(value, field, *, allow_empty=True) -> str:
+    if value is None:
+        return ""
+    if not isinstance(value, str):
+        raise FacadeArgumentError(field, "a string")
+    if not allow_empty and not value.strip():
+        raise FacadeArgumentError(field, "a non-empty string")
+    return value
+
+
+def _int(value, field, lo, hi, default=None):
+    if value is None:
+        return default
+    if isinstance(value, bool) or not isinstance(value, int):
+        if isinstance(value, str) and value.strip().isdigit():
+            value = int(value.strip())
+        else:
+            raise FacadeArgumentError(field, f"an integer {lo}..{hi}")
+    if not lo <= value <= hi:
+        raise FacadeArgumentError(field, f"an integer {lo}..{hi}")
+    return value
+
+
+def _bool(value, field):
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str) and value.strip().lower() in {"true", "false"}:
+        return value.strip().lower() == "true"
+    raise FacadeArgumentError(field, "a boolean")
+
+
+def _time_range(value):
+    """{"start":"2026-11-01","end":"2026-11-30"} 或 "2026-11-01..2026-11-30"。"""
+    if value in (None, "", {}):
+        return None
+    if isinstance(value, str):
+        parts = [p.strip() for p in re.split(r"\.\.|~|～|/|至|到", value) if p.strip()]
+        if len(parts) != 2:
+            raise FacadeArgumentError("time_range", 'an object {"start","end"} or "START..END"', '"2026-11-01..2026-11-30"')
+        value = {"start": parts[0], "end": parts[1]}
+    if not isinstance(value, dict) or not (value.get("start") or value.get("end")):
+        raise FacadeArgumentError("time_range", 'an object {"start","end"}', '{"start":"2026-11-01","end":"2026-11-30"}')
+    return {"start": str(value.get("start") or value.get("end")), "end": str(value.get("end") or value.get("start"))}
+
+
+def coerce_task(task, query: str = "") -> dict:
+    """偏好入口的 task：字符串按 objective 收下（T1 里 22 次失败就是 task 传成了字符串）。"""
+    if task is None or task == "":
+        text = str(query or "").strip()
+        return {"objective": text, "current_user_message": text} if text else {}
+    if isinstance(task, str):
+        return {"objective": task, "current_user_message": task}
+    if not isinstance(task, dict):
+        raise FacadeArgumentError("task", 'an object or a string', '{"objective":"当前任务"}')
+    return dict(task)
+
+
+def _options(args) -> dict:
+    value = args.get("options")
+    if value is None:
+        return {}
+    if not isinstance(value, dict) or any(not isinstance(v, dict) for v in value.values()):
+        raise FacadeArgumentError("options", "an object keyed by kind, each an object of legacy parameters",
+                                  '{"fact":{"budget":"mid"},"kb":{"mounts":["main"]}}')
+    return value
+
+
+def _check_args(args, allowed: set[str], entry: str) -> dict:
+    if args is None:
+        return {}
+    if not isinstance(args, dict):
+        raise FacadeArgumentError("arguments", "an object")
+    unknown = sorted(set(args) - allowed)
+    if unknown:
+        raise FacadeArgumentError(", ".join(unknown), f"not a parameter of {entry} (accepted: {', '.join(sorted(allowed))})")
+    return args
+
+
+FIND_PARAMS = {"query", "kinds", "scope", "exhaustive", "time_range", "as_of", "include_superseded", "limit",
+               "cursor", "terms", "mode", "task", "facets", "options", "preview_chars", "check_id"}
+READ_PARAMS = {"id", "ids", "section", "cursor", "options", "check_id"}
+STATUS_PARAMS = {"topic", "query", "task", "runtime_event", "options", "check_id"}
+WRITE_PARAMS = {"target", "payload", "check_id"}
+
+
+# ---------------------------------------------------------------- 结果归一
+
+def _conf(row: dict) -> str | None:
+    if row.get("confidence") in ("high", "medium", "low"):
+        return row["confidence"]
+    level = row.get("relevance_level")
+    if level:
+        return {"strong": "high", "high": "high", "medium": "medium"}.get(str(level), "low")
+    return None
+
+
+def _preview(text, limit: int) -> str:
+    text = str(text or "")
+    return text if len(text) <= limit else text[:limit] + "…"
+
+
+def _lifecycle_of(row: dict):
+    if row.get("lifecycle"):
+        return row["lifecycle"]
+    notes = []
+    if row.get("superseded_by"):
+        notes.append("superseded")
+    for key in ("state", "status", "drift_status", "verification_state"):
+        value = row.get(key)
+        if value and value not in ("valid", "current", "ok", "observed", "found"):
+            notes.append(f"{key}={value}")
+    return notes or None
+
+
+def _item(kind: str, via: str, rid, *, preview_chars: int, text="", title=None, confidence=None,
+          source_tier=None, time=None, lifecycle=None, type_=None, extra: dict | None = None) -> dict:
+    out = {"id": str(rid) if rid is not None else None, "kind": kind, "via": via}
+    for key, value in (("type", type_), ("title", title), ("confidence", confidence), ("source_tier", source_tier),
+                       ("time", time), ("lifecycle", lifecycle)):
+        if value not in (None, "", [], {}):
+            out[key] = value
+    if text:
+        out["preview"] = _preview(text, preview_chars)
+    if extra:
+        out.update({k: v for k, v in extra.items() if v not in (None, "", [], {})})
+    return out
+
+
+def _memory_items(value: dict, via: str, pc: int) -> list[dict]:
+    rows = []
+    for m in value.get("memories") or []:
+        if not isinstance(m, dict) or not m.get("id"):
+            continue
+        rows.append(_item("fact", via, m["id"], preview_chars=pc, text=m.get("text"), confidence=_conf(m),
+                          source_tier=m.get("source_authority"), type_=m.get("type") or m.get("fact_type"),
+                          time=m.get("mentioned_at") or m.get("time") or m.get("occurred_start"),
+                          lifecycle=_lifecycle_of(m),
+                          extra={"document_id": m.get("document_id"), "chunk_id": m.get("chunk_id"),
+                                 "source_memory_ids": m.get("source_memory_ids")}))
+    for nav in value.get("source_navigation") or []:
+        if isinstance(nav, dict) and nav.get("memory_id"):
+            rows.append(_item("fact", via, nav["memory_id"], preview_chars=pc, text=nav.get("title") or nav.get("subject"),
+                              confidence="low", extra={"role": "locator", "document_id": nav.get("document_id")}))
+    return rows
+
+
+def normalize(tool: str, value: dict, *, preview_chars: int = DEFAULT_PREVIEW_CHARS) -> list[dict]:
+    """把一个旧工具的结果拆成统一的 items。"""
+    pc = preview_chars
+    if not isinstance(value, dict):
+        return []
+    if tool in ("user_recall", "user_research", "read_research"):
+        return _memory_items(value, tool, pc)
+    if tool == "find_sources":
+        out = []
+        for s in value.get("items") or value.get("spans") or []:
+            if not isinstance(s, dict):
+                continue
+            rid = s.get("anchor_memory_id") or ("chunk:" + str(s.get("chunk_id")) if s.get("chunk_id") else None)
+            out.append(_item("fact", tool, rid, preview_chars=pc, text=s.get("text"),
+                             extra={"role": "literal_span", "document_id": s.get("document_id"),
+                                    "span": [s.get("span_start"), s.get("span_end")], "format_role": s.get("format_role")}))
+        return out
+    if tool == "ep_exhaustive_search":
+        out = []
+        for m in (value.get("memory_units") or {}).get("items") or []:
+            out.append(_item("fact", tool, m.get("id"), preview_chars=pc, text=m.get("text"), type_=m.get("fact_type"),
+                             time=m.get("occurred_at") or m.get("mentioned_at"), extra={"document_id": m.get("document_id")}))
+        for w in (value.get("work_ledger") or {}).get("items") or []:
+            sid = w.get("session_id")
+            out.append(_item("scenario", tool, "session:" + str(sid) if sid else None, preview_chars=pc,
+                             text=w.get("summary_preview") or w.get("user_request"), title=w.get("user_request"),
+                             time=w.get("started_at"), lifecycle=_lifecycle_of(w),
+                             extra={"role": "work_ledger", "project_key": w.get("project_key"), "host": w.get("host")}))
+        for s in (value.get("summaries") or {}).get("items") or []:
+            sessions = s.get("sessions") or []
+            rid = ("session:" + str(sessions[0])) if len(sessions) == 1 else s.get("key") or s.get("path")
+            out.append(_item("scenario", tool, rid, preview_chars=pc, text=s.get("text") or s.get("summary"),
+                             title=s.get("key"), time=s.get("period_start"),
+                             extra={"role": "summary", "level": s.get("level"), "sessions": sessions[:20]}))
+        for a in (value.get("artifacts") or {}).get("items") or []:
+            out.append(_item("fact", tool, "file:" + str(a.get("file_path") or a.get("file_name")), preview_chars=pc,
+                             text=a.get("snippet"), title=a.get("file_name"), time=a.get("mentioned_at"),
+                             extra={"role": "artifact", "project_key": a.get("project_key")}))
+        return out
+    if tool in ("user_preference", "read_preference"):
+        guidance = value.get("guidance_view") if isinstance(value.get("guidance_view"), dict) else value
+        out, seen = [], set()
+        for key in ("included", "stable_profile", "model_sections", "guidance_items", "entries"):
+            for row in guidance.get(key) or []:
+                if not isinstance(row, dict):
+                    continue
+                uid = row.get("id") or row.get("unit_id") or row.get("section_id")
+                if not uid or uid in seen:
+                    continue
+                seen.add(uid)
+                out.append(_item("preference", tool, "pref:" + str(uid), preview_chars=pc,
+                                 text=row.get("text") or row.get("content") or row.get("statement"),
+                                 title=row.get("model_title") or row.get("primary_category"),
+                                 time=row.get("updated_at") or row.get("published_at"), lifecycle=_lifecycle_of(row),
+                                 extra={"applies_when": row.get("applies_when"), "exceptions": row.get("exceptions"),
+                                        "revision": row.get("revision"), "role": key}))
+        for row in guidance.get("deferred") or []:
+            if isinstance(row, dict) and row.get("id") and row["id"] not in seen:
+                out.append(_item("preference", tool, "pref:" + str(row["id"]), preview_chars=pc, text=row.get("text"),
+                                 confidence="low", extra={"role": "deferred"}))
+        return out
+    if tool in ("agent_recall", "agent_research"):
+        return [_item("process", tool, r.get("process_memory_id"), preview_chars=pc, text=r.get("text") or r.get("summary"),
+                      confidence=_conf(r), type_=r.get("kind"), source_tier=r.get("maturity"),
+                      time=r.get("updated_at") or r.get("created_at"), lifecycle=_lifecycle_of(r),
+                      extra={"task_archetype": r.get("task_archetype")})
+                for r in value.get("records") or [] if isinstance(r, dict) and r.get("process_memory_id")]
+    if tool == "search_scenario_summary":
+        return [_item("scenario", tool, r.get("scenario_id") or r.get("context_id"), preview_chars=pc,
+                      text=r.get("summary") or r.get("abstract") or r.get("navigation_title"),
+                      title=r.get("navigation_title") or r.get("title"), confidence=_conf(r),
+                      time=r.get("updated_at") or r.get("last_seen_at"), lifecycle=_lifecycle_of(r),
+                      extra={"role": r.get("navigation_role")})
+                for r in value.get("items") or [] if isinstance(r, dict)]
+    if tool == "kb_search":
+        out = []
+        low = bool((value.get("confidence") or {}).get("low"))
+        for r in value.get("items") or []:
+            if not isinstance(r, dict):
+                continue
+            rid = r.get("kb_id") or f"kb:{r.get('mount')}:{r.get('path')}"
+            out.append(_item("kb", tool, rid, preview_chars=pc, text=r.get("snippet") or r.get("text"), title=r.get("title"),
+                             confidence="low" if low else None, type_=r.get("type"), source_tier=r.get("status"),
+                             time=r.get("updated") or r.get("mtime"), lifecycle=_lifecycle_of(r),
+                             extra={"mount": r.get("mount"), "path": r.get("path"), "commit": r.get("commit")}))
+        return out
+    if tool in ("catalog_search", "catalog_list"):
+        return [_item("catalog", tool, "topic:" + str(r.get("topic_id") or r.get("id") or r.get("scenario_id") or r.get("context_id")),
+                      preview_chars=pc, text=r.get("abstract") or r.get("overview"), title=r.get("title") or r.get("navigation_title"),
+                      time=r.get("refreshed_at"), extra={"role": "navigation_only"})
+                for r in value.get("items") or [] if isinstance(r, dict)]
+    if tool == "personal_record_search":
+        return [_item("record", tool, "record:" + str(r.get("record_id")), preview_chars=pc,
+                      text=f"{r.get('field')}: {r.get('value')}", type_=r.get("record_type"), time=r.get("observed_at"),
+                      source_tier=r.get("verification_state"), lifecycle=_lifecycle_of(r))
+                for r in value.get("records") or [] if isinstance(r, dict)]
+    if tool == "rag_search":
+        return [_item("rag", tool, r.get("id"), preview_chars=pc, text=r.get("text"), title=r.get("path"),
+                      confidence=_conf(r)) for r in value.get("items") or [] if isinstance(r, dict)]
+    return []
+
+
+def returned_count(value, tool: str) -> int:
+    """活动日志用：旧实现里 returned_count 恒为 0 的几个工具补一个真实计数。"""
+    if not isinstance(value, dict):
+        return 0
+    if tool in ENTRY_NAMES:
+        return len(value.get("items") or [])
+    if tool == "ep_exhaustive_search":
+        return sum(int((value.get(k) or {}).get("returned") or 0) for k in ("work_ledger", "memory_units", "summaries", "artifacts"))
+    if tool == "kb_read":
+        return 1 if value.get("text") or value.get("content") or value.get("body") else 0
+    if tool in ("kb_propose", "kb_note"):
+        return 1 if value.get("ok") is not False and not value.get("error") else 0
+    if tool in ("kb_search", "catalog_list", "catalog_search", "rag_search"):
+        return len(value.get("items") or [])
+    if tool == "personal_record_search":
+        return len(value.get("records") or [])
+    if tool == "refresh_runtime_guidance":
+        return len(normalize("user_preference", value))
+    return 0
+
+
+def summarize_arguments(args) -> dict:
+    """活动日志用的参数摘要：只记参数名、类型、长度与条数，不记原文。"""
+    if not isinstance(args, dict):
+        return {"_type": type(args).__name__}
+    out = {}
+    for key, value in args.items():
+        row = {"type": type(value).__name__}
+        if isinstance(value, (str, list, dict, tuple)):
+            row["len"] = len(value)
+        if isinstance(value, bool) or (isinstance(value, (int, float)) and key in {"limit", "offset", "max_results", "max_chars", "days"}):
+            row["value"] = value  # 开关与分页数值不含用户内容，便于判断参数是否越界
+        out[str(key)[:40]] = row
+    return out
+
+
+# ---------------------------------------------------------------- 执行
+
+def _call(backend: Backend, tool: str, args: dict) -> tuple[dict | None, str | None]:
+    fn = backend.get(tool)
+    if fn is None:
+        return None, f"backend_unavailable:{tool}"
+    try:
+        value = fn(args)
+    except Exception as error:  # noqa: BLE001 — 单路失败只记进 coverage，不拖垮整个入口
+        return None, f"{type(error).__name__}: {str(error)[:300]}"
+    if not isinstance(value, dict):
+        return None, f"unexpected_result:{tool}"
+    if value.pop("_is_error", False):
+        return value, "tool_error: " + str(value.get("error") or value.get("errors") or value.get("status") or "")[:200]
+    if value.get("disabled_module") or value.get("status") in {"disabled", "disabled_by_runtime_settings"}:
+        return value, "module_disabled"
+    return value, None
+
+
+def _run_parallel(backend: Backend, calls: list[dict]) -> list[dict]:
+    if not calls:
+        return []
+    if len(calls) == 1:
+        value, error = _call(backend, calls[0]["tool"], calls[0]["args"])
+        return [{**calls[0], "value": value, "error": error}]
+    with ThreadPoolExecutor(max_workers=min(6, len(calls))) as pool:
+        futures = [pool.submit(_call, backend, c["tool"], c["args"]) for c in calls]
+        return [{**c, "value": f.result()[0], "error": f.result()[1]} for c, f in zip(calls, futures)]
+
+
+def _encode_cursor(pages: list[dict]) -> str | None:
+    if not pages:
+        return None
+    raw = json.dumps({"v": 1, "pages": pages}, ensure_ascii=False, separators=(",", ":")).encode()
+    return base64.urlsafe_b64encode(raw).decode().rstrip("=")
+
+
+def _decode_cursor(cursor: str) -> list[dict]:
+    try:
+        raw = base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4))
+        value = json.loads(raw)
+        pages = value["pages"]
+        assert isinstance(pages, list) and all(isinstance(p, dict) and isinstance(p.get("tool"), str) and isinstance(p.get("args"), dict) for p in pages)
+        return pages
+    except Exception:  # noqa: BLE001
+        raise FacadeArgumentError("cursor", "a cursor returned by an earlier ep_find (next[].cursor)") from None
+
+
+def _continuations(call: dict, value: dict) -> tuple[list[dict], list[dict]]:
+    """(该页之后的游标页, 建议直接 ep_read 的项)。"""
+    tool, args = call["tool"], call["args"]
+    pages, reads = [], []
+    if tool in ("user_recall", "user_research", "read_research") and value.get("research_id") and value.get("next_offset") is not None:
+        reads.append({"action": "ep_read", "id": "research:" + str(value["research_id"]), "cursor": value["next_offset"],
+                      "why": "事实候选还有下一页"})
+        pages.append({"tool": "read_research", "kind": "fact",
+                      "args": {"research_id": value["research_id"], "offset": value["next_offset"], **({"check_id": args["check_id"]} if args.get("check_id") else {})}})
+    if tool == "find_sources" and value.get("next_cursor"):
+        pages.append({"tool": tool, "kind": "fact", "args": {**args, "cursor": value["next_cursor"]}})
+    if tool in ("agent_recall", "agent_research") and value.get("next_offset") is not None:
+        pages.append({"tool": tool, "kind": "process", "args": {**args, "offset": value["next_offset"],
+                                                                 "workspace_id": value.get("workspace_id") or args.get("workspace_id")}})
+    if tool == "ep_exhaustive_search":
+        nxt = [int((value.get(k) or {}).get("next_offset")) for k in ("work_ledger", "memory_units", "summaries", "artifacts")
+               if isinstance((value.get(k) or {}).get("next_offset"), int)]
+        if nxt:
+            pages.append({"tool": tool, "kind": "fact", "args": {**args, "offset": min(nxt)}})
+    return pages, reads
+
+
+def _total(tool: str, value: dict):
+    for key in ("discovered_reference_count", "total_count", "candidate_count", "total_matched"):
+        if isinstance(value.get(key), int):
+            return value[key]
+    if tool == "ep_exhaustive_search":
+        return sum(int((value.get(k) or {}).get("total_matched") or 0) for k in ("work_ledger", "memory_units", "summaries", "artifacts"))
+    return None
+
+
+def _assemble(entry: str, runs: list[dict], *, preview_chars: int, check_id, extra: dict | None = None,
+              planned_kinds: list[str] | None = None, exhaustive=None, verbose=False) -> dict:
+    items, by_source, pages, reads = [], [], [], []
+    seen = set()
+    failed = []
+    for run in runs:
+        value, error = run.get("value"), run.get("error")
+        rows = normalize(run["tool"], value or {}, preview_chars=preview_chars) if value else []
+        for row in rows:
+            key = (row.get("id"), row.get("via"), json.dumps(row.get("span")))
+            if row.get("id") is None or key in seen:
+                continue
+            seen.add(key)
+            if run.get("fallback"):
+                row["fallback"] = True
+            items.append(row)
+        more, read_hints = _continuations(run, value or {}) if value else ([], [])
+        pages += more
+        reads += read_hints
+        entry_row = {"kind": run.get("kind"), "via": run["tool"], "returned": len(rows),
+                     "total": _total(run["tool"], value or {}) if value else None, "truncated": bool(more)}
+        if run.get("fallback"):
+            entry_row["fallback"] = True
+        if error:
+            entry_row["error"] = error
+            if error != "module_disabled":
+                failed.append(run["tool"])
+        by_source.append(entry_row)
+    # 主路径在前；回退并查来的条目没有置信度时按低置信排（它们是"主路径没把握"时补的）
+    items.sort(key=lambda r: (_CONF_RANK["low"] if r.get("fallback") and r.get("confidence") is None
+                              else _CONF_RANK.get(r.get("confidence"), 2), 1 if r.get("fallback") else 0))
+    for n, row in enumerate(items, 1):
+        row["n"] = n
+    queried = list(dict.fromkeys(r.get("kind") for r in runs if r.get("kind")))
+    sure = any(r.get("confidence") in ("high", "medium") or (r.get("confidence") is None and r.get("role") != "deferred")
+               for r in items)
+    outcome = "none" if not items else "hit" if sure and not failed else "partial"
+    cursor = _encode_cursor(pages)
+    nxt = []
+    if cursor:
+        nxt.append({"action": entry if entry == "ep_find" else "ep_find", "cursor": cursor, "why": "还有下一页：原样带回 cursor 继续"})
+    nxt += reads[:3]
+    if items and entry == "ep_find":
+        top = next((r for r in items if r.get("role") not in ("navigation_only", "deferred")), None)
+        if top:
+            nxt.append({"action": "ep_read", "id": top["id"], "why": "关键结论先回读原文；预览不是核实后的事实"})
+    if failed:
+        nxt.append({"action": "ep_status", "topic": "runtime", "why": "有一路失败：" + ", ".join(failed) + "；结论里写明这一路未查到，不等于没有"})
+    value = {"schema": SCHEMA, "entry": entry, "outcome": outcome, "items": items,
+             "coverage": {"kinds_planned": planned_kinds if planned_kinds is not None else queried, "kinds_queried": queried,
+                          "by_source": by_source, "truncated": bool(cursor), "exhaustive": exhaustive,
+                          "complete": not failed and not cursor, "failed": failed},
+             "next": nxt, "check_id": check_id,
+             "boundary": "预览与置信度是检索侧判断，不是事实核实；没查到不等于不存在，看 coverage 判断查了多大范围。"}
+    if extra:
+        value.update(extra)
+    if verbose:
+        value["backend_results"] = [{"via": r["tool"], "args": r["args"], "value": r.get("value"), "error": r.get("error")} for r in runs]
+    return value
+
+
+def _with_check(args: dict, check_id) -> dict:
+    return {**args, "check_id": check_id} if check_id else args
+
+
+def plan_calls(plan: dict, a: dict) -> list[dict]:
+    """路由计划 -> 旧实现调用清单。"""
+    q, cid, opts, limit = a["query"], a["check_id"], a["options"], a["limit"]
+    calls = []
+    lifecycle = {k: a[k] for k in ("as_of", "include_superseded") if a.get(k) is not None}
+    for kind in plan["kinds"]:
+        o = dict(opts.get(kind) or {})
+        if kind == "fact":
+            for mode in plan["fact_modes"]:
+                if mode == "point":
+                    args = {"query": q, **lifecycle}
+                    if a.get("facets"):
+                        args["facets"] = a["facets"]
+                    if limit:
+                        args["max_results"] = limit
+                    if plan.get("time_window") and plan["time_window"].get("source") == "explicit":
+                        args["temporal_window"] = {"start": plan["time_window"]["start"], "end": plan["time_window"]["end"]}
+                    calls.append({"kind": kind, "tool": "user_recall", "args": _with_check({**args, **o}, cid)})
+                elif mode == "research":
+                    args = {"query": q, **lifecycle}
+                    if a.get("facets"):
+                        args["facets"] = a["facets"]
+                    calls.append({"kind": kind, "tool": "user_research", "args": _with_check({**args, **o}, cid)})
+                elif mode == "literal":
+                    terms = plan.get("literal_terms") or ([q] if q.strip() else [])
+                    if terms:
+                        lo = {k: v for k, v in o.items() if k in {"role", "match", "cursor"}}
+                        args = {"terms": terms[:8], **({"limit": min(limit, 20)} if limit else {}), **lo}
+                        calls.append({"kind": kind, "tool": "find_sources", "args": _with_check(args, cid)})
+                elif mode == "inventory":
+                    w = plan.get("time_window") or {}
+                    args = {"start_date": (w.get("start") or "")[:10] or None, "end_date": (w.get("end") or "")[:10] or None}
+                    kw = o.pop("keywords", None) or (a["terms"] or None)
+                    if kw:
+                        args["keywords"] = kw
+                    if limit:
+                        args["limit"] = min(limit, 200)
+                    calls.append({"kind": kind, "tool": "ep_exhaustive_search",
+                                  "args": _with_check({k: v for k, v in {**args, **o}.items() if v is not None}, cid)})
+        elif kind == "preference":
+            args = {"task": coerce_task(a.get("task"), q), "loaded": [], "memory_policy": "allowed"}
+            calls.append({"kind": kind, "tool": "user_preference", "args": _with_check({**args, **o}, cid)})
+        elif kind == "process":
+            tool = "agent_research" if plan.get("process_mode") == "research" else "agent_recall"
+            args = {"query": q, **({"limit": limit} if limit else {})}
+            if tool == "agent_research" and a.get("facets"):
+                args["facets"] = a["facets"]
+            calls.append({"kind": kind, "tool": tool, "args": _with_check({**args, **o}, cid)})
+        elif kind == "scenario":
+            args = {"query": q, **({"limit": min(limit, 20)} if limit else {})}
+            calls.append({"kind": kind, "tool": "search_scenario_summary", "args": _with_check({**args, **o}, cid)})
+        elif kind == "kb":
+            args = {"query": q, **({"limit": limit} if limit else {})}
+            calls.append({"kind": kind, "tool": "kb_search", "args": _with_check({**args, **o}, cid)})
+        elif kind == "catalog":
+            if q.strip():
+                calls.append({"kind": kind, "tool": "catalog_search", "args": {"query": q, **({"limit": limit} if limit else {}), **o}})
+            else:
+                calls.append({"kind": kind, "tool": "catalog_list", "args": {**({"limit": limit} if limit else {}), **o}})
+        elif kind == "record":
+            calls.append({"kind": kind, "tool": "personal_record_search", "args": _with_check({"query": q, **({"limit": limit} if limit else {}), **o}, cid)})
+        elif kind == "rag":
+            calls.append({"kind": kind, "tool": "rag_search", "args": _with_check({"query": q, **({"limit": limit} if limit else {}), **o}, cid)})
+    return calls
+
+
+def _parse_find(args) -> dict:
+    args = _check_args(args, FIND_PARAMS, "ep_find")
+    a = {"query": _text(args.get("query"), "query"), "check_id": _text(args.get("check_id"), "check_id").strip() or None,
+         "limit": _int(args.get("limit"), "limit", 1, 50), "options": _options(args),
+         "exhaustive": _bool(args.get("exhaustive"), "exhaustive"),
+         "include_superseded": _bool(args.get("include_superseded"), "include_superseded"),
+         "as_of": _text(args.get("as_of"), "as_of").strip() or None,
+         "time_range": _time_range(args.get("time_range")), "cursor": _text(args.get("cursor"), "cursor").strip() or None,
+         "preview_chars": _int(args.get("preview_chars"), "preview_chars", 80, 4000, DEFAULT_PREVIEW_CHARS),
+         "task": args.get("task"), "mode": args.get("mode")}
+    terms = args.get("terms")
+    if terms is not None:
+        if isinstance(terms, str):
+            terms = [terms]
+        if not isinstance(terms, list) or not terms or not all(isinstance(t, str) and t.strip() for t in terms):
+            raise FacadeArgumentError("terms", "a non-empty array of literal phrases", '["原话片段","别名"]')
+    a["terms"] = [t.strip() for t in terms] if terms else None
+    facets = args.get("facets")
+    if facets is not None and (not isinstance(facets, list) or not all(isinstance(f, (str, dict)) for f in facets)):
+        raise FacadeArgumentError("facets", "an array of strings")
+    a["facets"] = facets or None
+    try:
+        a["kinds"] = tool_router.normalize_kinds(args.get("kinds"))
+    except ValueError as error:
+        raise FacadeArgumentError("kinds", "an array of " + "/".join(tool_router.ALL_KINDS), '["fact","scenario"]') from error
+    scope = args.get("scope")
+    if scope is not None and not isinstance(scope, (str, dict)):
+        raise FacadeArgumentError("scope", "a kind name or an object of filters", '{"project":"…","context_type":"session"}')
+    a["scope"] = scope
+    if a["mode"] is not None and a["mode"] not in tool_router.FACT_MODES:
+        raise FacadeArgumentError("mode", "one of " + "/".join(tool_router.FACT_MODES))
+    if a["task"] is not None:
+        coerce_task(a["task"])
+    if not a["query"].strip() and not a["terms"] and not a["cursor"] and a["kinds"] not in (["catalog"],) and a["mode"] != "inventory" and not a["time_range"]:
+        raise FacadeArgumentError("query", "a non-empty question (or terms / cursor)", '{"query":"上次定的预算口径是什么"}')
+    return a
+
+
+def _apply_scope_filters(a: dict) -> None:
+    """scope 为对象时，把筛选条件分给认得它的旧实现。"""
+    scope = a.get("scope")
+    if not isinstance(scope, dict):
+        return
+    opts = a["options"]
+    for key in ("project", "host", "fact_types", "entity_category", "group_by", "time_mode"):
+        if scope.get(key) is not None:
+            opts.setdefault("fact", {})
+            if a.get("mode") == "inventory" or a.get("exhaustive"):
+                opts["fact"].setdefault(key, scope[key])
+    if scope.get("mounts") is not None:
+        opts.setdefault("kb", {}).setdefault("mounts", scope["mounts"])
+    if scope.get("context_type") is not None:
+        opts.setdefault("scenario", {}).setdefault("context_type", scope["context_type"])
+
+
+def ep_find(args, backend: Backend, *, verbose: bool = False, signals: dict | None = None, env=None) -> dict:
+    a = _parse_find(args)
+    if a["cursor"]:
+        pages = _decode_cursor(a["cursor"])
+        runs = _run_parallel(backend, [{"kind": p.get("kind"), "tool": p["tool"], "args": p["args"]} for p in pages])
+        return _assemble("ep_find", runs, preview_chars=a["preview_chars"], check_id=a["check_id"], verbose=verbose,
+                         extra={"resumed": True})
+    _apply_scope_filters(a)
+    plan = tool_router.route(a["query"], kinds=a["kinds"], mode=a["mode"], exhaustive=a["exhaustive"],
+                             time_range=a["time_range"], terms=a["terms"],
+                             scope=a["scope"] if isinstance(a["scope"], str) else None, signals=signals, env=env)
+    runs = _run_parallel(backend, plan_calls(plan, a))
+    sure = any(_conf_ok(r) for r in runs)
+    fallback_runs = []
+    if not sure and (plan.get("fallback_kinds") or plan.get("fallback_literal_terms")):
+        extra_plan = {**plan, "kinds": list(plan.get("fallback_kinds") or []), "fact_modes": []}
+        calls = plan_calls(extra_plan, a)
+        if plan.get("fallback_literal_terms"):
+            calls.append({"kind": "fact", "tool": "find_sources",
+                          "args": _with_check({"terms": plan["fallback_literal_terms"]}, a["check_id"])})
+        fallback_runs = [{**r, "fallback": True} for r in _run_parallel(backend, calls)]
+    compact_plan = {k: plan[k] for k in ("router", "router_mode", "kinds", "depth", "fact_modes", "process_mode",
+                                          "time_window", "fallback_kinds", "reasons", "blocked", "explicit", "uncertain", "hook_route")}
+    compact_plan["fallback_used"] = bool(fallback_runs)
+    return _assemble("ep_find", runs + fallback_runs, preview_chars=a["preview_chars"], check_id=a["check_id"],
+                     planned_kinds=plan["kinds"], exhaustive=plan["depth"] == "exhaustive", verbose=verbose,
+                     extra={"route": compact_plan})
+
+
+def _conf_ok(run: dict) -> bool:
+    """主路径是否"有东西"：有一条非定位、非延后的候选就算有（含低置信）。
+
+    最初按"没有 high/medium 才回退"实现；实测召回相关度标注把绝大多数候选（含命中目标的）标成 low，
+    dev 抽样每题都触发回退、耗时从 3 秒涨到 25 秒，所以回退只在主路径零返回时触发（与 T1"先调 A 得空"的口径一致）。"""
+    return any(row.get("role") not in ("deferred", "locator", "navigation_only")
+               for row in normalize(run["tool"], run.get("value") or {}))
+
+
+# ---------------------------------------------------------------- ep_read
+
+def _cursor_int(value, field="cursor"):
+    if value in (None, ""):
+        return None
+    if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+        return value
+    if isinstance(value, str) and value.strip().isdigit():
+        return int(value.strip())
+    raise FacadeArgumentError(field, "a non-negative integer offset (next_offset / next_cursor from the previous read)")
+
+
+def resolve_read(rid: str, section=None, cursor=None, options: dict | None = None, *, research_exists=None) -> dict:
+    """id -> 旧实现调用。按前缀分流；裸 UUID 先看是不是研究编号，再按记忆读原文。"""
+    rid = str(rid).strip()
+    o = dict(options or {})
+    off = _cursor_int(cursor)
+    low = rid.lower()
+    if low.startswith("research:"):
+        return {"kind": "fact", "tool": "read_research", "args": {"research_id": rid.split(":", 1)[1], "offset": off or 0, **o}}
+    if low.startswith("chunk:"):
+        return {"kind": "fact", "tool": "chunk_read", "args": {"chunk_id": rid.split(":", 1)[1], "offset": off or 0, **o}}
+    if low in ("pref:all", "preference:all", "preferences", "preference"):
+        return {"kind": "preference", "tool": "read_preference", "args": {}}
+    if low.startswith(("pref:", "preference:")):
+        args = {"id": rid.split(":", 1)[1], **o}
+        if section:
+            args["revision"] = str(section)
+        return {"kind": "preference", "tool": "read_preference_unit", "args": args}
+    if low.startswith("topic:") or low.startswith("kp-") or low.startswith("domain:"):
+        tid = rid.split(":", 1)[1] if low.startswith("topic:") else rid
+        return {"kind": "catalog", "tool": "catalog_read", "args": {"topic_id": tid, **({"offset": off} if off else {}), **o}}
+    if low.startswith("kb:"):
+        _, mount, path = (rid.split(":", 2) + ["", ""])[:3]
+        return {"kind": "kb", "tool": "kb_read", "args": {"mount": mount or None, "path": path or None, **({"section": section} if section else {}), **o}}
+    if low.startswith("kb-"):
+        return {"kind": "kb", "tool": "kb_read", "args": {"kb_id": rid, **({"section": section} if section else {}), **o}}
+    if low.startswith(("session:", "project:")):
+        kind = low.split(":", 1)[0]
+        args = {"scenario_type": kind, "scenario_id": rid, **({"offset": off} if off else {})}
+        if section:
+            s = str(section)
+            if s.startswith("episode:"):
+                args["episode_id"] = s.split(":", 1)[1]
+            elif s.startswith("coverage:"):
+                args["coverage_view"] = s.split(":", 1)[1]
+            else:
+                args["tier"] = s
+        return {"kind": "scenario", "tool": "read_scenario_summary", "args": {**args, **o}}
+    if low.startswith("pm_"):
+        return {"kind": "process", "tool": "read_agent_process_memory", "args": {"process_memory_id": rid, **o}}
+    if low.startswith("record:"):
+        return {"kind": "record", "tool": "personal_record_read", "args": {"record_id": rid.split(":", 1)[1]}}
+    if low.startswith("file:") or low.startswith("rag:"):
+        return {"kind": "fact" if low.startswith("file:") else "rag", "tool": "_inline_only", "args": {"id": rid}}
+    if _UUID.match(rid):
+        if research_exists and research_exists(rid):
+            return {"kind": "fact", "tool": "read_research", "args": {"research_id": rid, "offset": off or 0, **o}}
+        args = {"memory_id": rid, **({"offset": off} if off else {})}
+        if section in ("document", "chunk"):
+            args["scope"] = section
+        return {"kind": "fact", "tool": "read_source", "args": {**args, **o}}
+    if "/" in rid or rid.endswith(".md"):
+        return {"kind": "kb", "tool": "kb_read", "args": {"path": rid, **({"section": section} if section else {}), **o}}
+    # 其余（偏好单元编号形如 "<来源>:<哈希>"）先当偏好单元读，读不到再当目录主题
+    args = {"id": rid, **({"revision": str(section)} if section else {}), **o}
+    return {"kind": "preference", "tool": "read_preference_unit", "args": args, "fallback": {"kind": "catalog", "tool": "catalog_read", "args": {"topic_id": rid}}}
+
+
+def _read_item(call: dict, value: dict | None, error, rid: str) -> list[dict]:
+    """读原文的结果：一条（来源、单元、文档、纪要、过程记录）或一页（研究分页）。"""
+    tool = call["tool"]
+    if tool == "read_research" and value:
+        rows = normalize("read_research", value, preview_chars=4000)
+        return rows
+    item = {"id": rid, "kind": call["kind"], "via": tool}
+    if error:
+        item.update(status="error", error=error)
+        return [item]
+    value = value or {}
+    status = value.get("status") or value.get("source_status")
+    text, nxt = None, None
+    if tool == "read_source":
+        src = value.get("source") or {}
+        text, nxt = src.get("text"), src.get("next_offset")
+        mem = value.get("memory") or {}
+        item.update(type=mem.get("type") or mem.get("fact_type"), time=mem.get("mentioned_at"),
+                    lifecycle=_lifecycle_of(mem), document_id=mem.get("document_id"), chunk_id=mem.get("chunk_id"),
+                    summary=mem.get("text"))
+        status = status or ("found" if text else value.get("source_status") or "no_source_text")
+    elif tool == "chunk_read":
+        text, nxt = value.get("text"), value.get("next_offset")
+        status = value.get("status") or ("found" if text else "not_found")
+    elif tool == "read_preference_unit":
+        unit = value.get("unit") or {}
+        text = unit.get("text") or unit.get("content")
+        item.update(revision=unit.get("revision"), time=unit.get("updated_at") or unit.get("published_at"), lifecycle=_lifecycle_of(unit), content={k: unit.get(k) for k in
+                    ("applies_when", "exceptions", "effect_on_action", "sources", "state") if unit.get(k) is not None})
+    elif tool == "read_preference":
+        return normalize("read_preference", value, preview_chars=4000) or [{**item, "status": value.get("status") or "empty"}]
+    elif tool == "kb_read":
+        text = value.get("text") or value.get("content") or value.get("body")
+        item.update(title=value.get("title"), lifecycle=_lifecycle_of(value), source_tier=value.get("status"),
+                    commit=value.get("commit"), kb_id=value.get("kb_id"))
+        status = "found" if text else value.get("status") or "not_found"
+    elif tool == "read_agent_process_memory":
+        record = value.get("record") or {}
+        text = record.get("text")
+        raw = value.get("raw_source") or {}
+        item.update(lifecycle=_lifecycle_of(record), raw_source_status=value.get("raw_source_status"),
+                    raw_source=raw.get("text") if isinstance(raw, dict) else None)
+    elif tool == "catalog_read":
+        topic = value.get("topic") or {}
+        text = topic.get("overview") or topic.get("abstract") or topic.get("description")
+        item.update(title=topic.get("title") or topic.get("name"), content={k: v for k, v in topic.items() if k not in ("overview",)})
+    elif tool == "read_scenario_summary":
+        item["content"] = {k: v for k, v in value.items() if k not in ("adapter_version", "observability_binding")}
+        text = value.get("summary") or value.get("text")
+        nxt = value.get("next_offset")
+    elif tool == "personal_record_read":
+        rec = value.get("record") or {}
+        text = f"{rec.get('field')}: {rec.get('value')}" if rec else None
+        item.update(content=rec or None)
+        status = "found" if rec else "not_found"
+    item["status"] = status or ("found" if text or item.get("content") else "empty")
+    if text:
+        item["text"] = text
+    if nxt is not None:
+        item["next_cursor"] = nxt
+    return [{k: v for k, v in item.items() if v not in (None, "", [], {})}]
+
+
+def ep_read(args, backend: Backend, *, verbose: bool = False, research_exists=None) -> dict:
+    args = _check_args(args, READ_PARAMS, "ep_read")
+    check_id = _text(args.get("check_id"), "check_id").strip() or None
+    ids = args.get("ids")
+    if args.get("id") is not None:
+        ids = [args["id"]] + list(ids or [])
+    if isinstance(ids, str):
+        ids = [ids]
+    if not isinstance(ids, list) or not ids or not all(isinstance(i, str) and i.strip() for i in ids):
+        raise FacadeArgumentError("id", "a non-empty id string (or ids: array of id strings) taken from ep_find items[].id",
+                                  '{"id":"research:<uuid>","cursor":8}')
+    if len(ids) > MAX_IDS:
+        raise FacadeArgumentError("ids", f"at most {MAX_IDS} ids per call")
+    section = args.get("section")
+    if section is not None and not isinstance(section, str):
+        raise FacadeArgumentError("section", "a string")
+    options = args.get("options") or {}
+    if not isinstance(options, dict):
+        raise FacadeArgumentError("options", "an object of legacy parameters")
+    cursor = args.get("cursor")
+    items, runs, by_source, failed = [], [], [], []
+    for rid in dict.fromkeys(i.strip() for i in ids):
+        call = resolve_read(rid, section, cursor if len(ids) == 1 else None, options, research_exists=research_exists)
+        if call["tool"] == "_inline_only":
+            items.append({"id": rid, "kind": call["kind"], "via": "ep_find", "status": "inline_only",
+                          "note": "这类条目没有单独的原文读取：ep_find 返回的预览就是全部内容；需要原文请用它的 document_id/路径再查"})
+            continue
+        if check_id and call["tool"] in ("read_research", "read_source", "read_preference_unit", "read_scenario_summary",
+                                         "read_agent_process_memory", "kb_read"):
+            call["args"] = {**call["args"], "check_id": check_id}
+        value, error = _call(backend, call["tool"], call["args"])
+        if call.get("fallback") and (error or (value or {}).get("status") == "not_found"):
+            alt = call["fallback"]
+            value2, error2 = _call(backend, alt["tool"], alt["args"])
+            if value2 and value2.get("status") != "not_found" and not error2:
+                call, value, error = alt, value2, None
+        runs.append({**call, "value": value, "error": error})
+        rows = _read_item(call, value, error, rid)
+        items += rows
+        by_source.append({"kind": call["kind"], "via": call["tool"], "returned": len(rows), "id": rid,
+                          **({"error": error} if error else {})})
+        if error:
+            failed.append(rid)
+    found = [r for r in items if r.get("status") not in ("error", "not_found", "empty", "inline_only", "withdrawn")]
+    outcome = "none" if not found else "hit" if not failed and len(found) >= len([r for r in items if r.get("via") != "ep_find"]) else "partial"
+    nxt = []
+    for row in items:
+        if row.get("next_cursor") is not None:
+            nxt.append({"action": "ep_read", "id": row["id"], "cursor": row["next_cursor"], "why": "原文还有下一段"})
+    for run in runs:
+        if run["tool"] == "read_research" and (run.get("value") or {}).get("next_offset") is not None:
+            nxt.append({"action": "ep_read", "id": "research:" + str(run["args"]["research_id"]),
+                        "cursor": run["value"]["next_offset"], "why": "研究结果还有下一页"})
+    for n, row in enumerate(items, 1):
+        row["n"] = n
+    value = {"schema": SCHEMA, "entry": "ep_read", "outcome": outcome, "items": items,
+             "coverage": {"ids_requested": len(ids), "by_source": by_source, "failed": failed,
+                          "truncated": bool(nxt), "complete": not failed and not nxt},
+             "next": nxt, "check_id": check_id,
+             "boundary": "原文是来源陈述，不等于已核实事实；withdrawn/validity_unknown 的来源不再给正文。"}
+    if verbose:
+        value["backend_results"] = [{"via": r["tool"], "args": r["args"], "value": r.get("value"), "error": r.get("error")} for r in runs]
+    return value
+
+
+# ---------------------------------------------------------------- ep_status / ep_write
+
+STATUS_TOPICS = ("overview", "coverage", "catalog", "instructions", "contract", "receipt", "runtime", "kb", "kb_reflect",
+                 "kb_ledger", "route", "scenario_gate")
+
+
+def ep_status(args, backend: Backend, *, verbose: bool = False, surface: dict | None = None, contract_text: str = "") -> dict:
+    args = _check_args(args, STATUS_PARAMS, "ep_status")
+    check_id = _text(args.get("check_id"), "check_id").strip() or None
+    topic = _text(args.get("topic"), "topic").strip().lower() or "overview"
+    topic = {"health": "overview", "guide": "instructions", "manual": "instructions", "说明书": "instructions",
+             "reflect": "kb_reflect", "ledger": "kb_ledger", "recovery": "runtime"}.get(topic, topic)
+    if topic not in STATUS_TOPICS:
+        raise FacadeArgumentError("topic", "one of " + "/".join(STATUS_TOPICS))
+    options = args.get("options") or {}
+    if not isinstance(options, dict):
+        raise FacadeArgumentError("options", "an object")
+    calls: list[dict] = []
+    extra: dict[str, Any] = {"topic": topic}
+    if topic in ("overview", "coverage"):
+        calls = [{"kind": "catalog", "tool": "catalog_list", "args": {"limit": 1}},
+                 {"kind": "kb", "tool": "kb_status", "args": _with_check({}, check_id)}]
+        extra["surface"] = surface
+        extra["kinds"] = {"main": list(tool_router.MAIN_KINDS), "aux": list(tool_router.AUX_KINDS)}
+    elif topic == "catalog":
+        calls = [{"kind": "catalog", "tool": "catalog_list", "args": {"limit": int(options.get("limit") or 30)}}]
+    elif topic == "instructions":
+        calls = [{"kind": "status", "tool": "read_memory_instructions", "args": {}}]
+    elif topic == "contract":
+        extra["contract"] = contract_text
+    elif topic == "receipt":
+        if not check_id:
+            raise FacadeArgumentError("check_id", "the current Prompt check_id (receipt is per Prompt)")
+        calls = [{"kind": "status", "tool": "route_receipt", "args": {"check_id": check_id}}]
+    elif topic == "runtime":
+        event = args.get("runtime_event")
+        if isinstance(event, str):
+            event = {"failure": event}
+        if not isinstance(event, dict) or not str(event.get("failure") or "").strip():
+            raise FacadeArgumentError("runtime_event", 'an object with a non-empty "failure"', '{"failure":"ep_find timeout","tool":"ep_find"}')
+        task = coerce_task(args.get("task"), args.get("query") or event.get("failure"))
+        task.setdefault("objective", str(event.get("failure")))
+        calls = [{"kind": "status", "tool": "refresh_runtime_guidance",
+                  "args": _with_check({"task": task, "runtime_event": event}, check_id)}]
+    elif topic == "kb":
+        calls = [{"kind": "kb", "tool": "kb_status", "args": _with_check({}, check_id)}]
+    elif topic == "kb_reflect":
+        calls = [{"kind": "kb", "tool": "kb_reflect", "args": _with_check({k: v for k, v in options.items() if k == "days"}, check_id)}]
+    elif topic == "kb_ledger":
+        action = options.get("action") or "read"
+        if action not in ("read", "stale_refs"):
+            raise FacadeArgumentError("options.action", "read or stale_refs here; labels and cases are writes: use ep_write target=kb_ledger")
+        calls = [{"kind": "kb", "tool": "kb_ledger", "args": _with_check({**options, "action": action}, check_id)}]
+    elif topic == "route":
+        query = _text(args.get("query"), "query", allow_empty=False)
+        extra["route"] = tool_router.route(query)
+        calls = [{"kind": "status", "tool": "memory_check", "args": {"full_prompt": query, **({"check_id": check_id} if check_id else {})}}]
+    elif topic == "scenario_gate":
+        calls = [{"kind": "status", "tool": "scenario_gate", "args": _with_check(dict(options), check_id)}]
+    runs = _run_parallel(backend, calls)
+    sections, failed = {}, []
+    for run in runs:
+        if run.get("error") and run["error"] != "module_disabled":
+            failed.append(run["tool"])
+        sections[run["tool"]] = run.get("value") if run.get("value") is not None else {"error": run.get("error")}
+    items = []
+    for run in runs:
+        if run["tool"] in ("catalog_list", "refresh_runtime_guidance") and run.get("value"):
+            items += normalize("catalog_list" if run["tool"] == "catalog_list" else "user_preference", run["value"])
+    for n, row in enumerate(items, 1):
+        row["n"] = n
+    has = bool(sections) or bool(extra.get("contract")) or bool(extra.get("route"))
+    outcome = "none" if not has else "partial" if failed else "hit"
+    value = {"schema": SCHEMA, "entry": "ep_status", "outcome": outcome, "items": items, "sections": sections,
+             "coverage": {"topic": topic, "sources": [r["tool"] for r in runs], "failed": failed, "complete": not failed},
+             "next": [{"action": "ep_status", "topic": "runtime", "why": "有一路失败，按运行恢复补查"}] if failed else [],
+             "check_id": check_id, **extra}
+    if not verbose and topic in ("overview", "coverage"):
+        cat = sections.get("catalog_list") or {}
+        value["sections"] = {"catalog": cat.get("coverage_totals"), "kb": _kb_status_brief(sections.get("kb_status"))}
+        value["items"] = []
+    return value
+
+
+def _kb_status_brief(value):
+    if not isinstance(value, dict):
+        return value
+    keep = ("ok", "status", "mounts", "docs", "doc_count", "index", "last_indexed", "rules", "pending", "error")
+    return {k: value[k] for k in keep if k in value} or {"keys": sorted(value)[:20]}
+
+
+WRITE_TARGETS = {"kb_propose": "kb_propose", "kb": "kb_propose", "proposal": "kb_propose", "propose": "kb_propose",
+                 "kb_note": "kb_note", "note": "kb_note", "signal": "kb_note",
+                 "kb_ledger": "kb_ledger", "ledger": "kb_ledger"}
+
+
+def ep_write(args, backend: Backend, *, verbose: bool = False) -> dict:
+    args = _check_args(args, WRITE_PARAMS, "ep_write")
+    check_id = _text(args.get("check_id"), "check_id").strip() or None
+    target = WRITE_TARGETS.get(_text(args.get("target"), "target").strip().lower())
+    if not target:
+        raise FacadeArgumentError("target", "kb_propose / kb_note / kb_ledger", '{"target":"kb_note","payload":{"text":"…","kind":"gap"}}')
+    payload = args.get("payload")
+    if not isinstance(payload, dict) or not payload:
+        raise FacadeArgumentError("payload", f"a non-empty object of {target} parameters (same as the legacy tool)")
+    value, error = _call(backend, target, _with_check(dict(payload), check_id))
+    ok = bool(value) and not error and value.get("ok") is not False and not value.get("error")
+    item = {"id": str((value or {}).get("kb_id") or (value or {}).get("note_id") or (value or {}).get("path") or target),
+            "kind": "kb", "via": target, "status": "written" if ok else "rejected"}
+    out = {"schema": SCHEMA, "entry": "ep_write", "outcome": "hit" if ok else "none", "items": [item],
+           "coverage": {"target": target, "failed": [] if ok else [target], "complete": ok},
+           "next": [] if ok else [{"action": "ep_write", "why": "按 result 里的拒绝原因改参数再提交；约束与旧工具完全一致"}],
+           "check_id": check_id, "result": value if value is not None else {"error": error}}
+    return out
+
+
+def dispatch(name: str, args, backend: Backend, *, verbose: bool = False, surface: dict | None = None,
+             contract_text: str = "", research_exists=None, signals=None) -> dict:
+    if name == "ep_find":
+        return ep_find(args, backend, verbose=verbose, signals=signals)
+    if name == "ep_read":
+        return ep_read(args, backend, verbose=verbose, research_exists=research_exists)
+    if name == "ep_status":
+        return ep_status(args, backend, verbose=verbose, surface=surface, contract_text=contract_text)
+    if name == "ep_write":
+        return ep_write(args, backend, verbose=verbose)
+    raise ValueError("unknown tool")
+
