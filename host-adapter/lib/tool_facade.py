@@ -657,13 +657,31 @@ def _channel_log(runs: list[dict]) -> list[dict]:
     return out
 
 
+def _provider_partial(value: dict) -> bool:
+    chain = value.get("evidence_chain") if isinstance(value.get("evidence_chain"), dict) else {}
+    return value.get("query_completion") == "partial" or chain.get("status") in ("partial", "provider_failure")
+
+
+def _primary_empty(runs: list[dict], planned_kinds) -> dict | None:
+    """规划里的主类别（planned_kinds[0]）的非回退通道全部正常返回、却一条也没有。超时与报错另有标记，不算在这里。"""
+    kind = (planned_kinds or [None])[0]
+    if not kind:
+        return None
+    primary = [r for r in runs if r.get("kind") == kind and not r.get("fallback")]
+    if not primary or any(r.get("error") or r.get("timed_out") for r in primary):
+        return None
+    if any(r.get("returned") for r in primary):
+        return None
+    return {"kind": kind, "via": [r["tool"] for r in primary]}
+
+
 def _assemble(entry: str, runs: list[dict], *, preview_chars: int, check_id, extra: dict | None = None,
               planned_kinds: list[str] | None = None, exhaustive=None, verbose=False, ctx: dict | None = None,
               backend: Backend | None = None) -> dict:
     ctx = ctx or {}
     items, by_source, pages, reads = [], [], [], []
     seen = set()
-    failed, timed_out = [], []
+    failed, timed_out, degraded = [], [], []
     for run in runs:
         value, error = run.get("value"), run.get("error")
         rows = normalize(run["tool"], value or {}, preview_chars=preview_chars) if value else []
@@ -694,6 +712,10 @@ def _assemble(entry: str, runs: list[dict], *, preview_chars: int, check_id, ext
                                       if inv.get(k) not in (None, [], {})}
         if run.get("fallback"):
             entry_row["fallback"] = True
+        if not error and not run.get("timed_out") and _provider_partial(value or {}):
+            # 旧工具自己标了"上游部分分面失败"（query_completion=partial）：这一路的结果不全
+            entry_row.update(status="partial", reason="provider_failure_partial")
+            degraded.append(run["tool"])
         if run.get("timed_out"):
             entry_row.update(error="timeout", timed_out=True, status="partial")
             timed_out.append(run["tool"])
@@ -716,7 +738,9 @@ def _assemble(entry: str, runs: list[dict], *, preview_chars: int, check_id, ext
     queried = list(dict.fromkeys(r.get("kind") for r in runs if r.get("kind")))
     sure = any(r.get("confidence") in ("high", "medium") or (r.get("confidence") is None and r.get("role") != "deferred")
                for r in items)
-    outcome = "none" if not items else "hit" if sure and not failed and not timed_out else "partial"
+    primary_empty = _primary_empty(runs, planned_kinds)
+    outcome = ("none" if not items else
+               "hit" if sure and not failed and not timed_out and not degraded and not primary_empty else "partial")
     cursor = _encode_cursor(pages)
     nxt = []
     if cursor:
@@ -738,6 +762,16 @@ def _assemble(entry: str, runs: list[dict], *, preview_chars: int, check_id, ext
         coverage["timed_out"] = timed_out
         coverage["incomplete"] = [{"via": r["tool"], "kind": r.get("kind"), "reason": "timeout", "limit_s": r.get("limit_s")}
                                   for r in runs if r.get("timed_out")]
+    if degraded:
+        coverage["complete"] = False
+        coverage["degraded"] = degraded
+    if primary_empty:
+        coverage["complete"] = False
+        coverage["primary_empty"] = {
+            **primary_empty,
+            "note": ("主通道（" + primary_empty["kind"] + "）没返回任何条目" +
+                     ("，现有条目来自辅助或回退通道，按部分结果对待" if items else "") +
+                     "；主通道为空不等于库里没有，可能是上游超时或负载下少返回，需要时单独重查")}
     if lifecycle_stats:
         coverage["lifecycle"] = lifecycle_stats
     if deduped:
