@@ -50,6 +50,9 @@ class HostIdentityTest(unittest.TestCase):
 
 class EntryLabelTest(unittest.TestCase):
     def test_claude_bridge_detect_host(self):
+        bridge = HERE.parent / "claude-code" / "hook_bridge_desktop.py"
+        if not bridge.is_file():
+            self.skipTest("the Claude bridge lives outside an installed runtime")
         spec = importlib.util.spec_from_file_location("hbd", HERE.parent / "claude-code" / "hook_bridge_desktop.py")
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)

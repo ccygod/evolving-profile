@@ -67,6 +67,8 @@ def test_no_source_file_calls_a_model_endpoint_outside_the_entry():
 
 
 def test_every_allowed_exception_still_exists_and_has_a_reason():
+    if not (REPO / "v6").is_dir():
+        pytest.skip("allow-list paths only exist in a source checkout, not in an installed runtime")
     for rel, reason in ALLOWED.items():
         assert reason.strip(), rel
         assert (REPO / rel).is_file(), f"{rel} is allow-listed but missing; remove it from ALLOWED"
