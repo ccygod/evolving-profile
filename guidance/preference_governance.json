@@ -9,7 +9,10 @@
     "conflict_auto_supersede": false,
     "governance_view_fields": false,
     "hard_predicates_always": false,
-    "assistant_compensation_filter": false
+    "assistant_compensation_filter": false,
+    "conflict_pairing": false,
+    "signal_evidence_merge": true,
+    "signal_affects_promotion": false
   },
   "switch_notes": {
     "review_provider_error_as_unreviewed": "网关/模型调用失败记为“未评审”（可重试），不再记成评审不通过。纯缺陷修复，只影响新评审。",
@@ -19,7 +22,10 @@
     "conflict_auto_supersede": "评审报告与已有条目冲突且不能条件并存时，自动把旧条目标记为被取代（保留、可回退）。默认关：只把裁决写进队列。",
     "governance_view_fields": "读取接口（注入与 user_preference）给每条偏好附带 governance 字段（短句、作用域、层级、证据强度等）。会改变读取结果，默认关。",
     "hard_predicates_always": "用户明确的禁令与“忘掉某事”作为硬谓词，任何时候都给相关宿主、不参与相关度筛选。会改变读取结果，默认关。",
-    "assistant_compensation_filter": "助手专属补偿规则默认不注入给其他宿主（只给登记的目标宿主）。会改变读取结果，默认关。"
+    "assistant_compensation_filter": "助手专属补偿规则默认不注入给其他宿主（只给登记的目标宿主）。会改变读取结果，默认关。",
+    "conflict_pairing": "F4：新候选发布前与已生效偏好做冲突配对（确定性预筛后才调模型裁决：并存补区分条件/取代/待定）。会调用模型，默认关。取代是否自动执行由 conflict_auto_supersede 另控。",
+    "signal_evidence_merge": "F2：发布/重评时按来源会话查结果信号表，把信号类型与权重写进这条偏好的证据（confidence_inputs.outcome_signals）与审计记录。只增加证据字段，不改变通过与否；信号表不存在或对不上时行为不变。",
+    "signal_affects_promotion": "F2：让合入的结果信号也参与独立信号打分（影响稳定层/情境层落点，不影响通过与否）。默认关。"
   },
   "review": {
     "pass_line": 0.7,
@@ -83,6 +89,11 @@
       "weight": 0.3,
       "can_promote_alone": false,
       "label": "模型推断"
+    },
+    "rework": {
+      "weight": 0.4,
+      "can_promote_alone": false,
+      "label": "结果信号：返工（提交被回退/改动被丢弃）"
     }
   },
   "independence": {
@@ -584,5 +595,143 @@
   },
   "coding_host_excluded_domains": [
     "life"
-  ]
+  ],
+  "conflicts": {
+    "_doc": "F4 冲突预筛参数。min_shared_terms：正文＋适用条件至少共有这么多内容词；max_pairs_per_candidate：每个新候选最多送模型裁决几对（按共词数取前几）。antonym_groups：[[一侧词表],[另一侧词表]]，两条分别命中两侧即视为方向相反。 generic_terms：太通用、不足以说明“同一对象”的词，不计入禁止/要求落在同一对象上的判断。",
+    "min_shared_terms": 3,
+    "max_pairs_per_candidate": 5,
+    "antonym_groups": [
+      [
+        [
+          "简洁",
+          "简短",
+          "精简",
+          "少说",
+          "不要展开"
+        ],
+        [
+          "详细",
+          "详尽",
+          "展开讲",
+          "完整说明",
+          "越详细"
+        ]
+      ],
+      [
+        [
+          "先确认",
+          "先问",
+          "请示",
+          "逐项确认",
+          "需要确认"
+        ],
+        [
+          "不要问",
+          "别问",
+          "不用确认",
+          "直接做",
+          "自行决定",
+          "无需确认",
+          "全权"
+        ]
+      ],
+      [
+        [
+          "中文"
+        ],
+        [
+          "英文回复",
+          "用英文"
+        ]
+      ],
+      [
+        [
+          "代码块",
+          "等宽"
+        ],
+        [
+          "纯文本",
+          "不要代码块"
+        ]
+      ],
+      [
+        [
+          "主动"
+        ],
+        [
+          "被动等待",
+          "不要主动"
+        ]
+      ],
+      [
+        [
+          "并行"
+        ],
+        [
+          "串行",
+          "逐个"
+        ]
+      ]
+    ],
+    "generic_terms": [
+      "当前",
+      "用户",
+      "问题",
+      "执行",
+      "错误",
+      "细节",
+      "事实",
+      "经历",
+      "改动",
+      "内容",
+      "文档",
+      "任务",
+      "要求",
+      "需要",
+      "必须",
+      "进行",
+      "使用",
+      "相关",
+      "明确",
+      "确认",
+      "所有",
+      "一个",
+      "方式",
+      "方法",
+      "情况",
+      "时候",
+      "之后",
+      "之前",
+      "以后",
+      "同时",
+      "包括",
+      "其他",
+      "这个",
+      "那个",
+      "结果",
+      "过程",
+      "部分",
+      "全部",
+      "整体",
+      "检查",
+      "处理",
+      "原则",
+      "规则",
+      "偏好",
+      "助手",
+      "智能体"
+    ]
+  },
+  "outcome_signal_map": {
+    "_doc": "结果信号表（eval/outcome-signals/signals.sqlite）的 type → 权重表里的键。未列出的类型（构建/测试/lint 的失败与恢复）是工程状态，不是用户对偏好的反应，不计权重。silent_acceptance 由“该会话已被抽取过且 0 条信号”推出。",
+    "correction": "correction",
+    "suspected_correction": "suspected_correction",
+    "explicit_positive": "explicit_positive",
+    "reask": "reask",
+    "edit_churn": "edit_churn",
+    "commit_reverted": "rework",
+    "change_discarded": "rework",
+    "user_edit": "user_edit",
+    "explicit_correction": "explicit_correction"
+  }
 }
