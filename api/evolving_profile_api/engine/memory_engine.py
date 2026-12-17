@@ -13887,6 +13887,75 @@ class MemoryEngine(MemoryEngineInterface):
 
         return result
 
+    async def get_mental_model_pages(
+        self,
+        bank_id: str,
+        mental_model_id: str,
+        *,
+        page: int | None = None,
+        request_context: "RequestContext",
+    ) -> dict[str, Any] | None:
+        """EP 7.0 M2 (E4): a mental model as pages of at most 10 000 characters.
+
+        ``page=None`` returns the table of contents (pages, their sections, sizes) and entry
+        counts; ``page=n`` returns that page's markdown plus its entries (id, sources,
+        confirmed_at, review). Computed from the stored structure on every read — nothing is
+        stored, and the existing ``get_mental_model`` content is unchanged. Returns None when
+        the mental model does not exist; raises ``ValueError`` for a page out of range.
+        """
+        mm = await self.get_mental_model(
+            bank_id, mental_model_id, detail="content", request_context=request_context
+        )
+        if mm is None:
+            return None
+        from .reflect.mm_pages import count_entries, paginate, table_of_contents
+        from .reflect.structured_doc import structured_document_from_stored
+
+        backend = await self._get_backend()
+        async with acquire_with_retry(backend) as conn:
+            stored = await conn.fetchval(
+                f"SELECT structured_content FROM {fq_table('mental_models')} WHERE bank_id = $1 AND id = $2",
+                bank_id,
+                mental_model_id,
+            )
+        if isinstance(stored, str):
+            try:
+                stored = json.loads(stored)
+            except json.JSONDecodeError:
+                stored = None
+        doc = structured_document_from_stored(stored, mm.get("content") or "")
+        pages = paginate(doc)
+        out: dict[str, Any] = {
+            "id": mental_model_id,
+            "name": mm.get("name"),
+            "total_pages": len(pages),
+            "total_chars": len(mm.get("content") or ""),
+            "entries": count_entries(doc),
+        }
+        if page is None:
+            out["toc"] = table_of_contents(doc, pages)
+            return out
+        if not 1 <= page <= len(pages):
+            raise ValueError(f"page {page} out of range 1..{len(pages)}")
+        p = pages[page - 1]
+        wanted = set(p.section_ids)
+        out["page"] = page
+        out["markdown"] = p.markdown
+        out["continued"] = p.continued
+        out["page_entries"] = [
+            {
+                "section_id": sec.id,
+                "id": b.id,
+                "sources": b.sources,
+                "confirmed_at": b.confirmed_at,
+                "review": b.review,
+            }
+            for sec in doc.sections
+            if sec.id in wanted
+            for b in sec.blocks
+        ]
+        return out
+
     async def get_mental_model_history(
         self,
         bank_id: str,
@@ -14222,6 +14291,12 @@ class MemoryEngine(MemoryEngineInterface):
             # write a doc and then enable delta mode expect their content to
             # be the starting point, not discarded by a one-time full rebuild.
             use_delta = last_refreshed_source_query is None or last_refreshed_source_query == source_query
+            from .reflect.mm_pages import entries_enabled as _mm_entries_enabled
+
+            if not use_delta and _mm_entries_enabled():
+                # E4: a mental model is a review view edited entry by entry; a changed source
+                # query re-scopes future edits, it does not license rewriting the whole page.
+                use_delta = True
             if not use_delta:
                 mode_fallback_reason = "source_query_changed"
             if tracking_row is not None:
@@ -14643,6 +14718,19 @@ class MemoryEngine(MemoryEngineInterface):
                 )
             return _op_llm_config
 
+        from .reflect.mm_pages import entries_enabled as _mm_entries_enabled_now
+
+        _mm_entries_on = _mm_entries_enabled_now()
+
+        def _mm_document_json(doc: "StructuredDocument", facts_text: str) -> str:
+            """The document as the op prompts see it: whole (flag off, unchanged) or, with E4
+            entries on, a bounded view — the related sections in full plus an outline."""
+            if not _mm_entries_on:
+                return doc.model_dump_json()
+            from .reflect.mm_pages import focused_document_json
+
+            return focused_document_json(doc, facts_text).document_json
+
         if use_delta:
             # The stored structure is the baseline. A model that has never been
             # refreshed in delta mode, or was last written under an older schema,
@@ -14685,7 +14773,9 @@ class MemoryEngine(MemoryEngineInterface):
                     try:
                         doc_max_tokens = stored_max_tokens or 2048
                         unsay_prompt = build_structured_retraction_prompt(
-                            current_document_json=current_doc.model_dump_json(),
+                            current_document_json=_mm_document_json(
+                                current_doc, " ".join(str(f.get("text") or "") for f in retracted.facts)
+                            ),
                             retracted_facts=retracted.facts,
                             surviving_facts=supporting_facts,
                             source_query=source_query,
@@ -14786,14 +14876,23 @@ class MemoryEngine(MemoryEngineInterface):
 
                 document_tokens = count_cl100k_tokens(current_content)
                 user_prompt = build_structured_delta_prompt(
-                    current_document_json=current_doc.model_dump_json(),
+                    current_document_json=_mm_document_json(
+                        current_doc, " ".join(str(f.get("text") or "") for f in supporting_facts)
+                    ),
                     candidate_markdown=reflect_result.text,
                     supporting_facts=supporting_facts,
                     source_query=source_query,
                     max_output_tokens=delta_max_tokens,
-                    document_tokens=document_tokens,
+                    # E4: with entries on, size is handled by paging, not by asking one call to
+                    # shrink a page it only sees part of ("reclaim space" on a 100k page with a
+                    # ~3k output budget is what overran the cap and timed out).
+                    document_tokens=None if _mm_entries_on else document_tokens,
                     document_budget=doc_max_tokens,
                 )
+                if _mm_entries_on:
+                    from .reflect.mm_pages import FOCUS_NOTE
+
+                    user_prompt += FOCUS_NOTE
                 # Trace the delta call. Unlike the synthesis, this runs on the raw
                 # ``_reflect_llm_config`` outside ``reflect_async``'s trace context,
                 # so its LLM calls were never written to the trace table — the exact
@@ -14846,6 +14945,14 @@ class MemoryEngine(MemoryEngineInterface):
                         mode_fallback_reason = "delta_ops_all_skipped"
                     else:
                         final_structured = apply_outcome.document
+                        if _mm_entries_on:
+                            from .reflect.mm_pages import attribute_entries
+
+                            attribute_entries(
+                                current_doc,
+                                final_structured,
+                                [str(f.get("id")) for f in supporting_facts if isinstance(f, dict) and f.get("id")],
+                            )
                         final_content = render_document(apply_outcome.document)
                         delta_applied = True
                         # Surfaced rather than enforced: a page that keeps growing past

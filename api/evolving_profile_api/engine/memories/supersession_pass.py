@@ -44,6 +44,7 @@ from .supersession_store import (
     apply_supersession,
     mark_checked,
     mark_dependents_for_review,
+    mark_mental_model_entries_for_review,
     new_batch_id,
 )
 
@@ -252,6 +253,9 @@ async def record_decision(
             stats.superseded += 1
             stats.reviews_marked += len(
                 await mark_dependents_for_review(conn, fq_table, bank_id=bank_id, superseded_ids=[pair.old.id], batch_id=batch_id)
+            )
+            stats.reviews_marked += await mark_mental_model_entries_for_review(
+                conn, fq_table, bank_id=bank_id, superseded_ids=[pair.old.id], batch_id=batch_id
             )
     elif decision.action == "conflict":
         res = await apply_conflict(

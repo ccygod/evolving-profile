@@ -59,7 +59,7 @@ import hashlib
 import logging
 import re
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_serializer
 
 logger = logging.getLogger(__name__)
 
@@ -76,6 +76,24 @@ class Block(BaseModel):
     model_config = ConfigDict(extra="forbid")
     id: str
     text: str
+    # EP 7.0 M2 (E4) entry metadata — never rendered into the markdown, so the document's
+    # text is unchanged by them. ``sources``: memory ids the entry rests on (the supporting
+    # facts of the refresh that wrote it); ``confirmed_at``: when a refresh last wrote or
+    # confirmed it; ``review``: set ("reason@batch") when a source was superseded (E7).
+    sources: list[str] = Field(default_factory=list)
+    confirmed_at: str | None = None
+    review: str | None = None
+
+    @model_serializer(mode="wrap")
+    def _omit_empty_entry_metadata(self, handler):
+        # Unset metadata is not serialized, so a document that never used it dumps byte-for-byte
+        # as before (the delta prompt embeds this JSON; flag-off refreshes must not change).
+        data = handler(self)
+        if isinstance(data, dict):
+            for key in ("sources", "confirmed_at", "review"):
+                if key in data and not data[key]:
+                    del data[key]
+        return data
 
 
 class Section(BaseModel):

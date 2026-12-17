@@ -298,6 +298,9 @@ async def retire_observation(
                 target,
                 {META_SUPERSEDES_LOG: ",".join(log), META_SUPERSEDES: _log_ids(log), META_SUPERSEDES_AT: now},
             )
+    await mark_mental_model_entries_for_review(
+        conn, fq_table, bank_id=bank_id, superseded_ids=[str(observation_id)], batch_id=batch_id
+    )
     return WriteResult(True, scope, [str(observation_id), target])
 
 
@@ -357,6 +360,46 @@ async def mark_dependents_for_review(
     return [str(r["id"]) for r in rows]
 
 
+async def mark_mental_model_entries_for_review(
+    conn, fq_table, *, bank_id: str, superseded_ids: list[str], batch_id: str
+) -> int:
+    """E4/E7: flag mental-model entries whose ``sources`` cite a superseded memory.
+
+    Only ``structured_content`` changes (the entry's ``review``); the rendered markdown and the
+    refresh watermark are left alone. Undone by :func:`rollback_batch`. Returns entries flagged.
+    """
+    if not superseded_ids:
+        return 0
+    from ..reflect.mm_pages import mark_entries_for_review
+    from ..reflect.structured_doc import StructuredDocument
+
+    rows = await conn.fetch(
+        f"SELECT id, structured_content FROM {fq_table('mental_models')} "
+        f"WHERE bank_id = $1 AND structured_content IS NOT NULL "
+        f"AND structured_content::text LIKE ANY($2::text[]) FOR UPDATE",
+        bank_id,
+        [f"%{i}%" for i in superseded_ids],
+    )
+    flagged = 0
+    for row in rows:
+        try:
+            doc = StructuredDocument.model_validate(_meta(row["structured_content"]))
+        except Exception:  # an unreadable structure is rebuilt on the next refresh
+            continue
+        ids = mark_entries_for_review(
+            doc, {str(i) for i in superseded_ids}, f"source superseded: {','.join(map(str, superseded_ids[:3]))}@{batch_id}"
+        )
+        if ids:
+            flagged += len(ids)
+            await conn.execute(
+                f"UPDATE {fq_table('mental_models')} SET structured_content = $3::jsonb WHERE bank_id = $1 AND id = $2",
+                bank_id,
+                row["id"],
+                doc.model_dump_json(),
+            )
+    return flagged
+
+
 async def mark_checked(conn, fq_table, *, bank_id: str, unit_ids: list[str]) -> None:
     """Record that the online pass looked at these rows (so it does not re-adjudicate them)."""
     if not unit_ids:
@@ -379,6 +422,7 @@ class RollbackReport:
     conflicts_cleaned: int = 0
     coexist_cleaned: int = 0
     reviews_cleared: int = 0
+    mm_entries_cleared: int = 0
     skipped: list[str] = field(default_factory=list)
 
 
@@ -489,4 +533,29 @@ async def rollback_batch(conn, fq_table, *, bank_id: str, batch_id: str) -> Roll
         batch_id,
     )
     rep.reviews_cleared = len(res)
+    # 5. mental-model entries flagged by this batch
+    mms = await conn.fetch(
+        f"SELECT id, structured_content FROM {fq_table('mental_models')} WHERE bank_id = $1 "
+        f"AND strpos(structured_content::text, $2) > 0 FOR UPDATE",
+        bank_id,
+        tag,
+    )
+    if mms:
+        from ..reflect.mm_pages import clear_review_batch
+        from ..reflect.structured_doc import StructuredDocument
+
+        for row in mms:
+            try:
+                doc = StructuredDocument.model_validate(_meta(row["structured_content"]))
+            except Exception:
+                continue
+            n = clear_review_batch(doc, batch_id)
+            if n:
+                rep.mm_entries_cleared += n
+                await conn.execute(
+                    f"UPDATE {fq_table('mental_models')} SET structured_content = $3::jsonb WHERE bank_id = $1 AND id = $2",
+                    bank_id,
+                    row["id"],
+                    doc.model_dump_json(),
+                )
     return rep
