@@ -22,7 +22,7 @@ import urllib.parse
 import uuid
 
 TTL_SECONDS=7*86400
-MAX_PAGE_SIZE=60
+MAX_PAGE_SIZE=100  # 强档（J15）每页 80 条；legacy 档仍限 20
 DEFAULT_ROOT=Path.home()/'.evolving-profile/memory-os/research'
 CANDIDATE_PREVIEW_CHARS=1200
 
