@@ -30,6 +30,8 @@ from .process_relevance_memo import memoized_classification
 from . import process_search_view as _psv
 from . import process_prerank as _prerank
 from . import process_journal as _journal
+from . import process_distill_gate as _gate
+from . import process_layers as _layers
 
 
 _MUTATION_LOCKS = {}
@@ -257,9 +259,15 @@ def compute_intervention(profile: dict[str, Any], task: dict[str, Any] | None) -
 _SWEPT_DIRS: set[str] = set()
 
 
+def _trust_routing_enabled() -> bool:
+    """EVOLVING_PROFILE_PROCESS_TRUST_ROUTING，默认关：开启后 record_trajectory / record_process_observation 按来源分流。"""
+    return str(os.environ.get("EVOLVING_PROFILE_PROCESS_TRUST_ROUTING", "0")).strip().casefold() in {"1", "true", "on", "yes"}
+
+
 class ProcessMemoryStore:
     def __init__(self, path: str | os.PathLike[str]):
         self.path = Path(path)
+        self.surprise_judge = None  # H2：意外度判定者（fn(candidate, instances) -> {"surprising", ...}）；None = 没人判，保守留在整理层
         # 进程内每个目录第一次使用时清一次崩溃残留的临时文件（之后每次写入前再清）。
         key = str(self.path.parent)
         if key not in _SWEPT_DIRS:
@@ -533,7 +541,45 @@ class ProcessMemoryStore:
     def record_trajectory(self, record: dict[str, Any]) -> dict[str, Any]:
         identity = record.get("process_memory_id") or _id("trace")
         value = normalize_record({**record, "process_memory_id": identity, "kind": "trace", "maturity": "observed", "source_trace_ids": record.get("source_trace_ids") or [identity]})
+        return self._route_append(record, value)
+
+    def _route_append(self, source: dict[str, Any], value: dict[str, Any]) -> dict[str, Any]:
+        """H8：开关打开时，外部文本、未验证的助手自述写进旁边的非可信分区（默认检索看不到），其余照旧。"""
+        if _trust_routing_enabled():
+            from . import process_staging as _staging
+            trust, reason = _staging.classify_trust({**source, **{k: v for k, v in value.items() if k not in source}})
+            if trust == "untrusted":
+                return _staging.untrusted_store_for(self)._append({**value, "trust": "untrusted", "untrusted_reason": reason})
         return self._append(value)
+
+    def search_untrusted(self, query: str, **kwargs: Any) -> dict[str, Any]:
+        """显式查看非可信分区（默认检索不跨区）。参数同 search_page。"""
+        from . import process_staging as _staging
+        return _staging.untrusted_store_for(self).search_page(query, **kwargs)
+
+    def confirm_untrusted(self, process_memory_id: str, verification_evidence: list[Any]) -> dict[str, Any]:
+        """经独立验证后转正：在可信库追加一条同 id 的记录（带 promoted_from_untrusted 与验证证据），
+        非可信分区里的原记录标为 promoted（不删除）。没有独立验证者就拒绝。"""
+        from . import process_staging as _staging
+        evidence = _list(verification_evidence)
+        if not _has_verifier(evidence):
+            raise ValueError("verification_evidence_required")
+        other = _staging.untrusted_store_for(self)
+        with other.locked():
+            data = other._read_strict()
+            row = next((r for r in data["records"] if r.get("process_memory_id") == process_memory_id), None)
+            if row is None:
+                raise ValueError("process_memory_record_not_found")
+            if row.get("status") == "promoted":
+                raise ValueError("untrusted_record_already_promoted")
+            trusted = {k: v for k, v in row.items() if k not in {"trust", "untrusted_reason", "status"}}
+            trusted.update({"verification_evidence": list(row.get("verification_evidence") or []) + evidence, "promoted_from_untrusted": True,
+                            "trust": "verified_after_untrusted", "updated_at": _now()})
+            result = self._append(normalize_record(trusted))
+            row["status"] = "promoted"
+            row["promoted_at"] = _now()
+            other._write(data)
+        return result
 
     @serialized_mutation
     def auto_promote_verified_process(self, *, limit: int = 100, allow_episodes: bool = True, allow_patterns: bool = True) -> dict[str, int]:
@@ -596,7 +642,7 @@ class ProcessMemoryStore:
     @serialized_mutation
     def record_process_observation(self, observation: dict[str, Any]) -> dict[str, Any]:
         value = normalize_record({**observation, "kind": "process_observation", "maturity": "observed", "outcome": observation.get("outcome") or "ambiguous", "source_trace_ids": observation.get("source_trace_ids") or [f"historical:{observation.get('primary_context', {}).get('session_id', 'unknown')}:{observation.get('observation_key', _id('observation'))}"], "intervention_level": "observe"})
-        return self._append(value)
+        return self._route_append(observation, value)
 
     @serialized_mutation
     def record_process_draft(self, draft: dict[str, Any]) -> dict[str, Any]:
@@ -637,7 +683,8 @@ class ProcessMemoryStore:
             raise ValueError("pattern_requires_verified_episodes")
         traces = [trace_id for item in records for trace_id in item.get("source_trace_ids") or []]
         payload = self._promoted_payload(records, payload)
-        return self._append(normalize_record({**payload, "kind": "pattern", "maturity": "replicated", "task_archetype": records[0].get("task_archetype"), "process_dimensions": records[0].get("process_dimensions"), "phase": records[0].get("phase", "reflect"), "outcome": "recovered", "source_trace_ids": sorted(set(traces)), "derived_from": episode_ids, "verification_evidence": [{"verifier_kind": "episode_replication", "status": "passed", "ids": episode_ids}], "process_memory_id": _id("pattern")}))
+        record = normalize_record({**payload, "kind": "pattern", "maturity": "replicated", "task_archetype": records[0].get("task_archetype"), "process_dimensions": records[0].get("process_dimensions"), "phase": records[0].get("phase", "reflect"), "outcome": "recovered", "source_trace_ids": sorted(set(traces)), "derived_from": episode_ids, "verification_evidence": [{"verifier_kind": "episode_replication", "status": "passed", "ids": episode_ids}], "process_memory_id": _id("pattern")})
+        return self._append(self._with_version_fields(record))
 
     @serialized_mutation
     def promote_skill(self, pattern_ids: list[str], payload: dict[str, Any]) -> dict[str, Any]:
@@ -646,7 +693,40 @@ class ProcessMemoryStore:
             raise ValueError("skill_requires_replicated_patterns")
         traces = [trace_id for item in records for trace_id in item.get("source_trace_ids") or []]
         payload = self._promoted_payload(records, payload)
-        return self._append(normalize_record({**payload, "kind": "skill", "maturity": "verified", "task_archetype": records[0].get("task_archetype"), "process_dimensions": records[0].get("process_dimensions"), "phase": records[0].get("phase", "reflect"), "outcome": "correct", "source_trace_ids": sorted(set(traces)), "derived_from": pattern_ids, "verification_evidence": [{"verifier_kind": "pattern_replication", "status": "passed", "ids": pattern_ids}], "process_memory_id": _id("skill")}))
+        gate_verdict = None
+        if _gate.gate_enabled():
+            gate_verdict = _gate.gate_for_skill_promotion(self.all(), records, judge=self.surprise_judge)
+            self._log_gate({"at": _now(), "pattern_ids": [str(i) for i in pattern_ids], **gate_verdict.as_dict()})
+            if gate_verdict.layer != "skill":
+                # 不丢：来源 pattern/episode/trace 都原样在库里；这里不新建技能，只返回结论并留痕。
+                return {"held_by_distill_gate": True, "layer": gate_verdict.layer, "decision": gate_verdict.decision,
+                        "reasons": gate_verdict.reasons, "source_ids": [str(i) for i in pattern_ids], "gate": gate_verdict.as_dict()}
+            payload = {**payload, "distill_gate": gate_verdict.as_dict()}
+        record = normalize_record({**payload, "kind": "skill", "maturity": "verified", "task_archetype": records[0].get("task_archetype"), "process_dimensions": records[0].get("process_dimensions"), "phase": records[0].get("phase", "reflect"), "outcome": "correct", "source_trace_ids": sorted(set(traces)), "derived_from": pattern_ids, "verification_evidence": [{"verifier_kind": "pattern_replication", "status": "passed", "ids": pattern_ids}], "process_memory_id": _id("skill")})
+        return self._append(self._with_version_fields(record))
+
+    def _with_version_fields(self, record: dict[str, Any]) -> dict[str, Any]:
+        """H1：开关打开时给新技能/模式补谱系、版本号与 supersedes（上一版本原样保留，可用 rollback_to_version 回滚）。"""
+        if not _layers.layer_fields_enabled():
+            return record
+        fields = _layers.layer_fields_for_new_record(self.all(), record, enabled=True)
+        merged = {**record, **{k: v for k, v in fields.items() if k != "supersedes"}}
+        if fields.get("supersedes"):
+            merged["supersedes"] = list(dict.fromkeys([*(record.get("supersedes") or []), *fields["supersedes"]]))
+        return merged
+
+    def rollback_to_version(self, lineage: str, target_version: int, *, reason: str = "", kind: str = "skill") -> dict[str, Any]:
+        """把技能（或 pattern）谱系回滚到指定版本：更高版本标 rolled_back，目标版本恢复；不删除任何版本，幂等。"""
+        return _layers.rollback_skill_lineage(self, lineage, int(target_version), reason=reason, kind=kind)
+
+    def _log_gate(self, entry: dict[str, Any]) -> None:
+        """提炼门槛的每次裁决追加一行到 <库>.distill-gate.jsonl（留痕，不进检索，不影响写入成败）。"""
+        try:
+            path = self.path.with_name(self.path.stem + ".distill-gate.jsonl")
+            with path.open("a", encoding="utf-8") as handle:
+                handle.write(json.dumps(entry, ensure_ascii=False) + "\n")
+        except OSError:
+            pass
 
     @serialized_mutation
     def record_skill_candidate(self, pattern_ids: list[str], payload: dict[str, Any]) -> dict[str, Any]:

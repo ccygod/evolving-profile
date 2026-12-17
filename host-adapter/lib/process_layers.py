@@ -131,6 +131,25 @@ def skill_versions(records: Iterable[dict[str, Any]], lineage: str) -> list[dict
     return rows
 
 
+def layer_fields_for_new_record(existing: Iterable[dict[str, Any]], record: dict[str, Any], *, enabled: bool | None = None) -> dict[str, Any]:
+    """技能与模式（pattern）共用的版本字段：同谱系同类型的已有条目取最大版本号加一，supersedes 指向上一版。
+    上一版本原样保留（不改它），回滚靠 rollback_skill_lineage 改状态。开关关闭返回空字典。"""
+    if enabled is None:
+        enabled = layer_fields_enabled()
+    if not enabled:
+        return {}
+    kind = str(record.get("kind") or "skill")
+    lineage = skill_lineage_key(record)
+    versions = [r for r in existing if str(r.get("kind") or "") == kind and skill_lineage_key(r) == lineage]
+    versions.sort(key=lambda r: (int(r.get("skill_version") or 0), str(r.get("created_at") or "")))
+    previous = versions[-1] if versions else None
+    version = (int(previous.get("skill_version") or len(versions)) + 1) if previous else 1
+    fields: dict[str, Any] = {"layer": layer_of(kind), "skill_lineage": lineage, "skill_version": version}
+    if previous:
+        fields["supersedes"] = [previous["process_memory_id"]]
+    return fields
+
+
 def layer_fields_for_new_skill(existing: Iterable[dict[str, Any]], skill: dict[str, Any], *, enabled: bool | None = None) -> dict[str, Any]:
     """给新技能补谱系与版本号；开关关闭时返回空字典（不改变现有写入）。"""
     if enabled is None:
@@ -147,14 +166,14 @@ def layer_fields_for_new_skill(existing: Iterable[dict[str, Any]], skill: dict[s
     return fields
 
 
-def rollback_skill_lineage(store: Any, lineage: str, target_version: int, *, reason: str = "") -> dict[str, Any]:
+def rollback_skill_lineage(store: Any, lineage: str, target_version: int, *, reason: str = "", kind: str = "skill") -> dict[str, Any]:
     """把技能谱系回滚到某个版本：高于它的版本标 rolled_back，目标版本恢复 active。只改状态、追加 rollout_history，
     不删除任何版本；重复调用结果不变（幂等）。store 需要 ProcessMemoryStore 的 locked/_read/_write。"""
     from datetime import datetime, timezone
     now = datetime.now(timezone.utc).isoformat()
     with store.locked():
         data = store._read()
-        members = [r for r in data["records"] if layer_of(r) == "skill" and skill_lineage_key(r) == lineage]
+        members = [r for r in data["records"] if str(r.get("kind") or "") == kind and skill_lineage_key(r) == lineage]
         if not members:
             raise ValueError("skill_lineage_not_found")
         target = next((r for r in members if int(r.get("skill_version") or 0) == int(target_version)), None)
