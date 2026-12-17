@@ -95,16 +95,53 @@ def ensure_background_allowed(*, fetch=None, caller: str | None = None) -> None:
         raise BudgetPaused(tier, caller)
 
 
+_CHARS_PER_TOKEN = 3  # rough: mixed Chinese/English text; only used when the endpoint reports no usage at all
+
+
+def _count(value) -> int:
+    try:
+        return max(0, int(value))
+    except (TypeError, ValueError):
+        return 0
+
+
+def normalize_usage(usage: dict | None, *, prompt_chars: int = 0, completion_chars: int = 0) -> dict:
+    """Map an endpoint's usage block to ``prompt_tokens`` / ``completion_tokens`` / ``total_tokens``.
+
+    Both naming families are understood: ``prompt_tokens`` / ``completion_tokens`` (chat-completions style)
+    and ``input_tokens`` / ``output_tokens`` (messages / review-endpoint style). A reported ``total_tokens``
+    wins when it is larger than the sum. With no usable counts at all the tokens are estimated from the
+    character counts and the result carries ``estimated: True``.
+    """
+    usage = usage if isinstance(usage, dict) else {}
+    prompt = _count(usage.get("prompt_tokens")) or _count(usage.get("input_tokens"))
+    completion = _count(usage.get("completion_tokens")) or _count(usage.get("output_tokens"))
+    total = max(_count(usage.get("total_tokens")), prompt + completion)
+    if total > 0:
+        return {"prompt_tokens": prompt, "completion_tokens": completion, "total_tokens": total, "estimated": False}
+    if prompt_chars > 0 or completion_chars > 0:
+        prompt = -(-int(prompt_chars) // _CHARS_PER_TOKEN)
+        completion = -(-int(completion_chars) // _CHARS_PER_TOKEN)
+        return {"prompt_tokens": prompt, "completion_tokens": completion, "total_tokens": prompt + completion, "estimated": True}
+    return {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0, "estimated": False}
+
+
 def record_usage(scope: str, model: str | None, usage: dict | None, *, status: str = "ok", path: Path | None = None,
-                 priority: str | None = None) -> None:
-    """Append one call to the usage log. Never raises: accounting must not break the work it measures."""
-    usage = usage or {}
-    line = json.dumps({
+                 priority: str | None = None, prompt_chars: int = 0, completion_chars: int = 0) -> None:
+    """Append one call to the usage log. Never raises: accounting must not break the work it measures.
+
+    Failed calls (``status != "ok"``) are never estimated: nothing was returned to count."""
+    counts = normalize_usage(usage, prompt_chars=prompt_chars if status == "ok" else 0,
+                             completion_chars=completion_chars if status == "ok" else 0)
+    row = {
         "at": datetime.now(timezone.utc).isoformat(), "scope": scope, "caller": scope, "priority": priority,
         "model": model, "status": status,
-        "prompt_tokens": int(usage.get("prompt_tokens") or 0), "completion_tokens": int(usage.get("completion_tokens") or 0),
-        "total_tokens": int(usage.get("total_tokens") or (usage.get("prompt_tokens") or 0) + (usage.get("completion_tokens") or 0)),
-    }, ensure_ascii=False, separators=(",", ":")) + "\n"
+        "prompt_tokens": counts["prompt_tokens"], "completion_tokens": counts["completion_tokens"],
+        "total_tokens": counts["total_tokens"],
+    }
+    if counts["estimated"]:
+        row["estimated"] = True
+    line = json.dumps(row, ensure_ascii=False, separators=(",", ":")) + "\n"
     target = path or USAGE_LOG
     try:
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -135,12 +172,19 @@ def _trim(path: Path) -> None:
     os.replace(tmp, path)
 
 
+def _request_chars(request) -> int:
+    """Size of the request payload in characters (0 when it is not a plain urllib request)."""
+    body = getattr(request, "data", None)
+    return len(body) if isinstance(body, (bytes, bytearray, str)) else 0
+
+
 class _MeteredResponse:
     """Wraps an HTTP response so the first read of its JSON body is recorded as usage."""
 
-    def __init__(self, response, scope: str, path: Path | None, priority: str | None = None):
+    def __init__(self, response, scope: str, path: Path | None, priority: str | None = None, prompt_chars: int = 0):
         self._response, self._scope, self._path, self._recorded = response, scope, path, False
         self._priority = priority
+        self._prompt_chars = prompt_chars
 
     def read(self, *args):
         data = self._response.read(*args)
@@ -152,7 +196,8 @@ class _MeteredResponse:
                 usage, model = body.get("usage"), body.get("model")
             except Exception:
                 pass
-            record_usage(self._scope, model, usage, path=self._path, priority=self._priority)
+            record_usage(self._scope, model, usage, path=self._path, priority=self._priority,
+                         prompt_chars=self._prompt_chars, completion_chars=len(data) if isinstance(data, (bytes, str)) else 0)
         return data
 
     def __enter__(self):
@@ -307,7 +352,7 @@ def call_model(request, timeout=None, *, caller: str, priority: str, path: Path 
                     marker.unlink()
                 except OSError:
                     pass
-        return _MeteredResponse(response, caller, path, priority)
+        return _MeteredResponse(response, caller, path, priority, _request_chars(request))
 
 
 def guarded_urlopen(request, timeout=None, *, scope: str = "direct", background: bool = True,

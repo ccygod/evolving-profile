@@ -108,3 +108,59 @@ def test_recording_never_raises_even_if_the_log_cannot_be_written(tmp_path):
     blocker = tmp_path / "file"
     blocker.write_text("x")
     guard.record_usage("s", "m", {"total_tokens": 1}, path=blocker / "child" / "usage.jsonl")  # parent is a file
+
+
+# ---- usage field mapping (both naming families) and estimation
+def test_normalize_usage_understands_both_naming_families():
+    chat = guard.normalize_usage({"prompt_tokens": 10, "completion_tokens": 5})
+    assert (chat["prompt_tokens"], chat["completion_tokens"], chat["total_tokens"], chat["estimated"]) == (10, 5, 15, False)
+    review = guard.normalize_usage({"input_tokens": 70, "output_tokens": 30})
+    assert (review["prompt_tokens"], review["completion_tokens"], review["total_tokens"], review["estimated"]) == (70, 30, 100, False)
+    # a reported total that is larger than the parts wins; a smaller one never lowers the sum
+    assert guard.normalize_usage({"input_tokens": 70, "output_tokens": 30, "total_tokens": 130})["total_tokens"] == 130
+    assert guard.normalize_usage({"input_tokens": 70, "output_tokens": 30, "total_tokens": 5})["total_tokens"] == 100
+
+
+def test_normalize_usage_estimates_from_characters_only_when_nothing_is_reported():
+    estimated = guard.normalize_usage(None, prompt_chars=300, completion_chars=31)
+    assert estimated == {"prompt_tokens": 100, "completion_tokens": 11, "total_tokens": 111, "estimated": True}
+    assert guard.normalize_usage({"input_tokens": 1}, prompt_chars=900)["estimated"] is False
+    assert guard.normalize_usage(None)["total_tokens"] == 0
+
+
+def test_review_endpoint_usage_is_counted_in_tokens_not_just_calls(tmp_path):
+    log = tmp_path / "usage.jsonl"
+    guard._tier_cache.update(at=guard.time.monotonic(), tier="ok")
+    body = {"model": "judge", "usage": {"input_tokens": 70, "output_tokens": 30}}
+    with guard.call_model("req", timeout=5, caller="jev_test", priority="foreground", path=log,
+                          opener=lambda r, timeout: FakeResponse(body)) as response:
+        response.read()
+    row = json.loads(log.read_text().splitlines()[0])
+    assert (row["prompt_tokens"], row["completion_tokens"], row["total_tokens"]) == (70, 30, 100)
+    assert "estimated" not in row
+    # the API's daily budget adds up exactly this field
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "api"))
+    from evolving_profile_api.engine.offledger_usage import usage_since
+    from datetime import datetime, timezone
+    assert usage_since(datetime(2000, 1, 1, tzinfo=timezone.utc), log)["total_tokens"] == 100
+
+
+def test_missing_usage_is_estimated_from_request_and_response_size_and_marked(tmp_path):
+    import urllib.request
+    log = tmp_path / "usage.jsonl"
+    guard._tier_cache.update(at=guard.time.monotonic(), tier="ok")
+    request = urllib.request.Request("http://localhost/x", data=b"x" * 600)
+    payload = {"model": "judge", "choices": []}
+    with guard.call_model(request, timeout=5, caller="est_test", priority="foreground", path=log,
+                          opener=lambda r, timeout: FakeResponse(payload)) as response:
+        raw = response.read()
+    row = json.loads(log.read_text().splitlines()[0])
+    assert row["estimated"] is True and row["prompt_tokens"] == 200
+    assert row["completion_tokens"] == -(-len(raw) // 3) and row["total_tokens"] == 200 + row["completion_tokens"]
+
+
+def test_failed_call_is_never_estimated(tmp_path):
+    log = tmp_path / "usage.jsonl"
+    guard.record_usage("s", None, None, status="error", path=log, prompt_chars=900, completion_chars=900)
+    row = json.loads(log.read_text().splitlines()[0])
+    assert row["total_tokens"] == 0 and "estimated" not in row

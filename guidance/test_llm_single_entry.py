@@ -8,6 +8,7 @@ import email.message
 import io
 import json
 import os
+import re
 import urllib.error
 from pathlib import Path
 
@@ -34,6 +35,65 @@ ALLOWED = {
 }
 
 
+# ---- second rule: a send call and credentials in the same file.
+# The first rule only knows chat-style endpoint paths; a differently shaped endpoint (the review endpoint) slipped
+# through it twice. Any file that sends an HTTP request and also carries an Authorization header or Bearer token is
+# a candidate model call, so it has to be in ALLOWED_AUTH_SENDS with the reason it is safe, or use the entry.
+SEND_CALL = re.compile(
+    r"urlopen\(|\bhttp\.client\b|\brequests\.(?:get|post|put|patch|delete|request|Session)\b|"
+    r"\bhttpx\.(?:get|post|put|patch|request|Client|AsyncClient)\b")
+FETCH_CALL = re.compile(r"\bfetch\(")  # only meaningful in TypeScript / JavaScript (conn.fetch( is SQL in Python)
+CREDENTIAL = re.compile(r"Authorization|Bearer|[\"']authorization[\"']\s*:")
+JS_SUFFIXES = {".ts", ".tsx", ".js", ".mjs", ".cjs"}
+
+# Files that route every model request through call_model / llm_entry and only name urlopen as the default opener
+# handed to the entry (host-adapter/lib/scenario_*.py, memory_recovery_*.py, llm_entry.py, v6/model_router.py's injected
+# opener, the entry itself) never match the rule, so they need no entry here.
+_ENTRY_ROUTED = "the model request goes through llm_budget_guard.call_model; the guarded opener is only handed to the entry"
+_LOCAL_API = "talks to the local EP data plane / API with its own token; not a model endpoint"
+_API_INTERNAL = "inside the API process: model calls are metered by the API itself, other clients are embeddings / rerank / parsing / auth, not LLM calls"
+ALLOWED_AUTH_SENDS = {
+    # routed through the entry (verified one by one: every model request in these files goes through call_model)
+    "host-adapter/recall.py": "full-prompt resolver uses call_model; the remaining urlopen calls reach the local data plane with EP's own token (probe, hook ping)",
+    "host-adapter/lib/context_incremental.py": _ENTRY_ROUTED + "; the guarded opener is only handed to call_model",
+    "guidance/taxonomy_audit.py": "model call goes through call_model; the urlopen is a read of the local API",
+    "guidance/publish_observation_guidance.py": "model call goes through call_model; the urlopen is a read of the local API",
+    "guidance/rebuild_models.py": "model call goes through call_model; the urlopen calls are the local API (mental-model read and patch)",
+    "guidance/preference_backfill.py": "model call goes through call_model (injectable); the urlopen is a read-only API call",
+    "guidance/observation_rebuild.py": "model call goes through call_model; the urlopen is a read of the local API",
+    "status/evolving_profile_status_server.py": "audit explainer uses call_model; the other urlopen calls are the local API",
+    "controller/controller.py": "route-resolver model call uses call_model; the other urlopen is the controller's forwarding to the local upstream API",
+    # not model calls
+    "host-adapter/lib/client.py": _LOCAL_API,
+    "host-adapter/lib/model_tiers.py": "downloads public leaderboard pages for the prior refresh (refresh-prior, off by default); the header is a leaderboard key, not a model call",
+    "guidance/semantic_recall.py": "calls the local embedding service (vectors, no tokens billed to the model budget)",
+    "api/tools/failure_ledger.py": "operator tool that reads an operator-given URL by hand; not part of the running system",
+    "console/src/lib/provider-http.ts": "console helper behind the provider test button (connectivity check on demand)",
+    "console/src/app/api/evolving-profile/jev-test/route.ts": "console button that tests the review endpoint connection on demand with a fixed one-line probe; cannot use the Python entry",
+    "console/src/lib/evolving-client.ts": _LOCAL_API,
+    "benchmarks/run_personamem.py": "offline benchmark run by hand, never part of the running system",
+    "benchmarks/run_longmemeval.py": "offline benchmark run by hand, never part of the running system",
+    "api/evolving_profile_api/engine/memory_engine.py": _API_INTERNAL,
+    "api/evolving_profile_api/engine/cross_encoder.py": _API_INTERNAL + " (reranker service)",
+    "api/evolving_profile_api/engine/embeddings.py": _API_INTERNAL + " (embedding service)",
+    "api/evolving_profile_api/engine/parsers/iris.py": _API_INTERNAL + " (document parser service)",
+    "api/evolving_profile_api/engine/parsers/llama_parse.py": _API_INTERNAL + " (document parser service)",
+    "api/evolving_profile_api/engine/providers/nous_auth.py": "provider token exchange inside the API process",
+    "api/evolving_profile_api/engine/providers/xai_oauth_auth.py": "provider token exchange inside the API process",
+    "api/evolving_profile_api/engine/providers/xai_oauth_llm.py": "provider implementation inside the API process; metered by the API itself",
+    "api/evolving_profile_api/engine/providers/openai_compatible_llm.py": "provider implementation inside the API process; metered by the API itself",
+    "api/evolving_profile_api/engine/providers/codex_llm.py": "provider implementation inside the API process; metered by the API itself",
+    "api/evolving_profile_api/engine/providers/fireworks_llm.py": "provider implementation inside the API process; metered by the API itself",
+    "api/evolving_profile_api/extensions/builtin/supabase_tenant.py": "tenant authentication against Supabase; no model request",
+}
+
+
+def sends_with_credentials(text: str, suffix: str) -> bool:
+    """True when ``text`` sends an HTTP request and also mentions credentials."""
+    sends = bool(SEND_CALL.search(text)) or (suffix in JS_SUFFIXES and bool(FETCH_CALL.search(text)))
+    return sends and bool(CREDENTIAL.search(text))
+
+
 def _is_test_file(rel: Path) -> bool:
     return rel.name.startswith("test_") or rel.name == "conftest.py" or "tests" in rel.parts
 
@@ -57,6 +117,55 @@ def _scan():
             if found:
                 hits[rel.as_posix()] = found
     return hits
+
+
+def _scan_credentialed_sends():
+    hits = []
+    for root, dirs, files in os.walk(REPO):
+        dirs[:] = [d for d in dirs if d not in SKIP_DIRS]
+        for name in files:
+            path = Path(root) / name
+            rel = path.relative_to(REPO)
+            if path.suffix not in CODE_SUFFIXES or _is_test_file(rel):
+                continue
+            try:
+                text = path.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+            if sends_with_credentials(text, path.suffix):
+                hits.append(rel.as_posix())
+    return hits
+
+
+def test_no_file_sends_http_with_credentials_unless_listed():
+    stray = [rel for rel in _scan_credentialed_sends() if rel not in ALLOWED_AUTH_SENDS]
+    assert not stray, (
+        "These files send an HTTP request and carry an Authorization header or Bearer token. If one of them reaches a model "
+        "endpoint, send it through llm_budget_guard.call_model; if it is not a model call, add it to ALLOWED_AUTH_SENDS with "
+        "the reason: " + json.dumps(stray))
+
+
+def test_the_credential_rule_catches_a_direct_review_endpoint_call():
+    direct = ("import urllib.request\n"
+              "req = urllib.request.Request(URL, headers={'Authorization': 'Bearer ' + key})\n"
+              "with urllib.request.urlopen(req, timeout=8) as r: pass\n")
+    assert sends_with_credentials(direct, ".py")
+    assert sends_with_credentials("import httpx\nhttpx.post(u, headers={'Authorization': k})", ".py")
+    assert sends_with_credentials("const r = await fetch(u, { headers: { authorization: `Bearer ${k}` } })", ".ts")
+    assert not sends_with_credentials("rows = await conn.fetch(q)\nheaders = {'Authorization': 'x'}", ".py")  # SQL fetch, no send
+    assert not sends_with_credentials("urlopen(url)  # no credentials in this file", ".py")
+    assert not sends_with_credentials("headers = {'Authorization': 'Bearer x'}  # built, never sent here", ".py")
+
+
+def test_every_credential_exception_still_exists_and_has_a_reason():
+    if not (REPO / "v6").is_dir():
+        pytest.skip("allow-list paths only exist in a source checkout, not in an installed runtime")
+    for rel, reason in ALLOWED_AUTH_SENDS.items():
+        assert reason.strip(), rel
+        assert (REPO / rel).is_file(), f"{rel} is allow-listed but missing; remove it from ALLOWED_AUTH_SENDS"
+    sending = set(_scan_credentialed_sends())
+    unused = [rel for rel in ALLOWED_AUTH_SENDS if rel not in sending]
+    assert not unused, f"allow-listed but no longer sending with credentials (remove them): {unused}"
 
 
 def test_no_source_file_calls_a_model_endpoint_outside_the_entry():

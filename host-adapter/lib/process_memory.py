@@ -39,6 +39,40 @@ _MUTATION_LOCKS_GUARD = threading.Lock()
 _MUTATION_DEPTH = threading.local()
 
 
+_AUTO_PROMOTE_LAST_RUN: dict[str, float] = {}
+AUTO_PROMOTE_DEFAULT_INTERVAL = 60.0
+
+
+def auto_promote_min_interval() -> float:
+    """EVOLVING_PROFILE_PROCESS_AUTO_PROMOTE_MIN_INTERVAL in seconds; 60 by default, 0 disables the limit."""
+    raw = str(os.environ.get("EVOLVING_PROFILE_PROCESS_AUTO_PROMOTE_MIN_INTERVAL", "")).strip().casefold()
+    if raw in {"", "default"}:
+        return AUTO_PROMOTE_DEFAULT_INTERVAL
+    if raw in {"off", "false", "no"}:
+        return 0.0
+    try:
+        return max(0.0, float(raw))
+    except ValueError:
+        return AUTO_PROMOTE_DEFAULT_INTERVAL
+
+
+_STAGED_WRITES_NOTICED = False
+
+
+def _staged_writes_notice(stream=None) -> bool:
+    """EVOLVING_PROFILE_PROCESS_STAGED_WRITES 打开了，但写路径没有接暂存日志：往 stderr 提示一次（每进程一次）。"""
+    global _STAGED_WRITES_NOTICED
+    if _STAGED_WRITES_NOTICED:
+        return False
+    if str(os.environ.get("EVOLVING_PROFILE_PROCESS_STAGED_WRITES", "0")).strip().casefold() not in {"1", "true", "on", "yes"}:
+        return False
+    _STAGED_WRITES_NOTICED = True
+    import sys
+    print("[EP] EVOLVING_PROFILE_PROCESS_STAGED_WRITES 已打开，但写路径没有接暂存日志（process_staging 只提供 stage/commit）；"
+          "翻了不会改变任何行为。要降低写入开销请用 EVOLVING_PROFILE_PROCESS_JOURNAL。", file=stream or sys.stderr)
+    return True
+
+
 def serialized_mutation(method):
     """Serialize complete read/modify/write operations, including nested ones."""
     @wraps(method)
@@ -547,6 +581,7 @@ class ProcessMemoryStore:
 
     def _route_append(self, source: dict[str, Any], value: dict[str, Any]) -> dict[str, Any]:
         """H8：开关打开时，外部文本、未验证的助手自述写进旁边的非可信分区（默认检索看不到），其余照旧。"""
+        _staged_writes_notice()
         if _trust_routing_enabled():
             from . import process_staging as _staging
             trust, reason = _staging.classify_trust({**source, **{k: v for k, v in value.items() if k not in source}})
@@ -581,6 +616,27 @@ class ProcessMemoryStore:
             row["status"] = "promoted"
             row["promoted_at"] = _now()
             other._write(data)
+        return result
+
+    def auto_promote_if_due(self, *, limit: int = 100, min_interval_seconds: float | None = None, clock=time.monotonic) -> dict[str, Any]:
+        """Rate-limited entry for the per-tool-call path: run ``auto_promote_verified_process`` at most once per interval.
+
+        One MCP adapter process serves one session, so the last-run time is kept per store path in this process.
+        A skipped call returns ``{"episodes": 0, "patterns": 0, "skipped": "rate_limited"}`` and touches nothing, not even a
+        read: a pass costs about 0.5 s on a large store (reading the 65 MB base), and the traces it would have looked at are
+        still among the latest ``limit`` on the next pass. ``EVOLVING_PROFILE_PROCESS_AUTO_PROMOTE_MIN_INTERVAL`` (seconds,
+        default 60, 0 = never skip) sets the interval; the batch/backfill callers keep calling
+        ``auto_promote_verified_process`` directly and are not limited.
+        """
+        interval = auto_promote_min_interval() if min_interval_seconds is None else max(0.0, float(min_interval_seconds))
+        key = str(self.path)
+        now = float(clock())
+        if interval > 0:
+            last = _AUTO_PROMOTE_LAST_RUN.get(key)
+            if last is not None and 0 <= now - last < interval:
+                return {"episodes": 0, "patterns": 0, "skipped": "rate_limited"}
+        result = self.auto_promote_verified_process(limit=limit)
+        _AUTO_PROMOTE_LAST_RUN[key] = now
         return result
 
     @serialized_mutation

@@ -745,8 +745,13 @@
       },
       "default_on_tiers": [],
       "origin": "M4 G5",
-      "last_verified": "2026-12-17",
-      "verified_basis": "初次盘点"
+      "last_verified": "2026-12-18",
+      "verified_basis": "无读取方开关处置：核对读路径调用点已存在（recall.py 调 forward_entry）",
+      "wiring": {
+        "status": "wired",
+        "effect_of_flipping": "钩子侧 recall.py 在注入前调 lib/forward_entry.due_block（due_for / decide_turn），打开后到期意图作为独立小块注入；shadow 模式只记决策不注入",
+        "note": "已接线（读路径调用点在 host-adapter/lib/forward_entry.py）。生效的前提：钩子进程自己的环境里要有 EP_PROACTIVE_MODE；线上目前只在纪要调度的 LaunchAgent 里设了 EP_FORWARD_INTENTS，钩子进程里没有，所以现在对注入没有影响；events 模块要在运行副本能找到（~/.evolving-profile/events）。"
+      }
     },
     {
       "id": "forward_intents",
@@ -769,8 +774,13 @@
       },
       "default_on_tiers": [],
       "origin": "events/intents.py 文件头",
-      "last_verified": "2026-12-17",
-      "verified_basis": "初次盘点"
+      "last_verified": "2026-12-18",
+      "verified_basis": "无读取方开关处置：核对读路径调用点已存在（recall.py 调 forward_entry）",
+      "wiring": {
+        "status": "wired",
+        "effect_of_flipping": "钩子侧 recall.py 在注入前调 lib/forward_entry.due_block（due_for / decide_turn），打开后到期意图作为独立小块注入；shadow 模式只记决策不注入",
+        "note": "已接线（读路径调用点在 host-adapter/lib/forward_entry.py）。生效的前提：钩子进程自己的环境里要有 EP_FORWARD_INTENTS；线上目前只在纪要调度的 LaunchAgent 里设了 EP_FORWARD_INTENTS，钩子进程里没有，所以现在对注入没有影响；events 模块要在运行副本能找到（~/.evolving-profile/events）。"
+      }
     },
     {
       "id": "handoff_card_cap",
@@ -1939,7 +1949,12 @@
       "tier_note": "默认关，待分档对照",
       "origin": "PRD H9",
       "last_verified": "2026-12-17",
-      "verified_basis": "C 统一接线登记"
+      "verified_basis": "无读取方开关处置：核对读取方，说明层已接线，裁决函数无调用方",
+      "wiring": {
+        "status": "partial",
+        "effect_of_flipping": "过程经验提示包每条多一个 source_class，回包多一段裁决顺序说明（已在 MCP 适配器 _process_load_and_order 接线）；resolve_conflicts 没有调用方，不会真的裁决",
+        "note": "实现完整，缺调用点：要让 resolve_conflicts 真正排序，需要在 _process_load_and_order 或检索工具回包处调用，在 evolving_profile_controller_mcp.py（不在本线范围）。"
+      }
     },
     {
       "id": "process_distill_gate",
@@ -2032,8 +2047,8 @@
       "category": "检索管线",
       "kind": "product_feature",
       "judgement": "给信息",
-      "compensates": "召回漏检：别名、改写、候选池、嵌入一致性、充分性与跨层核对",
-      "does": "别名扩展、查询改写、候选池跟随预算、嵌入模型校验、充分性信号、跨层核对等，全部默认关，按评测开",
+      "compensates": "召回漏检：别名、改写、候选池、嵌入一致性",
+      "does": "别名扩展、查询改写、候选池跟随预算、嵌入模型校验等，全部默认关，按评测开（充分性信号与跨层核对已拆成独立条目，二者没有读取方）",
       "locations": [
         {
           "file": "api/evolving_profile_api/config.py",
@@ -2046,9 +2061,7 @@
         "aliases": [
           "EVOLVING_PROFILE_API_RECALL_ALIAS_EXPANSION",
           "EVOLVING_PROFILE_API_RECALL_POOL_FOLLOWS_BUDGET",
-          "EVOLVING_PROFILE_API_RECALL_EMBEDDING_GUARD",
-          "EVOLVING_PROFILE_API_RECALL_SUFFICIENCY_SIGNAL",
-          "EVOLVING_PROFILE_API_RECALL_CROSS_LAYER_CHECK"
+          "EVOLVING_PROFILE_API_RECALL_EMBEDDING_GUARD"
         ],
         "off": "默认全关"
       },
@@ -2360,6 +2373,138 @@
       },
       "default_on_tiers": [],
       "origin": "PRD 工作流 J（J11）"
+    },
+    {
+      "category": "检索管线",
+      "kind": "product_feature",
+      "judgement": "给信息",
+      "default_on_tiers": [],
+      "tier_note": "检索质量类，不随宿主模型档",
+      "origin": "PRD M3",
+      "last_verified": "2026-12-18",
+      "verified_basis": "无读取方开关处置：核对 API 与 host-adapter 读取方",
+      "id": "api_recall_sufficiency_signal",
+      "name": "召回充分性信号（D6）",
+      "compensates": "召回结果缺少问题所问的那类信息（数字、日期、版本、多对象各一）时模型不知道",
+      "does": "API 在召回回包的 signals.sufficiency 里给确定性标注（只标注，不删不改序）",
+      "locations": [
+        {
+          "file": "api/evolving_profile_api/engine/search/sufficiency.py",
+          "symbol": "assess_sufficiency"
+        },
+        {
+          "file": "api/evolving_profile_api/engine/memory_engine.py",
+          "symbol": "recall_sufficiency_signal"
+        }
+      ],
+      "switch": {
+        "type": "env",
+        "key": "EVOLVING_PROFILE_API_RECALL_SUFFICIENCY_SIGNAL",
+        "off": "默认关"
+      },
+      "wiring": {
+        "status": "unwired",
+        "effect_of_flipping": "API 回包多一个 signals.sufficiency 字段，host-adapter 没有任何代码读取或转给模型，所以对模型可见的行为没有变化",
+        "note": "API 侧实现完整并有读取方；缺的是 host-adapter 的消费点（host-adapter/recall.py 调 API 召回后的回包处理、MCP 适配器 user_recall 等工具回包），两处都不在本线范围。补丁说明见 log/无读取方开关与记账余项报告.md。API 进程不打提示，host-adapter 侧没有读取点可挂提示。"
+      }
+    },
+    {
+      "category": "检索管线",
+      "kind": "product_feature",
+      "judgement": "给信息",
+      "default_on_tiers": [],
+      "tier_note": "检索质量类，不随宿主模型档",
+      "origin": "PRD M3",
+      "last_verified": "2026-12-18",
+      "verified_basis": "无读取方开关处置：核对 API 与 host-adapter 读取方",
+      "id": "api_recall_cross_layer_check",
+      "name": "召回跨层核对（D7）",
+      "compensates": "同一事实在原句、归并观察、来源原文三层说法不一致时模型不知道",
+      "does": "API 在召回回包的 signals.cross_layer 里给 consistent / conflict / single_layer 标签（只标注）；每次请求多一次 SQL",
+      "locations": [
+        {
+          "file": "api/evolving_profile_api/engine/search/sufficiency.py",
+          "symbol": "assess_cross_layer"
+        },
+        {
+          "file": "api/evolving_profile_api/engine/memory_engine.py",
+          "symbol": "_cross_layer_labels"
+        }
+      ],
+      "switch": {
+        "type": "env",
+        "key": "EVOLVING_PROFILE_API_RECALL_CROSS_LAYER_CHECK",
+        "off": "默认关"
+      },
+      "wiring": {
+        "status": "unwired",
+        "effect_of_flipping": "API 回包多一个 signals.cross_layer 字段并且每次请求多一次 SQL，host-adapter 没有任何代码读取或转给模型，所以对模型可见的行为没有变化，只多耗时",
+        "note": "同 api_recall_sufficiency_signal：API 侧完整，缺 host-adapter 消费点（不在本线范围）。"
+      }
+    },
+    {
+      "category": "写入路径",
+      "kind": "safety_invariant",
+      "judgement": "限制",
+      "default_on_tiers": [],
+      "tier_note": "写入侧约束，不随宿主模型档",
+      "origin": "PRD H8",
+      "last_verified": "2026-12-18",
+      "verified_basis": "无读取方开关处置：核对 API 与 host-adapter 读取方",
+      "id": "process_trust_routing",
+      "name": "过程记忆非可信来源分区（H8）",
+      "compensates": "模型把外部网页文本、他人消息、未验证的助手自述当成自己验证过的经验写进过程库",
+      "does": "record_trajectory / record_process_observation 把来源不可信的记录写进旁边的 records.untrusted.json，默认检索只看可信库；confirm_untrusted 带独立验证证据才转正；不删除",
+      "locations": [
+        {
+          "file": "host-adapter/lib/process_memory.py",
+          "symbol": "_route_append"
+        },
+        {
+          "file": "host-adapter/lib/process_staging.py",
+          "symbol": "classify_trust"
+        }
+      ],
+      "switch": {
+        "type": "env",
+        "key": "EVOLVING_PROFILE_PROCESS_TRUST_ROUTING",
+        "off": "默认关，全部写进可信库"
+      },
+      "wiring": {
+        "status": "partial",
+        "effect_of_flipping": "写路径已接线并生效（不可信记录改写到旁边的分区）；读侧没有入口：MCP 适配器没有 include_untrusted 参数，也没有 confirm_untrusted 的工具，所以打开后不可信记录写进去了却没有办法被看到或转正",
+        "note": "读侧与转正入口在 evolving_profile_controller_mcp.py，不在本线范围；补丁说明见报告。"
+      }
+    },
+    {
+      "category": "写入路径",
+      "kind": "resource_limit",
+      "judgement": "固定流程",
+      "default_on_tiers": [],
+      "tier_note": "写入侧机制，不随宿主模型档",
+      "origin": "PRD H8",
+      "last_verified": "2026-12-18",
+      "verified_basis": "无读取方开关处置：核对 API 与 host-adapter 读取方",
+      "id": "process_staged_writes",
+      "name": "过程记忆暂存写入（H8）",
+      "compensates": "无：并发写入的事务暂存与按批回退，不替模型做判断",
+      "does": "stage() 往 .staging.jsonl 追加，commit() 一次并入，整批可撤销",
+      "locations": [
+        {
+          "file": "host-adapter/lib/process_staging.py",
+          "symbol": "staged_writes_enabled"
+        }
+      ],
+      "switch": {
+        "type": "env",
+        "key": "EVOLVING_PROFILE_PROCESS_STAGED_WRITES",
+        "off": "默认关"
+      },
+      "wiring": {
+        "status": "unwired",
+        "effect_of_flipping": "无",
+        "note": "staged_writes_enabled 没有任何读取方；暂存日志要接进写路径还差两件事：写路径改成先 stage、以及决定何时 commit（暂存的记录在并入前检索看不到）。它与追加日志（EVOLVING_PROFILE_PROCESS_JOURNAL，已开）解决的是同一个写入慢的问题，暂时没有接入的必要。翻了会在写路径上提示一次（process_memory._staged_writes_notice）。"
+      }
     }
   ]
 }

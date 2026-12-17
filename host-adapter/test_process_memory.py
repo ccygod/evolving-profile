@@ -195,3 +195,70 @@ def test_source_locator_only_cannot_auto_promote(tmp_path):
         "primary_context": {"session_id": "history-1"},
     })
     assert store.auto_promote_verified_process() == {"episodes": 0, "patterns": 0}
+
+
+def _verified_trace(store, index):
+    store.record_trajectory({
+        "task_archetype": ["debugging"], "process_dimensions": ["verification"], "phase": "verify", "outcome": "recovered",
+        "text": f"repair {index}", "failure_signature": ["pytest_failure"], "repair_actions": ["fix"],
+        "verification_evidence": [{"verifier_kind": "automated_test", "status": "passed", "task_id": f"due-{index}"}],
+        "primary_context": {"task_id": f"due-{index}"},
+    })
+
+
+def test_auto_promote_if_due_runs_first_then_skips_inside_the_interval_without_reading(tmp_path, monkeypatch):
+    monkeypatch.delenv("EVOLVING_PROFILE_PROCESS_AUTO_PROMOTE_MIN_INTERVAL", raising=False)
+    store = ProcessMemoryStore(tmp_path / "records.json")
+    _verified_trace(store, 1)
+    now = [1000.0]
+    first = store.auto_promote_if_due(clock=lambda: now[0])
+    assert first == {"episodes": 1, "patterns": 0}
+    _verified_trace(store, 2)
+    reads = []
+    original = store._read
+    store._read = lambda *a, **k: (reads.append(1), original(*a, **k))[1]
+    now[0] += 30
+    skipped = store.auto_promote_if_due(clock=lambda: now[0])
+    assert skipped == {"episodes": 0, "patterns": 0, "skipped": "rate_limited"} and not reads
+    now[0] += 31  # 61 s after the first run: the trace left behind is picked up
+    assert store.auto_promote_if_due(clock=lambda: now[0])["episodes"] == 1
+
+
+def test_auto_promote_if_due_interval_is_configurable_and_zero_never_skips(tmp_path, monkeypatch):
+    store = ProcessMemoryStore(tmp_path / "records.json")
+    _verified_trace(store, 1)
+    monkeypatch.setenv("EVOLVING_PROFILE_PROCESS_AUTO_PROMOTE_MIN_INTERVAL", "0")
+    assert store.auto_promote_if_due(clock=lambda: 5.0)["episodes"] == 1
+    _verified_trace(store, 2)
+    assert store.auto_promote_if_due(clock=lambda: 5.0)["episodes"] == 1  # same instant, still runs
+    monkeypatch.setenv("EVOLVING_PROFILE_PROCESS_AUTO_PROMOTE_MIN_INTERVAL", "10")
+    _verified_trace(store, 3)
+    assert store.auto_promote_if_due(clock=lambda: 20.0)["episodes"] == 1  # 15 s after the last run, interval 10
+    assert store.auto_promote_if_due(clock=lambda: 25.0).get("skipped") == "rate_limited"
+    assert store.auto_promote_if_due(clock=lambda: 31.0).get("skipped") is None
+    from lib.process_memory import auto_promote_min_interval
+    monkeypatch.delenv("EVOLVING_PROFILE_PROCESS_AUTO_PROMOTE_MIN_INTERVAL")
+    assert auto_promote_min_interval() == 60.0
+
+
+def test_auto_promote_if_due_is_per_store_and_the_plain_method_is_never_limited(tmp_path):
+    a, b = ProcessMemoryStore(tmp_path / "a.json"), ProcessMemoryStore(tmp_path / "b.json")
+    assert a.auto_promote_if_due(clock=lambda: 1.0).get("skipped") is None
+    assert b.auto_promote_if_due(clock=lambda: 2.0).get("skipped") is None
+    assert a.auto_promote_if_due(clock=lambda: 3.0).get("skipped") == "rate_limited"
+    assert a.auto_promote_verified_process() == {"episodes": 0, "patterns": 0}
+
+
+def test_staged_writes_switch_notice_once_and_silent_by_default(tmp_path, monkeypatch, capsys):
+    import lib.process_memory as pm
+    monkeypatch.setattr(pm, "_STAGED_WRITES_NOTICED", False)
+    monkeypatch.delenv("EVOLVING_PROFILE_PROCESS_STAGED_WRITES", raising=False)
+    store = ProcessMemoryStore(tmp_path / "records.json")
+    _verified_trace(store, 1)
+    assert capsys.readouterr().err == ""  # default off: nothing printed
+    monkeypatch.setenv("EVOLVING_PROFILE_PROCESS_STAGED_WRITES", "1")
+    _verified_trace(store, 2)
+    _verified_trace(store, 3)
+    err = capsys.readouterr().err
+    assert err.count("EVOLVING_PROFILE_PROCESS_STAGED_WRITES") == 1 and "没有接暂存日志" in err
+    assert len([r for r in store.all() if r.get("kind") == "trace"]) == 3  # behaviour unchanged
