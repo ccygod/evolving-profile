@@ -28,6 +28,7 @@ import os
 import tempfile
 import time
 import urllib.request
+from .llm_entry import call_model, chat_completions_url
 from . import http_identity  # noqa: F401  (default User-Agent for urllib; CDN blocks Python-urllib)
 from datetime import datetime, timezone
 from pathlib import Path
@@ -166,10 +167,10 @@ def _ask(system, payload, *, base_url, api_key, model, opener=None, timeout=90, 
         messages += [{"role": "assistant", "content": answer_text}, {"role": "user", "content": correction}]
     body = {"model": model, "temperature": 0, "max_tokens": 3000, "enable_thinking": False,
             "response_format": {"type": "json_object"}, "messages": messages}
-    request = urllib.request.Request(base_url.rstrip("/") + "/chat/completions",
+    request = urllib.request.Request(chat_completions_url(base_url),
         data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
         headers={"Authorization": "Bearer " + api_key, "Content-Type": "application/json"}, method="POST")
-    with opener(request, timeout=timeout) as response:
+    with call_model(request, timeout=timeout, caller="scenario_turn_cards", priority="background", opener=opener) as response:
         answer = json.loads(response.read())
     choice = (answer.get("choices") or [{}])[0]
     if choice.get("finish_reason") != "stop":

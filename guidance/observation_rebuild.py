@@ -20,7 +20,7 @@ _ep_opener.addheaders = [('User-Agent', 'evolving-profile/1.0')]
 urllib.request.install_opener(_ep_opener)
 
 from rebuild import validate_observation_classification
-from llm_budget_guard import BudgetPaused, EX_TEMPFAIL, guarded_urlopen
+from llm_budget_guard import BudgetPaused, EX_TEMPFAIL, call_model, chat_completions_url
 import ep_platform_lock as fcntl
 
 # A run stops taking new batches after this many seconds and exits with EX_PARTIAL, so it finishes
@@ -247,9 +247,9 @@ def review_prompt(items: list[dict]) -> str:
 def call_qwen(cfg: dict, batch: list[dict]) -> list[dict]:
     body = {"model": cfg["HINDSIGHT_API_LLM_MODEL"], "messages": [{"role": "user", "content": review_prompt(batch)}],
             "temperature": 0, "max_tokens": 8192, "enable_thinking": False, "response_format": {"type": "json_object"}}
-    request = urllib.request.Request(cfg["HINDSIGHT_API_LLM_BASE_URL"].rstrip("/") + "/chat/completions",
+    request = urllib.request.Request(chat_completions_url(cfg["HINDSIGHT_API_LLM_BASE_URL"]),
         data=json.dumps(body, ensure_ascii=False).encode(), headers={"Authorization": "Bearer " + cfg["HINDSIGHT_API_LLM_API_KEY"], "Content-Type": "application/json"})
-    with guarded_urlopen(request, timeout=600, scope="guidance_observation_rebuild") as response:
+    with call_model(request, timeout=600, caller="guidance_observation_rebuild", priority="background") as response:
         value = json.loads(response.read())
     raw = value["choices"][0]["message"]["content"].strip()
     if raw.startswith("```"): raw = raw.split("\n", 1)[1].rsplit("```", 1)[0].strip()

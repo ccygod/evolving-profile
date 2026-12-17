@@ -9,7 +9,7 @@ import time
 import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from llm_budget_guard import BudgetPaused, EX_TEMPFAIL, guarded_urlopen
+from llm_budget_guard import BudgetPaused, EX_TEMPFAIL, call_model, chat_completions_url
 from hashlib import sha256
 from pathlib import Path
 
@@ -170,14 +170,14 @@ def call_qwen(cfg: dict, batch: list[dict]) -> list[dict]:
         "response_format": {"type": "json_object"},
     }
     request = urllib.request.Request(
-        cfg["HINDSIGHT_API_LLM_BASE_URL"].rstrip("/") + "/chat/completions",
+        chat_completions_url(cfg["HINDSIGHT_API_LLM_BASE_URL"]),
         data=json.dumps(body, ensure_ascii=False).encode(),
         headers={
             "Authorization": "Bearer " + cfg["HINDSIGHT_API_LLM_API_KEY"],
             "Content-Type": "application/json",
         },
     )
-    with guarded_urlopen(request, timeout=600, scope="guidance_publish") as response:
+    with call_model(request, timeout=600, caller="guidance_publish", priority="background") as response:
         value = json.loads(response.read())
     raw = value["choices"][0]["message"]["content"].strip()
     if raw.startswith("```"):

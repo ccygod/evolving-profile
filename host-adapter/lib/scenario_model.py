@@ -7,6 +7,7 @@ import json
 import hashlib
 import re
 import urllib.request
+from .llm_entry import call_model, chat_completions_url
 from .scenario_form_source import question_context_fields
 from datetime import datetime, timezone
 from pathlib import Path,PurePosixPath,PureWindowsPath
@@ -802,10 +803,10 @@ def _request_episode_decisions(source: dict, target_message_ids: list[str], *, r
         request_body = {"model": model, "messages": [{"role": "user", "content": prompt}],
                         "temperature": 0, "max_tokens": 2400, "enable_thinking": False,
                         "response_format": {"type": "json_object"}}
-        request = urllib.request.Request(base_url.rstrip("/") + "/chat/completions",
+        request = urllib.request.Request(chat_completions_url(base_url),
             data=json.dumps(request_body, ensure_ascii=False).encode("utf-8"),
             headers={"Authorization": "Bearer " + api_key, "Content-Type": "application/json"}, method="POST")
-        with opener(request, timeout=timeout) as response:
+        with call_model(request, timeout=timeout, caller="scenario_model.episode_decisions", priority="background", opener=opener) as response:
             answer = json.loads(response.read())
         choice = (answer.get("choices") or [{}])[0]
         if choice.get("finish_reason") == "length":
@@ -920,10 +921,10 @@ def _request_session_state_single(source: dict, *, base_url: str, api_key: str, 
                    {"role": "user", "content":'输入：'+data}],
                    "temperature": 0, "max_tokens": 3600, "enable_thinking": False,
                    "response_format": {"type": "json_object"}}
-        request = urllib.request.Request(base_url.rstrip("/") + "/chat/completions",
+        request = urllib.request.Request(chat_completions_url(base_url),
             data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
             headers={"Authorization": "Bearer " + api_key, "Content-Type": "application/json"}, method="POST")
-        with opener(request, timeout=timeout) as response:
+        with call_model(request, timeout=timeout, caller="scenario_model.session_state", priority="background", opener=opener) as response:
             answer = json.loads(response.read())
         choice = (answer.get("choices") or [{}])[0]
         if choice.get("finish_reason") == "length":
@@ -1020,11 +1021,11 @@ def _request_session_draft_single(source: dict, *, base_url: str, api_key: str, 
         payload = {"model": model, "messages": [{"role": "user", "content": prompt}],
                    "temperature": 0, "max_tokens": 5000, "enable_thinking": False,
                    "response_format": {"type": "json_object"}}
-        request = urllib.request.Request(base_url.rstrip("/") + "/chat/completions",
+        request = urllib.request.Request(chat_completions_url(base_url),
                                          data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
                                          headers={"Authorization": "Bearer " + api_key, "Content-Type": "application/json"},
                                          method="POST")
-        with opener(request, timeout=timeout) as response:
+        with call_model(request, timeout=timeout, caller="scenario_model.session_draft", priority="background", opener=opener) as response:
             answer = json.loads(response.read())
         choice = (answer.get("choices") or [{}])[0]
         if choice.get("finish_reason") == "length":
@@ -1255,10 +1256,10 @@ def _request_cross_chunk_claim_reviews(source: dict, claims: list[tuple[int, dic
         request_body = {"model": model, "messages": [{"role": "user", "content": instructions}],
                         "temperature": 0, "max_tokens": 2600, "enable_thinking": False,
                         "response_format": {"type": "json_object"}}
-        request = urllib.request.Request(base_url.rstrip("/") + "/chat/completions",
+        request = urllib.request.Request(chat_completions_url(base_url),
             data=json.dumps(request_body, ensure_ascii=False).encode("utf-8"),
             headers={"Authorization": "Bearer " + api_key, "Content-Type": "application/json"}, method="POST")
-        with opener(request, timeout=timeout) as response:
+        with call_model(request, timeout=timeout, caller="scenario_model.cross_chunk_claim_reviews", priority="background", opener=opener) as response:
             answer = json.loads(response.read())
         review_batch_count += 1
         choice = (answer.get("choices") or [{}])[0]
@@ -1469,10 +1470,10 @@ def _request_session_review_single(source: dict, draft: dict, *, base_url: str, 
                "temperature": 0, "max_tokens": 2400, "enable_thinking": False,
                "response_format": {"type": "json_object"}}
     for attempt in range(2):
-        request = urllib.request.Request(base_url.rstrip("/") + "/chat/completions",
+        request = urllib.request.Request(chat_completions_url(base_url),
                                          data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
                                          headers={"Authorization": "Bearer " + api_key, "Content-Type": "application/json"}, method="POST")
-        with opener(request, timeout=timeout) as response:
+        with call_model(request, timeout=timeout, caller="scenario_model.session_review", priority="background", opener=opener) as response:
             answer = json.loads(response.read())
         choice = (answer.get("choices") or [{}])[0]
         if choice.get("finish_reason") == "length":

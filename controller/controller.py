@@ -47,6 +47,7 @@ if str(CONTROLLER_ROOT) not in sys.path:
 GUIDANCE_SOURCE_ROOT = EP_ROOT / "guidance"
 if str(GUIDANCE_SOURCE_ROOT) not in sys.path:
     sys.path.insert(0, str(GUIDANCE_SOURCE_ROOT))
+from llm_budget_guard import call_model, chat_completions_url  # noqa: E402
 from retrieval_quality import build_retrieval_contract, evaluate_evidence_quality, project_record_index  # noqa: E402
 from lib.relevance import (  # noqa: E402
     POLICY as RELEVANCE_POLICY,
@@ -1915,12 +1916,13 @@ class HindsightSemanticPlanner:
                 "enable_thinking": False,
             }
             request = urllib.request.Request(
-                base_url + "/chat/completions",
+                chat_completions_url(base_url),
                 data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
                 headers={"Content-Type": "application/json", "Authorization": "Bearer " + api_key},
                 method="POST",
             )
-            with urllib.request.urlopen(request, timeout=max(0.5, float(self.config.get("timeoutMs", 3500)) / 1000.0)) as response:
+            with call_model(request, timeout=max(0.5, float(self.config.get("timeoutMs", 3500)) / 1000.0),
+                            caller="controller.semantic_planner", priority="foreground") as response:
                 payload = json.loads(response.read().decode("utf-8"))
             content = str(((payload.get("choices") or [{}])[0].get("message") or {}).get("content") or "")
             content = re.sub(r"^```(?:json)?\s*|\s*```$", "", content.strip(), flags=re.S)

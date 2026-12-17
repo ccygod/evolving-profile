@@ -1,24 +1,34 @@
-"""Daily-token-budget guard for scripts that call the model endpoint directly.
+"""Single entry point for every model call made outside the API process.
 
 The API process meters every call it makes (``llm_requests``) and pauses background work when the
-daily budget is spent. Guidance scripts run as separate processes and call ``/chat/completions``
-themselves, so none of that applied to them: one rebuild loop sent about 15,000 requests a day
-without being counted or ever paused. Use ``guarded_urlopen`` in place of ``urllib.request.urlopen``
-for a model call and it will
+daily budget is spent. Guidance scripts, host-adapter workers, the controller and the event
+summarisers run as separate processes and used to call ``/chat/completions`` themselves, so none of
+that applied to them: one rebuild loop sent about 15,000 requests a day without being counted or
+ever paused. Every such call now goes through :func:`call_model`, which in this fixed order
 
-* ask the API for today's budget first and raise ``BudgetPaused`` when background work must wait
-  (fail open: if the API cannot be reached the call goes ahead, a monitoring fault must not stop work);
-* write the response's token usage to a local usage log that the API adds to the same daily total,
-  so every consumer shares one budget.
+1. checks today's budget (background only; foreground is never refused),
+2. refuses a background call with ``BudgetPaused`` when the budget is at ``downgrade``/``hard_cap``
+   (fail open: if the API cannot be reached the call goes ahead, a monitoring fault must not stop work),
+3. lets a background call give way while a foreground call is in flight or was just rate limited,
+4. sends the request, retrying 429 / 5xx / timeouts with ``Retry-After`` or exponential backoff
+   plus jitter (background only, see ``backoff_delay``),
+5. records caller, priority and token usage in a local log that the API adds to the same daily total.
 
-Interactive callers pass ``background=False``: they are counted but never paused.
+``caller`` (who is calling) and ``priority`` ("foreground" or "background") are required.
+``chat_completions_url`` builds the endpoint address so that no other file has to spell it out;
+the guard test in ``test_llm_single_entry.py`` fails when one does.
+``guarded_urlopen`` is the older spelling of the same entry and is kept for existing callers.
 """
 from __future__ import annotations
 
+import email.utils
 import json
 import os
+import random
+import socket
 import threading
 import time
+import urllib.error
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
@@ -35,12 +45,28 @@ _lock = threading.Lock()
 _tier_cache: dict = {"at": 0.0, "tier": None}
 
 
+FOREGROUND, BACKGROUND = "foreground", "background"
+PRIORITIES = (FOREGROUND, BACKGROUND)
+# Backoff for a background call that was rate limited (429), timed out or got a 5xx.
+BACKOFF_BASE_SECONDS = 5.0
+BACKOFF_CAP_SECONDS = 300.0
+MAX_ATTEMPTS = 5  # total tries including the first one
+RETRY_AFTER_CEILING_SECONDS = 600.0  # a server asking for longer than this is still honoured only up to here
+# A background call gives way to a foreground one for at most this long, then goes ahead (no starvation).
+YIELD_POLL_SECONDS = 0.5
+YIELD_MAX_SECONDS = 60.0
+FOREGROUND_COOLDOWN_SECONDS = 30.0  # "just rate limited": background stays out of the way this long
+FOREGROUND_STALE_SECONDS = 120.0  # an in-flight marker older than this belongs to a crashed process
+
+
 class BudgetPaused(RuntimeError):
     """Today's token budget is spent far enough that background model calls must wait."""
 
-    def __init__(self, tier: str):
-        super().__init__(f"daily token budget is at '{tier}': background model calls are paused until it resets")
+    def __init__(self, tier: str, caller: str | None = None):
+        who = f" (caller {caller})" if caller else ""
+        super().__init__(f"daily token budget is at '{tier}': background model calls are paused until it resets{who}")
         self.tier = tier
+        self.caller = caller
 
 
 def budget_tier(*, force: bool = False, fetch=None) -> str | None:
@@ -63,17 +89,19 @@ def budget_tier(*, force: bool = False, fetch=None) -> str | None:
     return tier
 
 
-def ensure_background_allowed(*, fetch=None) -> None:
+def ensure_background_allowed(*, fetch=None, caller: str | None = None) -> None:
     tier = budget_tier(fetch=fetch)
     if tier in PAUSE_TIERS:
-        raise BudgetPaused(tier)
+        raise BudgetPaused(tier, caller)
 
 
-def record_usage(scope: str, model: str | None, usage: dict | None, *, status: str = "ok", path: Path | None = None) -> None:
+def record_usage(scope: str, model: str | None, usage: dict | None, *, status: str = "ok", path: Path | None = None,
+                 priority: str | None = None) -> None:
     """Append one call to the usage log. Never raises: accounting must not break the work it measures."""
     usage = usage or {}
     line = json.dumps({
-        "at": datetime.now(timezone.utc).isoformat(), "scope": scope, "model": model, "status": status,
+        "at": datetime.now(timezone.utc).isoformat(), "scope": scope, "caller": scope, "priority": priority,
+        "model": model, "status": status,
         "prompt_tokens": int(usage.get("prompt_tokens") or 0), "completion_tokens": int(usage.get("completion_tokens") or 0),
         "total_tokens": int(usage.get("total_tokens") or (usage.get("prompt_tokens") or 0) + (usage.get("completion_tokens") or 0)),
     }, ensure_ascii=False, separators=(",", ":")) + "\n"
@@ -110,8 +138,9 @@ def _trim(path: Path) -> None:
 class _MeteredResponse:
     """Wraps an HTTP response so the first read of its JSON body is recorded as usage."""
 
-    def __init__(self, response, scope: str, path: Path | None):
+    def __init__(self, response, scope: str, path: Path | None, priority: str | None = None):
         self._response, self._scope, self._path, self._recorded = response, scope, path, False
+        self._priority = priority
 
     def read(self, *args):
         data = self._response.read(*args)
@@ -123,28 +152,166 @@ class _MeteredResponse:
                 usage, model = body.get("usage"), body.get("model")
             except Exception:
                 pass
-            record_usage(self._scope, model, usage, path=self._path)
+            record_usage(self._scope, model, usage, path=self._path, priority=self._priority)
         return data
 
     def __enter__(self):
         return self
 
     def __exit__(self, *exc):
-        self._response.close()
+        inner_exit = getattr(self._response, "__exit__", None)
+        if inner_exit is not None:
+            return bool(inner_exit(*exc))
+        close = getattr(self._response, "close", None)
+        if close is not None:
+            close()
         return False
 
     def __getattr__(self, name):
         return getattr(self._response, name)
 
 
-def guarded_urlopen(request, timeout=None, *, scope: str = "direct", background: bool = True,
-                    path: Path | None = None, opener=None):
-    """``urllib.request.urlopen`` for a model call, with budget check and usage accounting."""
-    if background:
-        ensure_background_allowed()
+def chat_completions_url(base_url: str) -> str:
+    """Address of the chat endpoint for ``base_url``; the only place that spells the path out."""
+    return str(base_url).rstrip("/") + "/chat/completions"
+
+
+# ---------------------------------------------------------------- foreground priority (file based, single machine)
+def _priority_dir() -> Path:
+    configured = os.environ.get("EVOLVING_PROFILE_LLM_PRIORITY_DIR")
+    return Path(configured) if configured else STATE_ROOT / "state" / "llm-priority"
+
+
+def _mark_foreground(kind: str, clock) -> Path | None:
+    """Write a marker: ``fg-<pid>-<thread>`` while a foreground call is in flight, ``fg-limited`` when one was rate limited."""
+    name = "fg-limited" if kind == "limited" else f"fg-{os.getpid()}-{threading.get_ident()}"
+    target = _priority_dir() / name
     try:
-        response = (opener or urllib.request.urlopen)(request, timeout=timeout)
-    except Exception:
-        record_usage(scope, None, None, status="error", path=path)
-        raise
-    return _MeteredResponse(response, scope, path)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(repr(float(clock())), encoding="utf-8")
+        return target
+    except OSError:
+        return None
+
+
+def _foreground_busy(clock) -> bool:
+    now = float(clock())
+    try:
+        entries = list(_priority_dir().iterdir())
+    except OSError:
+        return False
+    for entry in entries:
+        if not entry.name.startswith("fg-"):
+            continue
+        try:
+            stamp = float(entry.read_text(encoding="utf-8").strip())
+        except (OSError, ValueError):
+            continue
+        window = FOREGROUND_COOLDOWN_SECONDS if entry.name == "fg-limited" else FOREGROUND_STALE_SECONDS
+        if 0 <= now - stamp < window:
+            return True
+    return False
+
+
+def _yield_to_foreground(sleep, clock) -> float:
+    """Let a foreground call go first. Returns the seconds waited (bounded by YIELD_MAX_SECONDS)."""
+    waited = 0.0
+    while waited < YIELD_MAX_SECONDS and _foreground_busy(clock):
+        sleep(YIELD_POLL_SECONDS)
+        waited += YIELD_POLL_SECONDS
+    return waited
+
+
+# ---------------------------------------------------------------- retry policy
+def _retry_after_seconds(error: BaseException) -> float | None:
+    headers = getattr(error, "headers", None)
+    value = headers.get("Retry-After") if headers is not None and hasattr(headers, "get") else None
+    if not value:
+        return None
+    value = str(value).strip()
+    try:
+        return max(0.0, float(value))
+    except ValueError:
+        pass
+    try:
+        when = email.utils.parsedate_to_datetime(value)
+        return max(0.0, when.timestamp() - time.time())
+    except (TypeError, ValueError):
+        return None
+
+
+def is_retriable(error: BaseException, *, retry_timeouts: bool = True) -> bool:
+    """429, 5xx and timeouts retry; every other 4xx and every other failure does not."""
+    if isinstance(error, urllib.error.HTTPError):
+        return error.code == 429 or error.code >= 500
+    if isinstance(error, (TimeoutError, socket.timeout)):
+        return retry_timeouts
+    if isinstance(error, urllib.error.URLError):
+        return retry_timeouts and isinstance(error.reason, (TimeoutError, socket.timeout))
+    return False
+
+
+def backoff_delay(attempt: int, error: BaseException | None = None, *, rng=random.random) -> float:
+    """Seconds to wait before retry number ``attempt`` (1 = first retry).
+
+    A server-given ``Retry-After`` is followed (up to RETRY_AFTER_CEILING_SECONDS). Otherwise the wait is
+    5 s * 2^(attempt-1), capped at 300 s, with "equal jitter": between half and all of that value.
+    """
+    given = _retry_after_seconds(error) if error is not None else None
+    if given is not None:
+        return min(given, RETRY_AFTER_CEILING_SECONDS)
+    ceiling = min(BACKOFF_CAP_SECONDS, BACKOFF_BASE_SECONDS * (2 ** max(0, attempt - 1)))
+    return ceiling / 2 + (ceiling / 2) * float(rng())
+
+
+def call_model(request, timeout=None, *, caller: str, priority: str, path: Path | None = None, opener=None,
+               max_attempts: int | None = None, retry_timeouts: bool = True,
+               sleep=time.sleep, clock=time.time, rng=random.random):
+    """The one way to send a model request. Returns a response usable as a context manager.
+
+    ``caller`` names the calling code (for the usage log); ``priority`` is "foreground" (a person is waiting,
+    never refused, never delayed, not retried by default) or "background" (refused when the daily budget is
+    at ``downgrade``/``hard_cap``, gives way to foreground calls, retries 429/5xx/timeouts with backoff).
+    ``max_attempts`` overrides the default (1 for foreground, MAX_ATTEMPTS for background).
+    ``retry_timeouts=False`` is for callers whose own recovery already handles a timeout (the request may have been
+    billed, so it must not be silently sent twice); 429 and 5xx still retry.
+    """
+    if not caller or not isinstance(caller, str):
+        raise ValueError("call_model needs a non-empty caller")
+    if priority not in PRIORITIES:
+        raise ValueError(f"call_model priority must be one of {PRIORITIES}, got {priority!r}")
+    background = priority == BACKGROUND
+    attempts = max(1, int(max_attempts if max_attempts is not None else (MAX_ATTEMPTS if background else 1)))
+    send = opener or urllib.request.urlopen
+    attempt = 0
+    while True:
+        attempt += 1
+        if background:
+            ensure_background_allowed(caller=caller)  # 1+2: budget first, refuse before anything else happens
+            _yield_to_foreground(sleep, clock)  # 3: give way to a person who is waiting
+        marker = _mark_foreground("inflight", clock) if not background else None
+        try:
+            response = send(request, timeout=timeout)
+        except Exception as error:
+            record_usage(caller, None, None, status="error", path=path, priority=priority)
+            retriable = is_retriable(error, retry_timeouts=retry_timeouts)
+            if not background and is_retriable(error):
+                _mark_foreground("limited", clock)
+            if not retriable or attempt >= attempts:
+                raise
+            sleep(backoff_delay(attempt, error, rng=rng))
+            continue
+        finally:
+            if marker is not None:
+                try:
+                    marker.unlink()
+                except OSError:
+                    pass
+        return _MeteredResponse(response, caller, path, priority)
+
+
+def guarded_urlopen(request, timeout=None, *, scope: str = "direct", background: bool = True,
+                    path: Path | None = None, opener=None, **options):
+    """Older spelling of :func:`call_model` (``scope`` is the caller, ``background`` the priority)."""
+    return call_model(request, timeout, caller=scope, priority=BACKGROUND if background else FOREGROUND,
+                      path=path, opener=opener, **options)

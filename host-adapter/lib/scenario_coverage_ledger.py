@@ -20,6 +20,7 @@ from __future__ import annotations
 import copy
 import json
 import urllib.request
+from .llm_entry import call_model, chat_completions_url
 
 FILL_SCHEMA = "evolving-profile.coverage-fill.v1"
 MAX_GAPS_PER_EPISODE = 8
@@ -67,10 +68,10 @@ def episode_gaps(episode_source, draft):
 def _ask(prompt, *, base_url, api_key, model, opener, timeout):
     body = {"model": model, "messages": [{"role": "user", "content": prompt}], "temperature": 0,
             "max_tokens": 1200, "enable_thinking": False, "response_format": {"type": "json_object"}}
-    request = urllib.request.Request(base_url.rstrip("/") + "/chat/completions",
+    request = urllib.request.Request(chat_completions_url(base_url),
         data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
         headers={"Authorization": "Bearer " + api_key, "Content-Type": "application/json"}, method="POST")
-    with opener(request, timeout=timeout) as response:
+    with call_model(request, timeout=timeout, caller="scenario_coverage_ledger", priority="background", opener=opener) as response:
         answer = json.loads(response.read())
     choice = (answer.get("choices") or [{}])[0]
     if choice.get("finish_reason") != "stop":

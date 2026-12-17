@@ -20,6 +20,10 @@ from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+_GUIDANCE_SRC = os.environ.get("EVOLVING_PROFILE_GUIDANCE_SRC") or os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "guidance")
+if _GUIDANCE_SRC not in sys.path:
+    sys.path.insert(0, _GUIDANCE_SRC)
+from llm_budget_guard import call_model, chat_completions_url  # noqa: E402
 
 TZ = ZoneInfo("Asia/Shanghai")
 ENV_FILE = os.path.expanduser("~/.evolving-profile/profiles/evolving-profile-api.env")
@@ -82,7 +86,7 @@ def require_config(cfg):
 
 
 def build_request(cfg, system, user):
-    url = cfg["base_url"].rstrip("/") + "/chat/completions"
+    url = chat_completions_url(cfg["base_url"])
     body = json.dumps({"model": cfg["model"], "temperature": 0,
                        "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]},
                       ensure_ascii=False).encode()
@@ -93,7 +97,7 @@ def call_llm(cfg, system, user, timeout=300):
     url, headers, body = build_request(cfg, system, user)
     req = urllib.request.Request(url, data=body, headers=headers, method="POST")
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with call_model(req, timeout=timeout, caller="events.summarize", priority="background") as resp:
             return json.loads(resp.read())["choices"][0]["message"]["content"]
     except Exception as e:  # never echo request headers or url
         raise RuntimeError("llm call failed: " + type(e).__name__)

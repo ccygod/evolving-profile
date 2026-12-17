@@ -19,7 +19,7 @@ import re
 import sys
 import time
 import urllib.request
-from llm_budget_guard import BudgetPaused, EX_TEMPFAIL, guarded_urlopen
+from llm_budget_guard import BudgetPaused, EX_TEMPFAIL, call_model, chat_completions_url
 
 from observation_rebuild import atomic, load_env
 
@@ -145,11 +145,11 @@ def materialize_topics(records, assignment, leaves, roots):
 def model_json(cfg, instruction, data, tokens=4200):
     payload={'model':cfg['EVOLVING_PROFILE_API_LLM_MODEL'],'messages':[{'role':'user','content':instruction+'\n'+json.dumps(data,ensure_ascii=False)}],
              'temperature':0,'max_tokens':tokens,'enable_thinking':False,'response_format':{'type':'json_object'}}
-    request=urllib.request.Request(cfg['EVOLVING_PROFILE_API_LLM_BASE_URL'].rstrip('/')+'/chat/completions',
+    request=urllib.request.Request(chat_completions_url(cfg['EVOLVING_PROFILE_API_LLM_BASE_URL']),
         data=json.dumps(payload,ensure_ascii=False).encode(),headers={'Content-Type':'application/json','Authorization':'Bearer '+cfg['EVOLVING_PROFILE_API_LLM_API_KEY'],
                  # The provider sits behind Cloudflare, which rejects the default Python-urllib UA with 403/1010.
                  'User-Agent':'evolving-profile/1.0'})
-    with guarded_urlopen(request,timeout=120,scope='guidance_bank_hierarchy') as response:result=json.loads(response.read())
+    with call_model(request, timeout=120, caller='guidance_bank_hierarchy', priority="background") as response:result=json.loads(response.read())
     raw=result['choices'][0]['message']['content'].strip()
     if raw.startswith('```'):raw=raw.split('\n',1)[1].rsplit('```',1)[0].strip()
     return json.loads(raw),result.get('usage',{})

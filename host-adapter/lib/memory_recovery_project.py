@@ -5,6 +5,7 @@ from . import http_identity  # noqa: F401  (default User-Agent for urllib)
 import hashlib
 import json
 import urllib.request
+from .llm_entry import call_model, chat_completions_url
 
 from .context_summary import bounded_summary, BUDGETS
 from .memory_recovery import fingerprint, now
@@ -53,8 +54,8 @@ def source_material(project,members,sources):
 
 def call_json(prompt,*,base_url,api_key,model,opener=urllib.request.urlopen,timeout=120):
     body={'model':model,'messages':[{'role':'user','content':prompt}],'temperature':0,'max_tokens':8192,'enable_thinking':False,'response_format':{'type':'json_object'}}
-    req=urllib.request.Request(base_url.rstrip('/')+'/chat/completions',data=json.dumps(body,ensure_ascii=False).encode(),headers={'Authorization':'Bearer '+api_key,'Content-Type':'application/json'},method='POST')
-    with opener(req,timeout=timeout) as response: answer=json.loads(response.read())
+    req=urllib.request.Request(chat_completions_url(base_url),data=json.dumps(body,ensure_ascii=False).encode(),headers={'Authorization':'Bearer '+api_key,'Content-Type':'application/json'},method='POST')
+    with call_model(req,timeout=timeout,caller='memory_recovery_project',priority='background',opener=opener) as response: answer=json.loads(response.read())
     choice=(answer.get('choices') or [{}])[0]
     if choice.get('finish_reason')=='length': raise ValueError('project_model_response_incomplete')
     raw=str((choice.get('message') or {}).get('content') or '').strip()
