@@ -51,9 +51,9 @@ function EvalSection() {
           <YAxis domain={[0, 1]} tick={{ fontSize: 11 }} tickFormatter={(value) => `${Math.round(Number(value) * 100)}%`} />
           <Tooltip formatter={(value, name) => [pct(typeof value === "number" ? value : null), String(name)]} labelFormatter={(index) => { const row = rows[Number(index) - 1]; return row ? `#${index} · ${row.label} · ${String(row.at).slice(0, 16).replace("T", " ")}` : String(index); }} />
           <Legend />
-          <Line dataKey="overall" name="总体" stroke="#0f172a" strokeWidth={2.5} dot connectNulls />
-          {groups.map((group) => <Line key={group} dataKey={group} name={GROUP_LABELS[group] ?? group} stroke={GROUP_COLORS[group]} dot={false} connectNulls />)}
-          <Line dataKey="baseline" name="朴素基线" stroke="#94a3b8" strokeDasharray="5 4" dot={false} connectNulls />
+          <Line isAnimationActive={false} dataKey="overall" name="总体" stroke="#0f172a" strokeWidth={2.5} dot connectNulls />
+          {groups.map((group) => <Line isAnimationActive={false} key={group} dataKey={group} name={GROUP_LABELS[group] ?? group} stroke={GROUP_COLORS[group]} dot={false} connectNulls />)}
+          <Line isAnimationActive={false} dataKey="baseline" name="朴素基线" stroke="#94a3b8" strokeDasharray="5 4" dot={false} connectNulls />
         </LineChart></ResponsiveContainer></div> : <Empty>还没有全量运行记录</Empty>}
       </Section>
 

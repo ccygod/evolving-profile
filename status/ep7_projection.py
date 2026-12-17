@@ -639,7 +639,7 @@ def evolution_projection(root: Path | None = None, modules=None, rules: dict | N
     tiers = []
     try:
         tiers = [{"match": row.get("match"), "mode": row.get("mode"), "tier": row.get("tier"), "layer": row.get("layer"),
-                  "decided_at": row.get("decided_at"), "basis": one_line(row.get("basis"), 120) or row.get("layer")}
+                  "decided_at": row.get("decided_at"), "basis": str(row.get("basis") or "")[:120] or row.get("layer")}
                  for row in mt.model_tiers_section()]
     except Exception:
         pass
@@ -661,7 +661,7 @@ def evolution_projection(root: Path | None = None, modules=None, rules: dict | N
             except Exception:
                 resolved = {}
             observed.append({"model": model, "turns": info.get("turns"), "tier": resolved.get("tier"), "layer": resolved.get("layer"),
-                             "basis": one_line(resolved.get("basis"), 120),
+                             "basis": str(resolved.get("basis") or "")[:120] or None,
                              "arms": {arm: {"turns": cell.get("turns"), "bad_rate": cell.get("bad_rate")}
                                       for arm, cell in (info.get("arms") or {}).items()}})
     return ok(mechanisms=mechanisms, counts={"total": len(mechanisms), **dict(kinds),
@@ -720,6 +720,12 @@ def episode_projection(root: Path | None = None) -> dict:
 
 # --------------------------------------------------------------------------- 预算与离账用量
 
+def _ledger_total(value):
+    if isinstance(value, dict):
+        return sum(v for v in value.values() if isinstance(v, (int, float)))
+    return value
+
+
 def budget_projection(root: Path | None = None, days: int = 14) -> dict:
     base = root or state_root()
     path = base / "state/offledger-llm-usage.jsonl"
@@ -756,7 +762,7 @@ def budget_projection(root: Path | None = None, days: int = 14) -> dict:
     return ok(window_days=days, calls=rows, failed=bad, tokens=sum(c["tokens"] for c in callers.values()),
               by_caller=sorted(callers.values(), key=lambda c: -c["tokens"])[:20],
               per_day=[{"day": d, "tokens": t} for d, t in sorted(per_day.items())], by_model=dict(models.most_common(8)),
-              today_ledger={"day": ledger.get("day"), "tokens": ledger.get("tokens")})
+              today_ledger={"day": ledger.get("day"), "tokens": _ledger_total(ledger.get("tokens"))})
 
 
 # --------------------------------------------------------------------------- 效用（预留）
@@ -778,7 +784,7 @@ def overview_projection() -> dict:
     return ok(nodes={
         "write": {"available": s["available"], "headline": f"现行 {s['active']} / 总 {s['total']}" if s["available"] else None},
         "supersession": {"available": s["available"], "headline": f"已取代 {s['superseded']} · 冲突 {s['conflicts']} · 待复核 {s['needs_review']}" if s["available"] else None},
-        "retrieval": {"available": e["available"], "headline": f"命中率 {latest['overall']['rate']}" if latest and latest.get("overall") else None},
+        "retrieval": {"available": e["available"], "headline": f"命中率 {latest['overall']['rate'] * 100:.1f}%" if latest and latest.get("overall") else None},
         "delivery": {"available": t["available"], "headline": f"近 {t['window_days']} 天 {t['totals'].get('injection', 0)} 次投递" if t["available"] else None},
         "receipt": {"available": t["available"], "headline": f"平均投递 {t['injected_avg']} 条" if t["available"] else None},
         "outcome": {"available": o["available"], "headline": f"30 天 {o['window_total']} 条信号" if o["available"] else None},

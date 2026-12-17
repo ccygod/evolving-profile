@@ -36,7 +36,7 @@ function MechanismTable({ rows }: { rows: Mechanism[] }) {
       <tbody>{shown.map((row) => <Fragment key={row.id}>
         <tr className="cursor-pointer border-t align-top hover:bg-accent/40" onClick={() => setOpen(open === row.id ? null : row.id)}>
           <td className="py-1.5"><div className="font-medium">{row.name}</div><div className="font-mono text-[10px] text-muted-foreground">{row.id} · {row.category}</div></td>
-          <td><Badge tone={row.class === "补偿类" ? "warn" : "info"}>{row.class}</Badge><div className="mt-0.5 text-[10px] text-muted-foreground">{KIND_LABELS[row.kind] ?? row.kind}</div></td>
+          <td className="whitespace-nowrap"><Badge tone={row.class === "补偿类" ? "warn" : "info"}>{row.class}</Badge><div className="mt-0.5 whitespace-nowrap text-[10px] text-muted-foreground">{KIND_LABELS[row.kind] ?? row.kind}</div></td>
           <td className="max-w-[18rem] text-xs">{row.compensates ?? <span className="text-muted-foreground">不替模型做判断</span>}</td>
           <td className="text-xs">{row.switch.type && row.switch.type !== "none" ? <><div>{row.switch.type}</div><div className="font-mono text-[10px] text-muted-foreground">{row.switch.key ?? ""}</div></> : <span className="text-muted-foreground">无开关</span>}</td>
           <td className="text-xs">{row.default_on_tiers.length ? row.default_on_tiers.map((tier) => TIER_LABELS[tier] ?? tier).join(" / ") : <span className="text-muted-foreground">按配置</span>}</td>

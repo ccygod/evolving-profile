@@ -68,7 +68,7 @@ export function LifecyclePanel() {
           <div><div className="mb-2 text-xs font-medium">每日信号数</div>
             {(data.per_day as Json[]).length ? <div className="h-44"><ResponsiveContainer width="100%" height="100%"><BarChart data={data.per_day}>
               <CartesianGrid strokeDasharray="3 3" /><XAxis dataKey="day" tick={{ fontSize: 10 }} tickFormatter={(value) => String(value).slice(5)} /><YAxis tick={{ fontSize: 11 }} allowDecimals={false} /><Tooltip />
-              <Bar dataKey="n" name="信号数" fill="#2563eb" /></BarChart></ResponsiveContainer></div> : <Empty>窗口内没有信号</Empty>}</div>
+              <Bar isAnimationActive={false} dataKey="n" name="信号数" fill="#2563eb" /></BarChart></ResponsiveContainer></div> : <Empty>窗口内没有信号</Empty>}</div>
         </div>
         <div><div className="mb-2 text-xs font-medium">按宿主</div><BarList rows={Object.entries(data.by_host as Record<string, number>).map(([label, value]) => ({ label, value }))} color="#06b6d4" /></div>
       </div>}</Gate>
