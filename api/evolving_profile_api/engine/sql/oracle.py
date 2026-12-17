@@ -234,6 +234,8 @@ class OracleDialect(SQLDialect):
         tags_clause: str = "",
         groups_clause: str = "",
         extra_where: str = "",
+        exact: bool = False,
+        tie_break: bool = False,
     ) -> str:
         # Oracle 23ai: VECTOR_DISTANCE for cosine, FETCH FIRST for limiting.
         # Wrapped in a derived table to work within UNION ALL.
@@ -270,6 +272,8 @@ class OracleDialect(SQLDialect):
         bm25_language: str = "english",
         bm25_min_score: float = 0.0,
         extra_where: str = "",
+        vector_column: str = "search_vector",
+        tie_break: bool = False,
     ) -> str:
         # Oracle Text: CONTAINS() / SCORE() with the CTXSYS.CONTEXT index.
         # Each arm gets a unique SCORE label (10 + arm_index) to avoid

@@ -362,6 +362,8 @@ class SQLDialect(ABC):
         tags_clause: str = "",
         groups_clause: str = "",
         extra_where: str = "",
+        exact: bool = False,
+        tie_break: bool = False,
     ) -> str:
         """Build a semantic (vector similarity) search subquery arm.
 
@@ -400,6 +402,8 @@ class SQLDialect(ABC):
         bm25_language: str = "english",
         bm25_min_score: float = 0.0,
         extra_where: str = "",
+        vector_column: str = "search_vector",
+        tie_break: bool = False,
     ) -> str:
         """Build a BM25/full-text search subquery arm.
 

@@ -44,6 +44,15 @@ logger = logging.getLogger(__name__)
 GRAPH_SEED_LIMIT = 20
 
 
+def _rank_ids(score_map: dict[str, float]) -> list[str]:
+    """Ids by score, best first. With ``recall_stable_ordering`` ties break on the id (D12):
+    entity scores are discrete (tanh of a shared-entity count), so ties are the norm and the
+    insertion order — SQL row order — used to decide which tied ids survive the budget cut."""
+    if getattr(get_config(), "recall_stable_ordering", False):
+        return sorted(score_map, key=lambda x: (-score_map[x], x))
+    return sorted(score_map.keys(), key=lambda x: score_map[x], reverse=True)
+
+
 async def _find_semantic_seeds(
     conn,
     query_embedding_str: str,
@@ -263,7 +272,7 @@ class LinkExpansionRetriever(GraphRetriever):
             for fid in all_ids
         }
 
-        sorted_ids = sorted(score_map.keys(), key=lambda x: score_map[x], reverse=True)[:budget]
+        sorted_ids = _rank_ids(score_map)[:budget]
 
         results = []
         for fact_id in sorted_ids:

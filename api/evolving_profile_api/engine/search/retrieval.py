@@ -19,6 +19,7 @@ from ..db.ops import UpdatedWindow
 from ..memory_engine import fq_table, get_current_schema
 from ..sql import create_sql_dialect
 from .bm25_term_selection import select_selective_bm25_tokens
+from .lexical_channels import cjk_query_terms, extract_query_values, tsquery_or_text, value_match_sql
 from .graph_retrieval import GraphRetriever
 from .link_expansion_retrieval import GRAPH_SEED_LIMIT, LinkExpansionRetriever
 from .tags import TagGroup, TagsMatch, build_tag_groups_where_clause, build_tags_where_clause_simple
@@ -49,6 +50,7 @@ class ParallelRetrievalResult:
     graph: list[RetrievalResult]
     temporal: list[RetrievalResult] | None
     timings: dict[str, float] = field(default_factory=dict)
+    value: list[RetrievalResult] = field(default_factory=list)  # typed-value arm (D4)
     temporal_constraint: tuple | None = None  # (start_date, end_date)
     graph_timings: list[GraphRetrievalTimings] = field(
         default_factory=list
@@ -120,6 +122,55 @@ def set_default_graph_retriever(retriever: GraphRetriever | None) -> None:
     _default_graph_retriever = retriever
 
 
+# (schema, column) -> whether memory_units has that CJK-aware tsvector column. The column and its
+# trigger are created outside the Alembic chain (a 2026-09-05 additive index), so a database
+# without them must keep working: the CJK keyword path then falls back to ``search_vector``.
+_CJK_COLUMN_PRESENT: dict[tuple[str, str], bool] = {}
+
+
+def reset_cjk_column_cache() -> None:
+    """Forget the column-presence probe (tests, or after a schema change)."""
+    _CJK_COLUMN_PRESENT.clear()
+
+
+async def resolve_cjk_bm25_column(conn, bank_id: str) -> str | None:
+    """The CJK-aware keyword column to search for this bank, or ``None`` for the default column.
+
+    On only when ``recall_cjk_bm25`` is set, the bank is in ``recall_cjk_bm25_banks`` (empty =
+    every bank), the backend is native PostgreSQL full-text, and the column exists.
+    """
+    config = get_config()
+    if not getattr(config, "recall_cjk_bm25", False) or config.text_search_extension != "native":
+        return None
+    if getattr(conn, "backend_type", "postgresql") != "postgresql":
+        return None
+    banks = config.recall_cjk_bm25_banks
+    if banks and bank_id not in banks:
+        return None
+    column = config.recall_cjk_bm25_column
+    key = (get_current_schema(), column)
+    if key not in _CJK_COLUMN_PRESENT:
+        try:
+            present = await conn.fetchval(
+                "SELECT EXISTS (SELECT 1 FROM information_schema.columns "
+                "WHERE table_schema = $1 AND table_name = 'memory_units' AND column_name = $2)",
+                key[0],
+                column,
+            )
+        except Exception:
+            logger.warning("CJK keyword column probe failed; using search_vector", exc_info=True)
+            return None
+        _CJK_COLUMN_PRESENT[key] = bool(present)
+        if not present:
+            logger.warning(
+                "recall_cjk_bm25 is on but memory_units.%s does not exist in schema %s; "
+                "the keyword arm keeps using search_vector",
+                column,
+                key[0],
+            )
+    return column if _CJK_COLUMN_PRESENT[key] else None
+
+
 async def retrieve_semantic_bm25_combined_sql(
     conn,
     query_emb_str: str,
@@ -177,7 +228,15 @@ async def retrieve_semantic_bm25_combined_sql(
     result_dict = {ft: SemanticBm25Result(semantic=[], bm25=[], graph_seeds=None) for ft in fact_types}
 
     config = get_config()
-    tokens = tokenize_query(query_text)
+    is_postgres = getattr(conn, "backend_type", "postgresql") == "postgresql"
+    # D12: deterministic order among exact score ties (pure tie-break, on by default).
+    # getattr: the M3 switches are newer than some stub configs used in tests; absent = off.
+    stable = is_postgres and bool(getattr(config, "recall_stable_ordering", False))
+    # D3: exact (brute-force) semantic scan instead of the approximate HNSW walk.
+    exact = is_postgres and bool(getattr(config, "recall_semantic_exact", False))
+    # D4: CJK-aware keyword column + bigram/word query terms (off by default).
+    cjk_column = await resolve_cjk_bm25_column(conn, bank_id) if is_postgres else None
+    tokens = cjk_query_terms(query_text) if cjk_column else tokenize_query(query_text)
 
     # Per-request retrieval-level score floors (recall min_scores.semantic / .keyword)
     # override the global config defaults for this query, pruning weak matches in
@@ -267,6 +326,8 @@ async def retrieve_semantic_bm25_combined_sql(
             tags_clause=tags_clause,
             groups_clause=groups_clause,
             extra_where=updated_range_clause,
+            exact=exact,
+            tie_break=stable,
         )
         for ft in fact_types
     ]
@@ -284,6 +345,8 @@ async def retrieve_semantic_bm25_combined_sql(
         # the high-signal terms a blunt first-N cap would discard. PG-native
         # only; best-effort (falls back to first-N when stats are unavailable).
         # Opt out via bm25_selective_terms to cap by position instead.
+        # The CJK column is always built with the ``simple`` config (see lexical_channels).
+        bm25_language = "simple" if cjk_column else config.text_search_extension_native_language
         if (
             text_ext == "native"
             and max_query_terms > 0
@@ -296,15 +359,20 @@ async def retrieve_semantic_bm25_combined_sql(
                 tokens,
                 schema=get_current_schema(),
                 table="memory_units",
-                language=config.text_search_extension_native_language,
+                language=bm25_language,
                 max_terms=max_query_terms,
+                column=cjk_column or "search_vector",
             )
-        bm25_text_param: str = dialect.prepare_bm25_text(
-            bm25_tokens,
-            query_text,
-            text_search_extension=text_ext,
-            max_query_terms=max_query_terms,
-        )
+        if cjk_column:
+            capped = bm25_tokens[:max_query_terms] if max_query_terms > 0 else bm25_tokens
+            bm25_text_param = tsquery_or_text(capped)
+        else:
+            bm25_text_param = dialect.prepare_bm25_text(
+                bm25_tokens,
+                query_text,
+                text_search_extension=text_ext,
+                max_query_terms=max_query_terms,
+            )
         for i, ft in enumerate(fact_types):
             arms.append(
                 dialect.build_bm25_arm(
@@ -318,9 +386,11 @@ async def retrieve_semantic_bm25_combined_sql(
                     groups_clause=groups_clause,
                     arm_index=i,
                     text_search_extension=text_ext,
-                    bm25_language=config.text_search_extension_native_language,
+                    bm25_language=bm25_language,
                     bm25_min_score=bm25_min,
                     extra_where=updated_range_clause,
+                    vector_column=cjk_column or "search_vector",
+                    tie_break=stable,
                 )
             )
 
@@ -372,6 +442,8 @@ async def retrieve_semantic_bm25_combined_sql(
                     tags_clause=fb_tags_clause,
                     groups_clause=fb_groups_clause,
                     extra_where=fb_updated_clause,
+                    exact=exact,
+                    tie_break=stable,
                 )
                 for ft in fact_types
             ]
@@ -400,6 +472,10 @@ async def retrieve_semantic_bm25_combined_sql(
             result_dict[ft].bm25.append(RetrievalResult.from_db_row(row))
 
     for ft, candidates in semantic_candidates.items():
+        if stable:
+            # Rows arrive distance-ordered; equal distances (duplicate texts share an embedding)
+            # come in index-walk order. Sorting on (-similarity, id) fixes that order.
+            candidates.sort(key=lambda c: (-(c.similarity if c.similarity is not None else 0.0), c.id))
         result_dict[ft].semantic.extend(candidates[:limit])
         if graph_seed_threshold is not None:
             result_dict[ft].graph_seeds = [
@@ -409,6 +485,89 @@ async def retrieve_semantic_bm25_combined_sql(
             ][:GRAPH_SEED_LIMIT]
 
     return result_dict
+
+
+async def retrieve_value_channel_sql(
+    conn,
+    query_text: str,
+    query_emb_str: str,
+    bank_id: str,
+    fact_types: list[str],
+    limit: int,
+    tags: list[str] | None = None,
+    tags_match: TagsMatch = "any",
+    tag_groups: list[TagGroup] | None = None,
+    created_after: datetime | None = None,
+    created_before: datetime | None = None,
+) -> dict[str, list[RetrievalResult]]:
+    """Typed-value arm (D4): memories whose text literally contains a value named in the query.
+
+    Values (money, dates, versions, percentages, counts, codes) are extracted from the query by
+    :func:`lexical_channels.extract_query_values`; each renders a regex over its written variants
+    behind a ``strpos`` prefilter. Rows rank by how many distinct query values they contain, then
+    by semantic distance (rows without an embedding last), then by id — so the order is fully
+    deterministic. Returns empty lists (and runs no SQL) when the query names no typed value.
+    One query covers every fact type; it scans the bank's rows (no index serves a regex), which
+    is why the arm is capped by ``recall_value_channel_limit`` and is off by default.
+    """
+    result: dict[str, list[RetrievalResult]] = {ft: [] for ft in fact_types}
+    values = extract_query_values(query_text)
+    if not values or not fact_types or limit <= 0:
+        return result
+    if getattr(conn, "backend_type", "postgresql") != "postgresql":
+        return result
+
+    # $1 bank, $2 fact types, $3 query embedding, then tags / tag groups / window, then values.
+    tags_clause = build_tags_where_clause_simple(tags, 4, match=tags_match)
+    groups_start = 4 + (1 if tags else 0)
+    groups_clause, groups_params, _ = build_tag_groups_where_clause(tag_groups, groups_start)
+    next_idx = groups_start + len(groups_params)
+    window_clause = ""
+    window_params: list[Any] = []
+    if created_after is not None:
+        window_params.append(created_after)
+        window_clause += f" AND updated_at > ${next_idx}"
+        next_idx += 1
+    if created_before is not None:
+        window_params.append(created_before)
+        window_clause += f" AND updated_at < ${next_idx}"
+        next_idx += 1
+    from ..memories.lifecycle import lifecycle_clause
+
+    window_clause += lifecycle_clause("")
+    match_any, match_count, value_params = value_match_sql(values, next_idx)
+
+    cols = (
+        "id, text, context, event_date, occurred_start, occurred_end, mentioned_at, "
+        "fact_type, document_id, chunk_id, tags, metadata, proof_count"
+    )
+    query = f"""
+        SELECT {cols}, {match_count} AS value_matches
+        FROM {fq_table("memory_units")}
+        WHERE bank_id = $1
+          AND fact_type = ANY($2::text[])
+          AND {match_any}
+          {tags_clause}
+          {groups_clause}
+          {window_clause}
+        ORDER BY value_matches DESC, (embedding <=> $3::vector) ASC NULLS LAST, id
+        LIMIT {int(limit)}
+    """
+    params: list[Any] = [bank_id, list(fact_types), query_emb_str]
+    if tags:
+        params.append(tags)
+    params.extend(groups_params)
+    params.extend(window_params)
+    params.extend(value_params)
+    rows = await conn.fetch(query, *params)
+    for position, row in enumerate(rows, start=1):
+        data = dict(row)
+        ft = data.get("fact_type")
+        if ft in result:
+            item = RetrievalResult.from_db_row(data)
+            item.value_rank = position
+            result[ft].append(item)
+    return result
 
 
 # Temporal entry-point selection tuning.
@@ -915,6 +1074,7 @@ async def retrieve_all_fact_types_parallel(
             bm25=arms.bm25,
             graph=arms.graph,
             temporal=temporal_arm,
+            value=list(getattr(arms, "value", None) or []),
             timings={
                 "semantic": 0.0,
                 "bm25": 0.0,

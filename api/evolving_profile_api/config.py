@@ -308,6 +308,13 @@ def _resolve_operation_strict_schema(operation_env: str) -> bool:
     return raw.strip().lower() in ("true", "1")
 
 
+def _validate_sql_identifier(env_name: str, value: str) -> str:
+    """A bare lower-case SQL identifier (it is inlined into recall SQL)."""
+    if not re.fullmatch(r"[a-z_][a-z0-9_]{0,62}", value or ""):
+        raise ValueError(f"{env_name} must be a plain lower-case column name, got {value!r}")
+    return value
+
+
 def _parse_boolean_env(env_name: str, default: bool) -> bool:
     """Parse a boolean environment variable, rejecting ambiguous values."""
     raw = os.getenv(env_name)
@@ -845,6 +852,19 @@ ENV_BM25_SELECTIVE_TERMS = "EVOLVING_PROFILE_API_BM25_SELECTIVE_TERMS"
 # authority annotation, exact-duplicate retain guard. Off by default; with it off the
 # read and write paths are unchanged.
 ENV_MEMORY_SUPERSESSION_ENABLED = "EVOLVING_PROFILE_API_MEMORY_SUPERSESSION_ENABLED"
+# EP 7.0 M3 (workflow D) recall switches. See engine/search/lexical_channels.py and
+# engine/search/retrieval.py for what each one does.
+ENV_RECALL_CJK_BM25 = "EVOLVING_PROFILE_API_RECALL_CJK_BM25"
+# Pre-existing key (set by the 2026-09-05 CJK index rollout but never read by any code):
+# the banks whose keyword arm reads the CJK-aware column. Empty = every bank.
+ENV_RECALL_CJK_BM25_BANKS = "EVOLVING_PROFILE_API_NATIVE_CJK_BANKS"
+ENV_RECALL_CJK_BM25_COLUMN = "EVOLVING_PROFILE_API_RECALL_CJK_BM25_COLUMN"
+ENV_RECALL_VALUE_CHANNEL = "EVOLVING_PROFILE_API_RECALL_VALUE_CHANNEL"
+ENV_RECALL_VALUE_CHANNEL_LIMIT = "EVOLVING_PROFILE_API_RECALL_VALUE_CHANNEL_LIMIT"
+ENV_RECALL_SEMANTIC_EXACT = "EVOLVING_PROFILE_API_RECALL_SEMANTIC_EXACT"
+ENV_RECALL_STABLE_ORDERING = "EVOLVING_PROFILE_API_RECALL_STABLE_ORDERING"
+ENV_RECALL_FUSION_WEIGHTS = "EVOLVING_PROFILE_API_RECALL_FUSION_WEIGHTS"
+ENV_RECALL_COVERAGE_REPORT = "EVOLVING_PROFILE_API_RECALL_COVERAGE_REPORT"
 ENV_RECALL_MAX_CANDIDATES_PER_SOURCE = "EVOLVING_PROFILE_API_RECALL_MAX_CANDIDATES_PER_SOURCE"
 # Per-strategy recall boost. Prioritises specific retrieval arms (semantic,
 # bm25, graph, temporal) on recall via a human priority level — e.g.
@@ -1052,6 +1072,16 @@ DEFAULT_BM25_MAX_QUERY_TERMS = 16
 # the catalog read and cap by position instead. Ignored when the cap is 0.
 DEFAULT_BM25_SELECTIVE_TERMS = True
 DEFAULT_MEMORY_SUPERSESSION_ENABLED = False
+# M3 recall switches: everything that changes the candidate set or the order is off by default;
+# stable ordering only breaks exact ties deterministically, so it is on.
+DEFAULT_RECALL_CJK_BM25 = False
+DEFAULT_RECALL_CJK_BM25_COLUMN = "search_vector_cjk_v1"
+DEFAULT_RECALL_VALUE_CHANNEL = False
+DEFAULT_RECALL_VALUE_CHANNEL_LIMIT = 200
+DEFAULT_RECALL_SEMANTIC_EXACT = False
+DEFAULT_RECALL_STABLE_ORDERING = True
+DEFAULT_RECALL_FUSION_WEIGHTS = ""
+DEFAULT_RECALL_COVERAGE_REPORT = False
 # Per-source candidate cap applied to each retrieval arm (semantic, BM25, graph,
 # temporal) before RRF, so a single over-expanding backend cannot fill the
 # reranker's global candidate budget on its own. 0 disables the cap.
@@ -1076,6 +1106,37 @@ RECALL_STRATEGY_NAMES = ("semantic", "bm25", "graph", "temporal")
 RECALL_BOOST_LEVELS = ("low", "medium", "high")
 # Level applied when a strategy is listed without one (e.g. "graph" or "graph:").
 DEFAULT_RECALL_BOOST_LEVEL = "medium"
+
+
+#: Arms a fusion weight may name (the four classic arms plus the M3 typed-value arm).
+RECALL_FUSION_ARM_NAMES = ("semantic", "bm25", "graph", "temporal", "value")
+
+
+def _parse_fusion_weights(raw: str | None) -> dict[str, float]:
+    """Parse ``"graph:0.5,value:1"`` into ``{"graph": 0.5, "value": 1.0}``.
+
+    Malformed entries, unknown arms and negative weights are skipped with a warning (a typo
+    degrades to plain RRF for that arm, never to a failed recall). Weight 0 drops the arm's votes.
+    """
+    if not raw or not raw.strip():
+        return {}
+    weights: dict[str, float] = {}
+    for entry in raw.split(","):
+        entry = entry.strip()
+        if not entry:
+            continue
+        name, _sep, value = entry.partition(":")
+        name = name.strip().lower()
+        try:
+            weight = float(value)
+        except ValueError:
+            logger.warning("Ignoring malformed recall fusion weight %r", entry)
+            continue
+        if name not in RECALL_FUSION_ARM_NAMES or weight < 0:
+            logger.warning("Ignoring recall fusion weight %r (arms: %s)", entry, ", ".join(RECALL_FUSION_ARM_NAMES))
+            continue
+        weights[name] = weight
+    return weights
 
 
 def _parse_strategy_boosts(raw: str | None) -> dict[str, str]:
@@ -2809,6 +2870,17 @@ class HindsightConfig:
     bm25_max_query_terms: int = DEFAULT_BM25_MAX_QUERY_TERMS
     bm25_selective_terms: bool = DEFAULT_BM25_SELECTIVE_TERMS
     memory_supersession_enabled: bool = DEFAULT_MEMORY_SUPERSESSION_ENABLED
+    # EP 7.0 M3 recall switches (static, server-level).
+    recall_cjk_bm25: bool = DEFAULT_RECALL_CJK_BM25
+    recall_cjk_bm25_banks: list[str] = field(default_factory=list)
+    recall_cjk_bm25_column: str = DEFAULT_RECALL_CJK_BM25_COLUMN
+    recall_value_channel: bool = DEFAULT_RECALL_VALUE_CHANNEL
+    recall_value_channel_limit: int = DEFAULT_RECALL_VALUE_CHANNEL_LIMIT
+    recall_semantic_exact: bool = DEFAULT_RECALL_SEMANTIC_EXACT
+    recall_stable_ordering: bool = DEFAULT_RECALL_STABLE_ORDERING
+    # Weighted RRF: arm name -> multiplier on its 1/(k+rank) votes. Empty = plain RRF.
+    recall_fusion_weights: dict[str, float] = field(default_factory=dict)
+    recall_coverage_report: bool = DEFAULT_RECALL_COVERAGE_REPORT
 
     # Webhook SSRF hardening (static, server-level only — deliberately NOT
     # per-bank configurable: a tenant must not be able to re-open the private
@@ -3672,6 +3744,23 @@ class HindsightConfig:
             memory_supersession_enabled=_parse_boolean_env(
                 ENV_MEMORY_SUPERSESSION_ENABLED, DEFAULT_MEMORY_SUPERSESSION_ENABLED
             ),
+            recall_cjk_bm25=_parse_boolean_env(ENV_RECALL_CJK_BM25, DEFAULT_RECALL_CJK_BM25),
+            recall_cjk_bm25_banks=[
+                b.strip() for b in (os.getenv(ENV_RECALL_CJK_BM25_BANKS) or "").split(",") if b.strip()
+            ],
+            recall_cjk_bm25_column=_validate_sql_identifier(
+                ENV_RECALL_CJK_BM25_COLUMN, os.getenv(ENV_RECALL_CJK_BM25_COLUMN) or DEFAULT_RECALL_CJK_BM25_COLUMN
+            ),
+            recall_value_channel=_parse_boolean_env(ENV_RECALL_VALUE_CHANNEL, DEFAULT_RECALL_VALUE_CHANNEL),
+            recall_value_channel_limit=_parse_non_negative_int(
+                ENV_RECALL_VALUE_CHANNEL_LIMIT,
+                os.getenv(ENV_RECALL_VALUE_CHANNEL_LIMIT),
+                DEFAULT_RECALL_VALUE_CHANNEL_LIMIT,
+            ),
+            recall_semantic_exact=_parse_boolean_env(ENV_RECALL_SEMANTIC_EXACT, DEFAULT_RECALL_SEMANTIC_EXACT),
+            recall_stable_ordering=_parse_boolean_env(ENV_RECALL_STABLE_ORDERING, DEFAULT_RECALL_STABLE_ORDERING),
+            recall_fusion_weights=_parse_fusion_weights(os.getenv(ENV_RECALL_FUSION_WEIGHTS, DEFAULT_RECALL_FUSION_WEIGHTS)),
+            recall_coverage_report=_parse_boolean_env(ENV_RECALL_COVERAGE_REPORT, DEFAULT_RECALL_COVERAGE_REPORT),
             recall_max_candidates_per_source=int(
                 os.getenv(ENV_RECALL_MAX_CANDIDATES_PER_SOURCE, str(DEFAULT_RECALL_MAX_CANDIDATES_PER_SOURCE))
             ),

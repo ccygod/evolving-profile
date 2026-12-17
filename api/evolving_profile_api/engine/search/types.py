@@ -72,6 +72,8 @@ class RetrievalResult:
     activation: float | None = None  # Graph retrieval (spreading activation)
     temporal_score: float | None = None  # Temporal retrieval
     temporal_proximity: float | None = None  # Temporal retrieval
+    value_matches: int | None = None  # Typed-value arm: how many query values the text contains
+    value_rank: int | None = None  # Typed-value arm: position in its (cross-fact-type) SQL order
 
     @classmethod
     def from_db_row(cls, row: dict[str, Any]) -> "RetrievalResult":
@@ -95,6 +97,7 @@ class RetrievalResult:
             activation=row.get("activation"),
             temporal_score=row.get("temporal_score"),
             temporal_proximity=row.get("temporal_proximity"),
+            value_matches=row.get("value_matches"),
         )
 
 

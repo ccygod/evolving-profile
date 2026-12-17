@@ -262,7 +262,17 @@ class PostgreSQLDialect(SQLDialect):
         tags_clause: str = "",
         groups_clause: str = "",
         extra_where: str = "",
+        exact: bool = False,
+        tie_break: bool = False,
     ) -> str:
+        # ``exact`` (D3): ``+ 0`` makes the sort key an expression no vector index can serve,
+        # so the arm is an exact scan of the (bank, fact_type) rows instead of an approximate
+        # HNSW walk. ``tie_break`` only applies to that exact form — adding a second sort key
+        # to the index form would also defeat the index.
+        if exact:
+            order_by = f"(embedding <=> {embedding_param}::vector) + 0" + (", id" if tie_break else "")
+        else:
+            order_by = f"embedding <=> {embedding_param}::vector"
         return (
             f"(SELECT {cols},"
             f"        1 - (embedding <=> {embedding_param}::vector) AS similarity,"
@@ -276,7 +286,7 @@ class PostgreSQLDialect(SQLDialect):
             f"   {tags_clause}"
             f"   {groups_clause}"
             f"   {extra_where}"
-            f" ORDER BY embedding <=> {embedding_param}::vector"
+            f" ORDER BY {order_by}"
             f" LIMIT {fetch_limit})"
         )
 
@@ -296,6 +306,8 @@ class PostgreSQLDialect(SQLDialect):
         bm25_language: str = "english",
         bm25_min_score: float = 0.0,
         extra_where: str = "",
+        vector_column: str = "search_vector",
+        tie_break: bool = False,
     ) -> str:
         if text_search_extension == "vchord":
             # <&> returns the NEGATIVE BM25 score (lower = more relevant), negate
@@ -337,10 +349,23 @@ class PostgreSQLDialect(SQLDialect):
             )
         else:  # native tsvector
             # bm25_language is validated as a PG identifier in HindsightConfig.validate(),
-            # so embedding it as a SQL literal here is safe.
-            bm25_score_expr = f"ts_rank_cd(search_vector, to_tsquery('{bm25_language}', {text_param}))"
+            # so embedding it as a SQL literal here is safe. vector_column is either the
+            # default column or the validated CJK column name (config._validate_sql_identifier).
+            col = vector_column
+            if col == "search_vector":
+                bm25_score_expr = f"ts_rank_cd({col}, to_tsquery('{bm25_language}', {text_param}))"
+            else:
+                # CJK bigram column: the query is an OR of many bigrams, so cover density
+                # (ts_rank_cd) mostly rewards long documents that happen to contain several of
+                # them. ts_rank with normalisation 1 (divide by 1 + log length) ranked the
+                # expected memory higher on the dev questions (hit@20 124 vs 93 for the arm alone).
+                bm25_score_expr = f"ts_rank({col}, to_tsquery('{bm25_language}', {text_param}), 1)"
             bm25_order_by = f"{bm25_score_expr} DESC"
-            bm25_where_filter = f"AND search_vector @@ to_tsquery('{bm25_language}', {text_param})"
+            bm25_where_filter = f"AND {col} @@ to_tsquery('{bm25_language}', {text_param})"
+        if tie_break:
+            # Equal keyword scores are common (short documents, one matching term); without a
+            # tie-breaker which of them survive the LIMIT depends on the physical row order.
+            bm25_order_by = f"{bm25_order_by}, id"
 
         return (
             f"(SELECT {cols},"
