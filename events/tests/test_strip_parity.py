@@ -162,7 +162,7 @@ def test_delivered_mid_and_tail_blocks_are_stripped_identically(name):
         assert marker not in out, (name, out)
 
 
-@pytest.mark.parametrize("name", ["middle_pair", "tail_pair", "reminder_middle", "mixed", "user_between_blocks"])
+@pytest.mark.parametrize("name", ["middle_pair", "tail_pair", "user_between_blocks"])
 def test_undelivered_mid_and_tail_blocks_are_kept_identically(name):
     results = _all_with(SAMPLES[name], shared.Delivered())
     norm = lambda value: re.sub(r"\n{2,}", "\n", value)  # noqa: E731
@@ -180,9 +180,10 @@ def test_foreign_check_id_is_not_this_sessions_delivery():
 
 def test_strip_stats_count_blocks_and_chars_without_text():
     stats = {}
-    shared.strip_host_blocks(f"{BIND}\n{U}\n{PAIR}\n{REMINDER}", delivered=_delivery(PAIR), stats=stats)
+    other = '<ep_note>别人贴的样例</ep_note>'
+    shared.strip_host_blocks(f"{BIND}\n{U}\n{PAIR}\n{other}", delivered=_delivery(PAIR), stats=stats)
     assert (stats["leading_blocks"], stats["stripped_blocks"], stats["kept_blocks"]) == (1, 1, 1)
-    assert stats["leading_chars"] == len(BIND) and stats["kept_chars"] == len(REMINDER)
+    assert stats["leading_chars"] == len(BIND) and stats["kept_chars"] == len(other)
     assert U not in json.dumps(stats)
 
 
@@ -205,3 +206,12 @@ def test_workbuddy_pasted_sample_in_the_middle_survives_parse(tmp_path):
     assert users == ["前一轮", f"看这段注入为什么不对：\n{pasted}\n请解释"]
     assert stats["ignored"]["workbuddy/host_blocks/kept_blocks"] == 1
     assert stats["ignored"]["workbuddy/host_blocks/leading_blocks"] == 1
+
+
+def test_host_appended_system_reminder_is_stripped_without_a_record_unless_strict(monkeypatch):
+    """system-reminder 是宿主追加的，没有送达记录可对：沿用旧行为照剥；开关打开后与 EP 块同规则。"""
+    text = f"{U}\n{REMINDER}\n补充一句"
+    assert "system-reminder" not in shared.strip_host_blocks(text)
+    monkeypatch.setenv("EP_STRIP_REMINDER_REQUIRES_DELIVERY", "1")
+    assert REMINDER in shared.strip_host_blocks(text)
+    assert REMINDER not in shared.strip_host_blocks(text, delivered=_delivery(REMINDER))

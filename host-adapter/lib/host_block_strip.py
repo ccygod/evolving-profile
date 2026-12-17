@@ -7,9 +7,11 @@ EP 自己的注入文字就会被当成对话记一遍（自我污染）；或�
 规则（桌面转换器、Codex content.py、WorkBuddy 适配器三处都加载本文件，不再各留一份正则）：
 - 识别的标签：system-reminder、ep_*、evolving_profile*、relevant_memories（含带属性、自闭合、嵌套同名外层整块吞掉）。
 - 开头的块一律剥（注入总是放在用户轮次最前面）。
-- 中段、结尾的块（起始标签在行首）只在"能对上本会话真实送达记录"时才剥：块上的 check_id 属性全部属于
+- 中段、结尾的块（起始标签在行首）里，EP 自己的块（ep_*、evolving_profile*、relevant_memories）只在"能对上本会话真实送达记录"时才剥：块上的 check_id 属性全部属于
   本会话已送达的编号，或没有 check_id 而整块正文哈希命中已送达的块。对不上的是用户自己粘贴的样例，保留并计数。
   调用方拿不到送达记录（delivered=None）时的保守默认是保留。
+  system-reminder 是宿主追加的、没有送达记录可对，存量转录里 58 条用户消息带这类中段/结尾块（全是宿主追加）；
+  继续按旧规则剥（仍受围栏保护），用户贴的样例主要是 EP 块。EP_STRIP_REMINDER_REQUIRES_DELIVERY=1 可让它也走同一规则。
 - 行内只是提到标签文字的不动；起始标签落在围栏代码块里的不剥。自闭合分支必须排在成对分支前面。
 - 每次发生剥离（含"保留了对不上的块"）都可通过 stats 参数拿到条数与字符数（不含正文），由调用方写进桥接日志。
 - 未闭合的块匹配不上任何分支，原样保留；调用方不得因此丢掉整条用户消息（见 has_unclosed_leading_block）。
@@ -20,6 +22,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import os
 import re
 from contextvars import ContextVar
 
@@ -119,6 +122,10 @@ def reset_ambient_delivered(token) -> None:
     _AMBIENT_DELIVERED.reset(token)
 
 
+def _reminder_strict() -> bool:
+    return os.environ.get("EP_STRIP_REMINDER_REQUIRES_DELIVERY", "").strip().lower() in ("1", "true", "on", "yes")
+
+
 def _new_stats() -> dict:
     return {"leading_blocks": 0, "leading_chars": 0, "stripped_blocks": 0, "stripped_chars": 0,
             "kept_blocks": 0, "kept_chars": 0}
@@ -159,7 +166,8 @@ def _strip_anywhere(text: str, anyblock, protect_fences: bool, delivered=None, s
             scan = m.start() + 1
             continue
         block = m.group(0).strip()
-        if delivered is None or not delivered.matches(block):
+        host_reminder = block.startswith("<system-reminder") and not _reminder_strict()
+        if not host_reminder and (delivered is None or not delivered.matches(block)):
             # 对不上本会话送达记录（或拿不到记录）：用户自己粘贴的样例，原样保留并计数
             if stats is not None:
                 stats["kept_blocks"] += 1
