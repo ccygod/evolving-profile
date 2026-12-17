@@ -257,11 +257,17 @@ def normalize_transcript(source, session_id):
             seen.add(key)
             records.append({'role': role, 'content': content})
         lines = []
-    fallback_summaries = 0
+    fallback_summaries, fallback_prefix_kept = 0, 0
+    boundary_pending = False
     for raw in lines:
         try:
             entry = json.loads(raw)
         except Exception:
+            continue
+        if not isinstance(entry, dict):
+            continue
+        if (entry.get('type') == 'system' and entry.get('subtype') == 'compact_boundary') or isinstance(entry.get('compactMetadata'), dict):
+            boundary_pending = True
             continue
         msg = entry.get('message') if isinstance(entry.get('message'), dict) else None
         role = entry.get('role') or (msg or {}).get('role') or entry.get('type')
@@ -269,13 +275,26 @@ def normalize_transcript(source, session_id):
             continue
         if entry.get('isSidechain') or entry.get('isMeta'):
             continue
+        adjacent_to_boundary, boundary_pending = boundary_pending, False
         content = text_of((msg or {}).get('content') if msg is not None else entry.get('content'))
         if not content or content.startswith('<system-reminder>') or content.startswith('<command-'):
             continue
         # The compaction continuation summary is host/model-written recap, not the person's words.
-        if role == 'user' and (entry.get('isCompactSummary') is True or content.startswith(COMPACT_SUMMARY_PREFIX)):
-            fallback_summaries += 1
-            continue
+        # Same rule as desktop_rollout: an explicit isCompactSummary field is the only authority; the prefix
+        # counts only for transcripts without the field and only right after a compaction boundary.
+        if role == 'user':
+            flag = entry.get('isCompactSummary')
+            if flag is not None:
+                is_summary = flag is True
+            elif content.startswith(COMPACT_SUMMARY_PREFIX):
+                is_summary = adjacent_to_boundary
+                if not is_summary:
+                    fallback_prefix_kept += 1
+            else:
+                is_summary = False
+            if is_summary:
+                fallback_summaries += 1
+                continue
         # Claude transports completed background-agent notifications and hand-backs in user-role
         # envelopes. Skip pure <task-notification> XML noise; keep hand-backs as assistant text.
         if role == 'user' and (
@@ -296,6 +315,8 @@ def normalize_transcript(source, session_id):
         records.append({'role': role, 'content': content})
     if fallback_summaries:
         log('desktop_fallback_compact_summary_skipped', count=fallback_summaries, session=str(session_id)[:8])
+    if fallback_prefix_kept:
+        log('desktop_compact_prefix_without_flag_kept', count=fallback_prefix_kept, session=str(session_id)[:8])
     # A memory source locator points into this file. Never rewrite a prior
     # revision when Claude appends or filters its transcript. Keep the basename
     # as the session ID for consumers that infer identity from the filename.

@@ -8,14 +8,13 @@ from adapters import codex
 from adapters._common import count, load_line, new_stats
 from envelope import tool_target
 
-_SYS_REMINDER_RE = re.compile(r"<system-reminder\b[^>]*>.*?</system-reminder>", re.DOTALL | re.I)
-
 
 def _load_block_strip():
     """Load host-adapter/lib/host_block_strip.py by path (events/ is installed apart from host-adapter/).
 
     One recognition of EP injection blocks for Claude desktop, Codex and WorkBuddy. If the file is not
-    installed the adapter degrades to the system-reminder-only behaviour it had before (never raises).
+    installed (or is an older copy without the delivery-record rule) the adapter strips nothing and counts a
+    warning, same as the desktop converter (never raises, no second copy of the patterns).
     """
     import importlib.util
     here = os.path.dirname(os.path.abspath(__file__))
@@ -30,7 +29,8 @@ def _load_block_strip():
                 spec = importlib.util.spec_from_file_location("ep_host_block_strip", path)
                 module = importlib.util.module_from_spec(spec)
                 spec.loader.exec_module(module)
-                return module
+                if hasattr(module, "Delivered"):
+                    return module
             except Exception:  # noqa: BLE001
                 continue
     return None
@@ -73,7 +73,7 @@ def _ms_to_iso(ts):
     return None
 
 
-def _extract_text(content, strip_reminders=False):
+def _raw_text(content):
     parts = []
     if isinstance(content, str):
         parts.append(content)
@@ -87,20 +87,40 @@ def _extract_text(content, strip_reminders=False):
                     txt = item.get("text")
                     if isinstance(txt, str):
                         parts.append(txt)
-    joined = "\n".join(parts)
-    if strip_reminders:
-        joined = _SYS_REMINDER_RE.sub("", joined)
-        if _BLOCK_STRIP is not None and ("<ep_" in joined or "<evolving_profile" in joined):
-            joined = _BLOCK_STRIP.strip_ep_blocks(joined)
+    return "\n".join(parts)
+
+
+def _extract_text(content, strip_reminders=False, delivered=None, strip_stats=None):
+    """strip_reminders=True：剥 EP 注入块与 system-reminder。开头的块总是剥；中段、结尾的块只剥能对上
+    delivered（本会话送达记录）的，其余当作用户粘贴的样例保留（见 lib/host_block_strip.py）。"""
+    joined = _raw_text(content)
+    if strip_reminders and _BLOCK_STRIP is not None and any(
+            m in joined for m in ("<system-reminder", "<relevant_memories", "<ep_", "<evolving_profile")):
+        joined = _BLOCK_STRIP.strip_host_blocks(joined, delivered=delivered, stats=strip_stats)
     return joined.strip()
 
 
-def _user_text_survives_strip(content):
+def _build_delivered(all_lines):
+    """本会话送达记录：同一转录里所有用户消息开头位置的注入块（注入总在最前面）。"""
+    if _BLOCK_STRIP is None:
+        return None
+    delivered = _BLOCK_STRIP.Delivered()
+    for _lineno, raw in all_lines:
+        try:
+            d = json.loads(raw)
+        except Exception:
+            continue
+        if isinstance(d, dict) and d.get("type") == "message" and d.get("role") == "user":
+            delivered.observe_leading(_raw_text(d.get("content")))
+    return delivered
+
+
+def _user_text_survives_strip(content, delivered=None):
     """Independent recomputation (other removal order): True if user text remains after only the known blocks go."""
     if _BLOCK_STRIP is None:
         return False
-    raw = _extract_text(content, strip_reminders=False)
-    residue = _USER_QUERY_TAG_RE.sub("", _SYS_REMINDER_RE.sub("", _BLOCK_STRIP.strip_ep_blocks(raw))).strip()
+    raw = _raw_text(content)
+    residue = _USER_QUERY_TAG_RE.sub("", _BLOCK_STRIP.strip_host_blocks(raw, delivered=delivered)).strip()
     return bool(residue) and not _HOST_INJECTED_RE.match(residue)
 
 
@@ -130,6 +150,9 @@ def parse(path, stats=None):
     with open(path, "rb") as fh:
         data = fh.read()
     all_lines = list(codex._split(data))
+    delivered = _build_delivered(all_lines)
+    if _BLOCK_STRIP is None:
+        count(stats["ignored"], "workbuddy/WARN_strip_unavailable")
     if not _has_real_user_message(all_lines):
         count(stats["ignored"], "workbuddy/no_user_message")
         return
@@ -187,14 +210,18 @@ def parse(path, stats=None):
             }
 
         if stype == "message" and role == "user":
-            kind, text = classify_user_text(_extract_text(d.get("content"), strip_reminders=True))
+            part = {}
+            kind, text = classify_user_text(_extract_text(d.get("content"), strip_reminders=True, delivered=delivered, strip_stats=part))
+            for key, value in part.items():
+                if value:   # 条数与字符数写进统计，不含正文
+                    count(stats["ignored"], "workbuddy/host_blocks/%s" % key, value)
             if kind != "user":
                 count(stats["ignored"], "workbuddy/host_injected/%s" % kind)
             elif text:
                 yield make("user_message", "user", text)
             else:
                 count(stats["ignored"], "workbuddy/empty_user_message")
-                if _user_text_survives_strip(d.get("content")):
+                if _user_text_survives_strip(d.get("content"), delivered):
                     # invariant: nothing but EP / reminder blocks may be removed; never silent
                     count(stats["ignored"], "workbuddy/WARN_user_message_dropped_with_residue")
         elif stype == "message" and role == "assistant":

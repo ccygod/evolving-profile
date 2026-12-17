@@ -129,3 +129,79 @@ def test_workbuddy_drop_guard_counts_when_residue_is_lost(monkeypatch):
     monkeypatch.setattr(workbuddy, "_extract_text", lambda content, strip_reminders=False: "" if strip_reminders else str(content))
     assert workbuddy._user_text_survives_strip(U) is True
     assert workbuddy._user_text_survives_strip(f"{SELF}\n{PAIR}") is False
+
+
+# ---- A5：中段、结尾的块只在对上本会话送达记录时才剥；四处必须一致 ----
+
+def _delivery(*blocks):
+    record = shared.Delivered()
+    for block in blocks:
+        record.observe_block(block)
+    return record
+
+
+def _all_with(text, record):
+    token = shared.set_ambient_delivered(record)
+    try:
+        codex = codex_content.strip_claude_host_envelopes(codex_content.strip_memory_tags(text)).strip()
+    finally:
+        shared.reset_ambient_delivered(token)
+    return {"desktop": desktop._strip_host_blocks_anywhere(text, record),
+            "codex": codex,
+            "workbuddy": workbuddy._extract_text(text, strip_reminders=True, delivered=record),
+            "shared": shared.strip_host_blocks(text, delivered=record)}
+
+
+@pytest.mark.parametrize("name", ["middle_pair", "tail_pair", "reminder_middle", "mixed", "user_between_blocks"])
+def test_delivered_mid_and_tail_blocks_are_stripped_identically(name):
+    results = _all_with(SAMPLES[name], _delivery(PAIR, SELF, SELF2, BIND, REMINDER, REMINDER_ATTR))
+    norm = lambda value: re.sub(r"\n{2,}", "\n", value)  # noqa: E731
+    assert len({norm(v) for v in results.values()}) == 1, results
+    out = results["shared"]
+    for marker in ("evolving_profile", "<ep_", "system-reminder"):
+        assert marker not in out, (name, out)
+
+
+@pytest.mark.parametrize("name", ["middle_pair", "tail_pair", "reminder_middle", "mixed", "user_between_blocks"])
+def test_undelivered_mid_and_tail_blocks_are_kept_identically(name):
+    results = _all_with(SAMPLES[name], shared.Delivered())
+    norm = lambda value: re.sub(r"\n{2,}", "\n", value)  # noqa: E731
+    assert len({norm(v) for v in results.values()}) == 1, results
+    # 开头的块照剥；中段、结尾的块原样保留
+    assert PAIR in results["shared"] or REMINDER in results["shared"] or SELF in results["shared"] or REMINDER_ATTR in results["shared"]
+
+
+def test_foreign_check_id_is_not_this_sessions_delivery():
+    other = '<ep_prompt_binding check_id="ffffffffffffffffffffffffffffffff">别的会话</ep_prompt_binding>'
+    text = f"{U}\n{other}"
+    assert shared.strip_host_blocks(text, delivered=_delivery(BIND)) == text.strip()
+    assert shared.strip_host_blocks(text, delivered=_delivery(other)) == U
+
+
+def test_strip_stats_count_blocks_and_chars_without_text():
+    stats = {}
+    shared.strip_host_blocks(f"{BIND}\n{U}\n{PAIR}\n{REMINDER}", delivered=_delivery(PAIR), stats=stats)
+    assert (stats["leading_blocks"], stats["stripped_blocks"], stats["kept_blocks"]) == (1, 1, 1)
+    assert stats["leading_chars"] == len(BIND) and stats["kept_chars"] == len(REMINDER)
+    assert U not in json.dumps(stats)
+
+
+def test_unclosed_leading_block_is_kept_and_detected():
+    text = "<evolving_profile_navigation_map>\n没有闭合\n\n用户真正的话"
+    assert shared.strip_host_blocks(text) == text
+    assert shared.has_unclosed_leading_block(text)
+    assert not shared.has_unclosed_leading_block(f"{PAIR}\n{U}")
+
+
+def test_workbuddy_pasted_sample_in_the_middle_survives_parse(tmp_path):
+    pasted = '<evolving_profile_memories>\n虚构候选\n</evolving_profile_memories>'
+    rows = [{"type": "message", "role": "user", "content": f"{BIND}\n前一轮", "timestamp": 1700000000000},
+            {"type": "message", "role": "user", "content": f"看这段注入为什么不对：\n{pasted}\n请解释", "timestamp": 1700000001000},
+            {"type": "message", "role": "assistant", "content": "好的"}]
+    path = tmp_path / "wb.jsonl"
+    path.write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in rows) + "\n", encoding="utf-8")
+    stats = {}
+    users = [e["body"] for e in workbuddy.parse(str(path), stats=stats) if e["event_type"] == "user_message"]
+    assert users == ["前一轮", f"看这段注入为什么不对：\n{pasted}\n请解释"]
+    assert stats["ignored"]["workbuddy/host_blocks/kept_blocks"] == 1
+    assert stats["ignored"]["workbuddy/host_blocks/leading_blocks"] == 1
