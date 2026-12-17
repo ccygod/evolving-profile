@@ -476,6 +476,17 @@ class SwitchesProjectionTest(unittest.TestCase):
         self.assertIn("读不出", rows["m_cfg"]["effective"]["value"])
         self.assertEqual(out["layer_status"]["launch_script"], "read")
 
+    def test_script_default_form_is_its_own_lower_layer_and_conditional_is_flagged(self):
+        write(self.root / "bin/start.zsh", 'if [[ "$HOST" == "x" ]]; then\n  export EP_TEST_FLAG_MODE="${EP_TEST_FLAG_MODE:-on}"\nfi\n')
+        _, rows = self.rows()
+        eff = rows["m_env"]["effective"]
+        self.assertEqual((eff["value"], eff["layer"]), ("on", "launch_script_default"))
+        self.assertTrue(eff["conditional"])
+        self.assertFalse(eff["certain"])
+        write(self.root / "profiles/evolving-profile-api.env", "EP_TEST_FLAG_MODE=off\n")  # 环境文件比 :- 默认值优先
+        _, rows = self.rows()
+        self.assertEqual((rows["m_env"]["effective"]["value"], rows["m_env"]["effective"]["layer"]), ("off", "api_env_file"))
+
     def test_config_effective_falls_back_to_deployed_file(self):
         write(self.root / "runtime/config/sample.json", json.dumps({"deliver": {"mode": "legacy"}}))
         _, rows = self.rows()

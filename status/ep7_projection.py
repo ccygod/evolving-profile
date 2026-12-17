@@ -887,38 +887,53 @@ def _parse_env_file(path: Path) -> dict:
     return values
 
 
-_SCRIPT_ASSIGN = re.compile(r"^\s*(?:export\s+)?([A-Z][A-Z0-9_]{3,})=(.*)$")
+_SCRIPT_ASSIGN = re.compile(r"^(\s*)(?:export\s+)?([A-Z][A-Z0-9_]{3,})=(.*)$")
+_SCRIPT_DEFAULT = re.compile(r"^\"?\$\{([A-Z][A-Z0-9_]{3,}):-([^}\"]*)\}\"?$")
 
 
-def _parse_script_exports(root: Path, names: set) -> dict:
-    """启动脚本里字面写死的 `NAME=值` / `export NAME=值`（只认调用方点名的键）。
-    值里带 $ 引用的算不出来，记为 None（该层命中但值未知）。读不到目录时抛 OSError。"""
+def _parse_script_exports(root: Path, names: set) -> tuple[dict, dict, dict]:
+    """启动脚本里的赋值（只认调用方点名的键）。返回 (字面赋值, `${NAME:-默认}` 形式的默认值, 附注)。
+    字面赋值会盖过环境；`:-` 形式只在变量没设时生效，单独成层。缩进的行在 if 块里，附注 conditional=True（只在某些宿主/条件下执行）。
+    值里带别的 $ 引用的算不出来，记为 None（命中但值未知）。目录读不到时抛 OSError。"""
     bin_dir = root / "bin"
     if not bin_dir.is_dir():
         raise FileNotFoundError(str(bin_dir))
-    values: dict = {}
+    literal: dict = {}
+    defaults: dict = {}
+    meta: dict = {}
     for path in sorted(list(bin_dir.glob("*.zsh")) + list(bin_dir.glob("*.sh"))):
         for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
             hit = _SCRIPT_ASSIGN.match(line)
-            if not hit or hit.group(1) not in names:
+            if not hit or hit.group(2) not in names:
                 continue
-            raw = hit.group(2).split(" #", 1)[0].strip().strip("'\"")
-            values[hit.group(1)] = None if "$" in raw else raw
-    return values
+            name, raw = hit.group(2), hit.group(3).split(" #", 1)[0].strip()
+            note = meta.setdefault(name, {"files": [], "conditional": False})
+            note["files"].append(path.name)
+            note["conditional"] = note["conditional"] or bool(hit.group(1))
+            fallback = _SCRIPT_DEFAULT.match(raw)
+            if fallback and fallback.group(1) == name:
+                defaults[name] = fallback.group(2)
+            else:
+                value = raw.strip("'\"")
+                literal[name] = None if "$" in value else value
+    return literal, defaults, meta
 
 
 # 优先级由高到低：启动脚本 export > 脚本 source 进来的环境文件（后 source 的检索模型文件覆盖 API 环境文件）> LaunchAgent plist 的环境变量
 # > 状态服务自己的进程环境（只作参考，不是被控进程的环境）。配置文件与出厂默认在环境层之后。
-LAYER_ORDER = ("launch_script", "retrieval_env_file", "api_env_file", "launchagent", "process_env")
+LAYER_ORDER = ("launch_script", "retrieval_env_file", "api_env_file", "launchagent", "launch_script_default", "process_env")
 
 
 def _env_layers(root: Path, names: set | None = None) -> list[dict]:
     """每层：{id, label, status: read|unknown, values}。读不到的层 status=unknown、values 为空，不猜。"""
     layers: list[dict] = []
     try:
-        layers.append({"id": "launch_script", "label": "启动脚本", "status": "read", "values": _parse_script_exports(root, names or set())})
+        literal, defaults, meta = _parse_script_exports(root, names or set())
+        layers.append({"id": "launch_script", "label": "启动脚本", "status": "read", "values": literal, "meta": meta})
+        layers.append({"id": "launch_script_default", "label": "启动脚本的默认值（变量没设时才生效）", "status": "read", "values": defaults, "meta": meta})
     except OSError:
         layers.append({"id": "launch_script", "label": "启动脚本", "status": "unknown", "values": {}})
+        layers.append({"id": "launch_script_default", "label": "启动脚本的默认值（变量没设时才生效）", "status": "unknown", "values": {}})
     for layer_id, label, path in (("retrieval_env_file", "检索模型环境文件", root / "config" / "retrieval-models.env"),
                                   ("api_env_file", "API 环境文件", root / "profiles" / "evolving-profile-api.env")):
         try:
@@ -947,7 +962,7 @@ def _env_layers(root: Path, names: set | None = None) -> list[dict]:
 def _env_sources(root: Path) -> list[tuple[str, dict]]:
     """兼容旧接口：(标签, 值) 列表，次序即优先级（不含启动脚本层与读不到的层）。"""
     order = {key: i for i, key in enumerate(LAYER_ORDER)}
-    layers = [l for l in _env_layers(root) if l["status"] == "read" and l["id"] != "launch_script"]
+    layers = [l for l in _env_layers(root) if l["status"] == "read" and l["id"] not in ("launch_script", "launch_script_default")]
     layers.sort(key=lambda l: order.get(l["id"], 99))
     return [(l["label"], l["values"]) for l in layers]
 
@@ -965,8 +980,15 @@ def _effective(names: list, layers: list[dict], fallback: dict | None = None) ->
             name = next((n for n in names if n in layer["values"]), None)
             state = "set" if name else "not_set"
         entry = {"layer": layer["id"], "label": layer["label"], "state": state}
+        if state == "not_set" and layer["id"] == "launchagent":
+            if any(e["layer"] == "launchagent" and e["state"] == "not_set" for e in seen):
+                continue  # 十几个 LaunchAgent 没设的只留一条
+            entry["label"] = "LaunchAgent（未设置的各项）"
         if state == "set":
             entry["name"] = name
+            note = (layer.get("meta") or {}).get(name)
+            if note:
+                entry["files"], entry["conditional"] = sorted(set(note["files"])), note["conditional"]
             entry["value"] = _safe_value(name, layer["values"][name]) if layer["values"][name] is not None else "（脚本里由变量计算，读不出）"
             hits.append(entry)
         seen.append(entry)
@@ -978,8 +1000,9 @@ def _effective(names: list, layers: list[dict], fallback: dict | None = None) ->
     else:
         unknown_above = [e["label"] for e in seen if e["state"] == "unknown"]
         out.update(value=(fallback or {}).get("value"), layer=(fallback or {}).get("layer"), layer_label=(fallback or {}).get("label"), shadowed=[])
+    out["conditional"] = bool(hits) and bool(hits[0].get("conditional"))
     out["ambiguous"] = bool(hits) and len({h["value"] for h in hits if h["layer"] == hits[0]["layer"]}) > 1
-    out["certain"] = not unknown_above and not out["ambiguous"]
+    out["certain"] = not unknown_above and not out["ambiguous"] and not out["conditional"]
     out["unknown_layers"] = unknown_above
     return out
 
@@ -1072,7 +1095,7 @@ def switches_projection(root: Path | None = None, registry: dict | None = None) 
         wanted.update(n for n in ([sw.get("key")] + list(sw.get("aliases") or [])) if n and _ENV_NAME.match(str(n)))
     layers = _env_layers(root, wanted)
     order = {key: i for i, key in enumerate(LAYER_ORDER)}
-    sources = [(l["label"], l["values"]) for l in sorted(layers, key=lambda l: order.get(l["id"], 99)) if l["status"] == "read" and l["id"] != "launch_script"]
+    sources = [(l["label"], l["values"]) for l in sorted(layers, key=lambda l: order.get(l["id"], 99)) if l["status"] == "read" and l["id"] not in ("launch_script", "launch_script_default")]
     rows = []
     for mech in registry.get("mechanisms", []):
         switch = mech.get("switch") or {}
@@ -1098,8 +1121,8 @@ def switches_projection(root: Path | None = None, registry: dict | None = None) 
             row["restart"] = "api-shadow" if str(row["name"]).startswith("EVOLVING_PROFILE_API_") else "新会话"
             row["enable_value"] = "1" if _bool_like(switch.get("off")) else None
             row["effective"] = _effective(names, layers, {"value": row["default"], "layer": "registry_default", "label": "登记表里写的默认值"} if row["default"] else None)
-            if row["effective"]["layer"] == "launch_script":  # 启动脚本压过环境文件，旧字段跟着改，避免两处说法不一
-                row["current"], row["source"], row["is_set"] = row["effective"]["value"], "启动脚本", True
+            if row["effective"]["layer"] in ("launch_script", "launch_script_default") and not row["effective"]["conditional"]:  # 启动脚本压过环境文件，旧字段跟着改，避免两处说法不一
+                row["current"], row["source"], row["is_set"] = row["effective"]["value"], row["effective"]["layer_label"], True
         elif kind == "config":
             row["name"] = switch.get("key")
             row["aliases"] = [a for a in (switch.get("aliases") or []) if not _ENV_NAME.match(str(a))]
@@ -1531,6 +1554,10 @@ def process_journal_projection(root: Path | None = None) -> dict:
               compact_threshold_bytes=threshold, over_threshold=bool(size and size >= threshold),
               baseline_bytes=baseline.stat().st_size if baseline.is_file() else None,
               service_layers=service, hosts=hosts,
+              launch_script=({"value": service["value"], "conditional": service["conditional"], "layer": service["layer"],
+                              "files": next((e.get("files") for e in service["layers"] if e["state"] == "set" and e["layer"].startswith("launch_script")), None),
+                              "meaning": "启动脚本里写的取值；conditional=true 表示在 if 块里，只对特定宿主（脚本里按宿主 id 判断）生效"}
+                             if service["layer"] and service["layer"].startswith("launch_script") else None),
               enabled_anywhere=any(h["enabled"] for h in hosts.values()) or _truthy_text(service.get("value")),
               note="开关在各宿主进程自己的环境里生效；这里读 Claude Code 的 settings.json env、Codex 的 config.toml MCP 服务 env 与状态服务可读的启动脚本、环境文件、LaunchAgent，读不到的标 unknown。没有日志文件就是 0。")
 
