@@ -49,6 +49,9 @@ META_CONFLICT_LOG = "ep_conflict_log"  # "other_id@batch,..."
 META_NEEDS_REVIEW_BATCH = "ep_needs_review_batch"
 META_PROOF_MERGE_LOG = "ep_proof_merge_log"  # "batch:before_count,..." on a duplicate keeper
 META_SUPERSESSION_CHECKED_AT = "ep_supersession_checked_at"
+#: "other_id@batch,..." — a model looked at this pair and found both values true (backlog
+#: adjudication only; it is what makes a re-run skip the pair without another model call).
+META_COEXIST_LOG = "ep_coexist_log"
 
 SCOPE_VALUE = "value"
 SCOPE_DUPLICATE = "duplicate"
@@ -228,6 +231,35 @@ async def apply_conflict(
     return WriteResult(True, "conflict", [str(a_id), str(b_id)])
 
 
+async def apply_coexist(conn, fq_table, *, bank_id: str, a_id: str, b_id: str, batch_id: str) -> WriteResult:
+    """Record that a pair was adjudicated "coexist" (nothing else changes; both stay current)."""
+    rows = await _lock_rows(conn, fq_table, bank_id, [a_id, b_id])
+    if str(a_id) not in rows or str(b_id) not in rows:
+        return WriteResult(False, "missing_row")
+    wrote = False
+    for me, other in ((str(a_id), str(b_id)), (str(b_id), str(a_id))):
+        log = _split(_meta(rows[me]["metadata"]).get(META_COEXIST_LOG))
+        if any(e.split("@", 1)[0] == other for e in log):
+            continue
+        wrote = True
+        log.append(f"{other}@{batch_id}")
+        await _merge_meta(conn, fq_table, bank_id, me, {META_COEXIST_LOG: ",".join(log)})
+    return WriteResult(wrote, "coexist" if wrote else "already_coexist", [str(a_id), str(b_id)])
+
+
+def already_adjudicated(meta_a: dict[str, Any], id_a: str, meta_b: dict[str, Any], id_b: str) -> str | None:
+    """Whether a pair already carries a verdict: ``conflict`` / ``coexist`` / None."""
+    for meta, other in ((meta_a, id_b), (meta_b, id_a)):
+        if other in _split(meta.get(META_CONFLICT_WITH)) or other in [
+            e.split("@", 1)[0] for e in _split(meta.get(META_CONFLICT_LOG))
+        ]:
+            return "conflict"
+    for meta, other in ((meta_a, id_b), (meta_b, id_a)):
+        if other in [e.split("@", 1)[0] for e in _split(meta.get(META_COEXIST_LOG))]:
+            return "coexist"
+    return None
+
+
 async def mark_dependents_for_review(
     conn, fq_table, *, bank_id: str, superseded_ids: list[str], batch_id: str
 ) -> list[str]:
@@ -275,6 +307,7 @@ class RollbackReport:
     supersedes_cleaned: int = 0
     proof_restored: int = 0
     conflicts_cleaned: int = 0
+    coexist_cleaned: int = 0
     reviews_cleared: int = 0
     skipped: list[str] = field(default_factory=list)
 
@@ -364,6 +397,19 @@ async def rollback_batch(conn, fq_table, *, bank_id: str, batch_id: str) -> Roll
                 conn, fq_table, bank_id, str(row["id"]), {}, remove=[META_CONFLICT_LOG, META_CONFLICT_WITH, META_CONFLICT_REASON]
             )
         rep.conflicts_cleaned += 1
+    # 3b. coexist records (backlog adjudication)
+    coex = await conn.fetch(
+        f"SELECT id, metadata FROM {mu} WHERE bank_id = $1 AND strpos(metadata->>'{META_COEXIST_LOG}', $2) > 0 FOR UPDATE",
+        bank_id,
+        tag,
+    )
+    for row in coex:
+        log = [e for e in _split(_meta(row["metadata"]).get(META_COEXIST_LOG)) if not e.endswith(tag)]
+        if log:
+            await _merge_meta(conn, fq_table, bank_id, str(row["id"]), {META_COEXIST_LOG: ",".join(log)})
+        else:
+            await _merge_meta(conn, fq_table, bank_id, str(row["id"]), {}, remove=[META_COEXIST_LOG])
+        rep.coexist_cleaned += 1
     # 4. review marks
     res = await conn.fetch(
         f"UPDATE {mu} SET metadata = metadata - ARRAY['{META_NEEDS_REVIEW}','{META_NEEDS_REVIEW_REASON}',"

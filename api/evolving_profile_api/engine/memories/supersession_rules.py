@@ -81,6 +81,11 @@ class Claim:
     kind: str
     value: str  # normalised, comparable
     raw: str  # the matched span, for the explanation
+    #: what the value is *of*, read from its immediate neighbourhood (see :func:`claim_role`):
+    #: ``rate`` (per unit), ``bound`` (a limit, not a value), ``total`` / ``sub`` (sum vs. line
+    #: item) or ``""`` when nothing marks it. Two claims with different roles are different
+    #: attributes even when the keyword matches.
+    role: str = ""
 
 
 def _money_values(text: str) -> list[tuple[str, str, int]]:
@@ -143,6 +148,80 @@ _ANNOTATION_RE = re.compile(r"\s\|\s*(?:When|Involving|Where|Who|Why|How)\s*:.*$
 KEYWORD_PROXIMITY = 16
 
 
+# --------------------------------------------------------------------------- claim roles
+#
+# Cheap second screen (E3, 2026-12-17). Sampling the bank-wide candidates showed many pairs that
+# share a keyword but not an attribute: a unit rate against a total ("1.2万元/人月" vs "合计46万
+# 元"), a limit against a value ("不得超过20万元" vs "预算45万元"), a line item against the sum
+# ("模块20万元" vs "合计50万元"). Each such pair costs a model call that can only say coexist.
+# Only rate and bound are screened (see ``_INCOMPATIBLE_ROLES``); total/sub are recorded on the
+# claim for the prompt and for later use.
+# The roles are read from a few characters around the value; a claim with no marker has role
+# "" and is compatible with everything, so the screen only removes pairs with *opposite*
+# markers — when unsure it keeps the pair for the model.
+
+_RATE_AFTER_RE = re.compile(r"^\s*(?:/|每|一)\s*(?:人月|人天|月|年|台|套|个|人|次|小时|天|件|点|节|课时|间)|^\s*/")
+_RATE_BEFORE_RE = re.compile(r"(?:单价|单套|人月单价|每(?:人|台|套|月|年|个)?|月费|年费|/)\s*[:：]?\s*$")
+_BOUND_AFTER_RE = re.compile(r"^\s*(?:以上|以下|以内|上限|下限|封顶|起步)")
+_BOUND_BEFORE_RE = re.compile(
+    r"(?:不超过|不得超过|不高于|不低于|不得低于|低于|高于|超过|至少|最多|最高|最低|上限|控制在|少于|大于|小于)\s*[:：]?\s*$"
+)
+_TOTAL_BEFORE_RE = re.compile(
+    r"(?:合计|总计|总额|总价|总投资|总预算|总金额|总费用|总成本|共计|一共|总共|total)\s*(?:为|是|约|调整为|改为|:|：)?\s*$",
+    re.IGNORECASE,
+)
+_SUB_BEFORE_RE = re.compile(r"(?:费|模块|单项|其中|分别|各|子项|明细|小计|首年|次年)\s*(?:为|是|约|:|：)?\s*$")
+
+
+def claim_role(kind: str, body: str, start: int, end: int) -> str:
+    """The role of the value at ``body[start:end]`` (``""`` when nothing marks it)."""
+    before = body[max(0, start - 10) : start]
+    after = body[end : end + 6]
+    if _BOUND_AFTER_RE.search(after) or _BOUND_BEFORE_RE.search(before):
+        return "bound"
+    if kind == "money":
+        if _RATE_AFTER_RE.search(after) or _RATE_BEFORE_RE.search(before):
+            return "rate"
+        if _TOTAL_BEFORE_RE.search(before):
+            return "total"
+        if _SUB_BEFORE_RE.search(before):
+            return "sub"
+    return ""
+
+
+#: Pairs of roles that are never the same attribute. ``""`` is compatible with everything.
+_INCOMPATIBLE_ROLES = {
+    frozenset({"rate", ""}): "rate_vs_total",
+    frozenset({"rate", "total"}): "rate_vs_total",
+    frozenset({"rate", "sub"}): "rate_vs_total",
+    frozenset({"bound", ""}): "bound_vs_value",
+    frozenset({"bound", "total"}): "bound_vs_value",
+    frozenset({"bound", "sub"}): "bound_vs_value",
+    frozenset({"bound", "rate"}): "bound_vs_value",
+    # total vs. line item is NOT screened: on the real bank most such pairs were two versions of
+    # the same budget whose *totals* changed while the extractor caught a line item on one side —
+    # rows that do supersede each other. The model sees them.
+}
+
+
+def roles_incompatible(a: "Claim", b: "Claim") -> str | None:
+    """Why two claims of the same attribute cannot be about the same value, or None."""
+    if a.role == b.role:
+        return None
+    return _INCOMPATIBLE_ROLES.get(frozenset({a.role, b.role}))
+
+
+#: Entities that name a conversational role, not a subject: "the user's budget" and "the
+#: assistant's version" are not one attribute of one thing. Compared case-insensitively.
+GENERIC_SUBJECTS = frozenset(
+    {"用户", "助手", "user", "assistant", "agent", "智能体", "我", "你", "the user", "the assistant", "ai", "ai助手", "模型"}
+)
+
+
+def is_generic_subject(name: str | None) -> bool:
+    return str(name or "").strip().lower() in GENERIC_SUBJECTS
+
+
 def claim_body(text: str | None) -> str:
     return _ANNOTATION_RE.sub("", str(text or "")).strip()
 
@@ -163,15 +242,16 @@ def extract_claims(text: str | None) -> list[Claim]:
         if not spans:
             continue
         values = [
-            (value, raw)
+            (value, raw, pos)
             for value, raw, pos in _EXTRACTORS[kind](body)
             if any(a - KEYWORD_PROXIMITY <= pos <= b + KEYWORD_PROXIMITY for a, b in spans)
         ]
-        distinct = {v for v, _raw in values}
+        distinct = {v for v, _raw, _pos in values}
         if len(distinct) != 1:
             continue
-        value, raw = values[0]
-        claims.append(Claim(attribute=attribute, kind=kind, value=value, raw=raw))
+        value, raw, pos = values[0]
+        role = claim_role(kind, body, pos, pos + len(raw))
+        claims.append(Claim(attribute=attribute, kind=kind, value=value, raw=raw, role=role))
     return claims
 
 
@@ -227,8 +307,14 @@ def orient(a: MemoryRow, b: MemoryRow) -> tuple[MemoryRow, MemoryRow]:
     return a, b
 
 
-def candidate_pair(a: MemoryRow, b: MemoryRow, shared_subjects: list[str]) -> CandidatePair | None:
-    """The deterministic pre-screen: same subject, same attribute, different value."""
+def candidate_pair(
+    a: MemoryRow, b: MemoryRow, shared_subjects: list[str], drops: dict[str, int] | None = None
+) -> CandidatePair | None:
+    """The deterministic pre-screen: same subject, same attribute, same role, different value.
+
+    ``drops`` (optional) counts the pairs the role screen removed, by reason.
+    """
+    shared_subjects = [s for s in shared_subjects if not is_generic_subject(s)]
     if not shared_subjects or a.id == b.id:
         return None
     if a.fact_type == "observation" or b.fact_type == "observation":
@@ -242,6 +328,11 @@ def candidate_pair(a: MemoryRow, b: MemoryRow, shared_subjects: list[str]) -> Ca
         if ca is None or cb is None or ca.kind != cb.kind:
             continue
         if not values_differ(ca.kind, ca.value, cb.value):
+            continue
+        why = roles_incompatible(ca, cb)
+        if why is not None:
+            if drops is not None:
+                drops[why] = drops.get(why, 0) + 1
             continue
         old, new = orient(a, b)
         old_c, new_c = (ca, cb) if old is a else (cb, ca)

@@ -31,7 +31,14 @@ from typing import Any, Callable
 
 from .exact_dedup import provenance
 from .source_authority import AUTHORITY_RANK, classify_source_authority
-from .supersession_rules import ATTRIBUTE_SLOTS, attribute_keyword_regex, extract_claims, values_differ
+from .supersession_rules import (
+    ATTRIBUTE_SLOTS,
+    attribute_keyword_regex,
+    extract_claims,
+    is_generic_subject,
+    roles_incompatible,
+    values_differ,
+)
 from .supersession_store import SCOPE_DUPLICATE, apply_supersession, mark_dependents_for_review, new_batch_id
 
 logger = logging.getLogger(__name__)
@@ -147,7 +154,20 @@ class ValuePair:
     new_brief: str
 
 
-async def load_value_candidates(conn, fq_table, bank_id: str, hub_mentions: int = 1000) -> list[ValuePair]:
+async def load_value_candidates(
+    conn,
+    fq_table,
+    bank_id: str,
+    hub_mentions: int = 1000,
+    *,
+    attributes: list[str] | None = None,
+    role_screen: bool = True,
+    drops: dict[str, int] | None = None,
+) -> list[ValuePair]:
+    """Bank-wide candidate pairs. ``role_screen=False`` reproduces the pre-2026-12-17 list
+    (no generic-subject exclusion, no role screen), for before/after counts."""
+    drops = drops if drops is not None else {}
+    wanted = [a for a in (attributes or list(ATTRIBUTE_SLOTS)) if a in ATTRIBUTE_SLOTS]
     rows = await conn.fetch(
         f"""
         SELECT mu.id, mu.text, mu.fact_type, mu.metadata, mu.mentioned_at, mu.created_at,
@@ -161,23 +181,44 @@ async def load_value_candidates(conn, fq_table, bank_id: str, hub_mentions: int 
         """,
         bank_id,
         hub_mentions,
-        attribute_keyword_regex(),
+        attribute_keyword_regex(wanted),
     )
     claims_cache: dict[str, dict[str, Any]] = {}
     groups: dict[tuple[str, str], list[tuple[Any, dict[str, Any], Any]]] = defaultdict(list)
     names: dict[str, str] = {}
+    generic_skipped: set[str] = set()
     for r in rows:
         uid = str(r["id"])
+        if role_screen and is_generic_subject(r["canonical_name"]):
+            generic_skipped.add(str(r["entity_id"]))
+            continue
         if uid not in claims_cache:
             claims_cache[uid] = {c.attribute: c for c in extract_claims(r["text"])}
         names[str(r["entity_id"])] = r["canonical_name"]
         for attribute, claim in claims_cache[uid].items():
+            if attribute not in wanted:
+                continue
             groups[(str(r["entity_id"]), attribute)].append((r["mentioned_at"] or r["created_at"], dict(r), claim))
     seen: set[tuple[str, str]] = set()
     pairs: list[ValuePair] = []
     for (entity_id, attribute), items in sorted(groups.items()):
         items.sort(key=lambda it: (it[0], str(it[1]["id"])))
-        for (t_old, old, c_old), (t_new, new, c_new) in zip(items, items[1:]):
+        for j in range(1, len(items)):
+            _t_new, new, c_new = items[j]
+            # The predecessor is the latest earlier claim of a compatible role (without the
+            # role screen: simply the previous claim). A rate between two totals must not hide
+            # the total -> total change.
+            prev = None
+            for i in range(j - 1, -1, -1):
+                why = roles_incompatible(items[i][2], c_new) if role_screen else None
+                if why is None:
+                    prev = items[i]
+                    break
+                if i == j - 1:
+                    drops[why] = drops.get(why, 0) + 1
+            if prev is None:
+                continue
+            _t_old, old, c_old = prev
             if old["id"] == new["id"] or str(old["text"]).strip() == str(new["text"]).strip():
                 continue
             if not values_differ(c_old.kind, c_old.value, c_new.value):
@@ -206,6 +247,8 @@ async def load_value_candidates(conn, fq_table, bank_id: str, hub_mentions: int 
                     new_brief=_brief(new["text"]),
                 )
             )
+    if generic_skipped:
+        drops["generic_subject_entities"] = len(generic_skipped)
     return pairs
 
 
