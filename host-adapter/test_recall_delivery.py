@@ -89,8 +89,55 @@ def test_annotate_labels_authority_time_and_lifecycle(tmp_path):
     assert "取代了 1 条旧记录" in notes and "2026-11-02" in notes and "两条都保留" in notes
     projected = project("user_recall", value)
     kept = {row["id"]: row for row in projected["memories"]}
-    assert kept[case.IDS["superseded_new"]]["lifecycle"] and kept[case.IDS["direct"]]["confidence"]
+    defaults = projected["confidence_summary"].get("row_defaults", {})
+    assert kept[case.IDS["superseded_new"]]["lifecycle"]
+    assert kept[case.IDS["direct"]].get("confidence", defaults.get("confidence")) == rows[case.IDS["direct"]]["confidence"]
     assert projected["confidence_summary"]["note"]
+
+
+def test_annotate_projection_lifts_repeated_fields_into_the_header(tmp_path):
+    value, _ = _run(tmp_path, delivery_mode="annotate", page_size=20)
+    projected = project("user_recall", value)
+    summary, rows = projected["confidence_summary"], projected["memories"]
+    defaults = summary["row_defaults"]
+    assert summary["row_format"]
+    for full, slim in zip(value["memories"], rows):
+        assert slim["id"] == full["id"]
+        for key in ("confidence", "source_authority", "type"):
+            want = full.get(key)
+            got = slim[key] if key in slim else defaults.get(key)
+            assert got == want, (key, full["id"])  # 写成 null 表示该条没有此字段
+        for key in ("mentioned_at", "occurred_start"):
+            if slim.get(key):
+                assert len(slim[key]) == 10
+        assert "document_id" not in slim
+    shared = [row for row in rows if row.get("doc")]
+    assert all(summary["documents"][row["doc"]] for row in shared)
+    for full, slim in zip(value["memories"], rows):
+        want = (full.get("metadata") or {}).get("project")
+        got = slim.get("project", defaults.get("project"))
+        assert summary.get("projects", {}).get(got, got) == want
+    # legacy 档不受影响
+    legacy, _ = _run(tmp_path / "l", delivery_mode="legacy")
+    assert "row_defaults" not in json.dumps(project("user_recall", legacy), ensure_ascii=False)
+
+
+def test_low_confidence_rows_get_a_short_preview_around_the_hit():
+    long_text = "开头一句与问题无关。" * 30 + "星河小学的智慧教室报价是52万元。" + "结尾无关内容。" * 30
+    rows = [{"id": "h", "confidence": "high", "_full_text": long_text},
+            {"id": "l", "confidence": "low", "_full_text": long_text}]
+    rd.fit_budget(rows, "星河小学 智慧教室 报价", char_budget=24000, preview_chars=1200,
+                               min_item_chars=240, low_preview_chars=200)
+    high, low = rows
+    assert len(high["text"]) > 400 and high["text"].startswith("开头一句")
+    assert len(low["text"]) <= 202 and "52万元" in low["text"] and low["text_truncated"]
+    # 不分层（None）时两条一样
+    rows = [{"id": "l", "confidence": "low", "_full_text": long_text}]
+    rd.fit_budget(rows, "星河小学", char_budget=24000, preview_chars=1200, min_item_chars=240)
+    assert len(rows[0]["text"]) > 400
+    # 没有命中词时取开头
+    text, cut = rd.key_sentence_excerpt("甲乙丙。" * 100, "火星", 50, lead=False)
+    assert cut and text.startswith("甲乙丙") and len(text) <= 51
 
 
 def test_annotate_long_text_keeps_the_key_sentence(tmp_path):
@@ -179,3 +226,12 @@ def test_lifecycle_notes_cover_superseded_conflict_and_review():
 def test_downgrade_note_maps_known_and_unknown_reasons():
     assert rd.downgrade_note(["specific_subject_not_established_by_parent_or_partial_overlap"]) == "与问题主体不完全匹配"
     assert rd.downgrade_note("partial_content_relation:a,b") == rd.DOWNGRADE_NOTES["relevance_below_policy"]
+
+
+def test_compact_rows_switch_off_keeps_previous_projection(tmp_path, monkeypatch):
+    off = {**rd.DEFAULT_ANNOTATE, "compact_rows": False}
+    monkeypatch.setattr(rd, "annotate_settings", lambda config=None: dict(off))
+    value, _ = _run(tmp_path, delivery_mode="annotate", page_size=20)
+    projected = project("user_recall", value)
+    assert "row_defaults" not in projected["confidence_summary"] and "delivery_compact_rows" not in projected
+    assert all("confidence" in row for row in projected["memories"])

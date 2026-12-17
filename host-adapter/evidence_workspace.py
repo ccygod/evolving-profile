@@ -414,7 +414,8 @@ def _annotate_page(state,memories,page_size):
     memories,dropped=recall_delivery.dedupe_verbatim(memories)
     memories=recall_delivery.order_by_confidence(memories)
     recall_delivery.fit_budget(memories,state['query'],char_budget=int(settings['char_budget']),
-                               preview_chars=int(settings['preview_chars']),min_item_chars=int(settings['min_item_chars']))
+                               preview_chars=int(settings['preview_chars']),min_item_chars=int(settings['min_item_chars']),
+                               low_preview_chars=settings.get('low_confidence_preview_chars'))
     for row in memories:
         row.pop('_full_text',None)
         recall_delivery.lean_row(row)
@@ -622,6 +623,8 @@ def read_page(bank,research_id,offset,api,root=DEFAULT_ROOT,page_size=8,relevanc
     if delivery is not None:
         result['confidence_summary']=delivery['header']
         result['delivery_mode']='annotate'
+        if (state.get('delivery_settings') or recall_delivery.annotate_settings()).get('compact_rows'):
+            result['delivery_compact_rows']=True
         if delivery['duplicates_hidden']:
             result['duplicates_hidden']=delivery['duplicates_hidden']
         if state.get('include_superseded') or state.get('as_of'):

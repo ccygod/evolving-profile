@@ -145,6 +145,74 @@ def _advisories(value: dict, result: dict) -> None:
                                 'answers': {key: ({'choice': item.get('choice')} if isinstance(item, dict) else item) for key, item in answers.items()}}
 
 
+# annotate 档逐条瘦身（M2 第二轮）：逐条重复的字段提到包头说一次。legacy 档的结果没有 delivery_mode=annotate，不受影响。
+_ROW_DEFAULT_KEYS = ('confidence', 'source_authority', 'type', 'downgrade_reason', 'project',
+                     'source_role', 'statement_kind', 'origin_agent')
+_DATE_KEYS = ('mentioned_at', 'occurred_start', 'occurred_end')
+
+
+def _slim_annotate_rows(rows: list) -> dict:
+    """就地瘦身 annotate 档的候选行，返回要放进包头的说明。"""
+    rows = [row for row in rows if isinstance(row, dict)]
+    header = {}
+    if not rows:
+        return header
+    defaults = {}
+    for key in _ROW_DEFAULT_KEYS:
+        values = [json.dumps(row.get(key), ensure_ascii=False, sort_keys=True) for row in rows if row.get(key) not in _EMPTY]
+        if len(values) < 2:
+            continue
+        common, count = max(((v, values.count(v)) for v in set(values)), key=lambda t: (t[1], t[0]))
+        # 只有过半的行取同一个值才提到包头；否则没有该字段的行要补 null，反而更长
+        if count < 2 or count * 2 <= len(rows):
+            continue
+        defaults[key] = json.loads(common)
+        for row in rows:
+            if row.get(key) not in _EMPTY and json.dumps(row.get(key), ensure_ascii=False, sort_keys=True) == common:
+                row.pop(key)
+            elif row.get(key) in _EMPTY:
+                row[key] = None  # 明确"没有这个字段"，不套用默认值
+    if defaults:
+        header['row_defaults'] = defaults
+    docs = {}
+    for row in rows:
+        if row.get('document_id'):
+            docs.setdefault(str(row['document_id']), []).append(row)
+    aliases = {}
+    for doc_id, members in docs.items():
+        if len(members) > 1:
+            alias = 'd' + str(len(aliases) + 1)
+            aliases[alias] = doc_id
+            for row in members:
+                row['doc'] = alias
+        for row in members:
+            row.pop('document_id', None)
+    if aliases:
+        header['documents'] = aliases
+    # 项目名同理：多条共用的换成短别名（p1、p2…），全名在包头 projects 里
+    names = {}
+    for row in rows:
+        if isinstance(row.get('project'), str) and len(row['project']) > 4:
+            names.setdefault(row['project'], []).append(row)
+    projects = {}
+    for name, members in names.items():
+        if len(members) > 1:
+            alias = 'p' + str(len(projects) + 1)
+            projects[alias] = name
+            for row in members:
+                row['project'] = alias
+    if projects:
+        header['projects'] = projects
+    for row in rows:
+        for key in _DATE_KEYS:
+            if isinstance(row.get(key), str) and len(row[key]) > 10:
+                row[key] = row[key][:10]
+    header['row_format'] = ('未写出的字段取 row_defaults 里的值，写成 null 表示该条没有此字段；doc 相同的条目出自同一文档'
+                            '（documents 给出文档 id），没有 doc 的条目各自来自不同文档；project 写成 p1 这类别名时全名见 projects；时间只保留日期。'
+                            'text 以“…”结尾的是摘句，需要全文时用 read_source(memory_id)。')
+    return header
+
+
 def project(tool: str, value):
     """The Agent-facing form of one tool result. Non-dict values pass through."""
     if not isinstance(value, dict):
@@ -157,6 +225,14 @@ def project(tool: str, value):
     if tool in _MEMORY_TOOLS:
         if isinstance(result.get('memories'), list):
             result['memories'] = [_memory(row) for row in result['memories']]
+            result.pop('delivery_compact_rows', None)
+            if value.get('delivery_mode') == 'annotate' and value.get('delivery_compact_rows'):
+                header = _slim_annotate_rows(result['memories'])
+                summary = result.get('confidence_summary')
+                if isinstance(summary, dict) and header:
+                    result['confidence_summary'] = {**summary, **header}
+                elif header:
+                    result['row_format'] = header
         if isinstance(result.get('source_navigation'), list):
             result['source_navigation'] = [_pick(row, _NAVIGATION_FIELDS) if isinstance(row, dict) else row
                                            for row in result['source_navigation']]
