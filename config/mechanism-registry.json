@@ -1593,6 +1593,71 @@
         "off_switch": "arbiter.enabled=false（默认）",
         "data_gate": "标签 >= 500 条才允许训练"
       }
+    },
+    {
+      "id": "tool_router",
+      "name": "内部路由器（ep_find 未指定 kinds 时判定查哪几类）",
+      "category": "工具入口",
+      "kind": "model_workaround",
+      "judgement": "替模型做判断",
+      "compensates": "模型要预先猜对该调哪个检索工具：T1 实测 28 个提问先空后换工具才命中，477 份过程历史意图只有 2 份走到过程记忆",
+      "does": "一句话提问 -> 查哪几类来源（事实/偏好/过程/知识库/纪要）与单点还是查全；显式 kinds/mode/exhaustive 一律以调用方为准；拿不准多查几类并合并，主路径没有可靠候选时并查邻近路径",
+      "locations": [
+        {
+          "file": "host-adapter/lib/tool_router.py",
+          "symbol": "route"
+        },
+        {
+          "file": "host-adapter/lib/tool_facade.py",
+          "symbol": "ep_find"
+        }
+      ],
+      "switch": {
+        "type": "env",
+        "key": "EVOLVING_PROFILE_TOOL_ROUTER_MODE",
+        "off": "all（不判别，主来源全查；默认 auto）"
+      },
+      "default_on_tiers": [
+        "strong",
+        "medium",
+        "weak"
+      ],
+      "tier_note": "strong 档可直接传 kinds 绕开；路由器只是默认值",
+      "origin": "PRD T2；复用 system_probe.plan_history（钩子 memory_route 本体）、process_memory_route_hint、coverage_intent",
+      "last_verified": "2026-12-17",
+      "verified_basis": "初次登记；dev 对照见 log/M6-工具收敛报告.md"
+    },
+    {
+      "id": "tool_surface",
+      "name": "工具暴露方式三态（legacy/both/facade）",
+      "category": "工具入口",
+      "kind": "product_feature",
+      "judgement": "给信息",
+      "compensates": "30 个工具的说明占用大、模型选错；切换期需要新旧并存与回退",
+      "does": "legacy 只暴露旧工具；both 新旧都暴露且旧工具描述前加改用提示；facade 只暴露四入口，旧名照常可调",
+      "locations": [
+        {
+          "file": "host-adapter/lib/tool_facade_surface.py",
+          "symbol": "resolve_surface"
+        },
+        {
+          "file": "host-adapter/evolving_profile_controller_mcp.py",
+          "symbol": "_apply_tool_surface"
+        }
+      ],
+      "switch": {
+        "type": "env",
+        "key": "EVOLVING_PROFILE_TOOL_SURFACE_MODE",
+        "aliases": [
+          "EVOLVING_PROFILE_TOOL_SURFACE_CONFIG"
+        ],
+        "off": "legacy（仓库默认）"
+      },
+      "default_on_tiers": [],
+      "tier_note": "按宿主配置，不按模型档",
+      "origin": "PRD T5/T6",
+      "last_verified": "2026-12-17",
+      "verified_basis": "初次登记"
     }
   ]
 }
