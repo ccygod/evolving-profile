@@ -1346,6 +1346,12 @@ def _record_failed_tool_call(tool, args, error, event_at):
     event['argument_shape'] = {k: type(v).__name__ for k, v in (args.items() if isinstance(args, dict) else [])}
     event['adapter'] = {'pid': os.getpid(), 'started_at': globals().get('_STARTED_AT'),
                         'code_fingerprint': globals().get('_BOOT_FINGERPRINT')}
+    try:
+        from lib.turn_trace import record_tool_call
+        trace_state = record_tool_call(event, None, args=args if isinstance(args, dict) else None)
+        if trace_state: event['retrieval_state'] = trace_state
+    except Exception:
+        pass
     audit_root = Path.home()/'.evolving-profile/audit'
     audit_root.mkdir(parents=True,exist_ok=True)
     with (audit_root/'mcp-tool-activity.jsonl').open('a',encoding='utf-8') as stream:
@@ -1732,6 +1738,12 @@ def reply(message_id, result=None, error=None):
                    'scenario_decision':value.get('decision') if tool=='scenario_gate' else (value.get('scenario_followup') or {}).get('decision')}
             if tool in {'recall','research'}:
                 event['query_scope_status']=(value.get('query_scope_audit') or {}).get('status')
+            try:
+                from lib.turn_trace import record_tool_call
+                trace_state=record_tool_call(event,value,args=args)
+                if trace_state:event['retrieval_state']=trace_state
+            except Exception:
+                pass
             with activity_root.open('a',encoding='utf-8') as stream:
                 stream.write(json.dumps(event,ensure_ascii=False)+'\n')
     except Exception:

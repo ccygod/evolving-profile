@@ -477,6 +477,15 @@ def emit_bounded_system_probe(hook_input, prompt, config, invocation_id):
         'delivery_state': 'not_started' if (plan.get('mandatory_history_tools') or plan.get('recommended_route') in {'recall', 'research', 'multi_route'}) else 'not_required',
         'unresolved': ['EP历史工具尚未调用；本地文件搜索或候选提示不计为历史核验'] if (plan.get('mandatory_history_tools') or plan.get('recommended_route') in {'recall', 'research', 'multi_route'}) else [],
     })
+    try:
+        from lib.turn_trace import record_injection
+        state=record_injection({**identity,'host_id':hook_input.get('host_id'),'memory_action':'system_probe',
+                                'injected_items':probe.get('items') or [],'prompt_origin':receipt['prompt_origin'],
+                                'execution_mode':'shadow_replay' if is_shadow_replay() else 'production'},
+                               hook_input=hook_input,config=config,context_sha256=receipt['context_sha256'])
+        if state:receipt['retrieval_state']=state
+    except Exception:
+        pass
     from evidence_workspace import _save
     lane='diagnostic' if is_shadow_replay() or hook_input.get('memory_prompt_origin')=='test_probe' else 'production'
     _save(state_root/'audit/hook-output-receipts'/lane/(hashlib.sha256((str(identity['session_id'])+':'+invocation_id).encode()).hexdigest()+'.json'),receipt)
@@ -494,6 +503,9 @@ def route_requires_ep_history(prompt: str, task: dict | None = None) -> bool:
     from system_probe import plan_history
     plan = plan_history(prompt, task or {})
     return bool(plan.get('mandatory_history_tools')) or plan.get('minimum_action') in {'recall_probe', 'agent_query', 'live_audit'} or plan.get('recommended_route') in {'recall', 'research', 'live_audit', 'multi_route'}
+
+
+CURRENT_HOOK_INPUT: dict | None = None
 
 
 def publish_injection(context: str, payload: dict, config: dict) -> bool:
@@ -520,6 +532,15 @@ def publish_injection(context: str, payload: dict, config: dict) -> bool:
         ) if key in payload}
         receipt.update(at=datetime.now(timezone.utc).isoformat(),execution_mode="shadow_replay" if is_shadow_replay() else "production",
                        context_sha256=hashlib.sha256(delivered_context.encode()).hexdigest())
+        # B6: additive retrieval-state fields + append-only turn trace.  Local,
+        # model-free, and never allowed to fail the Hook.
+        try:
+            from lib.turn_trace import record_injection
+            state=record_injection({**payload,"execution_mode":receipt["execution_mode"]},hook_input=CURRENT_HOOK_INPUT,
+                                   config=config,context_sha256=receipt["context_sha256"])
+            if state:receipt["retrieval_state"]=state
+        except Exception:
+            pass
         name=hashlib.sha256((str(payload['session_id'])+":"+str(payload['hook_invocation_id'])).encode()).hexdigest()
         target=root/(name+'.json');temporary=root/(name+'.tmp')
         temporary.write_text(json.dumps(receipt,ensure_ascii=False),encoding='utf-8');temporary.chmod(0o600);temporary.replace(target)
@@ -2713,6 +2734,8 @@ def main():
     except (json.JSONDecodeError, EOFError):
         print("[Evolving Profile] Failed to read hook input", file=sys.stderr)
         return
+    global CURRENT_HOOK_INPUT
+    CURRENT_HOOK_INPUT = hook_input if isinstance(hook_input, dict) else None
 
     debug_log(config, f"Hook input keys: {list(hook_input.keys())}")
 
