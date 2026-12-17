@@ -89,6 +89,39 @@ def normalize_stable(name: str, body: str) -> str:
     return body
 
 
+# C8：逐轮变化的行移出固定前缀，原样放到中段（信息不丢，只是不再打破前缀缓存）
+TURN_LINES = {
+    # 知识平面："本轮涉及/本轮是…类请求/本轮像是…"
+    "ep_knowledge_plane": (re.compile(r"^- 本轮"), "ep_knowledge_plane_turn"),
+    # 导航地图：随入库变化的计数行（全库归组数、实体/主题数与核对状态、待整理条数）
+    "evolving_profile_navigation_map": (re.compile(r"^(全库导航：|Bank：|domain:pending｜)"), "evolving_profile_navigation_counts"),
+}
+TURN_TAG = "ep_knowledge_plane_turn"
+DOMAIN_COUNT = re.compile(r"^((domain:[^｜\s]+)｜.*)；(\d+条/\d+个L\d+)$")
+
+
+def split_turn_lines(name: str, body: str) -> tuple[str, str]:
+    """返回 (固定部分, 本轮部分)；本轮部分为空串表示没有。开关 EVOLVING_PROFILE_PREFIX_TURN_SPLIT=0 时不拆。"""
+    rule = TURN_LINES.get(name)
+    if not rule or os.environ.get("EVOLVING_PROFILE_PREFIX_TURN_SPLIT", "1").strip().casefold() in {"0", "off", "false", "no"}:
+        return body, ""
+    pattern, tag = rule
+    kept, turn = [], []
+    for line in body.split("\n"):
+        if pattern.match(line):
+            turn.append(line)
+            continue
+        counted = DOMAIN_COUNT.match(line) if name == "evolving_profile_navigation_map" else None
+        if counted:  # 主题域行：描述留在前缀，随入库变化的"N条/M个L2"挪到中段
+            kept.append(counted.group(1))
+            turn.append(counted.group(2) + "：" + counted.group(3))
+            continue
+        kept.append(line)
+    if not turn:
+        return body, ""
+    return "\n".join(kept), f"<{tag}>\n" + "\n".join(turn) + f"\n</{tag}>"
+
+
 def _marker(name: str) -> str:
     tag = name.split(":", 1)[0]
     mode = ' mode="navigation_plus_get_preference_candidate_packet"' if name.endswith(":navigation") else ""
@@ -129,7 +162,7 @@ class InjectionLedger:
             return out
         for name, body in split_blocks(text):
             if name in DEDUPABLE and 'deduped=' not in body.split('>', 1)[0]:
-                digest = hashlib.sha256(normalize_stable(name, body).encode()).hexdigest()
+                digest = hashlib.sha256(split_turn_lines(name, normalize_stable(name, body))[0].encode()).hexdigest()
                 if (self.prior.get(name) or {}).get("sha") == digest:
                     out.add(name)
         return out
@@ -172,6 +205,9 @@ def arrange(context: str, *, ledger: InjectionLedger | None = None) -> tuple[str
     for name, body in blocks:
         if name in STABLE_ORDER and name not in stable:
             body = normalize_stable(name, body)
+            body, turn = split_turn_lines(name, body)
+            if turn:
+                middle.insert(0, turn)
             digest = hashlib.sha256(body.encode()).hexdigest()
             if ledger is not None and name in DEDUPABLE:
                 if ledger.seen(name, digest):
