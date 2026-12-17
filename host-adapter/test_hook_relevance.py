@@ -119,3 +119,23 @@ class AnnotateTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PacketFullPromptTests(unittest.TestCase):
+    REPORT = '<agent-message from="x1"> [Subagent hand-back] ' + "报告正文" * 800 + " </agent-message>"
+
+    def test_quoted_report_is_not_echoed(self):
+        out = recall.bounded_packet_full_prompt(self.REPORT)
+        self.assertLess(len(out), 120)
+        self.assertIn("agent-message", out)
+        self.assertNotIn("报告正文", out)
+
+    def test_long_plain_prompt_is_hard_capped(self):
+        out = recall.bounded_packet_full_prompt("字" * 5000)
+        self.assertLessEqual(len(out), recall.PACKET_FULL_PROMPT_MAX + 1)
+        self.assertTrue(out.endswith("…"))
+
+    def test_short_prompt_unchanged_and_user_words_kept_beside_report(self):
+        self.assertEqual(recall.bounded_packet_full_prompt("你好"), "你好")
+        out = recall.bounded_packet_full_prompt(self.REPORT + " 虚构项目的金额是多少？")
+        self.assertEqual(out, "虚构项目的金额是多少？")

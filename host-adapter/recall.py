@@ -858,6 +858,25 @@ def start_ham_shadow_canary(hook_input: dict, query: str, v1_results: int) -> No
         return
     threading.Thread(target=ham_shadow_canary, args=(hook_input, query, v1_results), daemon=True).start()
 
+PACKET_FULL_PROMPT_MAX = 200
+
+
+def bounded_packet_full_prompt(text: str, limit: int = PACKET_FULL_PROMPT_MAX) -> str:
+    """记忆包里 <full_prompt> 的回显：内容本就在上下文里，只需让模型知道指的是哪一句。
+    被识别为转述内容（子智能体报告、粘贴、工具输出）的只回显来源类型与长度，不回显正文；其余硬截到 limit 字符。"""
+    flat = " ".join(str(text or "").split())
+    try:
+        from lib.coverage_intent import split_quoted
+        own, kinds = split_quoted(flat)
+        if kinds and len(own) < 4:
+            return f"[转述内容：{'、'.join(dict.fromkeys(kinds))}，共 {len(flat)} 字符，正文已在上下文中，此处不重复]"
+        if kinds:
+            flat = own
+    except Exception:  # noqa: BLE001
+        pass
+    return flat if len(flat) <= limit else flat[:limit].rstrip() + "…"
+
+
 def annotate_hook_relevance(query: str, results: list, evidence_results: list) -> tuple[list, list, dict]:
     """验收 C2/C3：钩子注入与主动检索共用同一个相关度函数（lib.recall_relevance.shared_relevance）。
     每个候选在 metadata._ccy_relevance 里记 level/score/置信/词面重合数，回执可直接据此算无关占比；
@@ -4534,7 +4553,7 @@ def main():
         if str(snapshot.get("text") or "").strip()
     ]
     packet_source_items.extend(authority_packet_items)
-    packet_full_prompt = str((executed_query_plan or {}).get("full_prompt") or query or intent_query)
+    packet_full_prompt = bounded_packet_full_prompt(str((executed_query_plan or {}).get("full_prompt") or query or intent_query))
     packet_source = str((executed_query_plan or {}).get("full_prompt_source") or "fallback_context_envelope")
     packet_max_chars=int(config.get("memoryPacketMaxChars", 24000))
     guidance_needed=bool((controller_receipt.get("memory_needs") or {}).get("guidance",{}).get("needed"))
