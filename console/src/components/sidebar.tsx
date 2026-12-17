@@ -19,12 +19,13 @@ import {
   FlaskConical,
   Scale,
   ToggleRight,
+  BarChart3,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import Link from "next/link";
 
 import { inlineUiText } from "@/lib/inline-i18n";
-type NavItem = "recall" | "data" | "documents" | "agent-memory" | "flow" | "quality" | "knowledge" | "profile" | "eval" | "evolution" | "switches";
+type NavItem = "recall" | "data" | "documents" | "agent-memory" | "flow" | "quality" | "knowledge" | "profile" | "eval" | "evolution" | "switches" | "tool-usage";
 
 interface SidebarProps {
   currentTab: NavItem;
@@ -78,6 +79,7 @@ export function Sidebar({ currentTab, onTabChange }: SidebarProps) {
         { id: "eval", label: isZh ? "评测" : "Evaluation", icon: FlaskConical },
         { id: "evolution", label: isZh ? "进化与约束" : "Evolution & Constraints", icon: Scale },
         { id: "switches", label: isZh ? "开关与机制" : "Switches & Mechanisms", icon: ToggleRight },
+        { id: "tool-usage", label: isZh ? "工具用量" : "Tool usage", icon: BarChart3 },
         { id: "profile", label: tBank("bankConfiguration"), icon: Settings },
       ],
     },

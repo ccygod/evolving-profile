@@ -126,6 +126,12 @@ function EpisodeSection() {
         {Object.entries(data.levels as Record<string, Json>).map(([level, row]) => <Stat key={level} label={`${level} 层纪要`} value={row.docs} hint={`字符 p50 ${row.chars_p50} · 最大 ${row.chars_max}`} />)}
         <Stat label="交接卡字数上限" value={data.handoff_card_max_chars ?? "—"} />
       </div>
+      <div className="rounded-lg border bg-muted/30 p-3 text-xs text-muted-foreground" data-testid="handoff-card-columns">
+        <div className="mb-1 font-medium text-foreground">交接卡栏目（会话现场生成，不存档）</div>
+        当前目标 · 不许做 · <b className="text-foreground">约束</b> · 已做决定 · 进行到哪 · 下一步 · 已否决。
+        “约束”是数量或范围上的限制（如“别超过 6 个”“最多 3 次”），单独成栏、不并进“不许做”；没有纪要、只能从原始事件规则匹配时，禁令与约束只是线索，以用户原话为准。
+        字数超限时先砍已否决、已做决定、约束、进行到哪、下一步，禁令最后才砍。
+      </div>
       {data.session_mapping && <div className="text-xs text-muted-foreground">旧格式纪要映射六栏：{Object.entries(data.session_mapping as Record<string, number>).map(([key, value]) => `${key} ${value}`).join(" · ")}</div>}
     </div>}</Gate>
   </Section>;
