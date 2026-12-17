@@ -105,3 +105,24 @@ def test_words_containing_sk_dash_are_not_keys_but_quoted_keys_still_are(tmp_pat
     (root/'config.py').write_text('key="'+key+'"')
     result=scan(root)
     assert result.returncode!=0 and 'config.py' in result.stdout+result.stderr and key not in result.stdout+result.stderr
+
+
+def test_private_project_directory_names_are_rejected_but_product_names_are_not(tmp_path):
+    name='EP'+' Memory'
+    root=setup(tmp_path)
+    (root/'ok.py').write_text('DEFAULT_DB="evolving_profile"\nLABEL="'+name+'"\n')   # 产品默认库名与展示名不是私有目录
+    assert scan(root).returncode==0
+    (root/'a.py').write_text('P = Path.home() / "Projects" / "'+name+'" / "backups"\n')
+    (root/'b.md').write_text('python3 "$HOME/Projects/'+name+'/tools/x.py"\n')
+    (root/'c.py').write_text('os.path.join(base, "..", "Projects", "'+name+'", "log")\n')
+    result=scan(root)
+    out=result.stdout+result.stderr
+    assert result.returncode!=0
+    for f in ('a.py','b.md','c.py'):assert f in out
+    assert 'private_project_dir' in out
+
+
+def test_extra_private_dir_names_come_from_the_environment(tmp_path,monkeypatch):
+    root=setup(tmp_path);monkeypatch.setenv('EP_SCAN_PRIVATE_DIRS','Secret'+'Lab, Other')
+    (root/'x.py').write_text('p="/home/me/Projects/'+'Secret'+'Lab/data"\n')
+    assert scan(root).returncode!=0

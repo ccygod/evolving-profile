@@ -11,8 +11,9 @@ import envelope  # noqa: E402
 PRE = r"sk-|ghp_|AKIA|Bearer|postgres(ql)?://"
 SELECT = ("SELECT event_id, body FROM ep_events.events WHERE event_type IN "
           "('user_message','assistant_message','assistant_final') AND body ~ %s ORDER BY event_id")
-REPORT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "Projects", "EP Memory",
-                      "log", "WP-218-report.md")
+# 报告写到哪由环境变量决定；默认写在状态目录下，不再指向仓库外的私有项目目录
+REPORT = os.environ.get("EP_REDACT_REPORT") or os.path.join(
+    os.environ.get("EVOLVING_PROFILE_STATE_ROOT") or os.path.expanduser("~/.evolving-profile"), "state", "redact-existing-report.md")
 
 
 def main():

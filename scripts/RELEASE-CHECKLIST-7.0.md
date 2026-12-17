@@ -65,14 +65,21 @@ python3 scripts/release-check.py --only migrations      # 报告：库内版本�
 
 ## 4. 代码上线（【写】，调度者）
 
+不依赖仓库外的任何工具：按下面的步骤手工或用自己的脚本做都行，关键是**每个文件上线前先留备份，并按固定格式写一份清单**，回滚计划（第 6 节）读的就是这份清单。
+
 ```bash
-python3 "$HOME/Projects/EP Memory/tools/deploy_diff.py" <BASE> <HEAD>            # 先暂存并报告，不安装
-python3 "$HOME/Projects/EP Memory/tools/deploy_diff.py" <BASE> <HEAD> --apply \
-  --new-bin=ep7_state_paths.py,ep-injection-probe.py,ep-trace-lifecycle.py \
-  --whole=scripts/ep-trace-lifecycle.py
+export DEPLOY_ROOT=<备份根目录，放在仓库之外>        # 回滚计划用 EP_DEPLOY_MANIFESTS_ROOT 或 --manifests 指向它
+STAMP=deploy-$(date +%Y%m%d-%H%M%S); mkdir -p "$DEPLOY_ROOT/$STAMP"
+git diff --name-status <BASE> <HEAD>                  # 要上线的文件清单（A 新增、M 修改）；按下面的映射决定每个文件装到哪
 ```
 
-`deploy_diff.py --apply` 会在 `backups/deploy-<时间戳>/` 留下逐文件备份和 `manifest.json`，回滚计划读的就是它们。
+1. 映射：`api/`、`controller/`、`status/`、`guidance/`、`host-adapter/`、`config/` 等装到运行副本 `~/.evolving-profile/runtime/<同名目录>/`；`scripts/` 里列在 4.1 的文件装到 `~/.evolving-profile/bin/`；`events/` 装到 `~/.evolving-profile/events/`。
+2. 备份：运行侧已有的文件，先 `cp -p` 到 `$DEPLOY_ROOT/$STAMP/<序号>-<文件名>`；运行侧原本没有的文件不用备份，清单里 `backup` 记 `null`、`kind` 记 `new`。
+3. 安装：先确认运行侧文件与 `<BASE>` 版本一致（`git show <BASE>:<路径> | diff - <运行侧文件>`）。一致就整份换成 `<HEAD>` 版（`kind=whole_file`）；有本机差异就只打补丁（`git diff <BASE> <HEAD> -- <路径> | patch <运行侧文件>`，`kind=patched`，允许模糊匹配时记 `patched_fuzz`），补丁打不上就停下，不要整份覆盖。
+4. 清单：写 `$DEPLOY_ROOT/$STAMP/manifest.json`，格式 `{"base": "<BASE>", "head": "<HEAD>", "files": [{"live": "<运行侧绝对路径>", "backup": "<备份文件绝对路径或 null>", "kind": "new|patched|patched_fuzz|whole_file"}]}`。
+5. 装完立刻检查：`python3 -m py_compile` 编译每个装好的 Python 文件；`python3 scripts/release-check.py --only parity`。
+
+上线时被删掉的文件不在这种清单里（没有"删除"这一类 kind），回滚不会替你恢复；真有删除，先把它们移到备份目录并在发布说明里单独记一笔。
 
 ### 4.1 要装到 `~/.evolving-profile/bin/` 的文件
 
@@ -112,6 +119,7 @@ python3 scripts/release-check.py --only services,parity,migrations
 ## 6. 回滚入口
 
 ```bash
+export EP_DEPLOY_MANIFESTS_ROOT=<第 4 节的备份根目录>                                # 或每条命令加 --manifests；没有默认值
 python3 scripts/release-rollback-plan.py --list                                    # 所有上线记录
 python3 scripts/release-rollback-plan.py --to deploy-<时间戳> --emit /tmp/rb       # 回到该次上线之前：只出计划，不执行
 python3 scripts/release-rollback-plan.py --last 1 --emit /tmp/rb                   # 撤销最近一次
@@ -120,7 +128,8 @@ python3 scripts/release-rollback-plan.py --last 1 --emit /tmp/rb                
 输出 `rollback.sh`、`plan.json`、`PLAN.md`：逐文件恢复（同一文件被多次上线改过，恢复到范围内最早一次之前的样子）、上线前不存在的文件**移到隔离目录而不是删除**、
 恢复前先另存现状（回滚本身可撤销）、Python 文件恢复后做语法检查、重启命令被 `ROLLBACK_RESTART=1` 守着。计划里还列出需要回关的开关（文档里默认就开的 + 运行侧配置里现在为 true 的）。
 `rollback.sh` 由调度者读完再运行；回滚后重跑 `release-check.py --only parity,services`。
-数据库回滚用迁移工作包随附的回滚语句，不在本脚本范围。
+`rollback.sh` 在恢复文件之前还有一段"数据层预处理"（默认只打印，`ROLLBACK_DATA_PREP=1` 才执行）：先压实过程记忆增量日志；把撤回或合并的观察先导出再手动移走（旧代码的召回没有生命周期过滤）。
+数据库迁移是只增不改的（新列、墓碑表、温层表），回滚时不删列不删表；要回到迁移之前的库只能整库恢复上线前的备份，会丢掉上线后的全部写入。迁移工作包随附的回滚语句不在本脚本范围。
 
 ## 7. 探针、保留与受保护路径（【写】，调度者）
 

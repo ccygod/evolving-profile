@@ -5,7 +5,7 @@
 业务 schema。默认拒绝生产库：要求 --expect-db 与 current_database() 一致，且库名不得是
 ``evolving_profile``。读不到测试库时什么也不做。
 
-    python tools/backup_drill.py --dsn postgresql://.../hindsight --expect-db hindsight
+    python tools/backup_drill.py --dsn postgresql://.../ep_drill_test --expect-db ep_drill_test
     python tools/backup_drill.py ... --tables current   # 只用现行 BACKUP_TABLES，演示缺口
 
 两组表清单各演练一遍：
