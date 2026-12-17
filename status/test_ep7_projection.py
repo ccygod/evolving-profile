@@ -515,3 +515,52 @@ class UtilityProjectionTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ToolUsageTests(unittest.TestCase):
+    """第二轮：工具用量按旧名/四入口分开与合并统计，通道子记录单列，选错（先空后换）分析。"""
+
+    def _write(self, root, rows):
+        audit = Path(root) / "audit"
+        audit.mkdir(parents=True)
+        (audit / "mcp-tool-activity.jsonl").write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in rows) + "\n", encoding="utf-8")
+
+    def test_legacy_and_entry_names_split_and_merge(self):
+        import datetime as _d
+        now = ep7._now()
+        before = (_d.datetime.now(_d.timezone.utc) - _d.timedelta(seconds=30)).isoformat(timespec="seconds")
+        rows = [
+            {"at": before, "tool": "user_recall", "via_alias": True, "alias_of": "ep_find", "tool_surface": "both", "check_id": "c1", "returned_count": 0},
+            {"at": now, "tool": "ep_find", "via_alias": False, "tool_surface": "both", "check_id": "c1", "returned_count": 3, "tool_call_id": "t1"},
+            {"at": now, "record_type": "facade_channel", "tool": "ep_find:user_recall", "channel_tool": "user_recall", "channel_kind": "fact",
+             "parent_tool": "ep_find", "parent_tool_call_id": "t1", "returned_count": 3, "latency_ms": 900, "timed_out": False},
+            {"at": now, "record_type": "facade_channel", "tool": "ep_find:agent_recall", "channel_tool": "agent_recall", "channel_kind": "process",
+             "parent_tool": "ep_find", "parent_tool_call_id": "t1", "returned_count": 0, "latency_ms": 4000, "timed_out": True},
+            {"at": now, "tool": "mcp__evolving_profile_controller__agent_recall", "check_id": "c2", "returned_count": 1},
+        ]
+        with tempfile.TemporaryDirectory() as root:
+            self._write(root, rows)
+            value = ep7.tool_usage_projection(Path(root), legacy_map={"user_recall": "ep_find", "agent_recall": "ep_find"})
+        self.assertTrue(value["available"])
+        self.assertEqual(value["total_calls"], 3)
+        self.assertEqual(value["legacy_name_calls"], 2)
+        self.assertEqual(value["entry_calls"], 1)
+        self.assertTrue(value["by_tool"]["user_recall"]["legacy_name"])
+        self.assertEqual(value["merged"]["ep_find"]["calls"], 3)
+        self.assertEqual(value["merged"]["ep_find"]["via_legacy_name"], 2)
+        self.assertEqual(value["by_channel"]["agent_recall"]["timed_out"], 1)
+        self.assertEqual(value["by_channel"]["agent_recall"]["empty_while_other_hit"], 1)
+        self.assertEqual(value["by_channel"]["user_recall"]["latency_ms_p50"], 900)
+        self.assertEqual(value["wrong_choice"]["raw"], {"user_recall→ep_find": 1})
+        self.assertEqual(value["wrong_choice"]["merged"], {})  # 合并看是同一个入口，不算换工具
+        self.assertEqual(value["by_surface"], {"both": 2, "unrecorded": 1})
+
+    def test_missing_log_is_unavailable(self):
+        with tempfile.TemporaryDirectory() as root:
+            self.assertFalse(ep7.tool_usage_projection(Path(root))["available"])
+
+    def test_real_legacy_map_is_importable(self):
+        mapping = ep7._legacy_map()
+        if mapping:
+            self.assertEqual(mapping.get("user_recall"), "ep_find")
+            self.assertEqual(mapping.get("update_task_state"), "ep_write")

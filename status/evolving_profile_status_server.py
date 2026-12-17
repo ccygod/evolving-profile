@@ -10,7 +10,9 @@ from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 from pathlib import Path
 HISTORY_TOOL_NAMES={f'mcp__{controller}__{operation}'
  for controller in ('evolving_profile_controller','hindsight_controller')
- for operation in ('recall','research','user_recall','user_research','agent_recall','agent_research','read_research','read_source','read_agent_process_memory','find_sources','search_scenario_summary','search_scenario_contexts','scenario_gate','read_scenario_summary','read_context_summary')}
+ for operation in ('recall','research','user_recall','user_research','agent_recall','agent_research','read_research','read_source','read_agent_process_memory','find_sources','search_scenario_summary','search_scenario_contexts','scenario_gate','read_scenario_summary','read_context_summary',
+                   # EP 7.0 四入口：ep_find/ep_read 与上面的历史工具同属检索与回读（暴露方式 both/facade 时宿主调的是它们）
+                   'ep_find','ep_read')}
 HOME=Path.home()
 ROOT=Path(__file__).resolve().parent.parent
 STATE_ROOT=Path(os.environ.get('EVOLVING_PROFILE_STATE_ROOT', str(HOME/'.evolving-profile')))
@@ -348,13 +350,14 @@ def _time_window_tool_activity(prompt_at, route_receipts=None, window_minutes=2,
   binding=dict(next(((receipt.get('prompt_binding') or {}) for receipt in route_receipts or []
                      if (receipt.get('prompt_binding') or {}).get('hook_invocation_id')),{}))
  exact=[];unattributed=[];seen_exact=set();seen_unattributed=set()
- allowed={'recall','research','user_recall','user_research','agent_recall','agent_research','read_research','read_source','find_sources','read_agent_process_memory','search_scenario_summary','search_scenario_contexts','scenario_gate','read_scenario_summary','read_context_summary'}
+ allowed={'recall','research','user_recall','user_research','agent_recall','agent_research','read_research','read_source','find_sources','read_agent_process_memory','search_scenario_summary','search_scenario_contexts','scenario_gate','read_scenario_summary','read_context_summary','ep_find','ep_read'}
  def in_window(event):
   at=_as_utc(event.get('at'))
   return at is not None and start<=at<=end
  def compact(event):
   raw=str(event.get('tool') or 'unknown');tool=raw.rsplit('__',1)[-1]
   return {'tool':tool,'at':event.get('at'),'check_id':event.get('check_id') or event.get('hook_invocation_id'),
+          'via_alias':event.get('via_alias'),'alias_of':event.get('alias_of'),'tool_surface':event.get('tool_surface'),
           'tool_call_id':event.get('tool_call_id'),'session_id':event.get('session_id'),'turn_id':event.get('turn_id'),
           'mapping_items':list(event.get('mapping_items') or [])[:200],
           'returned_content_snapshot':event.get('returned_content_snapshot'),
@@ -386,6 +389,8 @@ def _time_window_tool_activity(prompt_at, route_receipts=None, window_minutes=2,
     unattributed.append({'tool':normalized['tool'],'at':normalized['at'],'returned_count':normalized['returned_count']});seen_unattributed.add(key)
  for event in global_activity or []:
   if not isinstance(event,dict) or not in_window(event):continue
+  # 四入口的通道子记录（record_type=facade_channel）是同一次 ep_find 的明细，不算独立调用；按通道看用 /api/ep7/tool-usage
+  if event.get('record_type')=='facade_channel':continue
   normalized=compact(event)
   if normalized['tool'] not in allowed:continue
   key=_event_key({**event,'tool':normalized['tool']})
@@ -413,6 +418,11 @@ def _time_window_guidance_activity(prompt_at, entry_receipts=None, deliveries=No
  sources=list(entry_receipts or [])+list(deliveries or [])
  sources.extend(row for row in (global_activity or [])
                 if str(row.get('tool') or '').rsplit('__',1)[-1] in {'user_preference','get_preference','read_preference','read_preference_unit','get_task_guidance','read_guidance','read_guidance_unit'})
+ # 四入口：ep_find/ep_read 返回了偏好条目（id 以 pref: 开头）时，同样算一次偏好投递
+ for row in global_activity or []:
+  if row.get('record_type')=='facade_channel' or str(row.get('tool') or '').rsplit('__',1)[-1] not in {'ep_find','ep_read'}:continue
+  prefs=[str(i)[5:] for i in row.get('memory_ids') or [] if str(i).startswith('pref:')]
+  if prefs:sources.append({**row,'guidance_count':len(prefs),'result':{'included':[{'id':i} for i in prefs]}})
  for row in sources:
   raw=row.get('at')
   if raw is None:continue
