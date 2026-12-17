@@ -365,6 +365,8 @@ def main():
             sys.path.insert(0, str(BASE))
             import desktop_rollout
             extra = desktop_rollout.write_rollout(session_id, incoming.get('transcript_path'), incoming.get('cwd'), host=AGENT)
+            for w in list(getattr(desktop_rollout.read_messages, 'warnings', []))[:20]:
+                log(w.get('event') or 'desktop_user_message_dropped', host=AGENT, session=session_id[:12], **{k: v for k, v in w.items() if k != 'event'})
         except Exception as exc:
             extra = {'rollout': f'bridge_error:{type(exc).__name__}'}
     if event in ('session', 'recall', 'retain'):  # write deferred updates whose rollout has been quiet long enough

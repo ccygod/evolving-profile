@@ -43,6 +43,11 @@ _HOST_TAG = r'(?:system-reminder|ep_[\w-]*|evolving_profile[\w-]*)'
 LEADING_HOST_BLOCK = re.compile(
     r'^\s*(?:<' + _HOST_TAG + r'\b[^>]*?/>|<(?P<tag>' + _HOST_TAG + r')\b[^>]*(?<!/)>[\s\S]*?</(?P=tag)>)\s*')
 HOST_EVENT_PREFIX = ('<side-sessions-event', '<ci-monitor-event', '<task-notification>')
+# 消息中间、结尾的注入块（块的起始标签在行首）。只在用户条目里按行首锚定剥离，行内引用的标签文字不动。
+_ANY_BLOCK = re.compile(
+    r'(?m)^[ \t]*(?:<' + _HOST_TAG + r'\b[^>]*?/>|<(?P<tag>' + _HOST_TAG + r')\b[^>]*(?<!/)>[\s\S]*?</(?P=tag)>)[ \t]*\n?')
+# 不变式自检的事件名（写进桥接日志，可检索）。
+DROP_WARNING_EVENT = 'desktop_user_message_dropped'
 
 
 def _is_assistant_report(t):
@@ -62,6 +67,11 @@ def _strip_leading_host_blocks(t):
         if stripped == t:
             return t.strip()
         t = stripped
+
+
+def _strip_host_blocks_anywhere(t):
+    """先剥开头的块，再剥行首锚定的中间/结尾块。"""
+    return _ANY_BLOCK.sub('', _strip_leading_host_blocks(t)).strip()
 
 
 def _text(value):
@@ -106,10 +116,21 @@ def _clip(t):
     return t if len(t) <= MAX_TEXT else t[:MAX_TEXT] + '\n[truncated by desktop_rollout]'
 
 
+def _note_drop(warnings, entry, original, stripped):
+    """不变式：整条用户消息被丢弃，而它去掉 EP 块之后还有非空内容（不是宿主事件信封）-> 记告警，不静默。"""
+    residue = _ANY_BLOCK.sub('', _strip_leading_host_blocks(original)).strip()
+    if not residue or residue.startswith(HOST_EVENT_PREFIX + AUTOMATED_PREFIX):
+        return
+    warnings.append({'event': DROP_WARNING_EVENT, 'uuid': str(entry.get('uuid') or '')[:8],
+                     'ts': str(entry.get('timestamp') or ''), 'residue_chars': len(residue)})
+
+
 def read_messages(transcript_path):
     """Return [(role, text, iso_ts)] in order from a Claude Code / Cowork JSONL transcript."""
     out = []
     automated_seen = False
+    warnings = []
+    read_messages.warnings = warnings
     p = Path(transcript_path)
     now = _iso(p.stat().st_mtime, '1970-01-01T00:00:00.000Z')   # deterministic fallback: unchanged transcript -> identical rollout bytes
     for raw in p.read_text(encoding='utf-8', errors='replace').splitlines():
@@ -140,10 +161,14 @@ def read_messages(transcript_path):
         if t and t.startswith(AUTOMATED_PREFIX):
             automated_seen = True
         # Only the session's own user entries: api-request-blob replays repeat them.
-        if t and e.get('type') == 'user' and role == 'user' and t.startswith(('<system-reminder', '<ep_', '<evolving_profile')):
-            t = _strip_leading_host_blocks(t)
+        if t and e.get('type') == 'user' and role == 'user' and (
+                t.startswith(('<system-reminder', '<ep_', '<evolving_profile')) or _ANY_BLOCK.search(t)):
+            original = t
+            t = _strip_host_blocks_anywhere(t)
             if t.startswith(HOST_EVENT_PREFIX):
                 t = ''
+            if not t or t.startswith(SKIP_PREFIX):
+                _note_drop(warnings, e, original, t)
         if not t or t.startswith(SKIP_PREFIX):
             continue
         # Match Bank capture: Claude's user-role task-delivery envelopes are
