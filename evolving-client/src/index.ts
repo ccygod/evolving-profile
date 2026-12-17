@@ -62,6 +62,10 @@ import type {
   MentalModelResponse,
   UpdateDocumentResponse,
   VersionResponse,
+  LlmRequestByHostResponse,
+  MentalModelPagesResponse,
+  MentalModelTocEntry,
+  MentalModelPageEntry,
 } from "../generated/types.gen";
 
 // __CLIENT_VERSION__ is replaced by tsup's `define` with package.json's version
@@ -461,6 +465,8 @@ export class EvolvingProfileClient {
       consolidationState?: "failed" | "pending" | "done";
       state?: "valid" | "invalidated";
       documentId?: string;
+      /** Also list units that a newer value superseded (EP 7.0). Default: current units only. */
+      includeSuperseded?: boolean;
       signal?: AbortSignal;
     }
   ): Promise<ListMemoryUnitsResponse> {
@@ -475,6 +481,7 @@ export class EvolvingProfileClient {
         consolidation_state: options?.consolidationState,
         state: options?.state,
         document_id: options?.documentId,
+        include_superseded: options?.includeSuperseded,
       },
       signal: options?.signal,
     });
@@ -980,7 +987,7 @@ export class EvolvingProfileClient {
     bankId: string,
     mentalModelId: string,
     options?: { page?: number; signal?: AbortSignal }
-  ): Promise<MentalModelPagesResult> {
+  ): Promise<MentalModelPagesResponse> {
     const response = await sdk.getMentalModelPages({
       client: this.client,
       path: { bank_id: bankId, mental_model_id: mentalModelId },
@@ -988,7 +995,25 @@ export class EvolvingProfileClient {
       signal: options?.signal,
     });
 
-    return this.validateResponse(response, "getMentalModelPages") as MentalModelPagesResult;
+    return this.validateResponse(response, "getMentalModelPages");
+  }
+
+  /**
+   * LLM request counts and token sums grouped by the host / host model that triggered them
+   * (EP 7.0 host attribution; background work is labelled `background:<type>`).
+   */
+  async getLlmRequestsByHost(
+    bankId: string,
+    options?: { period?: "1d" | "7d" | "30d"; operation?: string; signal?: AbortSignal }
+  ): Promise<LlmRequestByHostResponse> {
+    const response = await sdk.llmRequestByHost({
+      client: this.client,
+      path: { bank_id: bankId },
+      query: { period: options?.period, operation: options?.operation },
+      signal: options?.signal,
+    });
+
+    return this.validateResponse(response, "getLlmRequestsByHost");
   }
 
   /**
@@ -1111,38 +1136,11 @@ export function recallResponseToPromptString(response: RecallResponse): string {
   return sections.join("\n\n");
 }
 
-/** One page entry in a mental model table of contents. */
-export interface MentalModelTocEntry {
-  page: number;
-  chars: number;
-  sections: Array<{ id: string; heading: string | null }>;
-  continued: boolean;
-}
-
-/** One entry (block) of a mental-model page, with where it came from. */
-export interface MentalModelPageEntry {
-  section_id: string;
-  id: string;
-  sources: unknown;
-  confirmed_at: string | null;
-  review: unknown;
-}
-
-/** Response of GET /mental-models/{id}/pages (the OpenAPI spec leaves the body untyped, so it is typed here). */
-export interface MentalModelPagesResult {
-  id: string;
-  name?: string | null;
-  total_pages: number;
-  total_chars: number;
-  entries: { sections: number; entries: number; list_items: number };
-  /** Present when no page was requested. */
-  toc?: MentalModelTocEntry[];
-  /** Present when a page was requested. */
-  page?: number;
-  markdown?: string;
-  continued?: boolean;
-  page_entries?: MentalModelPageEntry[];
-}
+/**
+ * Response of GET /mental-models/{id}/pages. Generated from the API's declared response model; the
+ * old hand-written name is kept as an alias for existing imports.
+ */
+export type MentalModelPagesResult = MentalModelPagesResponse;
 
 /**
  * Lifecycle and source-authority keys the API puts in a recall result's `metadata` (EP 7.0).
@@ -1215,6 +1213,10 @@ export type {
   MentalModelResponse,
   UpdateDocumentResponse,
   VersionResponse,
+  LlmRequestByHostResponse,
+  MentalModelPagesResponse,
+  MentalModelTocEntry,
+  MentalModelPageEntry,
 };
 
 // Also export low-level SDK functions for advanced usage

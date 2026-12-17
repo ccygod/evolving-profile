@@ -205,7 +205,12 @@ def test_export_bank_covers_schema():
     """Every bank-scoped table must be classified by export_bank — logical, carried,
     history, or explicitly skipped — so a future migration can't silently drop one."""
     from evolving_profile_api.admin.cli import BACKUP_TABLES
-    from evolving_profile_api.engine.transfer.export import _BANK_ROW_TABLES, _REPLAYED_TABLES, _SKIP_TABLES
+    from evolving_profile_api.engine.transfer.export import (
+        _BANK_ROW_TABLES,
+        _LIFECYCLE_TABLES,
+        _REPLAYED_TABLES,
+        _SKIP_TABLES,
+    )
     from evolving_profile_api.engine.transfer.schema import CARRIED_HISTORY_TABLES, HISTORY_TABLES, KNOWLEDGE_TABLES
 
     buckets = [
@@ -215,6 +220,7 @@ def test_export_bank_covers_schema():
         set(KNOWLEDGE_TABLES),
         set(HISTORY_TABLES),
         set(_SKIP_TABLES),
+        set(_LIFECYCLE_TABLES),
     ]
     classified = set().union(*buckets)
     assert classified == set(BACKUP_TABLES), (

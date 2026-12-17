@@ -19,8 +19,37 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-# Bump when the archive layout changes in a backward-incompatible way.
-SCHEMA_VERSION = 1
+# Archive layout versions.
+#
+# * 1 -- documents / facts / observations, bank rows, mental models. Carries no supersession chain, no
+#        warm-tier record and no tombstones: importing it makes every superseded value current again.
+# * 2 -- adds the memory lifecycle (EP 7.0): per-unit ``source_id`` / ``superseded_by_id`` /
+#        ``supersession_scope``, observation ``metadata``, warm-tier records, the retired-unit archive
+#        (``invalidated_memory_units``) and ``superseded_claim_tombstones``. Everything new is optional,
+#        so a version-1 archive still parses and imports exactly as before (no chain -> all current).
+#
+# A version-2 archive is refused by a build that only knows version 1 -- on purpose: that build would
+# silently drop the chain and reinstate superseded values.
+LEGACY_SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
+SUPPORTED_SCHEMA_VERSIONS = (LEGACY_SCHEMA_VERSION, SCHEMA_VERSION)
+
+# Writes the lifecycle sections and emits schema version 2. Off -> the exporter writes the old
+# version-1 layout and the importer ignores lifecycle fields (the pre-7.0 behaviour).
+ENV_TRANSFER_LIFECYCLE = "EVOLVING_PROFILE_API_TRANSFER_LIFECYCLE"
+
+
+def transfer_lifecycle_enabled() -> bool:
+    import os
+
+    return os.environ.get(ENV_TRANSFER_LIFECYCLE, "1").strip().lower() not in ("0", "false", "no", "off")
+
+# Bank-scoped lifecycle tables carried by a whole-bank archive (schema version 2). The retired-unit
+# archive and the tombstones are restored after the live units (their pointers need the new ids); the
+# warm-tier records ride on the units themselves (``TransferFact.warm`` / ``TransferObservation.warm``).
+LIFECYCLE_TABLES = ("invalidated_memory_units", "superseded_claim_tombstones", "memory_unit_warm")
+# Supersession scope tag for a unit whose successor is not part of the transfer (see importer).
+SCOPE_SUCCESSOR_MISSING_KEY = "ep_supersession_successor_missing"
 
 # Whole-bank transfer table classifications shared by export and import.
 # Child history is always carried after its mental-model parent; operational
@@ -44,6 +73,20 @@ class TransferCausalRelation(BaseModel):
 
     relation_type: str
     target_fact_index: int
+
+
+class TransferWarm(BaseModel):
+    """A ``memory_unit_warm`` record: the unit's vector lives in the warm tier, not on the row.
+
+    The vector itself is not carried -- the importer re-embeds with the target model and files the new
+    vector in the target's warm table, so the unit stays warm without a stale (other-model) vector.
+    ``merged_into`` is the original id of the unit it was folded into (remapped on import).
+    """
+
+    reason: str
+    merged_into: str | None = None
+    moved_at: datetime | None = None
+    links_removed: int = 0
 
 
 class TransferFact(BaseModel):
@@ -80,6 +123,13 @@ class TransferFact(BaseModel):
     created_at: datetime | None = None
     consolidated_at: datetime | None = None
     consolidation_failed_at: datetime | None = None
+    # --- schema version 2: lifecycle (all optional; a version-1 archive has none -> "current") ---
+    # The unit's id in the SOURCE bank. Only a lookup key for the pointers below: ids are re-minted on
+    # import, and the importer translates every pointer through the source-id -> new-id table.
+    source_id: str | None = None
+    superseded_by_id: str | None = None  # source id of the superseding unit (== source_id: retracted)
+    supersession_scope: str | None = None
+    warm: TransferWarm | None = None
 
 
 class TransferChunk(BaseModel):
@@ -119,6 +169,14 @@ class TransferObservation(BaseModel):
     observation_scopes: ObservationScopes | None = None
     proof_count: int = 1
     sources: list[TransferObservationSource] = Field(default_factory=list)
+    # --- schema version 2: lifecycle (see TransferFact) ---
+    # Flat ``ep_*`` markers and the rest of the metadata bag. Version-1 archives dropped it, which
+    # lost every observation's supersession / review / embedding-skipped markers.
+    metadata: dict[str, str] = Field(default_factory=dict)
+    source_id: str | None = None
+    superseded_by_id: str | None = None
+    supersession_scope: str | None = None
+    warm: TransferWarm | None = None
 
 
 class TransferDocument(BaseModel):
@@ -183,3 +241,13 @@ class TransferManifest(BaseModel):
     # producing connection. Absent on legacy v1 archives; import treats those as
     # decoded because the released producer was the codec-enabled admin CLI.
     bank_rows_json_encoding: BankRowsJSONEncoding | None = None
+    # --- schema version 2 ---
+    # 0 = no lifecycle sections (version-1 layout); 1 = lifecycle sections present.
+    lifecycle_format: int = 0
+    superseded_count: int = 0  # units exported with a supersession pointer
+    warm_count: int = 0  # units exported with a warm-tier record
+    invalidated_count: int = 0  # rows of the retired-unit archive carried
+    tombstone_count: int = 0  # superseded_claim_tombstones rows carried
+    # The bank's ``config.ep_embedding_model`` stamp at export time (carried verbatim inside banks.json;
+    # repeated here so an operator can see which model made the source vectors without opening it).
+    source_embedding_stamp: dict | None = None
