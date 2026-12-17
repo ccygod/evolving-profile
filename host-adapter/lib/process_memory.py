@@ -27,6 +27,7 @@ from lib.recall_relevance import apply_relevance_policy, resolve_min_relevance
 from .memory_envelope import normalize_memory_envelope
 from .process_relevance_memo import memoized_classification
 from . import process_search_view as _psv
+from . import process_prerank as _prerank
 
 
 _MUTATION_LOCKS = {}
@@ -665,6 +666,8 @@ class ProcessMemoryStore:
         audit.update({"eligible_candidate_count": len(candidates), "scope_or_maturity_excluded_count": total_records - len(candidates),
                       "eligibility_audit": {"include_unverified": bool(include_unverified), "total_record_count": total_records,
                                             "eligible_candidate_count": len(candidates), "excluded_by_gate": excluded_by_gate}})
+        if _prerank.prerank_enabled():
+            rows = _prerank.rerank(query, main_query, rows)
         for row in rows:
             row["recall_match_audit"]["lexical_term_hits"] = len(row["relevance_match_signals"].get("matched_terms") or [])
         # Dates remain metadata, never overwrite relevance or outrank relations.
