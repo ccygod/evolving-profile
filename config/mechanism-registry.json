@@ -2652,6 +2652,77 @@
         "effect_of_flipping": "无（线上 user_research 尚未调用）",
         "note": "实现与评测运行器已就绪；要对线上生效需 MCP 适配器的 research 改调 inventory_reconcile.research_with_inventory"
       }
+    },
+    {
+      "id": "process_capture_after_reply",
+      "name": "过程记忆轨迹捕获挪到回复之后",
+      "category": "写入路径",
+      "kind": "resource_limit",
+      "judgement": "限制",
+      "compensates": "每次 MCP 工具调用在回复写出前同步整库重写过程记忆（0.5–4 秒），宿主在等待中回收进程会留下半截临时文件",
+      "does": "回复先写出并 flush，再由后台线程顺序执行轨迹捕获；正常断开、热重载、父进程消失、SIGTERM/SIGHUP 时先等手头写入完成（上限 EVOLVING_PROFILE_PROCESS_CAPTURE_DRAIN_S，默认 10 秒）",
+      "locations": [
+        {
+          "file": "host-adapter/evolving_profile_controller_mcp.py",
+          "symbol": "_schedule_capture"
+        },
+        {
+          "file": "host-adapter/evolving_profile_controller_mcp.py",
+          "symbol": "drain_trajectory_captures"
+        }
+      ],
+      "switch": {
+        "type": "env",
+        "key": "EVOLVING_PROFILE_PROCESS_CAPTURE_MODE",
+        "off": "before_reply（旧行为：回复前同步写）；after_reply 为回复后在主线程写；默认 async（作为服务运行时），被导入时默认 after_reply",
+        "aliases": [
+          "EVOLVING_PROFILE_PROCESS_CAPTURE_DRAIN_S"
+        ]
+      },
+      "default_on_tiers": [],
+      "tier_note": "写入时机，不随宿主模型档",
+      "origin": "H 报告第 8 节 B",
+      "last_verified": "2026-12-17",
+      "verified_basis": "MCP 适配器统一接线：顺序与失败隔离单元测试、65 MB 副本实测",
+      "wiring": {
+        "status": "wired",
+        "effect_of_flipping": "设 before_reply 回到每次工具调用回复前同步写过程记忆",
+        "note": "只改写入时机，不改写入内容；要让单次写入本身变快另需 EVOLVING_PROFILE_PROCESS_JOURNAL=1"
+      }
+    },
+    {
+      "id": "process_auto_promote_rate_limit",
+      "name": "自动提炼限频入口",
+      "category": "写入路径",
+      "kind": "resource_limit",
+      "judgement": "限制",
+      "compensates": "每次工具调用都整库读一遍过程记忆做自动提炼（约 0.5 秒）",
+      "does": "MCP 适配器的轨迹捕获改调 auto_promote_if_due：同一存储路径在一个进程内最短间隔内跳过；批量回灌仍调原方法不限频",
+      "locations": [
+        {
+          "file": "host-adapter/lib/process_memory.py",
+          "symbol": "auto_promote_if_due"
+        },
+        {
+          "file": "host-adapter/evolving_profile_controller_mcp.py",
+          "symbol": "capture_tool_trajectory"
+        }
+      ],
+      "switch": {
+        "type": "env",
+        "key": "EVOLVING_PROFILE_PROCESS_AUTO_PROMOTE_MIN_INTERVAL",
+        "off": "0 或 off：每次都跑（默认 60 秒）"
+      },
+      "default_on_tiers": [],
+      "tier_note": "资源约束，不随宿主模型档",
+      "origin": "无读取方开关与记账余项报告 4.B",
+      "last_verified": "2026-12-17",
+      "verified_basis": "MCP 适配器统一接线：单元测试确认回复路径不再调无限频的入口",
+      "wiring": {
+        "status": "wired",
+        "effect_of_flipping": "设 0 后每次工具调用后都跑一次完整自动提炼（现在在回复之后，不影响回复时延）",
+        "note": "刚满足条件的 episode 最多延迟一个间隔才自动提炼"
+      }
     }
   ]
 }

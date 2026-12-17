@@ -67,6 +67,10 @@ def _watch_parent_process() -> None:
     while True:
         time.sleep(5)
         if os.getppid() != _PARENT_PID:
+            try:
+                drain_trajectory_captures(5.0)  # 手头的过程记忆写入先写完，不留半截文件
+            except Exception:
+                pass
             os._exit(0)
 
 PROCESS_DIMENSION_BY_KIND = {
@@ -593,10 +597,96 @@ def capture_tool_trajectory(tool_name: str, arguments: dict, *, outcome: str = '
         })
         # Evidence-driven promotion is automatic; no human confirmation is
         # required.  Shadow/transfer gates still prevent unverified injection.
-        store.auto_promote_verified_process(limit=100)
+        # Rate-limited entry (EVOLVING_PROFILE_PROCESS_AUTO_PROMOTE_MIN_INTERVAL, default 60 s): a full pass
+        # reads the whole base file; skipped traces stay inside the next pass's window.
+        promote = getattr(store, 'auto_promote_if_due', None) or store.auto_promote_verified_process
+        promote(limit=100)
     except Exception:
         # Process-memory capture cannot break an EP5.1 tool response.
         return
+
+
+# ---------------------------------------------------------------------------
+# 轨迹捕获挪到回复之后（H 报告第 8 节 B）：record_trajectory 在旧版里于回复写出之前同步执行，
+# 大库整文件重写加自动提炼每次 0.5–4 秒，宿主在等待中回收进程时还会留下半截临时文件。
+# 现在回复先 flush，捕获交给一个后台线程顺序执行；进程正常退出、热重载 re-exec、父进程消失或
+# 收到 SIGTERM 时先等手头这一条写完（有上限），再退出。
+# 开关 EVOLVING_PROFILE_PROCESS_CAPTURE_MODE：async（默认，回复后后台写）| after_reply（回复后在主线程写）
+# | before_reply（旧行为，回复前同步写）。
+# ---------------------------------------------------------------------------
+CAPTURE_MODE_ENV = 'EVOLVING_PROFILE_PROCESS_CAPTURE_MODE'
+CAPTURE_DRAIN_ENV = 'EVOLVING_PROFILE_PROCESS_CAPTURE_DRAIN_S'
+_CAPTURE_STATE = {'queue': None, 'thread': None, 'lock': threading.Lock(), 'serving': False}
+
+
+def _capture_mode() -> str:
+    """缺省：作为 stdio 服务运行时 async；被导入（测试、评测进程内调用）时 after_reply（同样在回复之后，但同步，便于断言）。"""
+    default = 'async' if _CAPTURE_STATE.get('serving') else 'after_reply'
+    value = str(os.environ.get(CAPTURE_MODE_ENV) or default).strip().lower()
+    return value if value in {'async', 'after_reply', 'before_reply'} else default
+
+
+def _capture_worker(queue_):
+    while True:
+        item = queue_.get()
+        try:
+            if item is None:
+                return
+            fn, args, kwargs = item
+            fn(*args, **kwargs)
+        except Exception:
+            pass
+        finally:
+            queue_.task_done()
+
+
+def _enqueue_capture(*args, **kwargs) -> None:
+    """后台顺序执行一次轨迹捕获；线程起不来时退回当场执行（回复已经发出，不影响宿主）。"""
+    import queue as _queue
+    with _CAPTURE_STATE['lock']:
+        if _CAPTURE_STATE['thread'] is None or not _CAPTURE_STATE['thread'].is_alive():
+            _CAPTURE_STATE['queue'] = _queue.Queue()
+            thread = threading.Thread(target=_capture_worker, args=(_CAPTURE_STATE['queue'],),
+                                      name='ep-mcp-trajectory-capture', daemon=True)
+            try:
+                thread.start()
+            except RuntimeError:
+                _CAPTURE_STATE['queue'] = None
+                capture_tool_trajectory(*args, **kwargs)
+                return
+            _CAPTURE_STATE['thread'] = thread
+        _CAPTURE_STATE['queue'].put((capture_tool_trajectory, args, kwargs))
+
+
+def drain_trajectory_captures(timeout: float | None = None) -> bool:
+    """等后台捕获写完（最多 timeout 秒，默认读 EVOLVING_PROFILE_PROCESS_CAPTURE_DRAIN_S，缺省 10）。返回是否已清空。"""
+    queue_ = _CAPTURE_STATE.get('queue')
+    if queue_ is None:
+        return True
+    if timeout is None:
+        try:
+            timeout = float(os.environ.get(CAPTURE_DRAIN_ENV) or 10)
+        except ValueError:
+            timeout = 10.0
+    deadline = time.monotonic() + max(0.0, timeout)
+    while queue_.unfinished_tasks:
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.02)
+    return True
+
+
+def _schedule_capture(mode, *args, **kwargs) -> None:
+    if mode == 'async':
+        _enqueue_capture(*args, **kwargs)
+    else:
+        capture_tool_trajectory(*args, **kwargs)
+
+
+def _model_family(binding=None, args=None) -> str:
+    """活动日志的模型家族键（H5）：绑定里的模型 > 环境变量 > 调用参数 > unknown。"""
+    return str((binding or {}).get('model') or os.environ.get('EVOLVING_PROFILE_MODEL_ID')
+               or (args or {}).get('model_family') or 'unknown')
 GUIDANCE_V1_CONFIG = os.environ.get("EVOLVING_PROFILE_GUIDANCE_CONFIG", str(Path.home() / ".evolving-profile/guidance-v1/guidance-v1.json"))
 TOPIC_CATALOG_PATH = Path(os.environ.get("EVOLVING_PROFILE_TOPIC_CATALOG", str(Path.home()/'.evolving-profile/catalog/topics.sqlite3')))
 # 写路径不在导入时固定：None 表示调用时按 EVOLVING_PROFILE_STATE_ROOT（lib/ep_paths）取；测试与评测可直接赋值覆盖。
@@ -1425,7 +1515,7 @@ def _record_failed_tool_call(tool, args, error, event_at):
     binding = call.get('binding_at_start') or _prompt_binding_for_check_id(check_id,event_at)
     host_id = _resolve_host_id()
     event = {'at':event_at,'tool':tool,'check_id':check_id,'failed':True,
-             'host_id':host_id,'caller_host':host_id,
+             'host_id':host_id,'caller_host':host_id,'model_family':_model_family(binding,args if isinstance(args,dict) else {}),
              'memory_id':args.get('memory_id'),
              'tool_call_id':call.get('tool_call_id'), 'occurrence_id':call.get('tool_call_id'),
              'host_call_id':call.get('host_call_id'), 'mcp_request_id':call.get('mcp_request_id'),
@@ -1821,7 +1911,7 @@ def reply(message_id, result=None, error=None):
                     snapshot=None
             host_id = _resolve_host_id()
             event={'at':event_at,'tool':tool,'check_id':check_id,
-                   'host_id':host_id,'caller_host':host_id,
+                   'host_id':host_id,'caller_host':host_id,'model_family':_model_family(binding,args),
                    'adapter_build_sha256':ADAPTER_BUILD_SHA256,'adapter_process_id':os.getpid(),
                    'tool_call_id':call.get('tool_call_id'), 'occurrence_id':call.get('tool_call_id'),
                    'host_call_id':call.get('host_call_id'), 'mcp_request_id':call.get('mcp_request_id'),
@@ -1872,9 +1962,14 @@ def reply(message_id, result=None, error=None):
             body = json.loads((result or {}).get('content', [{}])[0].get('text', '{}'))
         except (ValueError, TypeError, IndexError): pass
         failed = error is not None or bool((result or {}).get('isError'))
-        unavailable = isinstance(body,dict) and (body.get('status') in {'source_missing', 'source_empty', 'not_found', 'disabled', 'unavailable', 'source_unavailable', 'episode_not_found'} or str(body.get('status') or '').startswith('unknown'))
-        capture_tool_trajectory(tool,args,outcome='blocked' if failed else 'ambiguous',
-                                error=str(error) if error else None,binding=binding,result=body,tool_call_id=call['tool_call_id'])
+        pending_capture = ((tool,args),dict(outcome='blocked' if failed else 'ambiguous',
+                           error=str(error) if error else None,binding=binding,result=body,tool_call_id=call['tool_call_id']))
+    else:
+        pending_capture = None
+    capture_mode = _capture_mode()
+    if pending_capture and capture_mode == 'before_reply':
+        capture_tool_trajectory(*pending_capture[0], **pending_capture[1])
+        pending_capture = None
     # Everything above recorded the full result. The host Agent gets the
     # projection unless this call asked for the whole value.
     if error is None and tool:
@@ -1950,6 +2045,12 @@ def reply(message_id, result=None, error=None):
                      'delivery_stage':'mcp_stdout_write_completed','host_visibility':'unknown'})
         except Exception as audit_error:
             sys.stderr.write('research delivery audit unavailable: '+type(audit_error).__name__+'\n')
+    # 回复已写出并 flush；过程记忆的轨迹捕获放在最后，失败不影响回复。
+    if pending_capture:
+        try:
+            _schedule_capture(capture_mode, *pending_capture[0], **pending_capture[1])
+        except Exception:
+            pass
 
 def memory_check_route(args):
     """Ask the local catalog projection for a cheap route hint."""
@@ -3267,12 +3368,29 @@ def _maybe_reload_code(prefix: bytes = b''):
     except OSError:
         pass
     sys.stdout.flush(); sys.stderr.flush()
+    drain_trajectory_captures()  # re-exec 会直接替换进程映像：后台捕获先写完
     env = dict(os.environ, EP_MCP_PENDING_STDIN=(prefix + _STDIN_STATE['buffer']).hex())
     os.execve(sys.executable, [sys.executable, str(Path(__file__).resolve())], env)
 
 
+def _terminate_after_drain(signum, _frame):
+    """宿主回收子进程（SIGTERM/SIGHUP）时：等后台捕获写完（有上限）再退出，避免留下半截临时文件。"""
+    try:
+        drain_trajectory_captures()
+    finally:
+        os._exit(128 + int(signum))
+
+
 if __name__ == "__main__":
+    _CAPTURE_STATE['serving'] = True
     threading.Thread(target=_watch_parent_process, name="ep-mcp-parent-watch", daemon=True).start()
+    try:
+        import signal as _signal
+        for _sig in (_signal.SIGTERM, getattr(_signal, 'SIGHUP', None)):
+            if _sig is not None:
+                _signal.signal(_sig, _terminate_after_drain)
+    except (ValueError, OSError):
+        pass
 
 for line in (_stdin_lines() if __name__ == "__main__" else ()):
     if not line.strip():
@@ -3466,3 +3584,7 @@ for line in (_stdin_lines() if __name__ == "__main__" else ()):
         LAST_EXCEPTION = None
         if __name__ == "__main__":
             _maybe_reload_code()
+
+if __name__ == "__main__":
+    # stdin 关闭（宿主正常断开）：后台捕获写完再退出。
+    drain_trajectory_captures()
