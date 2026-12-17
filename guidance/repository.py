@@ -278,6 +278,50 @@ class GuidanceRepository:
             """).fetchall()
         return [json.loads(row["payload_json"]) for row in rows]
 
+    def write_derived_revision(self, unit_id: str, expected_revision: str, payload: dict, *, reason: str) -> dict:
+        """给生效条目写一条派生修订（例如补结构化作用域）：旧修订保留并停用，新修订继承旧修订的审计。
+
+        只用于不改变偏好主张的元数据补充；回退用 ``restore_revision``。"""
+        if not reason:
+            raise ValueError("derived_revision_reason_required")
+        with self.transaction() as db:
+            row = db.execute("SELECT revision,publication_id FROM unit_revisions WHERE unit_id=? AND active=1", (unit_id,)).fetchone()
+            if not row:
+                raise KeyError("active_unit_not_found")
+            if row["revision"] != expected_revision:
+                raise RuntimeError("revision_conflict")
+            body = {key: value for key, value in payload.items()
+                    if key not in {"id", "revision", "publication_id", "status", "activated_at", "preference_audit"}}
+            body["derived_from_revision"] = expected_revision
+            body["derived_reason"] = reason
+            revision = "sha256:" + sha256((expected_revision + json.dumps(body, ensure_ascii=False, sort_keys=True)).encode()).hexdigest()
+            previous_active = self._meta("active_revision") or ""
+            db.execute("UPDATE unit_revisions SET active=0 WHERE unit_id=?", (unit_id,))
+            db.execute("INSERT INTO unit_revisions(unit_id,revision,publication_id,payload_json,active,created_at) VALUES(?,?,?,?,1,?)",
+                       (unit_id, revision, row["publication_id"], json.dumps(body, ensure_ascii=False), time.time()))
+            audit = db.execute("SELECT * FROM unit_audits WHERE unit_id=? AND revision=?", (unit_id, expected_revision)).fetchone()
+            if audit:
+                db.execute("INSERT OR REPLACE INTO unit_audits VALUES(?,?,?,?,?,?,?,?,?)",
+                           (unit_id, revision, audit["state"], audit["scope_level"], audit["validity_kind"], audit["reason"],
+                            audit["checked_at"], audit["superseded_by"], audit["audit_json"]))
+            self._set_meta("active_revision", revision, db)
+        return {"unit_id": unit_id, "previous_revision": expected_revision, "revision": revision,
+                "previous_active_revision": previous_active}
+
+    def restore_revision(self, unit_id: str, *, from_revision: str, to_revision: str, active_revision: str | None = None) -> dict:
+        """回退一次派生修订：停用 ``from_revision``，重新启用 ``to_revision``（两条都保留）。"""
+        with self.transaction() as db:
+            row = db.execute("SELECT revision FROM unit_revisions WHERE unit_id=? AND active=1", (unit_id,)).fetchone()
+            if not row or row["revision"] != from_revision:
+                raise RuntimeError("revision_conflict")
+            if not db.execute("SELECT 1 FROM unit_revisions WHERE unit_id=? AND revision=?", (unit_id, to_revision)).fetchone():
+                raise KeyError("revision_not_found")
+            db.execute("UPDATE unit_revisions SET active=0 WHERE unit_id=?", (unit_id,))
+            db.execute("UPDATE unit_revisions SET active=1 WHERE unit_id=? AND revision=?", (unit_id, to_revision))
+            if active_revision:
+                self._set_meta("active_revision", active_revision, db)
+        return {"unit_id": unit_id, "revision": to_revision, "rolled_back_from": from_revision}
+
     def unit_history(self, unit_id: str) -> list[dict]:
         with self._conn() as db:
             rows = db.execute("SELECT revision,publication_id,payload_json,active,created_at FROM unit_revisions WHERE unit_id=? ORDER BY created_at DESC", (unit_id,)).fetchall()

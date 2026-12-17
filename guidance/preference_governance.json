@@ -1,0 +1,588 @@
+{
+  "schema": "ep.preference-governance.v1",
+  "_doc": "EP 7.0.0 M3 偏好治理（PRD 工作流 F）的配置。开关默认值取“不改变现有已发布偏好的内容与读取结果”；只影响今后新写入的防线可以默认开。环境变量 EP_PREF_<开关名大写> 可覆盖（1/0、true/false、on/off）。",
+  "switches": {
+    "review_provider_error_as_unreviewed": true,
+    "review_mode_scored": false,
+    "review_recheck_queue": true,
+    "write_guards": true,
+    "conflict_auto_supersede": false,
+    "governance_view_fields": false,
+    "hard_predicates_always": false,
+    "assistant_compensation_filter": false
+  },
+  "switch_notes": {
+    "review_provider_error_as_unreviewed": "网关/模型调用失败记为“未评审”（可重试），不再记成评审不通过。纯缺陷修复，只影响新评审。",
+    "review_mode_scored": "发布评审从全有或全无改为分项打分＋通过线。打开后评审提示词变化，评审缓存签名随之变化，已缓存的候选会重评一次（约 300 条，按旧口径约 2.5M tokens；新口径证据预检不过的不调模型）。默认关，预算重置后由调度者打开。",
+    "review_recheck_queue": "评审不过的候选写入可复审队列（带原因和“缺什么就能过”），而不是静默丢弃。",
+    "write_guards": "写入三道防线：一次性指令不升格、“暂时/这次”不记成永久、推断型需两个独立信号；拿不准落情境层。只影响新发布。",
+    "conflict_auto_supersede": "评审报告与已有条目冲突且不能条件并存时，自动把旧条目标记为被取代（保留、可回退）。默认关：只把裁决写进队列。",
+    "governance_view_fields": "读取接口（注入与 user_preference）给每条偏好附带 governance 字段（短句、作用域、层级、证据强度等）。会改变读取结果，默认关。",
+    "hard_predicates_always": "用户明确的禁令与“忘掉某事”作为硬谓词，任何时候都给相关宿主、不参与相关度筛选。会改变读取结果，默认关。",
+    "assistant_compensation_filter": "助手专属补偿规则默认不注入给其他宿主（只给登记的目标宿主）。会改变读取结果，默认关。"
+  },
+  "review": {
+    "pass_line": 0.7,
+    "min_publish_sources": 2,
+    "provider_error_retry_runs": 6,
+    "weights": {
+      "user_authored": 0.4,
+      "generalizable": 0.35,
+      "clear_with_conditions": 0.25
+    },
+    "_doc": "证据可定位是硬条件（不打分、不过一律不过）；其余三项 0–1 分按权重加总，≥ pass_line 通过。"
+  },
+  "signal_weights": {
+    "_doc": "按修复成本定权：用户直接改稿/明确纠正最强，明确肯定次之，沉默验收最弱。对话类信号误报约 10%–20%，只当线索，不能单独作为升格依据（can_promote_alone=false）。",
+    "user_edit": {
+      "weight": 1.0,
+      "can_promote_alone": true,
+      "label": "用户直接改稿"
+    },
+    "explicit_correction": {
+      "weight": 0.9,
+      "can_promote_alone": true,
+      "label": "用户明确纠正"
+    },
+    "explicit_statement": {
+      "weight": 0.85,
+      "can_promote_alone": true,
+      "label": "用户明说的偏好/要求"
+    },
+    "explicit_positive": {
+      "weight": 0.5,
+      "can_promote_alone": false,
+      "label": "用户明确肯定"
+    },
+    "correction": {
+      "weight": 0.6,
+      "can_promote_alone": false,
+      "label": "结果信号：对话纠正（线索）"
+    },
+    "suspected_correction": {
+      "weight": 0.2,
+      "can_promote_alone": false,
+      "label": "结果信号：疑似纠正（线索）"
+    },
+    "reask": {
+      "weight": 0.3,
+      "can_promote_alone": false,
+      "label": "结果信号：重问（线索）"
+    },
+    "edit_churn": {
+      "weight": 0.3,
+      "can_promote_alone": false,
+      "label": "结果信号：同文件反复编辑（线索）"
+    },
+    "silent_acceptance": {
+      "weight": 0.1,
+      "can_promote_alone": false,
+      "label": "沉默验收"
+    },
+    "inferred": {
+      "weight": 0.3,
+      "can_promote_alone": false,
+      "label": "模型推断"
+    }
+  },
+  "independence": {
+    "_doc": "同一宿主同一天的多个信号只算一次（取该组最高权重）；跨宿主每多一个宿主加 cross_host_bonus。总分 ≥ promote_threshold 且至少一个信号 can_promote_alone 才升为稳定层，否则落情境层。两次不同日子的用户明说（0.85×2=1.7）可升格；只有对话类线索时永不单独升格。",
+    "promote_threshold": 1.6,
+    "cross_host_bonus": 0.5
+  },
+  "statement_patterns": {
+    "temporary": [
+      "暂时",
+      "这次",
+      "这一次",
+      "本次",
+      "先这样",
+      "临时",
+      "今天先",
+      "目前先",
+      "这一轮",
+      "这轮",
+      "这个任务",
+      "当前任务",
+      "for now",
+      "this time",
+      "temporarily"
+    ],
+    "enduring": [
+      "以后",
+      "今后",
+      "从现在起",
+      "从今往后",
+      "始终",
+      "一律",
+      "默认",
+      "每次",
+      "所有回答",
+      "一直",
+      "永远",
+      "always",
+      "from now on",
+      "by default",
+      "every time"
+    ],
+    "one_off": [
+      "帮我把",
+      "把这个",
+      "这份",
+      "这篇",
+      "这个文件",
+      "这段",
+      "改成",
+      "删掉这",
+      "第[一二三四五六七八九十0-9]+[页段章节条]"
+    ]
+  },
+  "hard_predicate_patterns": {
+    "_doc": "用户明确的禁令与“忘掉某事”。命中且来源是用户本人时归为硬谓词。",
+    "forget": [
+      "忘掉",
+      "忘记",
+      "别再记",
+      "不要记",
+      "删除这条记忆",
+      "forget"
+    ],
+    "prohibition": [
+      "禁止",
+      "严禁",
+      "绝不",
+      "绝对不要",
+      "不得",
+      "不许",
+      "永远不要",
+      "never"
+    ]
+  },
+  "assistant_compensation": {
+    "_doc": "判别标准（满足 指向特定模型/助手 且 满足 纠偏历史错误 或 对其他助手不成立 中至少一条）：1) 指向特定模型/助手的毛病；2) 以纠偏某个历史错误为目的；3) 对其他助手不成立。归为 assistant_compensation：不计入用户偏好、默认不注入其他宿主，但保留、可查、可按宿主定向注入。",
+    "assistants": {
+      "claude": [
+        "claude",
+        "opus",
+        "sonnet",
+        "haiku"
+      ],
+      "codex": [
+        "codex",
+        "gpt-5",
+        "gpt5",
+        "chatgpt",
+        "openai"
+      ],
+      "gemini": [
+        "gemini",
+        "antigravity"
+      ],
+      "doubao": [
+        "豆包",
+        "doubao"
+      ],
+      "qwen": [
+        "qwen",
+        "通义",
+        "千问"
+      ],
+      "workbuddy": [
+        "workbuddy"
+      ]
+    },
+    "generic_agent_terms": [
+      "智能体",
+      "助手",
+      "agent",
+      "模型"
+    ],
+    "correction_markers": [
+      "老是",
+      "总是",
+      "又",
+      "反复",
+      "屡次",
+      "多次",
+      "上次",
+      "之前",
+      "曾经",
+      "再次出错",
+      "别再",
+      "不要再",
+      "避免复发",
+      "幻觉",
+      "偷懒",
+      "跳过",
+      "谎称",
+      "假装",
+      "声称已完成",
+      "没做完就说"
+    ],
+    "registry": {
+      "_doc": "原则 10 登记：补的是哪一代模型的短板，何时可下线。每次换模型做有它/没它的对照，无增益即下线。",
+      "default_entry": {
+        "compensates": "目标助手的历史失误（见条目正文）",
+        "retire_when": "换代后对照回放中“没有它”不再复现该失误"
+      }
+    }
+  },
+  "dimensions": {
+    "_doc": "五维扩到七维，另把“状态切换与硬红线”单列（共八类）。旧 primary_category 不改，只在 governance.dimension 里给新归类。",
+    "order": [
+      "communication",
+      "learning",
+      "reasoning",
+      "collaboration",
+      "delivery",
+      "autonomy_delegation",
+      "epistemics",
+      "mode_switch_redlines"
+    ],
+    "labels": {
+      "communication": "沟通与表达",
+      "learning": "学习与理解",
+      "reasoning": "分析与推理",
+      "collaboration": "协作方式",
+      "delivery": "交付与验收",
+      "autonomy_delegation": "自主权与委托",
+      "epistemics": "认识论与反奉承",
+      "mode_switch_redlines": "状态切换与硬红线"
+    },
+    "keywords": {
+      "autonomy_delegation": [
+        "全权",
+        "委托",
+        "不要问",
+        "别问",
+        "不用确认",
+        "自行决定",
+        "自己决定",
+        "连续推进",
+        "不要停",
+        "直接做",
+        "授权",
+        "自主",
+        "不必请示",
+        "逐项确认"
+      ],
+      "epistemics": [
+        "奉承",
+        "迎合",
+        "顺着",
+        "附和",
+        "说实话",
+        "反驳",
+        "质疑",
+        "如实",
+        "证据",
+        "不确定",
+        "猜测",
+        "不要编",
+        "编造",
+        "核实",
+        "求证",
+        "来源",
+        "反例",
+        "硬伤"
+      ],
+      "mode_switch_redlines": [
+        "红线",
+        "禁止",
+        "严禁",
+        "绝不",
+        "不得",
+        "不可逆",
+        "删除前",
+        "必须先确认",
+        "切换",
+        "模式",
+        "停止",
+        "暂停",
+        "只诊断",
+        "先别动"
+      ]
+    }
+  },
+  "domains": {
+    "_doc": "领域词表（小而固定）。按 text+适用条件 的关键词命中判定；可多选；都不命中则为空（=不限领域）。",
+    "order": [
+      "coding_systems",
+      "memory_system",
+      "documents_layout",
+      "presentations",
+      "bids_proposals",
+      "data_analysis",
+      "communication_reporting",
+      "learning_explanation",
+      "research",
+      "media_production",
+      "life"
+    ],
+    "labels": {
+      "coding_systems": "编码与系统实施",
+      "memory_system": "记忆与知识库系统",
+      "documents_layout": "文档与排版",
+      "presentations": "演示文稿",
+      "bids_proposals": "标书与方案",
+      "data_analysis": "数据分析",
+      "communication_reporting": "沟通与汇报",
+      "learning_explanation": "学习与解释",
+      "research": "调研与检索",
+      "media_production": "视频与多媒体",
+      "life": "生活"
+    },
+    "keywords": {
+      "coding_systems": [
+        "代码",
+        "编码",
+        "编程",
+        "脚本",
+        "接口",
+        "api",
+        "bug",
+        "调试",
+        "部署",
+        "测试",
+        "构建",
+        "仓库",
+        "git",
+        "软件",
+        "系统实施",
+        "服务",
+        "进程",
+        "端口",
+        "日志",
+        "数据库",
+        "前端",
+        "后端",
+        "网页",
+        "网站",
+        "页面",
+        "按钮",
+        "app",
+        "应用",
+        "修复",
+        "skill",
+        "mcp",
+        "hook",
+        "钩子",
+        "computer use"
+      ],
+      "memory_system": [
+        "记忆",
+        "召回",
+        "注入",
+        "知识库",
+        "偏好",
+        "memory",
+        "recall",
+        "bank",
+        "ep记忆",
+        "ep知识库"
+      ],
+      "documents_layout": [
+        "word",
+        "docx",
+        "文档",
+        "排版",
+        "格式",
+        "字体",
+        "字号",
+        "段落",
+        "修订",
+        "公文",
+        "附件",
+        "附表",
+        "表格",
+        "页眉",
+        "目录"
+      ],
+      "presentations": [
+        "ppt",
+        "pptx",
+        "幻灯片",
+        "演示文稿",
+        "投屏",
+        "slide"
+      ],
+      "bids_proposals": [
+        "标书",
+        "投标",
+        "招标",
+        "申报",
+        "技术方案",
+        "实施方案",
+        "方案书",
+        "方案文档",
+        "预算表",
+        "经费",
+        "采购",
+        "可研",
+        "项目书",
+        "建设方案"
+      ],
+      "data_analysis": [
+        "数据",
+        "统计",
+        "分析表",
+        "excel",
+        "xlsx",
+        "图表",
+        "指标",
+        "报表",
+        "计数"
+      ],
+      "communication_reporting": [
+        "汇报",
+        "沟通",
+        "回复",
+        "消息",
+        "邮件",
+        "客户",
+        "对外",
+        "总结",
+        "周报",
+        "日报",
+        "进度说明"
+      ],
+      "learning_explanation": [
+        "解释",
+        "讲解",
+        "原理",
+        "概念",
+        "术语",
+        "学习",
+        "笔记",
+        "看不懂",
+        "例子",
+        "比喻",
+        "知识点"
+      ],
+      "research": [
+        "调研",
+        "检索",
+        "搜索",
+        "research",
+        "资料",
+        "文献",
+        "查证",
+        "deep research"
+      ],
+      "media_production": [
+        "视频",
+        "字幕",
+        "剪辑",
+        "画面",
+        "图片",
+        "生图",
+        "音频",
+        "配音"
+      ],
+      "life": [
+        "生活",
+        "饮食",
+        "健康",
+        "旅行",
+        "购物",
+        "家庭",
+        "孩子",
+        "运动",
+        "睡眠",
+        "理财"
+      ]
+    }
+  },
+  "media": {
+    "_doc": "媒介词表。可多选；都不命中则为空（=不限媒介）。",
+    "order": [
+      "chat",
+      "code",
+      "docx",
+      "pptx",
+      "xlsx",
+      "pdf",
+      "web_ui",
+      "diagram",
+      "video",
+      "image",
+      "message"
+    ],
+    "keywords": {
+      "chat": [
+        "回答",
+        "回复",
+        "答疑",
+        "对话",
+        "解释",
+        "讲"
+      ],
+      "code": [
+        "代码",
+        "脚本",
+        "仓库",
+        "接口",
+        "函数",
+        "测试"
+      ],
+      "docx": [
+        "word",
+        "docx",
+        "文档",
+        "公文",
+        "修订"
+      ],
+      "pptx": [
+        "ppt",
+        "pptx",
+        "幻灯片",
+        "演示文稿"
+      ],
+      "xlsx": [
+        "excel",
+        "xlsx",
+        "表格",
+        "附表"
+      ],
+      "pdf": [
+        "pdf"
+      ],
+      "web_ui": [
+        "网页",
+        "网站",
+        "页面",
+        "界面",
+        "按钮",
+        "浏览器"
+      ],
+      "diagram": [
+        "流程图",
+        "架构图",
+        "思维导图",
+        "图谱",
+        "示意图",
+        "链路图"
+      ],
+      "video": [
+        "视频",
+        "字幕",
+        "剪辑"
+      ],
+      "image": [
+        "图片",
+        "生图",
+        "海报",
+        "配图"
+      ],
+      "message": [
+        "消息",
+        "邮件",
+        "微信",
+        "飞书"
+      ]
+    }
+  },
+  "coding_host_excluded_domains": [
+    "life"
+  ]
+}
