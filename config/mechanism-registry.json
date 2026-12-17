@@ -63,6 +63,10 @@
       {
         "pattern": "^EP_PREF_GOVERNANCE_CONFIG$",
         "reason": "偏好治理配置文件路径的读取键，不是机制开关"
+      },
+      {
+        "pattern": "EVOLVING_PROFILE_API_RECALL_CJK_BM25_COLUMN",
+        "reason": "中文全文检索所用列名，属取值配置不是机制开关；机制本身由 RECALL_CJK_BM25 登记"
       }
     ]
   },
