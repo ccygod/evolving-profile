@@ -2873,14 +2873,26 @@ class MemoryEngine(MemoryEngineInterface):
             api_key_id=task_dict.get("_api_key_id"),
             retry_count=task_dict.get("_retry_count", 0),
         )
-        result = await run_consolidation_job(
-            memory_engine=self,
-            bank_id=bank_id,
-            request_context=internal_context,
-            operation_id=task_dict.get("operation_id"),
-            observation_scopes=task_dict.get("observation_scopes"),
-            pending_refresh_tags=task_dict.get("pending_refresh_tags"),
-        )
+        from .search import embedding_guard as _embedding_guard
+
+        _write_guard_token = None
+        if _embedding_guard.retain_guard_enabled():
+            async with acquire_with_retry(self._backend) as _guard_conn:
+                _write_guard_token = await _embedding_guard.enter_write_guard(
+                    _guard_conn, fq_table("banks"), bank_id, self.embeddings
+                )
+        try:
+            result = await run_consolidation_job(
+                memory_engine=self,
+                bank_id=bank_id,
+                request_context=internal_context,
+                operation_id=task_dict.get("operation_id"),
+                observation_scopes=task_dict.get("observation_scopes"),
+                pending_refresh_tags=task_dict.get("pending_refresh_tags"),
+            )
+        finally:
+            if _write_guard_token is not None:
+                _embedding_guard.reset_write_vectors_disabled(_write_guard_token)
 
         logger.info(f"[CONSOLIDATION] bank={bank_id} completed: {result.get('memories_processed', 0)} processed")
 
@@ -5736,8 +5748,20 @@ class MemoryEngine(MemoryEngineInterface):
         if effective_strategy:
             resolved_config = apply_strategy(resolved_config, effective_strategy)
 
+        # Write-side embedding-model guard (off by default): a stamped bank whose stamp differs
+        # from the running model gets its new memories without vectors.
+        from .search import embedding_guard as _embedding_guard
+
+        _write_guard_token = None
+        if _embedding_guard.retain_guard_enabled():
+            async with acquire_with_retry(self._backend) as _guard_conn:
+                _write_guard_token = await _embedding_guard.enter_write_guard(
+                    _guard_conn, fq_table("banks"), bank_id, self.embeddings
+                )
+
         # Create parent span for retain operation
-        with create_operation_span("retain", bank_id):
+        try:
+          with create_operation_span("retain", bank_id):
             retain_llm = self._retain_llm_config.with_config(resolved_config, bank_id=bank_id, operation="retain")
             result = await self._retain_batch_with_append_retry(
                 pool=self._backend,
@@ -5775,6 +5799,9 @@ class MemoryEngine(MemoryEngineInterface):
             # never adds latency to the retain response.
             self._llm_recorder.attach_memory_ids(trace_context_of(retain_llm), created=created_ids)
             return result
+        finally:
+            if _write_guard_token is not None:
+                _embedding_guard.reset_write_vectors_disabled(_write_guard_token)
 
     # How many times an append re-reads the document and redoes itself after
     # losing the race to a concurrent append. Contention this deep means the

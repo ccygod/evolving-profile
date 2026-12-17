@@ -457,7 +457,11 @@ async def _pre_resolve_phase1(
         # Skipped in streaming mode — deferred to Phase 3 to avoid O(bank_size)
         # scaling bottleneck that makes later streaming batches progressively slower.
         semantic_ann_links = []
-        if not skip_semantic_ann:
+        from ..search.embedding_guard import write_vectors_disabled
+
+        # With the write-side embedding guard tripped the new vectors are not stored, and they are
+        # not comparable with the stored ones either: no nearest-neighbour links from them.
+        if not skip_semantic_ann and not write_vectors_disabled():
             fact_types = [fact.fact_type for fact in processed_facts]
             semantic_ann_links = await compute_semantic_links_ann(
                 resolve_conn,

@@ -298,6 +298,10 @@ class MetricsCollectorBase:
         """Record the fact-extraction outcome of one document processed by retain."""
         raise NotImplementedError
 
+    def record_embedding_write_skipped(self, bank_id: str, count: int):
+        """Record vectors NOT written because the running embedding model differs from the bank's stamp."""
+        pass
+
     def record_db_acquire_wait(self, wait_seconds: float):
         """Record how long a caller waited to acquire a pooled DB connection."""
         raise NotImplementedError
@@ -447,6 +451,11 @@ class MetricsCollector(MetricsCollectorBase):
             name="hindsight.retain.documents.total",
             description="Documents processed by retain, labelled by extraction outcome (facts/no_facts)",
             unit="documents",
+        )
+        self.embedding_write_skipped_total = self.meter.create_counter(
+            name="hindsight.embedding.write_skipped.total",
+            description="Vectors not written because the embedding model differs from the bank's stamp",
+            unit="memories",
         )
 
         # HTTP request metrics
@@ -718,6 +727,12 @@ class MetricsCollector(MetricsCollectorBase):
 
             # Decrement in-progress
             self.http_requests_in_progress.add(-1, base_attributes)
+
+    def record_embedding_write_skipped(self, bank_id: str, count: int):
+        attributes = {"tenant": _get_tenant()}
+        if self._include_bank_id:
+            attributes["bank_id"] = bank_id
+        self.embedding_write_skipped_total.add(count, attributes)
 
     def record_db_acquire_wait(self, wait_seconds: float):
         """Record how long a caller waited to acquire a pooled DB connection."""
