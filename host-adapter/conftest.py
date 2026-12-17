@@ -22,3 +22,14 @@ def _private_source_cache(tmp_path_factory, monkeypatch):
     import lib.jev_judge as jj
     from runtime_settings import DEFAULT_SETTINGS
     monkeypatch.setattr(jj, 'load_runtime_settings', lambda *a, **k: copy.deepcopy(DEFAULT_SETTINGS))
+
+
+@pytest.fixture(autouse=True)
+def _private_llm_guard_state(tmp_path_factory, monkeypatch):
+    # Every model call goes through guidance/llm_budget_guard.py. Tests use fake openers, so keep the
+    # usage log and the foreground-priority markers private, and never ask a live API for the budget.
+    import llm_budget_guard as guard
+    root = tmp_path_factory.mktemp('llm-guard')
+    monkeypatch.setattr(guard, 'USAGE_LOG', root / 'usage.jsonl')
+    monkeypatch.setattr(guard, 'budget_tier', lambda **kwargs: None)
+    monkeypatch.setenv('EVOLVING_PROFILE_LLM_PRIORITY_DIR', str(root / 'priority'))

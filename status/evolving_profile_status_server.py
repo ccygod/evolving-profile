@@ -970,8 +970,10 @@ def _audit_qwen_summary(payload):
   '如果当前 Bank 核验有记录，必须明确列出记录数和代表性内容。不写入任何长期记忆。\n证据：'+json.dumps(payload,ensure_ascii=False))
  body={'model':model,'messages':[{'role':'user','content':instruction}],'temperature':0,'max_tokens':900,'response_format':{'type':'json_object'},'enable_thinking':False}
  try:
-  req=urllib.request.Request(base+'/chat/completions',data=json.dumps(body,ensure_ascii=False).encode(),headers={'Content-Type':'application/json','Authorization':'Bearer '+key},method='POST')
-  with urllib.request.urlopen(req,timeout=20) as resp: out=json.loads(resp.read().decode())
+  if str(GUIDANCE_V1_SRC) not in sys.path:sys.path.insert(0,str(GUIDANCE_V1_SRC))
+  from llm_budget_guard import call_model,chat_completions_url
+  req=urllib.request.Request(chat_completions_url(base),data=json.dumps(body,ensure_ascii=False).encode(),headers={'Content-Type':'application/json','Authorization':'Bearer '+key},method='POST')
+  with call_model(req,timeout=20,caller='status.audit_explainer',priority='foreground') as resp: out=json.loads(resp.read().decode())
   content=str((((out.get('choices') or [{}])[0].get('message') or {}).get('content')) or '').strip()
   parsed=json.loads(re.sub(r'^```(?:json)?\s*|\s*```$','',content,flags=re.S))
   return {'state':'complete','model':model,'summary':str(parsed.get('summary') or ''),'steps':parsed.get('steps') or [],'confirmed':parsed.get('confirmed') or [],'not_confirmed':parsed.get('not_confirmed') or [],'next_check':str(parsed.get('next_check') or ''),'selected_items':parsed.get('selected_items') or [],'selection_state':str(parsed.get('selection_state') or 'not_observable')}

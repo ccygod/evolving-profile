@@ -6,6 +6,7 @@ a free nested request. This adapter never persists credentials or HTTP errors.
 from . import http_identity  # noqa: F401  (default User-Agent for urllib)
 import json
 import urllib.request
+from .llm_entry import call_model, chat_completions_url
 import hashlib
 from pathlib import Path
 from .scenario_coverage_contract import contract,canonical
@@ -90,9 +91,9 @@ class ConfiguredCoverageProvider:
         body=self.request_envelope(payload)
         # Capacity guards measure this exact representation, not a compact
         # estimate of a differently serialized HTTP body.
-        request=urllib.request.Request(base.rstrip('/')+'/chat/completions',data=canonical(body),
+        request=urllib.request.Request(chat_completions_url(base),data=canonical(body),
             headers={'Authorization':'Bearer '+key,'Content-Type':'application/json'},method='POST')
-        with self.opener(request,timeout=90) as response:raw=response.read(2*1024*1024+1)
+        with call_model(request,timeout=90,caller='scenario_coverage_provider',priority='background',opener=self.opener,retry_timeouts=False) as response:raw=response.read(2*1024*1024+1)
         if len(raw)>2*1024*1024:raise ValueError('coverage_response_too_large')
         data=json.loads(raw)
         if not isinstance(data,dict):raise ValueError('coverage_response_invalid')

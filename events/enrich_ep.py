@@ -60,7 +60,7 @@ def _load_fast_cfg() -> dict:
 
 def _call_model(cfg: dict, sys_prompt: str, user_prompt: str) -> str:
     import urllib.request
-    url = cfg["base_url"].rstrip("/") + "/chat/completions"
+    url = summarize.chat_completions_url(cfg["base_url"])
     body = json.dumps({
         "model": cfg["model"],
         "messages": [
@@ -79,7 +79,7 @@ def _call_model(cfg: dict, sys_prompt: str, user_prompt: str) -> str:
         },
         method="POST",
     )
-    with urllib.request.urlopen(req, timeout=90) as resp:
+    with summarize.call_model(req, timeout=90, caller="events.enrich_ep", priority="background") as resp:
         return json.loads(resp.read())["choices"][0]["message"]["content"]
 
 

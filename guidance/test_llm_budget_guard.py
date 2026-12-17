@@ -73,8 +73,9 @@ def test_failed_call_is_counted_as_an_error_row(tmp_path):
     def refuse(request, timeout):
         raise TimeoutError("slow")
     with pytest.raises(TimeoutError):
-        guard.guarded_urlopen("req", scope="s", path=log, opener=refuse)
-    assert json.loads(log.read_text())["status"] == "error"
+        guard.guarded_urlopen("req", scope="s", path=log, opener=refuse, sleep=lambda seconds: None)
+    rows = [json.loads(line) for line in log.read_text().splitlines()]
+    assert rows and all(row["status"] == "error" and row["caller"] == "s" for row in rows)
 
 
 def test_paused_background_call_never_reaches_the_network(tmp_path):

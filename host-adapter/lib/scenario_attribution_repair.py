@@ -6,6 +6,7 @@ import copy
 import hashlib
 import json
 import urllib.request
+from .llm_entry import call_model, chat_completions_url
 
 MAX_INPUT_CHARS = 120000
 MAX_RESPONSE_BYTES = 65536
@@ -88,9 +89,9 @@ def request_episode_bundle_attribution_repair(source,bundle,diagnostic,*,base_ur
     encoded=_canonical(request_data)
     if len(encoded)>MAX_INPUT_CHARS:raise ValueError('scenario_attribution_input_over_budget')
     snapshot=_canonical(source)
-    request=urllib.request.Request(base_url.rstrip('/')+'/chat/completions',data=encoded.encode(),
+    request=urllib.request.Request(chat_completions_url(base_url),data=encoded.encode(),
         headers={'Authorization':'Bearer '+api_key,'Content-Type':'application/json'},method='POST')
-    with opener(request,timeout=timeout) as response:raw=response.read(MAX_RESPONSE_BYTES+1)
+    with call_model(request,timeout=timeout,caller='scenario_attribution_repair',priority='background',opener=opener) as response:raw=response.read(MAX_RESPONSE_BYTES+1)
     if _canonical(source)!=snapshot or fingerprint_episode_bundle(bundle)!=original_sha:
         raise ValueError('scenario_attribution_source_changed')
     if len(raw)>MAX_RESPONSE_BYTES:raise ValueError('scenario_attribution_response_over_budget')

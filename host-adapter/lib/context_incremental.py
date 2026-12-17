@@ -682,11 +682,12 @@ def _probe_provider_models(config):
     Costs a handful of tokens per probe, at most once per PROBE_INTERVAL.
     """
     import urllib.request
+    from .llm_entry import call_model, chat_completions_url
     try:
         body = json.dumps({'model': config['EVOLVING_PROFILE_API_LLM_MODEL'], 'max_tokens': 1,
                            'messages': [{'role': 'user', 'content': 'ping'}]}).encode()
         request = urllib.request.Request(
-            config['EVOLVING_PROFILE_API_LLM_BASE_URL'].rstrip('/') + '/chat/completions', data=body,
+            chat_completions_url(config['EVOLVING_PROFILE_API_LLM_BASE_URL']), data=body,
             headers={'content-type': 'application/json',
                      'authorization': 'Bearer ' + config['EVOLVING_PROFILE_API_LLM_API_KEY']})
     except Exception:
@@ -696,7 +697,9 @@ def _probe_provider_models(config):
     # so allow one retry before declaring the primary unhealthy.
     for _ in range(2):
         try:
-            with urllib.request.urlopen(request, timeout=30) as response:
+            # max_attempts=1: this loop is its own retry, and the breaker needs a fast verdict.
+            with call_model(request, timeout=30, caller='context_incremental.provider_probe',
+                            priority='background', max_attempts=1) as response:
                 if 200 <= response.status < 300:
                     return True
         except Exception:

@@ -10,7 +10,7 @@ import tempfile
 import time
 import urllib.parse
 import urllib.request
-from llm_budget_guard import BudgetPaused, EX_TEMPFAIL, guarded_urlopen
+from llm_budget_guard import BudgetPaused, EX_TEMPFAIL, call_model, chat_completions_url
 from hashlib import sha256
 
 from rebuild import taxonomy_suspicion
@@ -45,9 +45,9 @@ experience：发生过的事件、行动、过程、结果，追加保存，不�
 def call_qwen(cfg: dict, batch: list[dict]) -> list[dict]:
     body = {"model": cfg["HINDSIGHT_API_LLM_MODEL"], "messages": [{"role": "user", "content": qwen_prompt(batch)}], "temperature": 0,
             "max_tokens": 8192, "enable_thinking": False, "response_format": {"type": "json_object"}}
-    request = urllib.request.Request(cfg["HINDSIGHT_API_LLM_BASE_URL"].rstrip("/") + "/chat/completions", data=json.dumps(body, ensure_ascii=False).encode(),
+    request = urllib.request.Request(chat_completions_url(cfg["HINDSIGHT_API_LLM_BASE_URL"]), data=json.dumps(body, ensure_ascii=False).encode(),
         headers={"Authorization": "Bearer " + cfg["HINDSIGHT_API_LLM_API_KEY"], "Content-Type": "application/json"})
-    with guarded_urlopen(request, timeout=600, scope="guidance_taxonomy_audit") as response: value = json.loads(response.read())
+    with call_model(request, timeout=600, caller="guidance_taxonomy_audit", priority="background") as response: value = json.loads(response.read())
     raw = value["choices"][0]["message"]["content"].strip()
     if raw.startswith("```"): raw = raw.split("\n", 1)[1].rsplit("```", 1)[0].strip()
     rows = json.loads(raw); rows = rows if isinstance(rows, list) else rows.get("results")

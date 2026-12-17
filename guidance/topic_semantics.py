@@ -8,7 +8,7 @@ import os
 from pathlib import Path
 import re
 import urllib.request
-from llm_budget_guard import BudgetPaused, EX_TEMPFAIL, guarded_urlopen
+from llm_budget_guard import BudgetPaused, EX_TEMPFAIL, call_model, chat_completions_url
 
 from observation_rebuild import atomic, load_env
 
@@ -85,9 +85,9 @@ def model_proposals(base_url, key, model, topics, sources):
              "每个至少引用两个输入来源，不准重命名现有对象为新主题。\n输入："+json.dumps(brief,ensure_ascii=False))
     payload={'model':model,'messages':[{'role':'user','content':message}], 'temperature':0,
              'max_tokens':6500,'enable_thinking':False,'response_format':{'type':'json_object'}}
-    request=urllib.request.Request(base_url.rstrip('/')+'/chat/completions',data=json.dumps(payload,ensure_ascii=False).encode(),
+    request=urllib.request.Request(chat_completions_url(base_url),data=json.dumps(payload,ensure_ascii=False).encode(),
         headers={'Authorization':'Bearer '+key,'Content-Type':'application/json','User-Agent':'evolving-profile/1.0'},method='POST')
-    with guarded_urlopen(request,timeout=75,scope='guidance_topic_semantics') as response:answer=json.loads(response.read())
+    with call_model(request, timeout=75, caller='guidance_topic_semantics', priority="background") as response:answer=json.loads(response.read())
     content=str(answer['choices'][0]['message']['content']).strip()
     if content.startswith('```'):content=content.split('\n',1)[1].rsplit('```',1)[0].strip()
     try:result=json.loads(content)
@@ -108,9 +108,9 @@ def review_proposals(base_url, key, model, candidates, sources):
             "不评估模型自身声称的可信度。输入："+json.dumps(compact,ensure_ascii=False))
     payload={'model':model,'messages':[{'role':'user','content':prompt}], 'temperature':0,
              'max_tokens':2500,'enable_thinking':False,'response_format':{'type':'json_object'}}
-    request=urllib.request.Request(base_url.rstrip('/')+'/chat/completions',data=json.dumps(payload,ensure_ascii=False).encode(),
+    request=urllib.request.Request(chat_completions_url(base_url),data=json.dumps(payload,ensure_ascii=False).encode(),
         headers={'Authorization':'Bearer '+key,'Content-Type':'application/json','User-Agent':'evolving-profile/1.0'},method='POST')
-    with guarded_urlopen(request,timeout=75,scope='guidance_topic_semantics') as response:answer=json.loads(response.read())
+    with call_model(request, timeout=75, caller='guidance_topic_semantics', priority="background") as response:answer=json.loads(response.read())
     raw=str(answer['choices'][0]['message']['content']).strip()
     if raw.startswith('```'):raw=raw.split('\n',1)[1].rsplit('```',1)[0].strip()
     decisions=json.loads(raw)['decisions']

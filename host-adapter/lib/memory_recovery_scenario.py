@@ -12,6 +12,7 @@ import hashlib
 import json
 import re
 import urllib.request
+from .llm_entry import call_model, chat_completions_url
 from pathlib import Path
 from .session_paths import open_source_file
 import copy
@@ -816,9 +817,9 @@ def _post_coverage_request(base_url, api_key, body, opener, timeout):
     import urllib.error, urllib.request
     def send(payload):
         sent = json.dumps(payload, ensure_ascii=False).encode()
-        request = urllib.request.Request(base_url.rstrip('/') + '/chat/completions', data=sent,
+        request = urllib.request.Request(chat_completions_url(base_url), data=sent,
             headers={'Authorization': 'Bearer ' + api_key, 'Content-Type': 'application/json'}, method='POST')
-        with opener(request, timeout=timeout) as response:
+        with call_model(request, timeout=timeout, caller='memory_recovery_scenario', priority='background', opener=opener) as response:
             return response.read(), sent
     try:
         return send(body)

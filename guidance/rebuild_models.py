@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 import urllib.parse
 import urllib.request
-from llm_budget_guard import BudgetPaused, EX_TEMPFAIL, guarded_urlopen
+from llm_budget_guard import BudgetPaused, EX_TEMPFAIL, call_model, chat_completions_url
 from urllib.error import HTTPError
 
 from mcp_runtime import load_repository
@@ -112,9 +112,9 @@ active_guidance：\n""" + json.dumps(compact, ensure_ascii=False) + "\nexisting_
 def call_qwen(cfg: dict, units: list[dict], existing_models: list[dict]) -> list[dict]:
     body = {"model": cfg["HINDSIGHT_API_LLM_MODEL"], "messages": [{"role": "user", "content": prompt(units, existing_models)}], "temperature": 0,
             "max_tokens": 12288, "enable_thinking": False, "response_format": {"type": "json_object"}}
-    request = urllib.request.Request(cfg["HINDSIGHT_API_LLM_BASE_URL"].rstrip("/") + "/chat/completions", data=json.dumps(body, ensure_ascii=False).encode(),
+    request = urllib.request.Request(chat_completions_url(cfg["HINDSIGHT_API_LLM_BASE_URL"]), data=json.dumps(body, ensure_ascii=False).encode(),
         headers={"Authorization": "Bearer " + cfg["HINDSIGHT_API_LLM_API_KEY"], "Content-Type": "application/json"})
-    with guarded_urlopen(request, timeout=900, scope="guidance_rebuild_models") as response: value = json.loads(response.read())
+    with call_model(request, timeout=900, caller="guidance_rebuild_models", priority="background") as response: value = json.loads(response.read())
     raw = value["choices"][0]["message"]["content"].strip()
     if raw.startswith("```"): raw = raw.split("\n", 1)[1].rsplit("```", 1)[0].strip()
     parsed = json.loads(raw); candidates = parsed if isinstance(parsed, list) else parsed.get("candidates")

@@ -271,11 +271,13 @@ def qwen_full_prompt_fallback(prompt: str, messages: list[dict], *, timeout_ms: 
             "temperature": 0, "max_tokens": 4096,
             "response_format": {"type": "json_object"}, "enable_thinking": False}
     try:
+        from lib.llm_entry import call_model, chat_completions_url
         request = urllib.request.Request(
-            base_url + "/chat/completions", data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
+            chat_completions_url(base_url), data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
             headers={"Content-Type": "application/json", "Authorization": "Bearer " + api_key}, method="POST",
         )
-        with urllib.request.urlopen(request, timeout=max(0.5, timeout_ms / 1000.0)) as response:
+        with call_model(request, timeout=max(0.5, timeout_ms / 1000.0), caller="recall.full_prompt_resolver",
+                        priority="foreground") as response:
             payload = json.loads(response.read().decode("utf-8"))
         content = str(((payload.get("choices") or [{}])[0].get("message") or {}).get("content") or "")
         parsed = json.loads(re.sub(r"^```(?:json)?\s*|\s*```$", "", content.strip(), flags=re.S))
