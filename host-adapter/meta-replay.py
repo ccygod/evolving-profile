@@ -159,6 +159,25 @@ def judge(run: dict, check: dict, scratch: Path, timeout: int) -> bool | None:
     return None
 
 
+def replay_snapshot(kb_root: Path, base: str, model: str, extra_docs: list | None = None) -> dict | None:
+    """J3：冻结这次回放的考场（文档版本、检索配置、模型标识）。开关 flywheel.replay_snapshot_enabled（默认开，只加字段）。"""
+    try:
+        from lib.flywheel_common import fcfg
+        from lib.flywheel_replay import freeze_snapshot
+        from lib.knowledge_plane import load_config
+        cfg = load_config()
+        if not fcfg(cfg)["replay_snapshot_enabled"]:
+            return None
+        docs = ["AGENTS.md", "CLAUDE.md", "meta/沉淀与提炼说明书.md", "meta/规则台账.json"] + list(extra_docs or [])
+
+        def read_doc(rel):
+            proc = git(kb_root, "show", f"{base}:{rel}", check=False)
+            return proc.stdout if proc.returncode == 0 else None
+        return freeze_snapshot(base, docs, read_doc, cfg.get("retrieval"), {"executor": model, "judge": "codex-default"})
+    except Exception as error:  # 快照只是附加信息，失败不能影响回放本身
+        return {"error": str(error)[:200]}
+
+
 def now_iso() -> str:
     import datetime
     return datetime.datetime.now().astimezone().isoformat(timespec="seconds")
@@ -196,6 +215,9 @@ def paired_case(case: dict, kb_root: Path, args) -> dict:
                 (wt["with_kb"] / rel).unlink()
                 hidden.append(rel)
         row["hidden"] = hidden
+        snap = replay_snapshot(kb_root, base, args.model)
+        if snap:
+            row["snapshot"] = snap
         if args.dry_run:
             when = git(kb_root, "show", "-s", "--format=%cI", base).stdout.strip()
             return {**row, "dry_run": True, "base_committed_at": when, "case_at": case.get("task_at") or case.get("at"),
@@ -328,12 +350,14 @@ def main() -> int:
         if args.dry_run:
             print(json.dumps({**result, "worktrees": {k: str(v) for k, v in wt.items()}}, ensure_ascii=False, indent=1))
             return 0
+        all_passes = {}
         for name, path in wt.items():
             passes, traces = [], []
             for _ in range(args.runs):
                 run = run_agent(case["prompt"], path, args.model, args.timeout, mode, str(kb_root.resolve()) + "/", context)
                 passes.append(judge(run, case["check"], scratch, args.timeout))
                 traces.append({"pass": passes[-1], "reads": run["reads"][:20], "leaks": run["leaks"], "answer_head": run["answer"][:200]})
+            all_passes[name] = passes
             result["conditions"][name] = {"pass": sum(1 for p in passes if p is True), "fail": sum(1 for p in passes if p is False),
                                           "judge_error": sum(1 for p in passes if p is None), "runs": traces}
         a_fail, b_fail = result["conditions"]["A"]["fail"], result["conditions"]["B"]["fail"]
@@ -348,6 +372,17 @@ def main() -> int:
         if any(t["leaks"] for c in result["conditions"].values() for t in c["runs"]):
             verdict += "（注意：有运行读了线上知识库，可能看到补丁后的版本，对照不完全干净，见 runs[].leaks）"
         result["verdict"] = verdict
+        # J3：三态判读（A 全对 = 真没问题；A 偶发出错 = 噪声）与冻结快照、所用模型；只加字段，不改上面的 verdict
+        try:
+            from lib.flywheel_replay import classify_replay
+            result["classification"] = classify_replay(all_passes["A"], all_passes["B"])
+            result["a_state"] = result["classification"]["a"]["state"]
+        except Exception as error:
+            result["classification"] = {"error": str(error)[:200]}
+        result["models"] = {"executor": args.model, "judge": "codex-default"}
+        snap = replay_snapshot(kb_root, base, args.model, result.get("patched_files"))
+        if snap:
+            result["snapshot"] = snap
         out = results_path()
         with out.open("a", encoding="utf-8") as fh:
             fh.write(json.dumps(result, ensure_ascii=False) + "\n")
