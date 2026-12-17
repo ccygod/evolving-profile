@@ -292,6 +292,24 @@ class ProcessMemoryStore:
             pass
         return {"schema": SCHEMA_VERSION, "records": [], "profiles": {}, "updated_at": _now()}
 
+    def _read_strict(self) -> dict[str, Any]:
+        """写路径专用读取：文件存在、非空却解析失败时抛错，而不是退回空库——否则下一次写入会把整库覆盖成一条。"""
+        try:
+            size = self.path.stat().st_size
+        except OSError:
+            size = 0
+        value = self._read()
+        if size > 0 and not value.get("records") and not self._parses():
+            raise ValueError("process_memory_store_unreadable")
+        return value
+
+    def _parses(self) -> bool:
+        try:
+            value = json.loads(self.path.read_text(encoding="utf-8"))
+        except (OSError, ValueError, TypeError):
+            return False
+        return isinstance(value, dict) and isinstance(value.get("records"), list)
+
     @serialized_mutation
     def _write(self, value: dict[str, Any], *, appended: dict[str, Any] | None = None) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -378,7 +396,7 @@ class ProcessMemoryStore:
 
     @serialized_mutation
     def _append(self, record: dict[str, Any]) -> dict[str, Any]:
-        data = self._read()
+        data = self._read_strict()
         data["records"].append(record)
         self._write(data, appended=record)
         return record
@@ -387,7 +405,7 @@ class ProcessMemoryStore:
     def set_drift_status(self, process_memory_id: str, drift_status: str, verification_evidence: list[Any] | None = None) -> dict[str, Any]:
         if drift_status not in {"stable", "watch", "revalidation_required", "deprecated"}:
             raise ValueError("process_memory_drift_status_invalid")
-        data = self._read()
+        data = self._read_strict()
         record = next((item for item in data["records"] if item.get("process_memory_id") == process_memory_id), None)
         if record is None:
             raise ValueError("process_memory_record_not_found")
@@ -409,7 +427,7 @@ class ProcessMemoryStore:
             raise ValueError('rollout_action_invalid')
         if action in {'shadow', 'canary'} and not experiment_id:
             raise ValueError('rollout_experiment_required')
-        data = self._read()
+        data = self._read_strict()
         record = next((r for r in data['records'] if r.get('process_memory_id') == process_memory_id), None)
         if record is None:
             raise ValueError('process_memory_record_not_found')
@@ -712,7 +730,7 @@ class ProcessMemoryStore:
             raise ValueError("capability_verifier_required")
         if not _verifier_is_independent({**observation, "status": observation.get("status") or "passed"}):
             raise ValueError("capability_verifier_required")
-        data = self._read()
+        data = self._read_strict()
         sample_id = observation.get('sample_id')
         if sample_id:
             existing = next((row for row in data['records'] if row.get('kind') == 'capability_observation'

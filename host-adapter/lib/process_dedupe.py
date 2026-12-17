@@ -94,7 +94,7 @@ def plan(records: list[dict[str, Any]], *, kinds: tuple[str, ...] = DEDUPE_KINDS
 def apply_plan(store, the_plan: dict[str, Any], *, batch_id: str | None = None) -> dict[str, Any]:
     batch = batch_id or "dedupe_" + uuid.uuid4().hex[:12]
     with store.locked():
-        data = store._read()
+        data = store._read_strict()
         by_id = {str(r.get("process_memory_id")): r for r in data["records"] if isinstance(r, dict)}
         merged = 0
         stamp = _now()
@@ -126,7 +126,7 @@ def apply_plan(store, the_plan: dict[str, Any], *, batch_id: str | None = None) 
 
 def revert_batch(store, batch_id: str) -> dict[str, Any]:
     with store.locked():
-        data = store._read()
+        data = store._read_strict()
         restored = 0
         stamp = _now()
         for record in data["records"]:
