@@ -17,6 +17,8 @@ ap.add_argument("--activity", default=str(HOME / "audit/mcp-tool-activity.jsonl"
 ap.add_argument("--signals", default=str(HOME / "eval/outcome-signals/signals.sqlite"))
 ap.add_argument("--window-hours", type=float, default=6.0)
 ap.add_argument("--revoke-after", type=int, default=3)
+ap.add_argument("--store", default=str(HOME / "process-memory/records.json"), help="过程记忆库：用 tool_call_id 对上 trace 的模型标识")
 args = ap.parse_args()
-events = se.load_events(args.activity)
+from lib.process_memory import ProcessMemoryStore  # noqa: E402
+events = se.load_events(args.activity, model_by_call=se.model_index_from_records(ProcessMemoryStore(args.store).all()))
 print(json.dumps(se.summarize(events, se.load_signals(args.signals), window_hours=args.window_hours, revoke_after=args.revoke_after), ensure_ascii=False, indent=2))

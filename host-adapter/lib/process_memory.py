@@ -13,6 +13,7 @@ import json
 import math
 import os
 import tempfile
+import time
 import uuid
 import re
 from . import platform_lock as fcntl
@@ -28,6 +29,9 @@ from .memory_envelope import normalize_memory_envelope
 from .process_relevance_memo import memoized_classification
 from . import process_search_view as _psv
 from . import process_prerank as _prerank
+from . import process_journal as _journal
+from . import process_distill_gate as _gate
+from . import process_layers as _layers
 
 
 _MUTATION_LOCKS = {}
@@ -252,9 +256,31 @@ def compute_intervention(profile: dict[str, Any], task: dict[str, Any] | None) -
     return {"state": "independent" if level == "hint" else ("scaffolded" if level == "scaffold" else "assisted"), "intervention_level": level, "reason": "task_local_capability_policy"}
 
 
+_SWEPT_DIRS: set[str] = set()
+
+
+def _trust_routing_enabled() -> bool:
+    """EVOLVING_PROFILE_PROCESS_TRUST_ROUTING，默认关：开启后 record_trajectory / record_process_observation 按来源分流。"""
+    return str(os.environ.get("EVOLVING_PROFILE_PROCESS_TRUST_ROUTING", "0")).strip().casefold() in {"1", "true", "on", "yes"}
+
+
 class ProcessMemoryStore:
     def __init__(self, path: str | os.PathLike[str]):
         self.path = Path(path)
+        self.surprise_judge = None  # H2：意外度判定者（fn(candidate, instances) -> {"surprising", ...}）；None = 没人判，保守留在整理层
+        # 进程内每个目录第一次使用时清一次崩溃残留的临时文件（之后每次写入前再清）。
+        key = str(self.path.parent)
+        if key not in _SWEPT_DIRS:
+            _SWEPT_DIRS.add(key)
+            self._sweep_tmp()
+
+    def _sweep_tmp(self) -> None:
+        if not _journal.sweep_enabled():
+            return
+        try:
+            _journal.sweep_stale_tmp(self.path.parent)
+        except Exception:  # noqa: BLE001 - 清理失败绝不影响读写
+            pass
 
     @contextmanager
     def locked(self):
@@ -283,7 +309,7 @@ class ProcessMemoryStore:
                     active.pop(key, None)
                     fcntl.flock(handle, fcntl.LOCK_UN)
 
-    def _read(self) -> dict[str, Any]:
+    def _read_base(self) -> dict[str, Any]:
         try:
             value = json.loads(self.path.read_text(encoding="utf-8"))
             if isinstance(value, dict) and isinstance(value.get("records"), list):
@@ -292,16 +318,23 @@ class ProcessMemoryStore:
             pass
         return {"schema": SCHEMA_VERSION, "records": [], "profiles": {}, "updated_at": _now()}
 
+    def _read(self) -> dict[str, Any]:
+        """基线 + 增量日志（若有）。先读日志再读基线：压实夹在两次读取之间时只会重复（按 id 去重），不会漏。"""
+        commits = _journal.read_commits(self.path)
+        return _journal.merge_into(self._read_base(), commits)
+
     def _read_strict(self) -> dict[str, Any]:
-        """写路径专用读取：文件存在、非空却解析失败时抛错，而不是退回空库——否则下一次写入会把整库覆盖成一条。"""
+        """写路径专用读取：文件存在、非空却解析失败时抛错，而不是退回空库——否则下一次写入会把整库覆盖成一条。
+        判断只看基线：基线损坏时不能因为日志里还有几条就当作"可读"而把基线覆盖掉。"""
         try:
             size = self.path.stat().st_size
         except OSError:
             size = 0
-        value = self._read()
+        commits = _journal.read_commits(self.path)
+        value = self._read_base()
         if size > 0 and not value.get("records") and not self._parses():
             raise ValueError("process_memory_store_unreadable")
-        return value
+        return _journal.merge_into(value, commits)
 
     def _parses(self) -> bool:
         try:
@@ -313,6 +346,7 @@ class ProcessMemoryStore:
     @serialized_mutation
     def _write(self, value: dict[str, Any], *, appended: dict[str, Any] | None = None) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
+        self._sweep_tmp()
         value["updated_at"] = _now()
         prev_stat = _psv._stat_of(self.path) if _psv.view_enabled() else None
         fd, temp = tempfile.mkstemp(prefix="process-memory-", suffix=".tmp", dir=str(self.path.parent))
@@ -328,8 +362,46 @@ class ProcessMemoryStore:
                 os.unlink(temp)
             except FileNotFoundError:
                 pass
+        # 调用方传入的是已并入日志的完整状态，基线现在包含日志里的全部内容；日志可以删了。
+        # 在替换之后才删：中途被杀只会留下"已并入基线"的日志，读取时按 id 去重。
+        if _journal.journal_path(self.path).exists():
+            _journal._fsync_dir(self.path.parent)
+            _journal.remove_journal(self.path)
         if _psv.view_enabled():
             self._view_after_write(value, appended, prev_stat)
+
+    def compact_journal(self) -> dict[str, Any]:
+        """把增量日志压实回 records.json（原子替换），返回统计。没有日志时什么也不做。"""
+        with self.locked():
+            before = _journal.journal_size(self.path)
+            if not before:
+                return {"compacted": False, "journal_bytes": 0}
+            data = self._read_strict()
+            started = time.time()
+            self._write(data)
+            return {"compacted": True, "journal_bytes": before, "records": len(data["records"]), "seconds": round(time.time() - started, 3)}
+
+    def _journal_commit(self, records: list[dict[str, Any]], profiles: dict[str, Any] | None = None) -> None:
+        """增量写：只往日志追加一行并 fsync，不读也不重写基线。须在存储锁内调用。"""
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self._sweep_tmp()
+        prev_stat = _psv._stat_of(self.path) if _psv.view_enabled() else None
+        view_total = None
+        if prev_stat is not None and len(records) == 1 and not profiles:
+            try:
+                view = _psv.SearchView(_psv.view_path_for(self.path), self.path)
+                if view.is_current():
+                    view_total = view.total()
+            except Exception:  # noqa: BLE001
+                view_total = None
+        _journal.append_commit(self.path, records, profiles, at=_now())
+        if view_total is not None:
+            try:
+                _psv.SearchView(_psv.view_path_for(self.path), self.path).append_one(records[0], index=view_total, expected_prev=prev_stat)
+            except Exception:  # noqa: BLE001 - 视图是派生物；失败时下次检索按（大小，mtime）自愈重建
+                pass
+        if _journal.journal_size(self.path) >= _journal.compact_threshold_bytes():
+            self.compact_journal()
 
     def _view_after_write(self, value: dict[str, Any], appended: dict[str, Any] | None, prev_stat: tuple[int, int] | None) -> None:
         """可检索视图随写入增量维护；任何失败都不影响写入，下次读取靠（大小，mtime）校验自愈。"""
@@ -340,6 +412,13 @@ class ProcessMemoryStore:
             view.rebuild(value["records"], value.get("profiles") or {})
         except Exception:  # noqa: BLE001 - 视图是派生物，不能拖垮原始层写入
             pass
+
+    @staticmethod
+    def _projected(row: Any) -> dict[str, Any]:
+        try:
+            return normalize_record(row)
+        except (TypeError, ValueError):
+            return project_task_outcome(row)
 
     def all(self) -> list[dict[str, Any]]:
         projected = []
@@ -396,10 +475,25 @@ class ProcessMemoryStore:
 
     @serialized_mutation
     def _append(self, record: dict[str, Any]) -> dict[str, Any]:
+        if _journal.journal_enabled():
+            if self.path.exists():  # 全新库没有基线：只有日志，读取时合并，压实时才生成基线
+                self._guard_base_readable()
+            self._journal_commit([record])
+            return record
         data = self._read_strict()
         data["records"].append(record)
         self._write(data, appended=record)
         return record
+
+    def _guard_base_readable(self) -> None:
+        """日志写入不读 65 MB 基线，只做廉价检查：基线存在且非空，但开头不是一个 JSON 对象，就拒绝写入。"""
+        try:
+            with self.path.open("rb") as handle:
+                head = handle.read(64).lstrip()
+        except OSError:
+            return
+        if head and not head.startswith(b"{"):
+            raise ValueError("process_memory_store_unreadable")
 
     @serialized_mutation
     def set_drift_status(self, process_memory_id: str, drift_status: str, verification_evidence: list[Any] | None = None) -> dict[str, Any]:
@@ -447,7 +541,45 @@ class ProcessMemoryStore:
     def record_trajectory(self, record: dict[str, Any]) -> dict[str, Any]:
         identity = record.get("process_memory_id") or _id("trace")
         value = normalize_record({**record, "process_memory_id": identity, "kind": "trace", "maturity": "observed", "source_trace_ids": record.get("source_trace_ids") or [identity]})
+        return self._route_append(record, value)
+
+    def _route_append(self, source: dict[str, Any], value: dict[str, Any]) -> dict[str, Any]:
+        """H8：开关打开时，外部文本、未验证的助手自述写进旁边的非可信分区（默认检索看不到），其余照旧。"""
+        if _trust_routing_enabled():
+            from . import process_staging as _staging
+            trust, reason = _staging.classify_trust({**source, **{k: v for k, v in value.items() if k not in source}})
+            if trust == "untrusted":
+                return _staging.untrusted_store_for(self)._append({**value, "trust": "untrusted", "untrusted_reason": reason})
         return self._append(value)
+
+    def search_untrusted(self, query: str, **kwargs: Any) -> dict[str, Any]:
+        """显式查看非可信分区（默认检索不跨区）。参数同 search_page。"""
+        from . import process_staging as _staging
+        return _staging.untrusted_store_for(self).search_page(query, **kwargs)
+
+    def confirm_untrusted(self, process_memory_id: str, verification_evidence: list[Any]) -> dict[str, Any]:
+        """经独立验证后转正：在可信库追加一条同 id 的记录（带 promoted_from_untrusted 与验证证据），
+        非可信分区里的原记录标为 promoted（不删除）。没有独立验证者就拒绝。"""
+        from . import process_staging as _staging
+        evidence = _list(verification_evidence)
+        if not _has_verifier(evidence):
+            raise ValueError("verification_evidence_required")
+        other = _staging.untrusted_store_for(self)
+        with other.locked():
+            data = other._read_strict()
+            row = next((r for r in data["records"] if r.get("process_memory_id") == process_memory_id), None)
+            if row is None:
+                raise ValueError("process_memory_record_not_found")
+            if row.get("status") == "promoted":
+                raise ValueError("untrusted_record_already_promoted")
+            trusted = {k: v for k, v in row.items() if k not in {"trust", "untrusted_reason", "status"}}
+            trusted.update({"verification_evidence": list(row.get("verification_evidence") or []) + evidence, "promoted_from_untrusted": True,
+                            "trust": "verified_after_untrusted", "updated_at": _now()})
+            result = self._append(normalize_record(trusted))
+            row["status"] = "promoted"
+            row["promoted_at"] = _now()
+            other._write(data)
+        return result
 
     @serialized_mutation
     def auto_promote_verified_process(self, *, limit: int = 100, allow_episodes: bool = True, allow_patterns: bool = True) -> dict[str, int]:
@@ -457,10 +589,13 @@ class ProcessMemoryStore:
         but a trace must carry an independent verifier receipt.  The resulting
         records remain shadow/candidate until transfer and rollout gates pass.
         """
-        records = self.all()
+        raw_rows = self._read().get("records") or []
+        # 只规范化真正用到的行（最近 limit 条 trace、全部 episode/pattern）；其余约 98% 的回执不必逐条规范化。
+        records = [self._projected(row) if (row.get("kind") if isinstance(row, dict) else None) in {"episode", "pattern"} else row for row in raw_rows]
         episode_sources = {str(source) for row in records if row.get("kind") == "episode" for source in row.get("source_trace_ids") or []}
         added_episodes = 0
-        for trace in [row for row in records if row.get("kind") == "trace"][-max(1, int(limit)):]:
+        traces = [row for row in records if isinstance(row, dict) and row.get("kind") == "trace"][-max(1, int(limit)):]
+        for trace in [self._projected(row) for row in traces]:
             if not allow_episodes:
                 continue
             trace_id = str(trace.get("process_memory_id"))
@@ -478,7 +613,8 @@ class ProcessMemoryStore:
                 "auto_derived": True,
             })
             added_episodes += 1
-        refreshed = self.all()
+        # 没有新增 episode 时存储没变，不必再整库读一遍（旧行为每次调用都读两遍）。
+        refreshed = self.all() if added_episodes else [row for row in records if isinstance(row, dict) and row.get("kind") in {"episode", "pattern"}]
         groups: dict[tuple[str, ...], list[dict[str, Any]]] = {}
         for row in refreshed:
             if row.get("kind") != "episode" or row.get("maturity") not in {"verified", "replicated", "generalized"}:
@@ -506,7 +642,7 @@ class ProcessMemoryStore:
     @serialized_mutation
     def record_process_observation(self, observation: dict[str, Any]) -> dict[str, Any]:
         value = normalize_record({**observation, "kind": "process_observation", "maturity": "observed", "outcome": observation.get("outcome") or "ambiguous", "source_trace_ids": observation.get("source_trace_ids") or [f"historical:{observation.get('primary_context', {}).get('session_id', 'unknown')}:{observation.get('observation_key', _id('observation'))}"], "intervention_level": "observe"})
-        return self._append(value)
+        return self._route_append(observation, value)
 
     @serialized_mutation
     def record_process_draft(self, draft: dict[str, Any]) -> dict[str, Any]:
@@ -547,7 +683,8 @@ class ProcessMemoryStore:
             raise ValueError("pattern_requires_verified_episodes")
         traces = [trace_id for item in records for trace_id in item.get("source_trace_ids") or []]
         payload = self._promoted_payload(records, payload)
-        return self._append(normalize_record({**payload, "kind": "pattern", "maturity": "replicated", "task_archetype": records[0].get("task_archetype"), "process_dimensions": records[0].get("process_dimensions"), "phase": records[0].get("phase", "reflect"), "outcome": "recovered", "source_trace_ids": sorted(set(traces)), "derived_from": episode_ids, "verification_evidence": [{"verifier_kind": "episode_replication", "status": "passed", "ids": episode_ids}], "process_memory_id": _id("pattern")}))
+        record = normalize_record({**payload, "kind": "pattern", "maturity": "replicated", "task_archetype": records[0].get("task_archetype"), "process_dimensions": records[0].get("process_dimensions"), "phase": records[0].get("phase", "reflect"), "outcome": "recovered", "source_trace_ids": sorted(set(traces)), "derived_from": episode_ids, "verification_evidence": [{"verifier_kind": "episode_replication", "status": "passed", "ids": episode_ids}], "process_memory_id": _id("pattern")})
+        return self._append(self._with_version_fields(record))
 
     @serialized_mutation
     def promote_skill(self, pattern_ids: list[str], payload: dict[str, Any]) -> dict[str, Any]:
@@ -556,7 +693,40 @@ class ProcessMemoryStore:
             raise ValueError("skill_requires_replicated_patterns")
         traces = [trace_id for item in records for trace_id in item.get("source_trace_ids") or []]
         payload = self._promoted_payload(records, payload)
-        return self._append(normalize_record({**payload, "kind": "skill", "maturity": "verified", "task_archetype": records[0].get("task_archetype"), "process_dimensions": records[0].get("process_dimensions"), "phase": records[0].get("phase", "reflect"), "outcome": "correct", "source_trace_ids": sorted(set(traces)), "derived_from": pattern_ids, "verification_evidence": [{"verifier_kind": "pattern_replication", "status": "passed", "ids": pattern_ids}], "process_memory_id": _id("skill")}))
+        gate_verdict = None
+        if _gate.gate_enabled():
+            gate_verdict = _gate.gate_for_skill_promotion(self.all(), records, judge=self.surprise_judge)
+            self._log_gate({"at": _now(), "pattern_ids": [str(i) for i in pattern_ids], **gate_verdict.as_dict()})
+            if gate_verdict.layer != "skill":
+                # 不丢：来源 pattern/episode/trace 都原样在库里；这里不新建技能，只返回结论并留痕。
+                return {"held_by_distill_gate": True, "layer": gate_verdict.layer, "decision": gate_verdict.decision,
+                        "reasons": gate_verdict.reasons, "source_ids": [str(i) for i in pattern_ids], "gate": gate_verdict.as_dict()}
+            payload = {**payload, "distill_gate": gate_verdict.as_dict()}
+        record = normalize_record({**payload, "kind": "skill", "maturity": "verified", "task_archetype": records[0].get("task_archetype"), "process_dimensions": records[0].get("process_dimensions"), "phase": records[0].get("phase", "reflect"), "outcome": "correct", "source_trace_ids": sorted(set(traces)), "derived_from": pattern_ids, "verification_evidence": [{"verifier_kind": "pattern_replication", "status": "passed", "ids": pattern_ids}], "process_memory_id": _id("skill")})
+        return self._append(self._with_version_fields(record))
+
+    def _with_version_fields(self, record: dict[str, Any]) -> dict[str, Any]:
+        """H1：开关打开时给新技能/模式补谱系、版本号与 supersedes（上一版本原样保留，可用 rollback_to_version 回滚）。"""
+        if not _layers.layer_fields_enabled():
+            return record
+        fields = _layers.layer_fields_for_new_record(self.all(), record, enabled=True)
+        merged = {**record, **{k: v for k, v in fields.items() if k != "supersedes"}}
+        if fields.get("supersedes"):
+            merged["supersedes"] = list(dict.fromkeys([*(record.get("supersedes") or []), *fields["supersedes"]]))
+        return merged
+
+    def rollback_to_version(self, lineage: str, target_version: int, *, reason: str = "", kind: str = "skill") -> dict[str, Any]:
+        """把技能（或 pattern）谱系回滚到指定版本：更高版本标 rolled_back，目标版本恢复；不删除任何版本，幂等。"""
+        return _layers.rollback_skill_lineage(self, lineage, int(target_version), reason=reason, kind=kind)
+
+    def _log_gate(self, entry: dict[str, Any]) -> None:
+        """提炼门槛的每次裁决追加一行到 <库>.distill-gate.jsonl（留痕，不进检索，不影响写入成败）。"""
+        try:
+            path = self.path.with_name(self.path.stem + ".distill-gate.jsonl")
+            with path.open("a", encoding="utf-8") as handle:
+                handle.write(json.dumps(entry, ensure_ascii=False) + "\n")
+        except OSError:
+            pass
 
     @serialized_mutation
     def record_skill_candidate(self, pattern_ids: list[str], payload: dict[str, Any]) -> dict[str, Any]:
@@ -767,6 +937,9 @@ class ProcessMemoryStore:
         result = normalize_record({"kind": "capability_observation", "phase": str(observation.get("phase") or "observe"), "outcome": outcome, "maturity": "verified", "model_profile": {"family": observation.get("model_family"), "version": observation.get("model_version")}, "task_archetype": [str(observation.get("task_archetype") or "other")], "verification_evidence": evidence, "evidence_refs": _list(observation.get("evidence_refs")), "observation_scope": observation.get("verification_scope") or "task_result", "sample_id": observation.get("sample_id"), "profile": old, "bank_id": observation.get("bank_id"), "primary_context": dict(observation.get("primary_context") or {})})
         # Sample receipt and aggregate commit together. A crash cannot leave
         # a counted sample without its idempotency/source receipt.
+        if _journal.journal_enabled():
+            self._journal_commit([result], {key: old})
+            return result
         data['records'].append(result)
         self._write(data)
         return result

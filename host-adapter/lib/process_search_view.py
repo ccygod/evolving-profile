@@ -28,6 +28,8 @@ from collections import Counter
 from pathlib import Path
 from typing import Any, Iterable
 
+from . import process_journal as _journal
+
 RULES_VERSION = "noise-rules.v1"
 
 # 规则 R1：形如 `tool=<工具名>; outcome=<结局>[; task_verification=<状态>]` 的整行回执。
@@ -118,11 +120,9 @@ CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
 
 
 def _stat_of(path: Path) -> tuple[int, int] | None:
-    try:
-        st = os.stat(path)
-    except OSError:
-        return None
-    return st.st_size, st.st_mtime_ns
+    """源文件的（大小，mtime）。records.json 旁若有增量日志（process_journal），把日志算进去：
+    日志追加后视图即视为过期，由写入方增量维护或下次检索重建。没有日志时与旧行为一致。"""
+    return _journal.combined_stat(path)
 
 
 class SearchView:
@@ -141,6 +141,20 @@ class SearchView:
     # ---- 元数据 ----
     def _meta(self, conn: sqlite3.Connection) -> dict[str, str]:
         return dict(conn.execute("SELECT key, value FROM meta").fetchall())
+
+    def total(self) -> int | None:
+        """视图当前记录的总行数；视图不存在或不可读时为 None。"""
+        if not self.path.exists():
+            return None
+        try:
+            conn = sqlite3.connect(f"file:{self.path}?mode=ro", uri=True, timeout=30)
+            try:
+                row = conn.execute("SELECT value FROM meta WHERE key='total'").fetchone()
+            finally:
+                conn.close()
+        except sqlite3.Error:
+            return None
+        return int(row[0]) if row and row[0] is not None else None
 
     def is_current(self) -> bool:
         """视图存在、规则版本一致、且记录的源文件（大小，mtime）与现在一致。无锁，只读。"""
