@@ -100,6 +100,81 @@ class DedupeTest(GovernanceBase):
         self.assertTrue(real["ok"], real)
 
 
+def _big_body(n=40):
+    """虚构的大文档：每句都不同，避免模板句互相覆盖。"""
+    topics = ["咖啡烘焙", "茶叶发酵", "面团醒发", "酸奶培养", "泡菜腌制", "葡萄酒陈酿", "奶酪熟成", "酱油晒制"]
+    return "\n".join(f"## 小节{i}\n{topics[i % 8]}第{i}批记录：温度{20 + i}度、湿度{40 + i}%、时长{3 + i}小时，结论是{chr(0x4e00 + i * 7)}{chr(0x4e00 + i * 13)}类型。" for i in range(n))
+
+
+class DedupeAddedFragmentTest(GovernanceBase):
+    """融合分支按"新增片段"判定：大文档追加几百字不能被误判成空修订；真重复仍被驳回并指出重复于哪篇哪节。"""
+
+    def setUp(self):
+        super().setUp()
+        self.big = "# 大文档\n\n" + _big_body()  # 与 _doc() 写出的正文一致（含标题行）
+        (self.vault / "wiki/大文档.md").write_text(f"---\nid: kb-20261201-010\ntype: concept\nstatus: active\nsources: []\n---\n{self.big}\n", encoding="utf-8")
+        (self.vault / "wiki/另一篇.md").write_text(_doc("kb-20261201-011", "另一篇", "## 对照\n烘焙炉的预热必须在豆子入锅前十五分钟完成，否则第一锅温度曲线失真。\n预热完成后要用探针复测炉膛四角温差。"), encoding="utf-8")
+        self.kp.index_build(full=True, vectors=False)
+        self.switch(dedupe_enabled=True)
+        self.docs = self.gov.load_docs(self.kp)
+
+    def check(self, body, target="kb-20261201-010"):
+        return self.gov.dedupe_check(self.kp, "t", body, target_kb_id=target, docs=self.docs)
+
+    def test_large_document_with_appended_text_is_not_empty_revision(self):
+        appended = "\n".join(f"追加第{i}条：全新的虚构发现，涉及{chr(0x5000 + i * 11)}{chr(0x5100 + i * 5)}装置在第{i}轮试验中的读数与偏差说明。" for i in range(8))
+        self.assertIsNone(self.check(self.big + "\n" + appended))
+
+    def test_single_new_sentence_in_big_document_passes(self):
+        self.assertIsNone(self.check(self.big + "\n补充：新引入的虚构鳞茎干燥工序必须单独记录湿度曲线。"))
+
+    def test_deletion_only_revision_passes(self):
+        self.assertIsNone(self.check("\n".join(self.big.splitlines()[:-6])))
+
+    def test_partial_duplicate_with_one_new_sentence_passes(self):
+        body = self.big + "\n预热完成后要用探针复测炉膛四角温差。\n另外新增一条完全没出现过的虚构结论：腌缸封口蜡需要每周检查一次。"
+        self.assertIsNone(self.check(body))
+
+    def test_ten_true_duplicates_are_rejected(self):
+        lines = self.big.splitlines()
+        dup_other = "预热完成后要用探针复测炉膛四角温差。\n烘焙炉的预热必须在豆子入锅前十五分钟完成，否则第一锅温度曲线失真。"
+        cases = {
+            "merge-identical": self.big,
+            "merge-whitespace-only": self.big.replace("\n", "\n\n"),
+            "merge-punct-only": self.big.replace("，", ", ").replace("：", ": "),
+            "merge-reordered": "\n".join(reversed(lines)),
+            "merge-added-line-already-in-doc": self.big + "\n" + lines[3],
+            "merge-added-from-other-doc": self.big + "\n" + dup_other,
+            "merge-added-from-other-doc-edited": self.big + "\n" + dup_other.replace("必须", "务必"),
+            "merge-added-repeated-twice": self.big + "\n" + lines[5] + "\n" + lines[9],
+        }
+        for name, body in cases.items():
+            with self.subTest(name):
+                v = self.check(body)
+                self.assertIsNotNone(v, name)
+                self.assertTrue(v["reason"])
+        # 新文档整段照抄（含轻微改字）与抄一个片段
+        for name, body in {"new-copy": self.big, "new-copy-edited": self.big.replace("度", "℃", 3)}.items():
+            with self.subTest(name):
+                v = self.gov.dedupe_check(self.kp, "t", body, docs=self.docs)
+                self.assertIsNotNone(v, name)
+                self.assertEqual(v["duplicate_of"], "tv:wiki/大文档.md")
+
+    def test_rejection_points_at_document_and_section(self):
+        v = self.check(self.big + "\n预热完成后要用探针复测炉膛四角温差。\n烘焙炉的预热必须在豆子入锅前十五分钟完成，否则第一锅温度曲线失真。")
+        self.assertEqual(v["duplicate_of"], "tv:wiki/另一篇.md")
+        self.assertEqual(v["matches"][0]["section"], "对照")
+        self.assertIn("另一篇.md", v["reason"])
+        self.assertIn("对照", v["reason"])
+
+    def test_propose_integration_uses_new_logic(self):
+        dup = self.kp.propose("空改", self.big, host="claude", target_kb_id="kb-20261201-010")
+        self.assertFalse(dup["ok"])
+        self.assertTrue(dup["auto_rejected"])
+        ok = self.kp.propose("追加", self.big + "\n追加一条完全没出现过的虚构规则：晾晒架每月翻转一次以免变形。", host="claude", target_kb_id="kb-20261201-010")
+        self.assertTrue(ok["ok"], ok)
+
+
 class RouteTest(GovernanceBase):
     def test_off_by_default_no_ledger(self):
         res = self.kp.propose("新文档", "咖啡豆的烘焙曲线与产地风味对照，浅烘更酸，深烘更苦，需要记录水温与时间长度。", host="claude")
