@@ -1,7 +1,7 @@
 import datetime as dt
 import unittest
 
-from lib.coverage_intent import TZ, detect, instruction, resolve_window
+from lib.coverage_intent import TZ, detect, instruction, resolve_window, weak_hint
 
 NOW = dt.datetime(2026, 11, 21, 10, 0, tzinfo=TZ)  # Saturday
 
@@ -79,3 +79,84 @@ class CoverageIntentTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DateVersusNumberTest(unittest.TestCase):
+    """小数区间、版本号、比例、计量不是日期（线上误判："重写 1.4–1.9 秒" 被读成 1 月 4 日到 1 月 9 日）。"""
+
+    def window(self, text):
+        return resolve_window(text, NOW)
+
+    def test_decimal_ranges_with_units_are_not_dates(self):
+        for text in ("实测一次重写 1.4–1.9 秒", "耗时 1.4-1.9 倍", "延迟 2.1~2.8 ms", "占比 3.5-4.2%", "体积 1.2-1.8GB",
+                     "做了 1.5-3 万元的预算", "评分 4.1–4.8 分", "约 2.5-3.5 个月后", "共 1.1-1.9 版"):
+            self.assertIsNone(self.window(text), text)
+            self.assertIsNone(detect(text + "，帮我整理一下方案", NOW), text)
+
+    def test_versions_scores_and_ratios_are_not_dates(self):
+        for text in ("升级到 v1.4-1.9 之间的版本", "模型 GPT 5.2-5.3 对比", "比分 3-1 到 5-2", "命中率 3/5 到 4/5",
+                     "IP 192.168.1.1-5", "12-17", "3/5", "版本 11.3.2-11.3.5"):
+            self.assertIsNone(self.window(text), text)
+
+    def test_dotted_range_needs_date_context(self):
+        self.assertEqual((self.window("从 11.15 到 11.21 做了什么") or {}).get("start"), "2026-11-15")
+        self.assertEqual((self.window("2026年的 1.4–1.9 之间做了什么") or {}).get("start"), "2026-01-04")
+        self.assertEqual((self.window("11.15-11.21 之间的会话") or {}).get("start"), "2026-11-15")
+        self.assertIsNone(self.window("重写 1.4–1.9"))
+
+    def test_slash_and_hyphen_dates(self):
+        self.assertEqual((self.window("11-15到11-21 做了什么") or {}).get("end"), "2026-11-21")
+        self.assertEqual((self.window("11/15~11/21 的工作") or {}).get("end"), "2026-11-21")
+        self.assertIsNone(self.window("比例 3/5 到 7"))
+
+    def test_single_date_guards(self):
+        self.assertIsNone(self.window("去 5月3号楼 看看"))
+        self.assertIsNone(self.window("版本号 1.5月份"))
+        self.assertEqual(self.window("2026-12-10 那天做了什么")["start"], "2026-12-10")
+        self.assertIsNone(self.window("编号 12026-12-10"))
+
+    def test_duration_phrases_are_not_windows(self):
+        for text in ("这个功能花了 3 个月的时间", "用了 2 周的时间", "每 3 天的备份", "第 3 天的数据", "最近邻搜索", "今日头条的方案", "上周期的数据"):
+            self.assertIsNone(self.window(text), text)
+        self.assertIsNotNone(self.window("最近 3 个月做了什么"))
+        self.assertIsNotNone(self.window("梳理 3 个月的工作"))
+        self.assertIsNotNone(self.window("近 3 月内做的事"))
+
+    def test_month_duration_prefix(self):
+        self.assertEqual(self.window("近3月内的项目")["end"], "2026-11-21")  # 时长，不是 3 月份
+        self.assertEqual(self.window("3月份的项目")["start"], "2026-03-01")
+
+    def test_the_online_false_positive_no_longer_routes_exhaustive(self):
+        self.assertIsNone(detect("实测一次重写 1.4–1.9 秒，这个结果说明什么工作量", NOW))
+
+
+class QuotedContentTest(unittest.TestCase):
+    REPORT = ('<agent-message from="abc123"> [Subagent hand-back] The text below is the final report. '
+              '2026-12-10 盘点了所有会话，梳理出本周的工作 </agent-message>')
+
+    def test_pure_subagent_report_is_weak_not_strong(self):
+        c = detect(self.REPORT, NOW)
+        self.assertEqual(c["strength"], "weak")
+        self.assertIn("agent-message", c["quoted_kinds"])
+        self.assertIn("不是用户本轮的要求", weak_hint(c))
+
+    def test_user_words_after_quoted_block_stay_strong(self):
+        c = detect(self.REPORT + " 帮我梳理上周做了哪些工作", NOW)
+        self.assertEqual(c["strength"], "strong")
+
+    def test_user_words_without_trigger_plus_quoted_trigger_is_weak(self):
+        c = detect('<pasted_content id="1">梳理一下 2026-12-10 做了什么</pasted_content id="1"> 你觉得它对吗', NOW)
+        self.assertEqual(c["strength"], "weak")
+
+    def test_other_session_message_counts_as_user_text(self):
+        c = detect('<cross-session-message from="x"> 梳理上周做了哪些工作 </cross-session-message>', NOW)
+        self.assertEqual(c["strength"], "strong")
+
+    def test_unclosed_wrapper_is_quoted_and_plain_text_unchanged(self):
+        self.assertEqual(detect("<task-notification> 梳理上周做了哪些工作", NOW)["strength"], "weak")
+        self.assertEqual(detect("梳理上周做了哪些工作", NOW)["strength"], "strong")
+
+    def test_long_fence_is_quoted_short_fence_is_not(self):
+        long_fence = "```\n" + "梳理上周做了哪些工作 " * 40 + "\n```"
+        self.assertEqual(detect("看看这段输出 " + long_fence, NOW)["strength"], "weak")
+        self.assertEqual(detect("梳理上周做了哪些工作 ```x = 1```", NOW)["strength"], "strong")

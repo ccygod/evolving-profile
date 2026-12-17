@@ -1620,6 +1620,15 @@ def record_memory_route_probe(hook_input: dict, prompt: str, config: dict, invoc
         normalized=" ".join(str(prompt or "").split())
         guidance_task=((ENTRY_GUIDANCE_RECEIPT or {}).get('request') or {}).get('task') or {}
         route_query=normalized
+        quoted_kinds=[]
+        try:
+            # 被转述内容（子智能体报告、粘贴、工具输出）不当用户意图：路由判定只看用户原话；原话几乎为空时才用全文
+            from lib.coverage_intent import split_quoted
+            own,quoted_kinds=split_quoted(normalized)
+            if quoted_kinds and len(own)>=4:
+                route_query=own
+        except Exception:
+            quoted_kinds=[]
         if guidance_task.get('continuation') and str(guidance_task.get('context_summary') or '').strip():
             route_query += '\n必要前文：' + str(guidance_task.get('context_summary'))[:2000]
         status_url=str(config.get('memoryRouteStatusUrl') or os.environ.get('EVOLVING_PROFILE_STATUS_API_URL') or 'http://127.0.0.1:12098').rstrip('/')
@@ -1633,6 +1642,8 @@ def record_memory_route_probe(hook_input: dict, prompt: str, config: dict, invoc
                    "reason":"目录探针不可用；Codex仍按当前上下文和记忆说明判断。","matched_nodes":[],"catalog_hints":[],
                    "catalog_probe":{"status":"unavailable","candidate_count":None,"matched_entities":[],"error_type":type(error).__name__},
                    "confidence":0.0,"requires_receipt":True,"agent_may_override":True}
+        if quoted_kinds:
+            value['prompt_quoted']=quoted_kinds
         value.update(check_id=invocation_id,raw_prompt=normalized,tool='memory_check',bank_detail_read=False,
             prompt_binding={"session_id":hook_input.get("session_id"),"turn_id":hook_input.get("turn_id"),"hook_invocation_id":invocation_id,
                             "prompt_fingerprint":hashlib.sha256(normalized.encode()).hexdigest()[:16],"prompt_preview":normalized[:600]})
@@ -1649,6 +1660,17 @@ def _coverage_instruction(contract) -> str:
         return instruction(contract)
     except Exception:
         return "这是时间段/盘点类问题：先调用 ep_exhaustive_search 获取全量分组与总数，再用 recall/research 补细节。"
+
+
+def _own_text(value: dict) -> str:
+    """提问里用户原话的部分（去掉被转述内容）；拿不准时用全文。"""
+    text=str(value.get('raw_prompt') or value.get('query') or '')
+    try:
+        from lib.coverage_intent import split_quoted
+        own,kinds=split_quoted(text)
+        return own if kinds and len(own)>=4 else text
+    except Exception:
+        return text
 
 
 def format_memory_route_context(value: dict) -> str:
@@ -1670,12 +1692,17 @@ def format_memory_route_context(value: dict) -> str:
         coverage=_coverage_detect(str(value.get('raw_prompt') or value.get('query') or ''))
     except Exception:
         coverage=None
+    weak_coverage=None
+    if coverage and coverage.get('strength')=='weak':
+        # 触发文字只在被转述内容里：不改路由，只加一条弱提示
+        weak_coverage,coverage=coverage,None
+        payload['coverage_hint']={'window':weak_coverage.get('window'),'source':'quoted','quoted_kinds':weak_coverage.get('quoted_kinds')}
     if coverage:
         payload['probe_route']=route
         payload['recommended_route']=route='exhaustive'
         payload['coverage_contract']={k:coverage.get(k) for k in ('window','inventory','time_zone')}
     elif route in ('recall','research'):
-        aligned=_aligned_route(str(value.get('raw_prompt') or value.get('query') or ''))
+        aligned=_aligned_route(_own_text(value))
         if aligned:
             payload['probe_route']=route
             payload['recommended_route']=route=aligned
@@ -1703,6 +1730,26 @@ def format_memory_route_context(value: dict) -> str:
         payload['route_enforcement'] = 'advisory'
         route_instruction = _advisory(route_instruction)
         tail_rule = '目录只用于判断是否需要历史读取，不是事实证据；目录未命中不等于Bank不存在。空的 system_probe 只代表没有候选注入，不等于已检索；以上路线只是提示，是否调用、调用哪个由你按证据缺口判断。'
+    if weak_coverage:
+        try:
+            from lib.coverage_intent import weak_hint
+            route_instruction += weak_hint(weak_coverage)
+        except Exception:
+            pass
+    quoted_only = False
+    try:
+        from lib.coverage_intent import split_quoted
+        _own, _kinds = split_quoted(str(value.get('raw_prompt') or value.get('query') or ''))
+        quoted_only = bool(_kinds) and len(_own) < 4
+        if quoted_only:
+            value = dict(value, prompt_quoted=_kinds)
+    except Exception:
+        quoted_only = False
+    if quoted_only and _route_enforcement() != 'advisory':
+        # 整条提问都是被转述内容：路由只作提示，不用"必须"级措辞
+        payload['route_enforcement'] = 'advisory'
+        payload['prompt_quoted'] = value.get('prompt_quoted')
+        route_instruction, tail_rule = _advisory(route_instruction), _advisory(tail_rule)
     try:
         from lib.instruction_entry import surface_mode, route_tool_names
         mode = surface_mode(hook_input=CURRENT_HOOK_INPUT)
