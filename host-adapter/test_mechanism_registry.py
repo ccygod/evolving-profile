@@ -202,3 +202,11 @@ def test_status_and_field_aliases(tmp_path):
     reg["sunset"]["auto_dormant"] = True
     mr.sunset_report(reg, today="2026-09-01", root=tmp_path, write=True)
     assert mr.list_rows(reg, root=tmp_path, today="2026-09-01")[0]["status"] == "dormant"
+
+
+def test_unwired_switches_are_labelled_with_a_reason():
+    """没有读取方的开关要在登记表里写明"未接线、翻了无效"，并说明启动时在哪里提示。"""
+    unwired = {m["id"]: m for m in REG["mechanisms"] if (m.get("wiring") or {}).get("status") == "unwired"}
+    assert {"kb_cadence", "utility_k5", "utility_k7", "utility_k8", "flywheel_j11_switches"} <= set(unwired)
+    for mid, m in unwired.items():
+        assert m["wiring"].get("effect_of_flipping") == "无" and "提示" in m["wiring"].get("note", ""), mid

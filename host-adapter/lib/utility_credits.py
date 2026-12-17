@@ -183,6 +183,8 @@ def demotion_candidates(store: CreditStore, cfg: dict) -> list[dict]:
     触线条件（全部满足）：样本 >= demotion.min_samples；累计分 <= 阈值；有害占比的 Wilson 下界 > 有益占比的上界。
     """
     d = cfg["demotion"]
+    if not d.get("suggest_enabled", True):  # 关掉就不出清单；默认开，与之前行为一致
+        return []
     by_mem: dict = {}
     for e in store.events():
         by_mem.setdefault(e["memory_id"], []).append(e)

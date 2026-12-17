@@ -10,6 +10,7 @@ from __future__ import annotations
 import datetime as _dt
 import json
 import re
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -51,10 +52,33 @@ STATUSES = ("active", "dormant_suggested", "dormant")
 KINDS = ("domain_invariant", "model_workaround", "unlabeled")
 
 
+# 翻了不会自动发生任何事的开关：启动时提示一次（每进程每开关一次）。
+UNWIRED_SWITCHES = {
+    "niche_profile_enabled": "J11 只留开关，没有实现",
+    "coalition_prune_enabled": "J11 只留开关，没有实现",
+    "gate_separation_enabled": "J4 分权已决定不做，只留开关",
+    "discover_enabled": "只有手动运行 flywheel-report.py 才读它，没有定时调用方",
+    "inject_audit_enabled": "只有手动调用 inject_audit 才读它，没有定时调用方",
+}
+_NOTICED: set = set()
+
+
+def notice_unwired(user_cfg: dict | None, *, stream=None) -> list[str]:
+    shown = []
+    for key, why in UNWIRED_SWITCHES.items():
+        if (user_cfg or {}).get(key) and key not in _NOTICED:
+            _NOTICED.add(key)
+            shown.append(key)
+            print(f"[EP] flywheel.{key} 已打开，但没有自动读取方：{why}；翻了不会自动改变任何行为。", file=stream or sys.stderr)
+    return shown
+
+
 def fcfg(cfg: dict | None = None) -> dict:
     out = json.loads(json.dumps(FW_DEFAULTS))
-    for k, v in ((cfg or {}).get("flywheel") or {}).items():
+    user = (cfg or {}).get("flywheel") or {}
+    for k, v in user.items():
         out[k] = v
+    notice_unwired(user)
     return out
 
 
