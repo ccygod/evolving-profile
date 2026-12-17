@@ -245,6 +245,12 @@ async def retrieve_semantic_bm25_combined_sql(
         updated_range_params.append(created_before)
         updated_range_clause += f" AND updated_at < ${_next_idx}"
         _next_idx += 1
+    # Lifecycle view (superseded / as_of): no bind params, "" when the feature is off.
+    # Imported here: the memories package imports this module.
+    from ..memories.lifecycle import lifecycle_clause
+
+    lifecycle_sql = lifecycle_clause("")
+    updated_range_clause += lifecycle_sql
 
     # --- Semantic UNION ALL arms (one per fact_type) ---
     # Each arm has its own ORDER BY ... LIMIT, enabling the partial HNSW indexes
@@ -353,6 +359,7 @@ async def retrieve_semantic_bm25_combined_sql(
             if created_before is not None:
                 fb_updated_clause += f" AND updated_at < ${fb_next_idx}"
                 fb_next_idx += 1
+            fb_updated_clause += lifecycle_sql
             fb_arms = [
                 dialect.build_semantic_arm(
                     table=table,
@@ -528,6 +535,11 @@ async def retrieve_temporal_combined_sql(
         updated_range_params.append(created_before)
         updated_range_clause += f" AND updated_at < ${_next_idx}"
         _next_idx += 1
+    # Lifecycle view on the entry points; the link spreading below gets it through
+    # UpdatedWindow.clause("mu").
+    from ..memories.lifecycle import lifecycle_clause
+
+    updated_range_clause += lifecycle_clause("")
 
     params: list = [query_emb_str, bank_id, start_date, end_date, semantic_threshold]
     if tags:

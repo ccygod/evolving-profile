@@ -6154,6 +6154,8 @@ class MemoryEngine(MemoryEngineInterface):
         _connection_budget: int | None = None,
         _quiet: bool = False,
         reranking: RecallReranking = "cross_encoder",
+        include_superseded: bool = False,
+        as_of: datetime | None = None,
     ) -> RecallResultModel:
         """
         Recall memories using N*4-way parallel retrieval (N fact types × 4 retrieval methods).
@@ -6200,6 +6202,13 @@ class MemoryEngine(MemoryEngineInterface):
                   extracting dates from ``query``. It ranks memories dated inside it
                   higher; it does not exclude memories dated outside it, and it does
                   nothing when the bank has ``enable_temporal_retrieval`` off.
+            include_superseded: With the memory-supersession feature on, recall hides
+                  memories that a later value superseded; True shows them too (for "what was
+                  it before" / "when did it change"). No effect with the feature off.
+            as_of: Read the bank as it stood at this instant: only memories known by then
+                  (``COALESCE(mentioned_at, created_at) <= as_of``), valid then, and not yet
+                  superseded then. A value superseded later is visible. Honoured even with
+                  the feature off, since only callers that ask for it pass one.
 
         Returns:
             RecallResultModel containing:
@@ -6330,40 +6339,52 @@ class MemoryEngine(MemoryEngineInterface):
                 semaphore_wait = time.time() - semaphore_wait_start
                 # Retry loop for connection errors
                 max_retries = 3
+                from .memories.lifecycle import LifecycleView, reset_lifecycle_view, set_lifecycle_view
+
                 for attempt in range(max_retries + 1):
                     try:
-                        result = await self._search_with_retries(
-                            bank_id,
-                            query,
-                            fact_type,
-                            thinking_budget,
-                            max_tokens,
-                            enable_trace,
-                            question_date,
-                            include_entities,
-                            max_entity_tokens,
-                            include_chunks,
-                            max_chunk_tokens,
-                            request_context,
-                            semaphore_wait=semaphore_wait,
-                            prefer_observations=prefer_observations,
-                            tags=tags,
-                            tags_match=tags_match,
-                            tag_groups=tag_groups,
-                            created_after=created_after,
-                            created_before=created_before,
-                            min_scores=min_scores,
-                            temporal_window=temporal_window,
-                            connection_budget=_connection_budget,
-                            quiet=_quiet,
-                            include_source_facts=include_source_facts,
-                            max_source_facts_tokens=max_source_facts_tokens,
-                            max_source_facts_tokens_per_observation=max_source_facts_tokens_per_observation,
-                            reranking=reranking,
-                            reranker_max_candidates=reranker_max_candidates,
-                            enable_temporal_retrieval=enable_temporal_retrieval,
-                            enable_graph_retrieval=enable_graph_retrieval,
+                        # Every retrieval arm reads the lifecycle view from this context.
+                        lifecycle_token = (
+                            set_lifecycle_view(LifecycleView(include_superseded=include_superseded, as_of=as_of))
+                            if (include_superseded or as_of is not None)
+                            else None
                         )
+                        try:
+                            result = await self._search_with_retries(
+                                bank_id,
+                                query,
+                                fact_type,
+                                thinking_budget,
+                                max_tokens,
+                                enable_trace,
+                                question_date,
+                                include_entities,
+                                max_entity_tokens,
+                                include_chunks,
+                                max_chunk_tokens,
+                                request_context,
+                                semaphore_wait=semaphore_wait,
+                                prefer_observations=prefer_observations,
+                                tags=tags,
+                                tags_match=tags_match,
+                                tag_groups=tag_groups,
+                                created_after=created_after,
+                                created_before=created_before,
+                                min_scores=min_scores,
+                                temporal_window=temporal_window,
+                                connection_budget=_connection_budget,
+                                quiet=_quiet,
+                                include_source_facts=include_source_facts,
+                                max_source_facts_tokens=max_source_facts_tokens,
+                                max_source_facts_tokens_per_observation=max_source_facts_tokens_per_observation,
+                                reranking=reranking,
+                                reranker_max_candidates=reranker_max_candidates,
+                                enable_temporal_retrieval=enable_temporal_retrieval,
+                                enable_graph_retrieval=enable_graph_retrieval,
+                            )
+                        finally:
+                            if lifecycle_token is not None:
+                                reset_lifecycle_view(lifecycle_token)
                         break  # Success - exit retry loop
                     except OperationCancelledError:
                         # Client disconnected — propagate to the HTTP layer (499);
@@ -6442,6 +6463,14 @@ class MemoryEngine(MemoryEngineInterface):
                         except Exception as hook_err:
                             logger.warning(f"Post-recall hook error (non-fatal): {hook_err}")
                     raise Exception(error_msg)
+
+            # Lifecycle annotations (source authority, supersession, conflicts, review marks).
+            # Only with the feature on, so the response is unchanged when it is off.
+            if result is not None and result.results:
+                from .memories.lifecycle import annotate_recall_results, supersession_enabled
+
+                if supersession_enabled():
+                    await annotate_recall_results(await self._get_pool(), bank_id, result.results, fq_table)
 
             # Call post-operation hook for success
             if self._operation_validator and result is not None:

@@ -419,6 +419,18 @@ class RecallRequest(BaseModel):
         "while the semantic, keyword and graph arms are unaffected — so memories dated outside the window "
         "are still returned. Ignored when the bank has temporal retrieval disabled.",
     )
+    include_superseded: bool = Field(
+        default=False,
+        description="With the memory-supersession feature on, memories replaced by a later value are hidden by "
+        "default; set true to include them (for 'what was it before' / 'when did it change'). Each result's "
+        "metadata says what it superseded or was superseded by (`ep_supersedes`, `ep_superseded_by`, "
+        "`ep_superseded_at`).",
+    )
+    as_of: datetime | None = Field(
+        default=None,
+        description="Read the bank as it stood at this instant: only memories known by then, valid then and "
+        "not yet superseded then. Unlike `temporal_window` this filters every retrieval arm.",
+    )
 
     @field_validator("query")
     @classmethod
@@ -4981,6 +4993,8 @@ def _register_routes(app: FastAPI):
                         tag_groups=request.tag_groups,
                         min_scores=request.min_scores,
                         temporal_window=request.temporal_window,
+                        include_superseded=request.include_superseded,
+                        as_of=request.as_of,
                     ),
                     operation="recall",
                     bank_id=bank_id,

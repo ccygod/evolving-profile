@@ -220,6 +220,12 @@ class UpdatedWindow:
             index += 1
         if self.before is not None:
             parts.append(f" AND {alias}.updated_at < ${index}")
+        # Lifecycle view (superseded / as_of) rides on the same clause so every graph
+        # expansion that honours the recall window also honours it. Renders "" when the
+        # supersession flag is off and no view was requested, keeping the SQL unchanged.
+        from ..memories.lifecycle import lifecycle_clause
+
+        parts.append(lifecycle_clause(alias))
         return "".join(parts)
 
     @property
