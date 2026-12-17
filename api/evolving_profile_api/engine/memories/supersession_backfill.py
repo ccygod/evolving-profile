@@ -24,6 +24,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import uuid
 from collections import defaultdict
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -361,11 +362,14 @@ async def apply_decisions(
 ) -> dict[str, int]:
     """Write (b) verdicts produced elsewhere (``{"old","new","verdict","reason"}`` per line).
 
-    Every verdict still goes through :func:`.supersession_rules.decide` (authority + recency
-    gate). Pairs not present in the current candidate list are refused.
+    Every verdict goes through the backlog protections
+    (:func:`.supersession_adjudicate.backlog_guard`, B6) and then
+    :func:`.supersession_rules.decide` (authority + recency + coverage gate), with the full row
+    texts. Pairs not present in the current candidate list are refused.
     """
-    from .supersession_pass import PassStats, record_decision
-    from .supersession_rules import CandidatePair, MemoryRow
+    from .supersession_adjudicate import backlog_guard
+    from .supersession_pass import PassStats, record_decision, row_to_memory
+    from .supersession_rules import CandidatePair
 
     stats = PassStats(batch_id=new_batch_id("backfill-value"))
     refused = 0
@@ -377,26 +381,33 @@ async def apply_decisions(
                     refused += 1
                     continue
                 rows = await conn.fetch(
-                    f"SELECT id, mentioned_at, created_at FROM {fq_table('memory_units')} WHERE bank_id = $1 AND id = ANY($2::uuid[])",
+                    f"SELECT id, text, fact_type, metadata, mentioned_at, created_at, occurred_start "
+                    f"FROM {fq_table('memory_units')} WHERE bank_id = $1 AND id = ANY($2::uuid[])",
                     bank_id,
-                    [vp.old_id, vp.new_id],
+                    [uuid.UUID(vp.old_id), uuid.UUID(vp.new_id)],
                 )
-                known = {str(r["id"]): r["mentioned_at"] or r["created_at"] for r in rows}
+                found = {str(r["id"]): row_to_memory(r) for r in rows}
+                if vp.old_id not in found or vp.new_id not in found:
+                    refused += 1
+                    continue
                 pair = CandidatePair(
-                    old=MemoryRow(vp.old_id, vp.old_brief, "world", known.get(vp.old_id), vp.old_authority),
-                    new=MemoryRow(vp.new_id, vp.new_brief, "world", known.get(vp.new_id), vp.new_authority),
+                    old=found[vp.old_id],
+                    new=found[vp.new_id],
                     attribute=vp.attribute,
                     old_value=vp.old_value,
                     new_value=vp.new_value,
                     shared_subjects=[vp.subject],
+                )
+                verdict, reason = backlog_guard(
+                    pair, vp.attribute, vp.old_value, vp.new_value, str(d.get("verdict") or ""), str(d.get("reason") or "")
                 )
                 action = await record_decision(
                     conn,
                     fq_table,
                     bank_id=bank_id,
                     pair=pair,
-                    verdict=d.get("verdict"),
-                    model_reason=str(d.get("reason") or ""),
+                    verdict=verdict,
+                    model_reason=reason,
                     decided_by=str(d.get("decided_by") or "external_adjudication"),
                     batch_id=stats.batch_id,
                     stats=stats,
