@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import time
 
 from mcp_runtime import load_repository
 from observation_rebuild import atomic, fetch_inputs, observation_fingerprint
@@ -19,9 +20,58 @@ STATE_ROOT = Path(os.environ.get("EVOLVING_PROFILE_STATE_ROOT", str(Path.home() 
 ROOT = STATE_ROOT / "guidance-v1"
 LOCK = ROOT / "worker.lock"
 STATE = ROOT / "worker-state.json"
+# What earlier runs finished, kept apart from the status file. worker-state.json is rewritten on every run
+# and by every exit path; on 2026-12-11 one such rewrite dropped the fingerprints and every later run saw
+# all ~9,600 observations as changed. This file is written only after a run completed or found nothing to do.
+BASELINE = ROOT / "worker-baseline.json"
+BASELINE_KEYS = ("seen_observation_fingerprints", "seen_observation_ids", "last_successful_run", "last_completed")
 CONFIG = ROOT / "guidance-v1.json"
 SOURCE_ROOT = Path(__file__).resolve().parent
 RUNS = ROOT / "worker-runs"
+REVIEW_CACHE = ROOT / "publication-review-cache.json"
+SOURCE_CACHE = ROOT / "source-memory-cache.json"
+# The scheduler kills a run after 600 s. The worker hands the publication step only what is left of this;
+# the margin covers review batches still in flight when the budget runs out (about 20 s each, two at a time).
+RUN_SECONDS = float(os.environ.get("EVOLVING_PROFILE_GUIDANCE_RUN_SECONDS", "500"))
+PUBLISH_SECONDS = float(os.environ.get("EVOLVING_PROFILE_PUBLISH_RUN_SECONDS", "240"))
+MIN_PUBLISH_SECONDS = 30.0
+# Large per-run working files. Nothing reads them after the run (progress lives in the caches above), so
+# they are removed when the run ends; set EVOLVING_PROFILE_GUIDANCE_KEEP_RUN_FILES=1 to keep them for debugging.
+RUN_SCRATCH = ("observation-rebuild/source-map.json", "observation-rebuild/state.json",
+               "observation-rebuild/observation-dispositions.json", "observation-publication/state.json")
+
+
+def load_baseline(state: dict) -> dict:
+    """The last confirmed baseline: the separate file, or the keys an older worker kept in the state file."""
+    try:
+        stored = json.loads(BASELINE.read_text(encoding="utf-8")) if BASELINE.exists() else None
+    except (OSError, ValueError):
+        stored = None
+    if isinstance(stored, dict) and isinstance(stored.get("seen_observation_fingerprints"), dict):
+        return {key: stored[key] for key in BASELINE_KEYS if key in stored}
+    return {key: state[key] for key in BASELINE_KEYS if key in state}
+
+
+def write_baseline(values: dict) -> None:
+    value = {"schema": "guidance.worker-baseline.v1", **{key: values.get(key) for key in BASELINE_KEYS}}
+    try:
+        if BASELINE.exists() and json.loads(BASELINE.read_text(encoding="utf-8")) == value:
+            return  # an idle run confirms what is already there; no rewrite
+    except (OSError, ValueError):
+        pass
+    atomic(BASELINE, value, compact=True)
+
+
+def cleanup_run_dir(run_dir: Path) -> None:
+    if os.environ.get("EVOLVING_PROFILE_GUIDANCE_KEEP_RUN_FILES") == "1":
+        return
+    for relative in RUN_SCRATCH:
+        try:
+            (run_dir / relative).unlink()
+        except FileNotFoundError:
+            pass
+        except OSError:
+            pass
 
 
 def changed_observation_ids(current: dict[str, str], state: dict) -> list[str]:
@@ -87,6 +137,7 @@ def prewarm_semantic_cache(env: dict[str, str]) -> dict:
 
 
 def main():
+    started = time.monotonic()
     ROOT.mkdir(parents=True, exist_ok=True)
     with LOCK.open("a+") as lock:
         try: fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -98,45 +149,57 @@ def main():
         current_rows = fetch_inputs()
         current = {str(row["id"]): observation_fingerprint(row) for row in current_rows}
         previous = json.loads(STATE.read_text()) if STATE.exists() else {}
-        changed = changed_observation_ids(current, previous)
+        baseline = load_baseline(previous)
+        changed = changed_observation_ids(current, baseline)
         now = dt.datetime.now(dt.timezone.utc)
+        env = dict(os.environ, PYTHONPATH=str(SOURCE_ROOT), EVOLVING_PROFILE_STATE_ROOT=str(STATE_ROOT))
+        env.setdefault("EVOLVING_PROFILE_SOURCE_MAP_CACHE", str(SOURCE_CACHE))
         if not changed:
-            last_completed = last_completed_summary(previous)
-            env = dict(os.environ, PYTHONPATH=str(SOURCE_ROOT), EVOLVING_PROFILE_STATE_ROOT=str(STATE_ROOT))
+            last_completed = last_completed_summary({**previous, **baseline})
             semantic_cache = prewarm_semantic_cache(env)
             consolidation = consolidate_if_changed()  # units approved since the last run
-            atomic(STATE, {"status": "idle_up_to_date", "at": now.isoformat(), "consolidation": consolidation, "seen_observation_fingerprints": current,
-                           "seen_observation_ids": sorted(current), "pending": 0, "llm_calls": 0,
-                           "source_total": len(current), "last_successful_run": previous.get("last_successful_run"),
-                           "last_completed": last_completed, "semantic_cache": semantic_cache}); return
+            confirmed = {"seen_observation_fingerprints": current, "seen_observation_ids": sorted(current),
+                         "last_successful_run": baseline.get("last_successful_run"), "last_completed": last_completed}
+            write_baseline(confirmed)
+            atomic(STATE, {"status": "idle_up_to_date", "at": now.isoformat(), "consolidation": consolidation, **confirmed,
+                           "pending": 0, "llm_calls": 0, "source_total": len(current), "semantic_cache": semantic_cache}); return
         run_dir = RUNS / now.strftime("%Y%m%dT%H%M%SZ")
         observation_dir, publication_dir, model_dir = run_dir / "observation-rebuild", run_dir / "observation-publication", run_dir / "model-rebuild"
         run_dir.mkdir(parents=True, exist_ok=True)
-        ids_path = run_dir / "observation-ids.json"; ids_path.write_text(json.dumps(changed), encoding="utf-8")
-        env = dict(os.environ, PYTHONPATH=str(SOURCE_ROOT), EVOLVING_PROFILE_STATE_ROOT=str(STATE_ROOT))
-        # Keep what earlier runs learned: a run that is cut short must not make every observation look new again.
-        carried = {key: previous[key] for key in ("seen_observation_fingerprints", "seen_observation_ids", "last_successful_run", "last_completed") if key in previous}
-        atomic(STATE, {**carried, "status": "rebuilding", "at": now.isoformat(), "pending": len(changed), "source_total": len(current),
-                       "changed_observation_ids": changed, "run_dir": str(run_dir), "llm_calls": "bounded_to_changed_observations"})
-        _run("observation_rebuild.py", str(observation_dir), "--ids-json", str(ids_path), env=env)
-        _run("publish_observation_guidance.py", str(observation_dir / "observation-dispositions.json"), str(observation_dir / "source-map.json"), str(CONFIG), str(publication_dir), env=env)
-        publication = json.loads((publication_dir / "publication-report.json").read_text())
-        if publication.get("active_published"):
-            _run("rebuild_models.py", str(CONFIG), str(model_dir), env=env)
-        repo = load_repository(CONFIG)
-        semantic_cache = prewarm_semantic_cache(env)
-        consolidation = consolidate_if_changed()
-        repo = load_repository(CONFIG)
-        completed = {"run_dir": str(run_dir), "processed": len(changed), "consolidation": consolidation,
-                     "publication": {key: publication.get(key) for key in ("candidate_count", "active_published", "held_count", "failed")},
-                     "active_guidance": len(repo.active_units()), "active_models": len(repo.active_models()),
-                     "completed_at": dt.datetime.now(dt.timezone.utc).isoformat()}
-        atomic(STATE, {"status": "completed", "at": completed["completed_at"], "seen_observation_fingerprints": current,
-                       "seen_observation_ids": sorted(current), "pending": 0, "source_total": len(current), "processed": len(changed),
-                       "run_dir": str(run_dir), "publication": completed["publication"],
-                       "active_guidance": len(repo.active_units()), "active_models": len(repo.active_models()),
-                       "last_successful_run": now.isoformat(), "last_completed": completed, "semantic_cache": semantic_cache,
-                       "llm_calls": "recorded_in_run_reports"})
+        try:
+            ids_path = run_dir / "observation-ids.json"; ids_path.write_text(json.dumps(changed), encoding="utf-8")
+            # Keep what earlier runs learned in the status file too (other readers look there); the baseline
+            # file itself is not touched until this run completes.
+            atomic(STATE, {**baseline, "status": "rebuilding", "at": now.isoformat(), "pending": len(changed), "source_total": len(current),
+                           "changed_observation_ids": changed, "run_dir": str(run_dir), "llm_calls": "bounded_to_changed_observations"})
+            _run("observation_rebuild.py", str(observation_dir), "--ids-json", str(ids_path), env=env)
+            remaining = RUN_SECONDS - (time.monotonic() - started)
+            if remaining < MIN_PUBLISH_SECONDS:
+                raise PartialProgress("publish_observation_guidance.py:no_time_left")
+            _run("publish_observation_guidance.py", str(observation_dir / "observation-dispositions.json"), str(observation_dir / "source-map.json"),
+                 str(CONFIG), str(publication_dir), "--review-cache", str(REVIEW_CACHE),
+                 "--run-seconds", str(round(min(PUBLISH_SECONDS, remaining), 1)), env=env)
+            publication = json.loads((publication_dir / "publication-report.json").read_text())
+            if publication.get("active_published"):
+                _run("rebuild_models.py", str(CONFIG), str(model_dir), env=env)
+            repo = load_repository(CONFIG)
+            semantic_cache = prewarm_semantic_cache(env)
+            consolidation = consolidate_if_changed()
+            repo = load_repository(CONFIG)
+            completed = {"run_dir": str(run_dir), "processed": len(changed), "consolidation": consolidation,
+                         "publication": {key: publication.get(key) for key in ("candidate_count", "active_published", "held_count", "failed")},
+                         "active_guidance": len(repo.active_units()), "active_models": len(repo.active_models()),
+                         "completed_at": dt.datetime.now(dt.timezone.utc).isoformat()}
+            confirmed = {"seen_observation_fingerprints": current, "seen_observation_ids": sorted(current),
+                         "last_successful_run": now.isoformat(), "last_completed": completed}
+            write_baseline(confirmed)
+            atomic(STATE, {"status": "completed", "at": completed["completed_at"], **confirmed,
+                           "pending": 0, "source_total": len(current), "processed": len(changed),
+                           "run_dir": str(run_dir), "publication": completed["publication"],
+                           "active_guidance": completed["active_guidance"], "active_models": completed["active_models"],
+                           "semantic_cache": semantic_cache, "llm_calls": "recorded_in_run_reports"})
+        finally:
+            cleanup_run_dir(run_dir)
 
 
 if __name__ == "__main__":
@@ -148,3 +211,8 @@ if __name__ == "__main__":
     except PartialProgress as partial:
         previous = json.loads(STATE.read_text()) if STATE.exists() else {}
         atomic(STATE, {**previous, "status": "partial_progress", "paused_step": str(partial), "at": dt.datetime.now(dt.timezone.utc).isoformat()})
+    except subprocess.CalledProcessError as failed:
+        previous = json.loads(STATE.read_text()) if STATE.exists() else {}
+        atomic(STATE, {**previous, "status": "step_failed", "failed_step": Path(str(failed.cmd[1])).name if len(failed.cmd) > 1 else "",
+                       "returncode": failed.returncode, "at": dt.datetime.now(dt.timezone.utc).isoformat()})
+        raise

@@ -46,12 +46,15 @@ API = os.environ.get("EVOLVING_PROFILE_SOURCE_API_URL", "http://127.0.0.1:12088"
 ENV_PATH = Path(os.environ.get("EVOLVING_PROFILE_PROFILE_ENV", str(STATE_ROOT / "profiles/evolving-profile-api.env")))
 
 
-def atomic(path: Path, value: object):
+def atomic(path: Path, value: object, *, compact: bool = False):
+    """Write JSON atomically. ``compact`` drops the indentation for large machine-only files."""
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=path.name + ".", suffix=".tmp")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            json.dump(value, handle, ensure_ascii=False, indent=2); handle.flush(); os.fsync(handle.fileno())
+            if compact: json.dump(value, handle, ensure_ascii=False, separators=(",", ":"))
+            else: json.dump(value, handle, ensure_ascii=False, indent=2)
+            handle.flush(); os.fsync(handle.fileno())
         os.replace(tmp, path)
     finally:
         if os.path.exists(tmp): os.unlink(tmp)
@@ -120,10 +123,17 @@ def _fetch_inputs_once(page_size: int, reader) -> list[dict]:
     return rows
 
 
-def fetch_source_map(observations: list[dict], cache_path: Path) -> dict:
-    ids = sorted({str(mid) for row in observations for mid in (row.get("source_memory_ids") or []) if mid})
-    cached = json.loads(cache_path.read_text()) if cache_path.exists() else {}
-    missing = [mid for mid in ids if mid not in cached]
+# Source memories fetched by an earlier run, reused for a short while. Each worker run used to start with an
+# empty run directory and fetch every source memory again (about 37,000 HTTP reads and a 28 MB file per run
+# while every observation looked changed). The cache is opt-in (the worker sets the path), keyed by bank and
+# memory id, and an entry is only reused while it is younger than SOURCE_CACHE_SECONDS, so a memory that was
+# retracted or edited is seen again within that window. Publication re-reads every source live anyway.
+SOURCE_CACHE_ENV = "EVOLVING_PROFILE_SOURCE_MAP_CACHE"
+SOURCE_CACHE_SECONDS = float(os.environ.get("EVOLVING_PROFILE_SOURCE_MAP_CACHE_SECONDS", "3600"))
+
+
+def fetch_source_rows(memory_ids: list[str]) -> dict:
+    """Read source memories (no file is written). A failed read is recorded as ``unavailable``."""
     def fetch(mid: str):
         try:
             path = "/v1/default/banks/" + urllib.parse.quote(BANK, safe="") + "/memories/" + urllib.parse.quote(mid, safe="")
@@ -131,11 +141,54 @@ def fetch_source_map(observations: list[dict], cache_path: Path) -> dict:
             return mid, {key: row.get(key) for key in ("id", "text", "fact_type", "type", "state", "document_id", "chunk_id", "mentioned_at", "occurred_start", "occurred_end", "updated_at")}
         except Exception as error:
             return mid, {"id": mid, "state": "unavailable", "error": type(error).__name__}
+    if not memory_ids:
+        return {}
     with ThreadPoolExecutor(max_workers=12) as pool:
-        for mid, row in pool.map(fetch, missing):
-            cached[mid] = row
-    atomic(cache_path, cached)
+        return dict(pool.map(fetch, memory_ids))
+
+
+def _load_source_cache(path: Path | None) -> dict:
+    if path is None: return {}
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+        return value.get("entries") if value.get("schema") == "guidance.source-memory-cache.v1" and isinstance(value.get("entries"), dict) else {}
+    except Exception:
+        return {}
+
+
+def fetch_source_map(observations: list[dict], cache_path: Path, *, stable_cache: Path | None = None, now=None) -> dict:
+    ids = sorted({str(mid) for row in observations for mid in (row.get("source_memory_ids") or []) if mid})
+    cached = json.loads(cache_path.read_text()) if cache_path.exists() else {}
+    if stable_cache is None and os.environ.get(SOURCE_CACHE_ENV):
+        stable_cache = Path(os.environ[SOURCE_CACHE_ENV])
+    clock = now if now is not None else time.time()
+    shared = _load_source_cache(stable_cache) if SOURCE_CACHE_SECONDS > 0 else {}
+    for mid in ids:
+        entry = shared.get(BANK + ":" + mid)
+        if mid not in cached and isinstance(entry, dict) and clock - float(entry.get("fetched_at") or 0) < SOURCE_CACHE_SECONDS:
+            cached[mid] = entry.get("row")
+    missing = [mid for mid in ids if mid not in cached]
+    fetched = fetch_source_rows(missing)
+    cached.update(fetched)
+    if stable_cache is not None and SOURCE_CACHE_SECONDS > 0 and fetched:
+        _save_source_cache(stable_cache, fetched, clock)
+    # Only what this run needs is written to the run directory (compact: it is read by programs only).
+    atomic(cache_path, {mid: cached[mid] for mid in ids if mid in cached}, compact=True)
     return cached
+
+
+def _save_source_cache(path: Path, fetched: dict, clock: float) -> None:
+    """Merge fresh rows into the shared cache; expired entries are dropped so the file stays small."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(str(path) + ".lock", "a+") as lock:
+        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        entries = {key: value for key, value in _load_source_cache(path).items()
+                   if isinstance(value, dict) and clock - float(value.get("fetched_at") or 0) < SOURCE_CACHE_SECONDS}
+        for mid, row in fetched.items():
+            if (row or {}).get("state") == "unavailable":
+                continue  # a failed read is retried next time, never cached
+            entries[BANK + ":" + mid] = {"fetched_at": clock, "row": row}
+        atomic(path, {"schema": "guidance.source-memory-cache.v1", "entries": entries}, compact=True)
 
 
 # ---- results survive between runs ------------------------------------------------------------
@@ -290,6 +343,19 @@ def _is_unconfirmed_assistant_observation(item: dict) -> bool:
     return False
 
 
+def build_items(observations: list[dict], sources: dict) -> list[dict]:
+    """The review input for each observation; ``item_cache_key`` is computed over it."""
+    items = []
+    for observation in observations:
+        records = [sources[str(mid)] for mid in (observation.get("source_memory_ids") or []) if str(mid) in sources]
+        allowed = [row["id"] for row in records if row.get("state") == "valid"]
+        families = sorted({row.get("document_id") for row in records if row.get("state") == "valid" and row.get("document_id")})
+        items.append({"id": observation["id"], "text": observation.get("text"), "context": observation.get("context"), "proof_count": observation.get("proof_count"),
+                      "metadata": observation.get("metadata") or {}, "allowed_evidence_ids": allowed, "source_family_ids": families,
+                      "source_records": [{key: row.get(key) for key in ("id", "text", "fact_type", "state", "document_id", "mentioned_at", "occurred_start", "occurred_end")} for row in records]})
+    return items
+
+
 def main(output_dir: str, observation_ids: set[str] | None = None):
     root = Path(output_dir); root.mkdir(parents=True, exist_ok=True)
     state_path, source_path = root / "state.json", root / "source-map.json"
@@ -301,14 +367,7 @@ def main(output_dir: str, observation_ids: set[str] | None = None):
         observations = [row for row in observations if str(row.get("id")) in observation_ids]
     sources = fetch_source_map(observations, source_path); cfg = load_env()
     state = json.loads(state_path.read_text()) if state_path.exists() else {"schema": "guidance.observation-rebuild.v1", "status": "running", "results": {}, "errors": {}, "started_at": dt.datetime.now(dt.timezone.utc).isoformat()}
-    items = []
-    for observation in observations:
-        records = [sources[str(mid)] for mid in (observation.get("source_memory_ids") or []) if str(mid) in sources]
-        allowed = [row["id"] for row in records if row.get("state") == "valid"]
-        families = sorted({row.get("document_id") for row in records if row.get("state") == "valid" and row.get("document_id")})
-        items.append({"id": observation["id"], "text": observation.get("text"), "context": observation.get("context"), "proof_count": observation.get("proof_count"),
-                      "metadata": observation.get("metadata") or {}, "allowed_evidence_ids": allowed, "source_family_ids": families,
-                      "source_records": [{key: row.get(key) for key in ("id", "text", "fact_type", "state", "document_id", "mentioned_at", "occurred_start", "occurred_end")} for row in records]})
+    items = build_items(observations, sources)
     cache, signature = load_result_cache(), review_signature()
     reused, keys = reuse_cached_results(items, state, cache, signature)
     # What this directory already finished (a resumed or copied state) is remembered too.
@@ -319,7 +378,7 @@ def main(output_dir: str, observation_ids: set[str] | None = None):
             remember_result(cache, done, keys[item["id"]])
     if reused:
         state.update(completed=len(state["results"]), failed=len(state["errors"]), total=len(items), updated_at=dt.datetime.now(dt.timezone.utc).isoformat())
-        atomic(state_path, state)
+        atomic(state_path, state, compact=True)
     _emit({"reused_from_cache": reused, "to_review": len(items) - len(state["results"])})
     pending = [item for item in items if item["id"] not in state["results"]]
     llm_pending = []
@@ -346,7 +405,7 @@ def main(output_dir: str, observation_ids: set[str] | None = None):
             llm_pending.append(item)
     if prefiltered:
         state.update(completed=len(state["results"]), failed=len(state["errors"]), total=len(items), updated_at=dt.datetime.now(dt.timezone.utc).isoformat())
-        atomic(state_path, state)
+        atomic(state_path, state, compact=True)
     # Observations that already failed in an earlier run go last: they are the slow, large ones, and putting them
     # first let a handful of hard cases use up the whole run before any new work was reached.
     llm_pending.sort(key=lambda item: failed_before(cache, item["id"], keys.get(item["id"])))
@@ -399,21 +458,23 @@ def main(output_dir: str, observation_ids: set[str] | None = None):
                     state["results"][row["id"]] = row; state["errors"].pop(row["id"], None)
                     remember_result(cache, row, keys.get(row["id"]))
             state.update(completed=len(state["results"]), failed=len(state["errors"]), total=len(items), updated_at=dt.datetime.now(dt.timezone.utc).isoformat())
-            atomic(state_path, state)
             _emit({"completed": state["completed"], "failed": state["failed"], "total": state["total"]})
+            # The run-directory state is only a checkpoint for this directory; results that matter across runs
+            # are in the result cache. Rewriting a 10 MB file after every batch cost more than the work itself,
+            # so both are flushed together at most every 30 seconds and once more when the run ends.
             if time.monotonic() - last_flush > 30:
-                save_result_cache(cache, universe); last_flush = time.monotonic()
+                save_result_cache(cache, universe); atomic(state_path, state, compact=True); last_flush = time.monotonic()
     finally:
         pool.shutdown(wait=False, cancel_futures=True)
     save_result_cache(cache, universe)
     if paused is not None:
         state.update(status="paused_budget", paused_tier=paused.tier, updated_at=dt.datetime.now(dt.timezone.utc).isoformat())
-        atomic(state_path, state)
+        atomic(state_path, state, compact=True)
         _emit({"status": "paused_budget", "tier": paused.tier, "completed": len(state["results"]), "total": len(items)})
         raise SystemExit(EX_TEMPFAIL)
     if out_of_time and queue:
         state.update(status="partial_time_budget", updated_at=dt.datetime.now(dt.timezone.utc).isoformat())
-        atomic(state_path, state)
+        atomic(state_path, state, compact=True)
         _emit({"status": "partial_time_budget", "completed": len(state["results"]), "total": len(items)})
         raise SystemExit(EX_PARTIAL)
     current_ids={item['id'] for item in items};current_results=[state['results'][item['id']] for item in items if item['id'] in state['results']];current_errors={key:value for key,value in state['errors'].items() if key in current_ids}
@@ -422,10 +483,10 @@ def main(output_dir: str, observation_ids: set[str] | None = None):
     state.update(status="completed" if len(current_results) == len(items) and not current_errors else "completed_with_errors", disposition_counts=counts,
                  active_input_total=len(items),active_input_completed=len(current_results),historical_processed_total=len(state['results']),active_input_failed=len(current_errors),
                  completed_at=dt.datetime.now(dt.timezone.utc).isoformat())
-    atomic(state_path, state)
+    atomic(state_path, state, compact=True)
     report = {"schema": state["schema"], "status": state["status"], "total": len(items), "completed": len(current_results), "failed": len(current_errors),
               "historical_processed_total":len(state['results']),"disposition_counts": counts, "results": current_results, "errors": current_errors}
-    atomic(root / "observation-dispositions.json", report)
+    atomic(root / "observation-dispositions.json", report, compact=True)
     _emit({key: report[key] for key in ("status", "total", "completed", "failed", "disposition_counts")})
 
 

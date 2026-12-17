@@ -194,9 +194,117 @@ def call_qwen(cfg: dict, batch: list[dict]) -> list[dict]:
     return rows
 
 
+# ---- reviews survive between runs ---------------------------------------------------------------
+# The review state used to live in the run directory that every worker run creates afresh, so each run
+# reviewed all ~300 candidates from the start (about 2.5M tokens), never finished inside the scheduler's
+# 600 s kill, and the worker never reached the line that records its baseline (2026-12-11..17, ~85M tokens).
+# A review is now kept by candidate id together with a key over everything the reviewer saw; an unchanged
+# candidate is never sent to the model again. Provider failures are retried for a few runs, then kept.
+REVIEW_CACHE_SCHEMA = "guidance.publication-review-cache.v1"
+RETRY_UNRECOVERABLE_RUNS = 3
+EX_PARTIAL = 79  # stopped at the time budget; reviews are cached, the next run continues
+DEFAULT_REVIEW_CACHE = Path(
+    os.environ.get("EVOLVING_PROFILE_STATE_ROOT", str(Path.home() / ".evolving-profile"))
+) / "guidance-v1" / "publication-review-cache.json"
+_monotonic = time.monotonic  # tests replace this clock
+
+
+def review_signature() -> str:
+    """Changes with the review prompt, so a new prompt reviews every candidate again."""
+    return sha256(review_prompt([]).encode("utf-8")).hexdigest()[:16]
+
+
+def candidate_review_key(candidate: dict, source_map: dict, signature: str) -> str:
+    """Key over the candidate text the reviewer reads and the version of every source it cites.
+
+    Sources are described by the rebuild step's source map (state, document, chunk, revision and a hash
+    of the memory text) so the key needs no network read; the publication path still re-reads every
+    source live before anything is committed."""
+    evidence = []
+    for memory_id in sorted(str(value) for value in candidate.get("evidence_ids") or []):
+        row = source_map.get(memory_id) or {}
+        evidence.append([memory_id, row.get("state"), row.get("document_id"), row.get("chunk_id"),
+                         row.get("updated_at") or row.get("mentioned_at"),
+                         sha256(str(row.get("text") or "").encode("utf-8")).hexdigest()[:16]])
+    value = {"candidate": {key: candidate.get(key) for key in ("primary_category", "text", "applies_when", "exceptions", "effect_on_action")},
+             "evidence": evidence, "review": signature}
+    return sha256(json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
+
+
+def _unrecoverable(review: dict) -> bool:
+    return str((review or {}).get("reason") or "").startswith("provider_output_unrecoverable")
+
+
+def load_review_cache(path: Path | None) -> dict:
+    if path is None:
+        return {}
+    try:
+        value = json.loads(Path(path).read_text(encoding="utf-8"))
+        if value.get("schema") == REVIEW_CACHE_SCHEMA and isinstance(value.get("entries"), dict):
+            return value["entries"]
+    except Exception:
+        pass
+    return {}
+
+
+def cached_review(entries: dict, identifier: str, key: str) -> dict | None:
+    entry = entries.get(identifier)
+    if not isinstance(entry, dict) or entry.get("key") != key or not isinstance(entry.get("review"), dict):
+        return None
+    if _unrecoverable(entry["review"]) and int(entry.get("attempts") or 1) < RETRY_UNRECOVERABLE_RUNS:
+        return None
+    return entry["review"]
+
+
+def save_review_cache(path: Path, entries: dict, touched: set[str]) -> None:
+    """Merge this run's reviews into the file other runs may have written meanwhile."""
+    import ep_platform_lock as platform_lock
+
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(str(path) + ".lock", "a+") as lock:
+        platform_lock.flock(lock.fileno(), platform_lock.LOCK_EX)
+        on_disk = load_review_cache(path)
+        on_disk.update({key: entries[key] for key in touched if key in entries})
+        atomic(path, {"schema": REVIEW_CACHE_SCHEMA, "entries": on_disk}, compact=True)
+
+
+def _remember(entries: dict, touched: set[str], review: dict, key: str) -> None:
+    previous = entries.get(review["id"]) or {}
+    attempts = int(previous.get("attempts") or 0) + 1 if _unrecoverable(review) and previous.get("key") == key else 1
+    entries[review["id"]] = {"key": key, "review": review, "attempts": attempts,
+                             "reviewed_at": dt.datetime.now(dt.timezone.utc).isoformat()}
+    touched.add(review["id"])
+
+
+def review_is_valid(review: dict) -> bool:
+    return (
+        review.get("support") == "supported"
+        and review.get("scope_ok") is True
+        and review.get("conditions_preserved") is True
+        and review.get("source_role_ok") is True
+        and review.get("hypothetical_only") is False
+        and not review.get("conflicts")
+    )
+
+
 def main(
-    disposition_path: str, source_map_path: str, config_path: str, output_dir: str
+    disposition_path: str,
+    source_map_path: str,
+    config_path: str,
+    output_dir: str,
+    *,
+    review_cache: str | Path | None = None,
+    run_seconds: float | None = None,
 ):
+    """Review guidance candidates against original sources and publish the supported ones.
+
+    ``review_cache``: file that keeps reviews across runs (the worker passes one; without it only the
+    output directory's own state is resumed, as before). ``run_seconds``: stop starting new reviews after
+    this long and exit with EX_PARTIAL (79); a budget refusal exits with EX_TEMPFAIL (75). Both keep every
+    review already paid for."""
+    started = _monotonic()
+    deadline = started + run_seconds if run_seconds is not None else None
     report = json.loads(Path(disposition_path).read_text())
     source_map = json.loads(Path(source_map_path).read_text())
     candidates = [
@@ -204,6 +312,7 @@ def main(
         for row in report.get("results", [])
         if row.get("disposition") == "guidance_candidate"
     ]
+    by_id = {row["id"]: row for row in candidates}
     repo = load_repository(config_path)
     config = json.loads(Path(config_path).read_text())
     repo.set_owner(config["owner_token"])
@@ -222,6 +331,79 @@ def main(
             "errors": {},
         }
     )
+    cache_path = Path(review_cache) if review_cache else None
+    cache_entries = load_review_cache(cache_path)
+    touched: set[str] = set()
+    signature = review_signature()
+    keys: dict[str, str] = {}
+    cfg = load_env()
+    counters = {"reused_reviews": 0, "model_reviews": 0}
+
+    def settle(review: dict, payload: dict | None) -> None:
+        """Hold or publish one candidate from its review (fresh or cached)."""
+        candidate = by_id[review["id"]]
+        state["reviews"][review["id"]] = review
+        state["errors"].pop(review["id"], None)
+        state["held"].pop(review["id"], None)
+        if not review_is_valid(review):
+            state["held"][review["id"]] = {
+                "reason": "independent_source_review_not_supported",
+                "review": review,
+            }
+            return
+        if payload is None:  # a cached supported review: read the sources again to check its quotes
+            payload = source_payload(candidate, source_map, config["bank_id"])
+        selected = []
+        for ref in review.get("evidence") or []:
+            source = next(
+                (
+                    item
+                    for item in payload["sources"]
+                    if item["memory_id"] == ref.get("memory_id")
+                ),
+                None,
+            )
+            if source and quote_in_user_span(
+                source["source_text"],
+                str(ref.get("quote") or ""),
+                source.get("memory_metadata"),
+            ):
+                selected.append({**source, "quote": ref["quote"]})
+        if len(selected) < 2:
+            state["held"][review["id"]] = {
+                "reason": "independent_source_review_not_supported",
+                "review": review,
+            }
+            return
+        try:
+            revalidate_sources(selected, config["bank_id"])
+            proposal = build_observation_proposal(
+                candidate, selected, config["bank_id"]
+            )
+            prepared = prepare_publication(
+                repo,
+                proposal,
+                publication_review(
+                    proposal,
+                    semantic_review=review,
+                    reviewer_model=cfg["HINDSIGHT_API_LLM_MODEL"],
+                ),
+                config["owner_token"],
+            )
+            state["published"][review["id"]] = commit_publication(
+                repo,
+                prepared["publication_id"],
+                repo.active_revision(),
+                prepared["source_tokens"],
+                config["owner_token"],
+            )
+        except Exception as publish_error:
+            state["held"][review["id"]] = {
+                "reason": type(publish_error).__name__
+                + ":"
+                + str(publish_error)[:300]
+            }
+
     payloads = []
     for candidate in candidates:
         if (
@@ -233,6 +415,12 @@ def main(
             )
         ):
             continue
+        key = keys[candidate["id"]] = candidate_review_key(candidate, source_map, signature)
+        known = cached_review(cache_entries, candidate["id"], key)
+        if known is not None:
+            counters["reused_reviews"] += 1
+            settle(known, None)
+            continue
         payload = source_payload(candidate, source_map, config["bank_id"])
         if len(payload["sources"]) < 2:
             state["held"][candidate["id"]] = {
@@ -240,7 +428,6 @@ def main(
             }
             continue
         payloads.append(payload)
-    cfg = load_env()
     batches = [payloads[index : index + 4] for index in range(0, len(payloads), 4)]
 
     def process(batch):
@@ -275,10 +462,41 @@ def main(
                     return batch, recovered, None
                 time.sleep(2**attempt)
 
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        futures = [pool.submit(process, batch) for batch in batches]
-        for future in as_completed(futures):
-            batch, reviews, error = future.result()
+    def progress() -> None:
+        state.update(
+            reviewed=len(state["reviews"]),
+            active_published=len(state["published"]),
+            held_count=len(state["held"]),
+            failed=len(state["errors"]),
+            updated_at=dt.datetime.now(dt.timezone.utc).isoformat(),
+            **counters,
+        )
+
+    paused = None
+    out_of_time = False
+    parent = os.getppid()
+    queue = list(batches)
+    running = set()
+    pool = ThreadPoolExecutor(max_workers=2)
+    try:
+        while queue or running:
+            # At most two batches in flight: a stop never leaves queued work that would still be paid for.
+            while queue and len(running) < 2 and paused is None and not out_of_time:
+                # Also stop when the worker that started this process is gone (killed by the scheduler).
+                if (deadline is not None and _monotonic() > deadline) or os.getppid() != parent:
+                    out_of_time = True
+                    break
+                running.add(pool.submit(process, queue.pop(0)))
+            if not running:
+                break
+            future = next(as_completed(running))
+            running.discard(future)
+            try:
+                batch, reviews, error = future.result()
+            except BudgetPaused as exc:
+                paused = exc
+                queue.clear()
+                continue
             if error:
                 for payload in batch:
                     state["errors"][payload["candidate"]["id"]] = error
@@ -289,94 +507,32 @@ def main(
                         for item in batch
                         if item["candidate"]["id"] == review["id"]
                     )
-                    candidate = next(
-                        row for row in candidates if row["id"] == review["id"]
-                    )
-                    state["reviews"][review["id"]] = review
-                    state["errors"].pop(review["id"], None)
-                    valid = (
-                        review.get("support") == "supported"
-                        and review.get("scope_ok") is True
-                        and review.get("conditions_preserved") is True
-                        and review.get("source_role_ok") is True
-                        and review.get("hypothetical_only") is False
-                        and not review.get("conflicts")
-                    )
-                    selected = []
-                    for ref in review.get("evidence") or []:
-                        source = next(
-                            (
-                                item
-                                for item in payload["sources"]
-                                if item["memory_id"] == ref.get("memory_id")
-                            ),
-                            None,
-                        )
-                        if source and quote_in_user_span(
-                            source["source_text"],
-                            str(ref.get("quote") or ""),
-                            source.get("memory_metadata"),
-                        ):
-                            selected.append({**source, "quote": ref["quote"]})
-                    if not valid or len(selected) < 2:
-                        state["held"][review["id"]] = {
-                            "reason": "independent_source_review_not_supported",
-                            "review": review,
-                        }
-                        continue
-                    try:
-                        revalidate_sources(selected, config["bank_id"])
-                        proposal = build_observation_proposal(
-                            candidate, selected, config["bank_id"]
-                        )
-                        prepared = prepare_publication(
-                            repo,
-                            proposal,
-                            publication_review(
-                                proposal,
-                                semantic_review=review,
-                                reviewer_model=cfg["HINDSIGHT_API_LLM_MODEL"],
-                            ),
-                            config["owner_token"],
-                        )
-                        state["published"][review["id"]] = commit_publication(
-                            repo,
-                            prepared["publication_id"],
-                            repo.active_revision(),
-                            prepared["source_tokens"],
-                            config["owner_token"],
-                        )
-                    except Exception as publish_error:
-                        state["held"][review["id"]] = {
-                            "reason": type(publish_error).__name__
-                            + ":"
-                            + str(publish_error)[:300]
-                        }
-            state.update(
-                reviewed=len(state["reviews"]),
-                active_published=len(state["published"]),
-                held_count=len(state["held"]),
-                failed=len(state["errors"]),
-                updated_at=dt.datetime.now(dt.timezone.utc).isoformat(),
-            )
-            atomic(state_path, state)
-            print(
-                json.dumps(
-                    {
-                        key: state[key]
-                        for key in (
-                            "reviewed",
-                            "active_published",
-                            "held_count",
-                            "failed",
-                        )
-                    }
-                ),
-                flush=True,
-            )
+                    counters["model_reviews"] += 1
+                    _remember(cache_entries, touched, review, keys[review["id"]])
+                    settle(review, payload)
+                if cache_path is not None:  # every paid review is on disk before the next batch finishes
+                    save_review_cache(cache_path, cache_entries, touched)
+            progress()
+            try:
+                print(json.dumps({key: state[key] for key in ("reviewed", "active_published", "held_count", "failed")}), flush=True)
+            except (BrokenPipeError, OSError, ValueError):
+                pass
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
+    if cache_path is not None and touched:
+        save_review_cache(cache_path, cache_entries, touched)
+    progress()
+    if paused is not None or (out_of_time and queue):
+        state["status"] = "paused_budget" if paused is not None else "partial_time_budget"
+        atomic(state_path, state, compact=True)
+        try:
+            print(json.dumps({"status": state["status"], "reviewed": state["reviewed"], "candidate_count": len(candidates)}), flush=True)
+        except (BrokenPipeError, OSError, ValueError):
+            pass
+        raise SystemExit(EX_TEMPFAIL if paused is not None else EX_PARTIAL)
     state["status"] = "completed" if not state["errors"] else "completed_with_errors"
     state["completed_at"] = dt.datetime.now(dt.timezone.utc).isoformat()
-    atomic(state_path, state)
+    atomic(state_path, state, compact=True)
     atomic(
         root / "publication-report.json",
         {
@@ -392,6 +548,7 @@ def main(
                 "published": len(state["published"]),
                 "held": len(state["held"]),
                 "failed": len(state["errors"]),
+                **counters,
             },
             ensure_ascii=False,
         )
@@ -399,6 +556,18 @@ def main(
 
 
 if __name__ == "__main__":
-    import sys
+    import argparse
 
-    main(*sys.argv[1:])
+    parser = argparse.ArgumentParser()
+    parser.add_argument("disposition_path")
+    parser.add_argument("source_map_path")
+    parser.add_argument("config_path")
+    parser.add_argument("output_dir")
+    parser.add_argument("--review-cache", default=str(DEFAULT_REVIEW_CACHE),
+                        help="file that keeps reviews across runs; empty string disables it")
+    parser.add_argument("--run-seconds", type=float,
+                        default=float(os.environ.get("EVOLVING_PROFILE_PUBLISH_RUN_SECONDS", "240")),
+                        help="stop starting new reviews after this many seconds (exit 79); 0 means no limit")
+    args = parser.parse_args()
+    main(args.disposition_path, args.source_map_path, args.config_path, args.output_dir,
+         review_cache=args.review_cache or None, run_seconds=args.run_seconds or None)
