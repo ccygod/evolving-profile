@@ -300,13 +300,16 @@ def _pointer(row: dict) -> str:
 
 
 def render_entry(result: dict, prompt: str = "", *, max_chars=None, include_instruction=True, ledger=None,
-                 relevance: bool = False, context: str = "", task: dict | None = None) -> tuple[str, dict]:
+                 relevance: bool = False, context: str = "", task: dict | None = None,
+                 expand_limit: int | None = None, pick: str | None = None) -> tuple[str, dict]:
     """Pack whole records; the receipt describes exactly the emitted bodies.
 
     With a ``ledger``, records the session already holds are named in one line
     instead of repeated, and an entry with nothing new to say renders as ''.
     With ``relevance`` (annotate 档, PRD C2/C3)，候选偏好按与本轮提问的相关度选：相关的全文注入，
     判为无关的不占正文位置，只列编号与适用条件摘要，仍可用 read_preference_unit 读取。
+    分档投递（J15）给出 ``expand_limit`` 时，相关的候选偏好最多展开这么多条，其余同样只列编号（宁多勿漏：编号照给）；
+    ``pick=all_relevant_with_scores``（强档）在每条后标相关度，交给模型取舍。两者为 None 时行为不变。
     """
     budget = MAX_CONTEXT_CHARS if max_chars is None else max(0, int(max_chars))
     manual = instruction_block('user-prompt-submit') + '\n' if include_instruction else ''
@@ -328,10 +331,18 @@ def render_entry(result: dict, prompt: str = "", *, max_chars=None, include_inst
             if ledger is not None and text and ledger.still_delivered(row):
                 repeated.append(identity)
                 continue
-            if relevance and kind == '候选偏好' and _preference_relevance(prompt, row, context=context, task=task) in ('none', 'unknown'):
-                pointers.append(row)
-                continue
+            level = None
+            if relevance and kind == '候选偏好':
+                level = _preference_relevance(prompt, row, context=context, task=task)
+                if level in ('none', 'unknown'):
+                    pointers.append(row)
+                    continue
+                if expand_limit is not None and len(included) >= int(expand_limit):
+                    pointers.append(row)
+                    continue
             body = f'- {kind} {identity}：{text}'
+            if level and pick == 'all_relevant_with_scores':
+                body += f'（相关度={level}）'
             for field, label in (('scope','作用范围'),('applies_when','适用条件'),('exceptions','例外'),('effect_on_action','行动影响')):
                 if row.get(field):
                     body += '\n  ' + label + '：' + json.dumps(row[field], ensure_ascii=False)
@@ -365,6 +376,16 @@ def render_entry(result: dict, prompt: str = "", *, max_chars=None, include_inst
     return value, {'stable_profile':stable,'included':included,'preference_candidates':included,**extra,
         'model_sections':models,'deferred':deferred,'coverage':coverage,'already_delivered_this_session':repeated,
         'budget':dict(result.get('budget') or {}),'next_cursor':result.get('next_cursor')}
+
+
+def _tier_injection(hook_input=None) -> dict:
+    """分档投递（J15）开着时本轮模型档的 injection 参数；关着时 {}（行为不变）。"""
+    try:
+        from lib.recall_delivery import tier_delivery
+        tier = tier_delivery(hook_input=hook_input if isinstance(hook_input, dict) else None, entry='recall')
+    except Exception:  # noqa: BLE001
+        tier = None
+    return dict((tier or {}).get('injection') or {})
 
 
 def _injection_annotate() -> bool:
@@ -435,7 +456,7 @@ def prepare_agent_owned_entry(hook_input: dict, prompt: str, *, memory_policy: s
                 continuation=bool(request['task'].get('continuation')) and policy['history_allowed'],
             )
         except OSError:task_state=None
-    context=instruction_block('user-prompt-submit')+'\n'+navigation_context+'\n'+(
+    context=instruction_block('user-prompt-submit',hook_input=hook_input)+'\n'+navigation_context+'\n'+(
         '<evolving_profile_guidance_entry version="'+VERSION+'" mode="navigation_plus_get_preference_candidate_packet">'
         '入口已提供轻量偏好与Bank地图，并附带有界的Get Preference候选包；候选仍由当前Agent结合完整Prompt判断是否展开或采用。'
         'Get Preference不是完整偏好注入；需要时继续按ID补读。'
@@ -455,8 +476,11 @@ def prepare_agent_owned_entry(hook_input: dict, prompt: str, *, memory_policy: s
             remaining=max(0,AGENT_ENTRY_MAX_CONTEXT_CHARS-len(context)-400)
             ledger=SessionDeliveryLedger(TASK_STATE_ROOT,session_id) if session_id else None
             goal=str((task_state or {}).get('current_objective') or '')
+            tier_injection=_tier_injection(hook_input)
             guidance_context,guidance_rendered=render_entry(guidance_result,prompt,max_chars=remaining,include_instruction=False,ledger=ledger,
-                relevance=relevance,context=goal if goal!=prompt else '',task=request.get('task'))
+                relevance=relevance,context=goal if goal!=prompt else '',task=request.get('task'),
+                expand_limit=tier_injection.get('preference_expand_limit') if relevance else None,
+                pick=tier_injection.get('preference_pick') if relevance else None)
             if remaining and guidance_context:
                 context += '\n' + guidance_context
             if ledger is not None:

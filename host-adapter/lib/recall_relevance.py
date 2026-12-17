@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import copy
 import json
+import os
 import re
 from pathlib import Path
 from typing import Any
@@ -17,8 +18,17 @@ from typing import Any
 POLICY_MANIFEST_PATH = Path(__file__).resolve().parents[2] / "config" / "recall-policy.json"
 
 
+POLICY_PATH_ENV = "EVOLVING_PROFILE_RECALL_POLICY_PATH"
+
+
+def policy_manifest_path() -> Path:
+    """策略文件路径；环境变量 EVOLVING_PROFILE_RECALL_POLICY_PATH 可覆盖（评测按档跑 model-tiers.py calibrate 写出的副本用）。"""
+    override = os.environ.get(POLICY_PATH_ENV)
+    return Path(override) if override else POLICY_MANIFEST_PATH
+
+
 def policy_manifest() -> dict[str, Any]:
-    return json.loads(POLICY_MANIFEST_PATH.read_text(encoding="utf-8"))
+    return json.loads(policy_manifest_path().read_text(encoding="utf-8"))
 
 
 def policy_defaults() -> dict[str, Any]:

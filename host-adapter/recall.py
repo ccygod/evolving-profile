@@ -1689,10 +1689,33 @@ def format_memory_route_context(value: dict) -> str:
         if route == "live_audit" else
         "当前任务可先依据现有上下文处理；若发现证据缺口，再调用相应历史工具。"
     )
+    tail_rule = '目录只用于判断是否需要历史读取，不是事实证据；目录未命中不等于Bank不存在。空的 system_probe 只代表没有候选注入，不能代替实际 MCP 检索；此路线标为必需时，须先调用对应的 EP 工具，不能用本地 Codex Memory 作为无标记替代。'
+    if _route_enforcement() == 'advisory':
+        # J15 强档：路由只作提示，判断权在模型（措辞从“必须”改为“建议”，不删任何信息）
+        payload['route_enforcement'] = 'advisory'
+        route_instruction = _advisory(route_instruction)
+        tail_rule = '目录只用于判断是否需要历史读取，不是事实证据；目录未命中不等于Bank不存在。空的 system_probe 只代表没有候选注入，不等于已检索；以上路线只是提示，是否调用、调用哪个由你按证据缺口判断。'
     return ('<evolving_profile_memory_route check_id="'+check_id+'">\n'
             '本轮已执行低成本目录探针：'+json.dumps(payload,ensure_ascii=False)+'\n'
-            + route_instruction + '目录只用于判断是否需要历史读取，不是事实证据；目录未命中不等于Bank不存在。空的 system_probe 只代表没有候选注入，不能代替实际 MCP 检索；此路线标为必需时，须先调用对应的 EP 工具，不能用本地 Codex Memory 作为无标记替代。'
+            + route_instruction + tail_rule +
             '\n</evolving_profile_memory_route>')
+
+
+def _route_enforcement() -> str:
+    """分档投递开着时本轮模型档的 route_enforcement（advisory/required）；关着时 required（现状）。"""
+    try:
+        from lib.recall_delivery import tier_delivery
+        tier = tier_delivery(hook_input=CURRENT_HOOK_INPUT, entry='recall')
+    except Exception:  # noqa: BLE001
+        tier = None
+    return str(((tier or {}).get('injection') or {}).get('route_enforcement') or 'required')
+
+
+def _advisory(text: str) -> str:
+    for old, new in (('必须实际调用', '建议调用'), ('必须并行调用', '建议并行调用'), ('必须先调用', '建议先调用'),
+                     ('必须调用', '建议调用'), ('必须显式', '请显式'), ('必须像上面这样', '建议像上面这样'), ('必须', '建议')):
+        text = text.replace(old, new)
+    return text
 
 
 def feedback_turn_identity(prompt: str, hook_invocation_id: str, prompt_origin: str, *, turn_id=None) -> dict:

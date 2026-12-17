@@ -47,7 +47,7 @@ def _core_context(config, hook_input):
     CORE_REPORT = None
     protocol = ''
     agent_name=resolve_host_id('session_start', hook_input)
-    instructions = instruction_block(agent_name+'-session-start')
+    instructions = instruction_block(agent_name+'-session-start', hook_input=hook_input)
     if hook_input.get('session_id') in config.get('nativeDelegationSessions',[]):
         from memory_turn_check import NATIVE_PREFLIGHT_POLICY
         protocol = '<evolving_profile_native_preflight>\n'+NATIVE_PREFLIGHT_POLICY+'\n</evolving_profile_native_preflight>'
@@ -152,7 +152,7 @@ def main():
         if profile_included:
             context = f"{core}\n{context}"
         else:
-            instructions=instruction_block(resolve_host_id('session_start', hook_input)+'-'+('compact' if source=='compact' else 'resume'))
+            instructions=instruction_block(resolve_host_id('session_start', hook_input)+'-'+('compact' if source=='compact' else 'resume'), hook_input=hook_input)
             context=f"{instructions}\n{context}"
         json.dump(
             {

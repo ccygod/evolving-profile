@@ -88,9 +88,55 @@ def delivery_config(manifest: dict | None = None) -> dict:
     return {"mode": mode, "annotate": annotate, "model_tiers": tiers, "configured": bool(raw)}
 
 
-def mode_for_model(model_id: str | None, config: dict | None = None) -> str:
-    """按宿主/模型能力档覆盖投递档位。默认都走配置的 mode；弱模型档将来可在
-    delivery.model_tiers 里配回 legacy（更严的过滤），例如 {"match": "haiku-3", "mode": "legacy"}。"""
+# ---------------------------------------------------------------- J15 按模型能力分档
+
+ENV_TIER_DELIVERY = "EVOLVING_PROFILE_MODEL_TIER_DELIVERY"   # on|off，默认 off（不改线上行为）
+ENV_TIER_FORCE = "EVOLVING_PROFILE_MODEL_TIER_FORCE"         # 评测用：strong|medium|weak 强制某档
+TIER_ANNOTATE_KEYS = frozenset(DEFAULT_ANNOTATE)
+
+
+def tier_delivery_enabled(env=None) -> bool:
+    env = os.environ if env is None else env
+    if str(env.get(ENV_TIER_FORCE) or "").strip().casefold() in ("strong", "medium", "weak"):
+        return True
+    return str(env.get(ENV_TIER_DELIVERY) or "off").strip().casefold() in ("1", "on", "true", "yes")
+
+
+def current_model_id(hook_input: dict | None = None, entry: str = "mcp") -> str | None:
+    try:
+        from .host_identity import resolve_model_id
+        return resolve_model_id(entry, hook_input)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def tier_delivery(model_id: str | None = None, *, env=None, hook_input: dict | None = None, entry: str = "mcp") -> dict | None:
+    """本轮模型的分档投递（lib/model_tiers.delivery_for_model，先 normalize_model_id）。开关关时返回 None。
+    返回 {tier, layer, basis, decided_at, model_id, normalized, mode, annotate, injection}；未识别模型落中档。"""
+    env = os.environ if env is None else env
+    if not tier_delivery_enabled(env):
+        return None
+    try:
+        from . import model_tiers as mt
+        cfg = mt.load_config()
+        forced = str(env.get(ENV_TIER_FORCE) or "").strip().casefold()
+        if model_id is None:
+            model_id = current_model_id(hook_input, entry)
+        normalized = mt.normalize_model_id(model_id, cfg)
+        if forced in mt.TIERS:
+            verdict = {"tier": forced, "layer": "forced", "decided_at": None, "basis": f"环境变量 {ENV_TIER_FORCE}"}
+        else:
+            verdict = mt.tier_for(normalized, config=cfg)
+        body = mt.delivery_for_tier(verdict["tier"], cfg)
+        return {"tier": verdict["tier"], "layer": verdict.get("layer"), "basis": verdict.get("basis"),
+                "decided_at": verdict.get("decided_at"), "model_id": str(model_id or ""), "normalized": normalized, **body}
+    except Exception:  # noqa: BLE001 — 分档失败退回全局配置（等于中档）
+        return None
+
+
+def mode_for_model(model_id: str | None, config: dict | None = None, *, env=None) -> str:
+    """按宿主/模型能力档覆盖投递档位。策略文件 delivery.model_tiers 的显式行先匹配；
+    分档开关开着时再经 lib/model_tiers 取档（先 normalize_model_id）；都没有就用配置的 mode。"""
     config = config or delivery_config()
     value = str(model_id or "")
     for row in config.get("model_tiers") or []:
@@ -99,6 +145,9 @@ def mode_for_model(model_id: str | None, config: dict | None = None) -> str:
                 return row["mode"]
         except re.error:
             continue
+    tier = tier_delivery(value or None, env=env)
+    if tier and tier.get("mode") in MODES and config.get("configured"):
+        return tier["mode"]
     return config.get("mode", "legacy")
 
 
@@ -108,16 +157,24 @@ def resolve_delivery_mode(model_id: str | None = None, *, env=None, config: dict
     if forced in MODES:
         return forced
     if model_id is None:
-        try:
-            from .host_identity import resolve_model_id
-            model_id = resolve_model_id("mcp")
-        except Exception:  # noqa: BLE001
-            model_id = None
-    return mode_for_model(model_id, config)
+        model_id = current_model_id()
+    return mode_for_model(model_id, config, env=env)
 
 
-def annotate_settings(config: dict | None = None) -> dict:
-    return copy.deepcopy((config or delivery_config())["annotate"])
+def annotate_settings(config: dict | None = None, *, model_id: str | None = None, env=None) -> dict:
+    """annotate 档参数。分档开关开着时叠加本轮模型所在档的 annotate 段（中档与线上全局值逐项相等），
+    并按该档 injection.expand_low_confidence=false 把低置信预览压到 LOW_CONF_COLLAPSED 字（只留关键词与降级原因）。"""
+    settings = copy.deepcopy((config or delivery_config())["annotate"])
+    tier = tier_delivery(model_id, env=env)
+    if tier:
+        settings.update({k: v for k, v in (tier.get("annotate") or {}).items() if k in TIER_ANNOTATE_KEYS})
+        if (tier.get("injection") or {}).get("expand_low_confidence") is False:
+            current = settings.get("low_confidence_preview_chars") or settings.get("preview_chars")
+            settings["low_confidence_preview_chars"] = min(int(current), LOW_CONF_COLLAPSED)
+    return settings
+
+
+LOW_CONF_COLLAPSED = 40
 
 
 # ---------------------------------------------------------------- 逐条标注
