@@ -1681,6 +1681,79 @@
       "verified_basis": "初次登记"
     },
     {
+      "id": "facade_channel_hygiene",
+      "name": "四入口通道卫生（取代链、时点、纪要降级、跨通道去重与紧凑行）",
+      "category": "工具入口",
+      "kind": "data_contract",
+      "judgement": "给信息",
+      "compensates": "ep_find 并查多通道时各通道对取代链与时点的遵守不一：盘点通道（SQL 扫描）不过滤已被取代的记忆单元、纪要与原文片段不带取代信息、同一来源经不同通道重复返回、逐条字段重复使体积比直调大 73%",
+      "does": "默认不返回已被取代的记录（盘点通道按 id 只读补查取代链）；问历史值或显式 include_superseded 时旧值放进 history[] 并指向取代它的记录；带 as_of 时不能原生按时点检索的通道按条目时间后过滤；纪要标 summary、不与一手记录争位；同一来源跨通道只留一条（also_via）；发给宿主时公共字段提到包头、文档 id 换别名、非主通道长预览取关键句",
+      "locations": [
+        {
+          "file": "host-adapter/lib/tool_facade.py",
+          "symbol": "apply_lifecycle"
+        },
+        {
+          "file": "host-adapter/lib/tool_facade.py",
+          "symbol": "dedupe_across_channels"
+        },
+        {
+          "file": "host-adapter/lib/tool_facade.py",
+          "symbol": "compact_for_host"
+        }
+      ],
+      "switch": {
+        "type": "env",
+        "key": "EVOLVING_PROFILE_FACADE_LIFECYCLE",
+        "aliases": [
+          "EVOLVING_PROFILE_FACADE_COMPACT"
+        ],
+        "off": "0（回到第一轮形态；两个开关默认都开）"
+      },
+      "default_on_tiers": [
+        "strong",
+        "medium",
+        "weak"
+      ],
+      "tier_note": "只在暴露方式 both/facade 下经 ep_find 生效",
+      "origin": "T 第二轮（四入口阻塞问题）",
+      "last_verified": "2026-12-17",
+      "verified_basis": "初次登记；dev 对照见 log/T-四入口第二轮报告.md"
+    },
+    {
+      "id": "facade_channel_timeouts",
+      "name": "四入口通道独立时限",
+      "category": "工具入口",
+      "kind": "resource_limit",
+      "judgement": "限制",
+      "compensates": "ep_find 多查过程类与纪要类后整体 P90 从 6 秒涨到 13 秒以上，慢通道拖住整个回答",
+      "does": "主通道（计划里第一类）默认不限时，其余通道默认 4 秒；超时的通道标 timeout、整体 outcome=partial，coverage.timed_out/incomplete 写明哪条通道没查完，next 建议单独补查",
+      "locations": [
+        {
+          "file": "host-adapter/lib/tool_facade.py",
+          "symbol": "_run_parallel"
+        },
+        {
+          "file": "host-adapter/lib/tool_facade.py",
+          "symbol": "channel_timeouts"
+        }
+      ],
+      "switch": {
+        "type": "env",
+        "key": "EVOLVING_PROFILE_FACADE_CHANNEL_TIMEOUTS",
+        "off": "aux=0（全部不限时）；默认 primary=0,aux=4，可按类覆盖如 process=3"
+      },
+      "default_on_tiers": [
+        "strong",
+        "medium",
+        "weak"
+      ],
+      "tier_note": "只在暴露方式 both/facade 下经 ep_find 生效",
+      "origin": "T 第二轮",
+      "last_verified": "2026-12-17",
+      "verified_basis": "初次登记"
+    },
+    {
       "id": "host_fit_degrade",
       "name": "宿主上限有序降级",
       "category": "注入路径",

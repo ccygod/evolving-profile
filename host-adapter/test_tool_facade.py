@@ -82,7 +82,9 @@ class FakeBackend(dict):
 
 
 def ids_of(value, via):
-    return [i["id"] for i in value["items"] if i["via"] == via]
+    """该通道返回的 id（含跨通道合并后记在 also_via 里的、移进 history[] 的已被取代旧值）。"""
+    rows = list(value["items"]) + list(value.get("history") or [])
+    return [i["id"] for i in rows if i["via"] == via or via in (i.get("also_via") or [])]
 
 
 # (旧工具, 旧调用参数, 新入口, 新入口参数)：旧工具能做的查询，新入口用对应参数一样能做
@@ -147,9 +149,12 @@ class EquivalenceTests(unittest.TestCase):
                         self.assertEqual(got["task"]["objective"], expected["objective"])
                         continue
                     self.assertEqual(got.get(key), expected, f"{tool}.{key}")
-                legacy_ids = [i["id"] for i in f.normalize(tool, fake_result(tool, got))]
+                legacy_rows = f.normalize(tool, fake_result(tool, got))
                 if entry == "ep_find":
-                    self.assertEqual(ids_of(value, tool), legacy_ids)
+                    # 第二轮：已被取代的记录默认不返回（显式 include_superseded 时在 history[] 里）
+                    if not entry_args.get("include_superseded"):
+                        legacy_rows = [r for r in legacy_rows if not f._is_superseded(r)]
+                    self.assertEqual(sorted(ids_of(value, tool)), sorted(i["id"] for i in legacy_rows))
                 self.assertIn(value["outcome"], ("hit", "partial", "none"))
                 self.assertEqual(value["check_id"], "chk-1")
                 for key in ("items", "coverage", "next"):
@@ -185,13 +190,14 @@ class EquivalenceTests(unittest.TestCase):
 
 class EnvelopeTests(unittest.TestCase):
     def test_items_carry_number_kind_confidence_tier_time_lifecycle_preview_and_readable_id(self):
-        value = f.ep_find({"query": "q", "kinds": ["fact"], "mode": "point"}, FakeBackend(), signals=SIGNALS)
-        first, second = value["items"][:2]
+        value = f.ep_find({"query": "q", "kinds": ["fact"], "mode": "point", "include_superseded": True}, FakeBackend(), signals=SIGNALS)
+        first, second = value["items"][0], value["history"][0]
         self.assertEqual((first["n"], first["kind"], first["confidence"], first["time"], first["preview"]),
                          (1, "fact", "high", "2026-11-02", "虚构候选一"))
         self.assertEqual(second["confidence"], "low")
         self.assertEqual(second["source_tier"], "user_statement")
         self.assertEqual(second["lifecycle"], ["superseded"])
+        self.assertEqual((second["status"], second["superseded_by"]), ("superseded", "x"))
         self.assertEqual(value["outcome"], "hit")
         self.assertEqual(value["next"][0]["action"], "ep_find")
         pages = json.loads(base64.urlsafe_b64decode(value["next"][0]["cursor"] + "==="))["pages"]
@@ -291,3 +297,152 @@ class ArgumentTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SecondRoundTests(unittest.TestCase):
+    """第二轮：取代链与时点、跨通道去重、宿主紧凑行、通道时限、活动日志子记录、写工具并入 ep_write。"""
+
+    UNIT_OLD = "33333333-2222-3333-4444-555555555555"
+
+    def test_history_question_fetches_old_values_into_history_with_pointer(self):
+        backend = FakeBackend()
+        value = f.ep_find({"query": "预算之前是多少", "kinds": ["fact"], "mode": "point"}, backend, signals=SIGNALS)
+        self.assertIs(backend.called("user_recall")[0]["include_superseded"], True)
+        self.assertNotIn("22222222-2222-3333-4444-555555555555", [i["id"] for i in value["items"]])
+        old = value["history"][0]
+        self.assertEqual((old["status"], old["superseded_by"]), ("superseded", "x"))
+        self.assertIn("现行值见 x", old["note"])
+        self.assertTrue(value["route"]["history"])
+
+    def test_superseded_rows_are_hidden_by_default_and_counted(self):
+        value = f.ep_find({"query": "预算是多少", "kinds": ["fact"], "mode": "point"}, FakeBackend(), signals=SIGNALS)
+        self.assertNotIn("history", value)
+        self.assertEqual(value["coverage"]["lifecycle"]["hidden_superseded"], 1)
+        self.assertNotIn("include_superseded", FakeBackend().called("user_recall"))
+
+    def _inventory_backend(self, lookup):
+        backend = FakeBackend()
+        backend["ep_exhaustive_search"] = lambda args: {"memory_units": {"returned": 2, "items": [
+            {"id": MEM, "text": "现行单元", "fact_type": "world"}, {"id": self.UNIT_OLD, "text": "旧单元", "fact_type": "world"}]}}
+        if lookup is not None:
+            backend["memory_lifecycle"] = lookup
+        return backend
+
+    def test_inventory_units_follow_the_supersession_chain(self):
+        backend = self._inventory_backend(lambda args: {self.UNIT_OLD: {"superseded_by": MEM, "superseded_at": "2026-11-05"}})
+        value = f.ep_find({"kinds": ["fact"], "mode": "inventory", "time_range": "2026-11-01..2026-11-30"}, backend, signals=SIGNALS)
+        self.assertEqual([i["id"] for i in value["items"]], [MEM])
+        self.assertEqual(value["coverage"]["lifecycle"]["hidden_superseded"], 1)
+        value = f.ep_find({"kinds": ["fact"], "mode": "inventory", "time_range": "2026-11-01..2026-11-30",
+                           "include_superseded": True}, backend, signals=SIGNALS)
+        self.assertEqual(value["history"][0]["id"], self.UNIT_OLD)
+        self.assertIn("2026-11-05", value["history"][0]["note"])
+
+    def test_inventory_units_without_lookup_are_flagged_unchecked(self):
+        value = f.ep_find({"kinds": ["fact"], "mode": "inventory", "time_range": "2026-11-01..2026-11-30"},
+                          self._inventory_backend(None), signals=SIGNALS)
+        self.assertEqual(len(value["items"]), 2)
+        self.assertTrue(all(i.get("lifecycle_unchecked") for i in value["items"]))
+
+    def test_as_of_post_filters_channels_that_cannot_read_a_point_in_time(self):
+        backend = FakeBackend()
+        backend["search_scenario_summary"] = lambda args: {"items": [
+            {"scenario_id": "session:early", "summary": "早", "updated_at": "2026-10-01T10:00:00+08:00", "relevance_level": "strong"},
+            {"scenario_id": "session:late", "summary": "晚", "updated_at": "2026-12-01T10:00:00+08:00", "relevance_level": "strong"},
+            {"scenario_id": "session:untimed", "summary": "无时间", "relevance_level": "strong"}]}
+        value = f.ep_find({"query": "q", "kinds": ["fact", "scenario"], "as_of": "2026-11-01"}, backend, signals=SIGNALS)
+        self.assertEqual(backend.called("user_recall")[0]["as_of"], "2026-11-01")
+        ids = [i["id"] for i in value["items"]]
+        self.assertIn("session:early", ids)
+        self.assertIn("session:untimed", ids)
+        self.assertNotIn("session:late", ids)
+        self.assertEqual(value["coverage"]["lifecycle"]["after_as_of"], 1)
+        self.assertEqual(value["coverage"]["as_of"], "2026-11-01")
+
+    def test_summaries_are_labelled_and_do_not_outrank_first_hand_records(self):
+        backend = FakeBackend()
+        backend["user_recall"] = lambda args: {"memories": [{"id": MEM, "text": "一手", "confidence": "high"}]}
+        backend["search_scenario_summary"] = lambda args: {"items": [{"scenario_id": "session:s", "summary": "纪要", "relevance_level": "strong"}]}
+        value = f.ep_find({"query": "q", "kinds": ["scenario", "fact"]}, backend, signals=SIGNALS)
+        self.assertEqual([i["id"] for i in value["items"]], [MEM, "session:s"])
+        self.assertEqual(value["items"][1]["source_class"], "summary")
+        shown = f.compact_for_host(value)
+        self.assertIn("summary", shown["source_classes"])
+
+    def test_same_source_from_two_channels_is_returned_once(self):
+        backend = FakeBackend()
+        backend["user_recall"] = lambda args: {"memories": [{"id": MEM, "text": "同一条", "confidence": "high", "document_id": "d1"}]}
+        backend["ep_exhaustive_search"] = lambda args: {"memory_units": {"items": [{"id": MEM, "text": "同一条", "fact_type": "world"}]}}
+        backend["memory_lifecycle"] = lambda args: {}
+        value = f.ep_find({"query": "q", "kinds": ["fact"], "mode": "point"}, backend, signals=SIGNALS)
+        plan = {"kinds": ["fact"], "fact_modes": ["point", "inventory"], "time_window": {"start": "2026-11-01", "end": "2026-11-30"}}
+        runs = f._run_parallel(backend, f.plan_calls(plan, f._parse_find({"query": "q"})))
+        merged = f._assemble("ep_find", runs, preview_chars=1200, check_id=None, ctx={"lifecycle": True, "dedupe": True}, backend=backend)
+        self.assertEqual([i["id"] for i in merged["items"]], [MEM])
+        self.assertEqual(merged["items"][0]["via"], "user_recall")
+        self.assertEqual(merged["items"][0]["also_via"], ["ep_exhaustive_search"])
+        self.assertEqual(merged["coverage"]["deduped"], 1)
+        self.assertEqual(len(value["items"]), 1)
+
+    def test_compact_for_host_hoists_common_fields_and_round_trips(self):
+        backend = FakeBackend()
+        backend["user_recall"] = lambda args: {"memories": [
+            {"id": f"{i:08d}-2222-3333-4444-555555555555", "text": f"候选{i}", "confidence": "low", "document_id": "dd",
+             "chunk_id": f"c{i}", "mentioned_at": "2026-11-02T10:00:00+08:00", "source_memory_ids": ["s"]} for i in range(5)]}
+        value = f.ep_find({"query": "q", "kinds": ["fact"], "mode": "point"}, backend, signals=SIGNALS, verbose=True)
+        shown = f.compact_for_host(value, query="q")
+        text = json.dumps(shown, ensure_ascii=False)
+        for gone in ("_channels", "backend_results", "chunk_id", "source_memory_ids", "reasons"):
+            self.assertNotIn(gone, text)
+        self.assertEqual(shown["row_defaults"]["via"], "user_recall")
+        self.assertEqual(shown["row_defaults"]["confidence"], "low")
+        self.assertEqual(shown["documents"], {"d1": "dd"})
+        back = f.expand_rows(shown)
+        self.assertEqual([r["id"] for r in back], [r["id"] for r in value["items"]])
+        self.assertTrue(all(r["via"] == "user_recall" and r["kind"] == "fact" and r["document_id"] == "dd" for r in back))
+        self.assertEqual(back[0]["time"], "2026-11-02")
+        self.assertLess(len(text), len(json.dumps({k: v for k, v in value.items() if k not in ("_channels", "backend_results")}, ensure_ascii=False)))
+
+    def test_switches_off_restore_first_round_shapes(self):
+        env = {f.LIFECYCLE_ENV: "0", f.COMPACT_ENV: "0"}
+        value = f.ep_find({"query": "q", "kinds": ["fact"], "mode": "point"}, FakeBackend(), signals=SIGNALS, env=env)
+        self.assertEqual(len(value["items"]), 2)  # 被取代的旧值照第一轮留在 items 里
+        self.assertNotIn("history", value)
+        shown = f.compact_for_host(value, env=env)
+        self.assertNotIn("row_defaults", shown)
+        self.assertNotIn("_channels", shown)
+
+    def test_slow_aux_channel_times_out_without_holding_the_answer(self):
+        import time as _t
+        backend = FakeBackend()
+        def slow(args):
+            _t.sleep(0.6)
+            return {"records": [{"process_memory_id": "pm_slow", "text": "慢"}]}
+        backend["agent_recall"] = slow
+        started = _t.perf_counter()
+        value = f.ep_find({"query": "q", "kinds": ["fact", "process"]}, backend, signals=SIGNALS,
+                          env={f.TIMEOUT_ENV: "primary=0,aux=0.1"})
+        self.assertLess(_t.perf_counter() - started, 0.5)
+        self.assertEqual(value["outcome"], "partial")
+        self.assertEqual(value["coverage"]["timed_out"], ["agent_recall"])
+        self.assertEqual(value["coverage"]["incomplete"][0]["reason"], "timeout")
+        self.assertFalse(value["coverage"]["complete"])
+        self.assertEqual(value["next"][-1]["kinds"], ["process"])
+        self.assertTrue(any(i["via"] == "user_recall" for i in value["items"]))
+
+    def test_timeout_setting_parses_pairs_json_and_bad_values(self):
+        self.assertEqual(f.channel_timeouts({}), f.DEFAULT_TIMEOUTS)
+        self.assertEqual(f.channel_timeouts({f.TIMEOUT_ENV: "aux=2,process=1.5"})["process"], 1.5)
+        self.assertEqual(f.channel_timeouts({f.TIMEOUT_ENV: '{"primary": 9}'})["primary"], 9.0)
+        self.assertEqual(f.channel_timeouts({f.TIMEOUT_ENV: "aux=abc"}), f.DEFAULT_TIMEOUTS)
+
+    def test_channel_log_has_one_row_per_channel_without_argument_text(self):
+        value = f.ep_find({"query": "很私密的问题原文", "kinds": ["fact", "preference"]}, FakeBackend(), signals=SIGNALS)
+        rows = value["_channels"]
+        self.assertEqual([r["channel_tool"] for r in rows], ["user_recall", "user_preference"])
+        for row in rows:
+            self.assertIn("latency_ms", row)
+            self.assertFalse(row["timed_out"])
+            self.assertNotIn("很私密", json.dumps(row, ensure_ascii=False))
+        self.assertEqual(rows[0]["returned_count"], 2)
+        self.assertEqual(rows[0]["argument_summary"]["query"], {"type": "str", "len": 8})

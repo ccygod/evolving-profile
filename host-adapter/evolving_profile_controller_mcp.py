@@ -2957,6 +2957,25 @@ def _route_receipt_value(args):
             'coverage_contract': receipt.get('coverage_contract'), 'unresolved': receipt.get('unresolved'), 'tool_events': events}
 
 
+def _memory_lifecycle_value(args):
+    """四入口第二轮：盘点通道（SQL 扫描）返回的记忆单元不经 API 的取代过滤，这里按 id 只读补查取代链。"""
+    ids=[str(uuid.UUID(str(i))) for i in (args.get('ids') or [])[:500]]
+    if not ids:
+        return {}
+    from lib.exhaustive_query import _connect
+    conn=_connect()
+    try:
+        cur=conn.cursor()
+        cur.execute('SET TRANSACTION READ ONLY')
+        cur.execute("SELECT id::text, COALESCE(superseded_by_id::text, metadata->>'ep_superseded_by'), metadata->>'ep_superseded_at' "
+                    "FROM public.memory_units WHERE id = ANY(%s::uuid[])", (ids,))
+        return {row[0]: {'superseded_by': row[1], 'superseded_at': row[2]} for row in cur.fetchall()}
+    finally:
+        try:conn.rollback()
+        except Exception:pass
+        conn.close()
+
+
 def _facade_backend():
     """旧工具名 -> 实现函数（收参数字典，返回结果字典）。"""
     def wrap(fn):
@@ -2985,6 +3004,7 @@ def _facade_backend():
         'rag_search': lambda a: search_external_rag(str(a.get('query') or ''), limit=int(a.get('limit') or 8), min_relevance=a.get('minimum_relevance')),
         'memory_check': lambda a: memory_check_route(a),
         'chunk_read': _chunk_read_value, 'route_receipt': _route_receipt_value,
+        'memory_lifecycle': _memory_lifecycle_value,
     }
 
 
@@ -3015,11 +3035,15 @@ def _surface_instructions():
 
 
 def facade_call(name, args):
-    """四入口的 MCP 实现：返回 MCP content 包。"""
+    """四入口的 MCP 实现：返回 MCP content 包（宿主收到紧凑形态；verbose 时给完整值）。"""
     from lib import tool_facade
     from lib.tool_facade_surface import contract_text
     value = tool_facade.dispatch(name, args, _facade_backend(), verbose=RESPONSE_VERBOSE, surface=_tool_surface(),
                                  contract_text=contract_text(), research_exists=_research_exists)
+    if not RESPONSE_VERBOSE:
+        value = tool_facade.compact_for_host(value, query=str((args or {}).get('query') or '') if isinstance(args, dict) else '')
+    else:
+        value.pop('_channels', None)
     value['adapter_version'] = VERSION
     return {'content': [{'type': 'text', 'text': json.dumps(value, ensure_ascii=False, default=str)}],
             'isError': False}
