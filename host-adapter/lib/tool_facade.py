@@ -322,11 +322,18 @@ def normalize(tool: str, value: dict, *, preview_chars: int = DEFAULT_PREVIEW_CH
                                  confidence="low", extra={"role": "deferred"}))
         return out
     if tool in ("agent_recall", "agent_research"):
-        return [_item("process", tool, r.get("process_memory_id"), preview_chars=pc, text=r.get("text") or r.get("summary"),
+        rows = [_item("process", tool, r.get("process_memory_id"), preview_chars=pc, text=r.get("text") or r.get("summary"),
                       confidence=_conf(r), type_=r.get("kind"), source_tier=r.get("maturity"),
                       time=r.get("updated_at") or r.get("created_at"), lifecycle=_lifecycle_of(r),
                       extra={"task_archetype": r.get("task_archetype")})
                 for r in value.get("records") or [] if isinstance(r, dict) and r.get("process_memory_id")]
+        # include_untrusted=true 时旧实现另附的非可信分区命中：低置信、标 trust，排在可信记录之后
+        rows += [_item("process", tool, r.get("process_memory_id"), preview_chars=pc, text=r.get("text") or r.get("summary"),
+                       confidence="low", type_=r.get("kind"), source_tier="untrusted",
+                       time=r.get("updated_at") or r.get("created_at"),
+                       extra={"trust": "untrusted", "untrusted_reason": r.get("untrusted_reason")})
+                 for r in value.get("untrusted_records") or [] if isinstance(r, dict) and r.get("process_memory_id")]
+        return rows
     if tool == "search_scenario_summary":
         return [_item("scenario", tool, r.get("scenario_id") or r.get("context_id"), preview_chars=pc,
                       text=r.get("summary") or r.get("abstract") or r.get("navigation_title"),

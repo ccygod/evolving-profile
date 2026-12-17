@@ -2048,6 +2048,10 @@
         {
           "file": "host-adapter/evolving_profile_controller_mcp.py",
           "symbol": "_process_load_and_order"
+        },
+        {
+          "file": "host-adapter/evolving_profile_controller_mcp.py",
+          "symbol": "_resolve_process_conflicts"
         }
       ],
       "switch": {
@@ -2059,11 +2063,11 @@
       "tier_note": "默认关，待分档对照",
       "origin": "PRD H9",
       "last_verified": "2026-12-17",
-      "verified_basis": "无读取方开关处置：核对读取方，说明层已接线，裁决函数无调用方",
+      "verified_basis": "MCP 适配器统一接线：resolve_conflicts 调用点与开关关不变的单元测试",
       "wiring": {
-        "status": "partial",
-        "effect_of_flipping": "过程经验提示包每条多一个 source_class，回包多一段裁决顺序说明（已在 MCP 适配器 _process_load_and_order 接线）；resolve_conflicts 没有调用方，不会真的裁决",
-        "note": "实现完整，缺调用点：要让 resolve_conflicts 真正排序，需要在 _process_load_and_order 或检索工具回包处调用，在 evolving_profile_controller_mcp.py（不在本线范围）。"
+        "status": "wired",
+        "effect_of_flipping": "prepare_agent_process_context 的提示每条标 source_class、回包附裁决顺序；调用方带 claims 时真裁决：落败或被遗忘压制的提示标 conflict_status/overridden_by（不删），回包多 conflict_resolution 计数",
+        "note": "裁决只在调用方显式带 claims 时发生（提示本身之间没有天然的同一话题键，键取 conflict_key 或 process_memory_id）；不带 claims 时与原来一样只有标签"
       }
     },
     {
@@ -2078,6 +2082,10 @@
         {
           "file": "host-adapter/lib/process_distill_gate.py",
           "symbol": "gate_enabled"
+        },
+        {
+          "file": "host-adapter/evolving_profile_controller_mcp.py",
+          "symbol": "promote_agent_process_memory"
         }
       ],
       "switch": {
@@ -2092,7 +2100,12 @@
       "tier_note": "写入侧门槛，不随宿主模型档",
       "origin": "PRD H2",
       "last_verified": "2026-12-17",
-      "verified_basis": "C 统一接线登记"
+      "verified_basis": "MCP 适配器统一接线：搁置时工具回 held_by_distill_gate",
+      "wiring": {
+        "status": "partial",
+        "effect_of_flipping": "promote_skill 先过门槛；没过时工具回 status=held_by_distill_gate 并带 decision/reasons/layer（不新建技能，来源原样保留）；EVOLVING_PROFILE_PROCESS_LAYER_FIELDS=1 时新技能带谱系与版本号，manage_agent_process_rollout(action=rollback, to_version=N) 可按版本回滚",
+        "note": "意外度判定者（store.surprise_judge）没有接：需要模型调用与预算，未设时门槛保守地把候选留在整理层（hold_for_surprise），所以打开后在接判定者之前不会有技能入层"
+      }
     },
     {
       "id": "process_relevance_memo",
@@ -2559,8 +2572,8 @@
       "default_on_tiers": [],
       "tier_note": "写入侧约束，不随宿主模型档",
       "origin": "PRD H8",
-      "last_verified": "2026-12-18",
-      "verified_basis": "无读取方开关处置：核对 API 与 host-adapter 读取方",
+      "last_verified": "2026-12-17",
+      "verified_basis": "MCP 适配器统一接线：读取侧与转正入口单元测试",
       "id": "process_trust_routing",
       "name": "过程记忆非可信来源分区（H8）",
       "compensates": "模型把外部网页文本、他人消息、未验证的助手自述当成自己验证过的经验写进过程库",
@@ -2573,6 +2586,10 @@
         {
           "file": "host-adapter/lib/process_staging.py",
           "symbol": "classify_trust"
+        },
+        {
+          "file": "host-adapter/evolving_profile_controller_mcp.py",
+          "symbol": "_untrusted_section"
         }
       ],
       "switch": {
@@ -2581,9 +2598,9 @@
         "off": "默认关，全部写进可信库"
       },
       "wiring": {
-        "status": "partial",
-        "effect_of_flipping": "写路径已接线并生效（不可信记录改写到旁边的分区）；读侧没有入口：MCP 适配器没有 include_untrusted 参数，也没有 confirm_untrusted 的工具，所以打开后不可信记录写进去了却没有办法被看到或转正",
-        "note": "读侧与转正入口在 evolving_profile_controller_mcp.py，不在本线范围；补丁说明见报告。"
+        "status": "wired",
+        "effect_of_flipping": "不可信来源的轨迹与观察写进 records.untrusted.json，默认检索看不到；agent_recall/agent_research 带 include_untrusted=true 时另附 untrusted_records（逐条 trust=untrusted，不混进主列表，ep_find 里排在可信记录之后、低置信）；promote_agent_process_memory(target_kind=confirm_untrusted) 凭独立验证证据转正",
+        "note": "读取侧与转正入口已在 MCP 适配器接上；转正不是跨库事务（见 H 报告第 5 节）"
       }
     },
     {
@@ -2722,6 +2739,43 @@
         "status": "wired",
         "effect_of_flipping": "设 0 后每次工具调用后都跑一次完整自动提炼（现在在回复之后，不影响回复时延）",
         "note": "刚满足条件的 episode 最多延迟一个间隔才自动提炼"
+      }
+    },
+    {
+      "id": "mcp_context_index_cache",
+      "name": "过程记忆场景定位的上下文索引缓存",
+      "category": "读路径",
+      "kind": "resource_limit",
+      "judgement": "给信息",
+      "compensates": "每次 agent_recall/agent_research 都重新解析约 120 MB 的上下文索引（约 0.7 秒）",
+      "does": "agent_process_scenario_followup 改用 read_context_index_cached（按 mtime/大小/inode 失效，空闲 5 分钟释放）",
+      "locations": [
+        {
+          "file": "host-adapter/evolving_profile_controller_mcp.py",
+          "symbol": "_read_context_index_for_followup"
+        },
+        {
+          "file": "host-adapter/lib/context_summary.py",
+          "symbol": "read_context_index_cached"
+        }
+      ],
+      "switch": {
+        "type": "env",
+        "key": "EVOLVING_PROFILE_MCP_CONTEXT_INDEX_CACHE",
+        "off": "默认关（每次解析）；设 1 才用缓存",
+        "aliases": [
+          "EVOLVING_PROFILE_CONTEXT_INDEX_CACHE"
+        ]
+      },
+      "default_on_tiers": [],
+      "tier_note": "资源取舍，不随宿主模型档",
+      "origin": "H 报告第 6 节、无读取方开关报告 4.E",
+      "last_verified": "2026-12-17",
+      "verified_basis": "MCP 适配器统一接线：评估后默认不开",
+      "wiring": {
+        "status": "wired",
+        "effect_of_flipping": "打开后适配器进程用过一次就常驻约 1 GB（空闲 5 分钟释放，Python 不一定还给系统），每次过程检索省约 0.7 秒",
+        "note": "默认关的理由：每个会话（含短命子智能体）各起一个适配器进程，开了会按进程数叠加 1 GB；索引文件频繁重写时缓存也频繁失效。调用方 agent_process_scenario_followup 只读不改索引"
       }
     }
   ]

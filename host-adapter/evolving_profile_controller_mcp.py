@@ -332,6 +332,20 @@ def promote_agent_process_memory(args: dict) -> dict:
         record = store.promote_pattern(ids, payload)
     elif target == 'skill':
         record = store.promote_skill(ids, payload)
+        if isinstance(record, dict) and record.get('held_by_distill_gate'):
+            # 提炼门槛（EVOLVING_PROFILE_PROCESS_DISTILL_GATE）搁置：没有新建技能，不能回 promoted。
+            return _process_reply({'schema': 'evolving-profile.agent-process-receipt.v1', 'status': 'held_by_distill_gate',
+                                   'decision': record.get('decision'), 'reasons': record.get('reasons') or [],
+                                   'layer': record.get('layer'), 'source_ids': record.get('source_ids') or ids,
+                                   'record': None, 'gate': record.get('gate'), 'injection': 'disabled_by_default',
+                                   'note': '来源 pattern/episode/trace 原样在库里；补足门槛要求的证据后可再次提升'})
+    elif target == 'confirm_untrusted':
+        # H8 信任分流的转正：要独立验证证据（自述不算），缺证据时 confirm_untrusted 抛 verification_evidence_required。
+        if len(ids) != 1:
+            raise ValueError('confirm_untrusted_requires_one_record')
+        record = store.confirm_untrusted(ids[0], payload.get('verification_evidence') or [])
+        return _process_reply({'schema': 'evolving-profile.agent-process-receipt.v1', 'status': 'confirmed_from_untrusted',
+                               'record': record, 'injection': 'disabled_by_default'})
     else:
         raise ValueError('process_memory_target_invalid')
     return _process_reply({'schema': 'evolving-profile.agent-process-receipt.v1', 'status': 'promoted', 'record': record, 'injection': 'disabled_by_default'})
@@ -371,6 +385,20 @@ def agent_research_gate(records, scenario_followup, query=''):
             'boundary': 'Routing recommendation only; it is not an automatic call or proof of fact.'}
 
 
+def _untrusted_section(store, query: str, args: dict, policy) -> dict:
+    """H8 信任分流的读取侧：显式 include_untrusted=true 时另附非可信分区的命中，逐条标 trust，不混进主列表。"""
+    if args.get('include_untrusted') is not True:
+        return {}
+    try:
+        page = store.search_untrusted(query, policy=policy, include_unverified=True, offset=0,
+                                      limit=int(args.get('limit') or 8))
+    except Exception as error:
+        return {'untrusted_records': [], 'untrusted_status': 'unavailable', 'untrusted_error': type(error).__name__}
+    rows = [{**row, 'trust': 'untrusted'} for row in page.get('records') or [] if isinstance(row, dict)]
+    return {'untrusted_records': rows, 'untrusted_total_count': page.get('total_count'),
+            'untrusted_note': '非可信分区：外部文本或未经独立验证的自述，只作线索；转正用 promote_agent_process_memory(target_kind=confirm_untrusted)'}
+
+
 def search_agent_process_memory(args: dict) -> dict:
     gate = process_runtime_disabled('retrieve', args.get('kind'))
     if gate:
@@ -396,7 +424,7 @@ def search_agent_process_memory(args: dict) -> dict:
     profile = store.capability_profile(str(args.get('model_family') or 'unknown'), str(args.get('task_archetype') or 'other'), str(args.get('phase') or 'observe'), args.get('model_version'))
     intervention = compute_intervention(profile, {'complexity': args.get('complexity', 'normal')})
     scenario_followup = agent_process_scenario_followup(rows)
-    return _process_reply({'schema': 'evolving-profile.agent-process-search.v1', 'status': 'observed', 'returned_count': len(rows), 'records': rows, 'total_count': page['total_count'], 'offset': page['offset'], 'page_size': page['page_size'], 'next_offset': page['next_offset'], 'relevance_audit': page['relevance_audit'], 'workspace_id': workspace['workspace_id'], 'workspace': workspace, 'scenario_followup': scenario_followup, 'research_gate': agent_research_gate(rows, scenario_followup, args.get('query')), 'recall_policy': 'recall_first_weak_background_no_global_cap', 'capability_profile': profile, 'intervention': intervention, 'source': 'agent_process_memory', 'automatic_injection': False}, args)
+    return _process_reply({'schema': 'evolving-profile.agent-process-search.v1', 'status': 'observed', 'returned_count': len(rows), 'records': rows, 'total_count': page['total_count'], 'offset': page['offset'], 'page_size': page['page_size'], 'next_offset': page['next_offset'], 'relevance_audit': page['relevance_audit'], 'workspace_id': workspace['workspace_id'], 'workspace': workspace, 'scenario_followup': scenario_followup, 'research_gate': agent_research_gate(rows, scenario_followup, args.get('query')), 'recall_policy': 'recall_first_weak_background_no_global_cap', 'capability_profile': profile, 'intervention': intervention, 'source': 'agent_process_memory', 'automatic_injection': False, **_untrusted_section(store, query, args, policy)}, args)
 
 
 def research_agent_process_memory(args: dict) -> dict:
@@ -431,7 +459,7 @@ def research_agent_process_memory(args: dict) -> dict:
     gate.update({'status': 'completed_research', 'needs_research': False, 'recommended_tool': None})
     return _process_reply({'schema': 'evolving-profile.agent-process-research.v1', 'status': 'observed', 'mode': 'graph_research', 'facets': queries, 'returned_count': len(page_rows), 'records': page_rows, 'total_count': page['total_count'], 'offset': start, 'page_size': size, 'next_offset': next_offset, 'relevance_audit': page['relevance_audit'], 'workspace_id': workspace['workspace_id'], 'workspace': workspace, 'scenario_followup': scenario_followup, 'research_gate': gate, 'recall_policy': 'recall_first_weak_background_no_global_cap', 'source': 'agent_process_memory', 'automatic_injection': False,
                            # Research reads process memory; its task workspace is scratch, not memory.
-                           'writes': False, 'promotes': False}, args)
+                           'writes': False, 'promotes': False, **_untrusted_section(store, query, args, policy)}, args)
 
 
 def prepare_agent_process_context(args: dict) -> dict:
@@ -456,7 +484,7 @@ def prepare_agent_process_context(args: dict) -> dict:
         'applicable_when': row.get('preconditions', []), 'avoid_when': row.get('counterevidence', []),
         'suggested_checks': row.get('verification_evidence', []), 'evidence_links': row.get('source_trace_ids', []),
         'confidence': row.get('maturity'), 'intervention_level': row.get('intervention_level', intervention['intervention_level']),
-        **{key: row[key] for key in ('load_class', 'fault_match', 'source_class') if key in row},
+        **{key: row[key] for key in ('load_class', 'fault_match', 'source_class', 'conflict_status', 'overridden_by', 'conflict_key') if key in row},
     } for row in rows]
     reply = {'schema': 'evolving-profile.agent-process-context.v1', 'status': 'prepared' if hints else 'no_candidate', 'returned_count': len(hints), 'hints': hints, 'total_count': page['total_count'], 'offset': page['offset'], 'page_size': page['page_size'], 'next_offset': page['next_offset'], 'relevance_audit': page['relevance_audit'], 'capability_profile': profile, 'intervention': intervention, 'automatic_injection': False, 'source': 'agent_process_memory'}
     reply.update(extra)
@@ -482,7 +510,39 @@ def _process_load_and_order(rows, args):
     if order_on:
         out['rows'] = [{**row, 'source_class': 'skill_preference'} for row in out['rows']]
         out['conflict_order'] = {'order': list(ORDER), 'note': '与当前指令、安全/遗忘要求或本机实测冲突时，以排在前面的为准'}
+        claims = args.get('claims')
+        if isinstance(claims, list) and claims:
+            out['rows'], out['conflict_resolution'] = _resolve_process_conflicts(out['rows'], claims)
     return out
+
+
+def _resolve_process_conflicts(rows, claims):
+    """H9 真裁决：调用方带来的主张（当前指令、遗忘要求、本机实测……）与过程经验提示按 key 对齐后裁决。
+
+    提示的 key 取 conflict_key，没有就用它的 process_memory_id（调用方用同一个值指向它，或在 forget 的 targets 里列它）。
+    标注不拒绝：落败或被遗忘压制的提示不删除，标 conflict_status 与 overridden_by，取舍交给模型。"""
+    from lib.process_conflict import resolve_conflicts
+    hint_claims = []
+    for row in rows:
+        pid = str(row.get('process_memory_id') or '')
+        hint_claims.append({'id': pid, 'key': str(row.get('conflict_key') or pid), 'value': str(row.get('text') or '')[:400],
+                            'source_class': 'skill_preference', 'at': row.get('updated_at') or row.get('created_at')})
+    extra = [dict(c, id=str(c.get('id') or f'claim-{i}')) for i, c in enumerate(claims) if isinstance(c, dict)]
+    verdict = resolve_conflicts(extra + hint_claims)
+    status = {}
+    for key, res in verdict['resolutions'].items():
+        for loser in res.get('overridden') or []:
+            status[loser['id']] = {'conflict_status': 'overridden', 'overridden_by': loser.get('overridden_by'), 'conflict_key': key}
+        for tie in res.get('unresolved') or []:
+            status.setdefault(tie['id'], {'conflict_status': 'unresolved_tie', 'conflict_key': key})
+    for item in verdict['suppressed']:
+        status[item['id']] = {'conflict_status': 'suppressed', 'overridden_by': item.get('by'), 'reason': item.get('reason')}
+    annotated = [{**row, **status.get(str(row.get('process_memory_id') or ''), {})} for row in rows]
+    summary = {'claims_considered': len(extra), 'overridden': sum(1 for v in status.values() if v['conflict_status'] == 'overridden'),
+               'suppressed': sum(1 for v in status.values() if v['conflict_status'] == 'suppressed'),
+               'unresolved': sum(1 for v in status.values() if v['conflict_status'] == 'unresolved_tie'),
+               'note': '落败的提示仍在列表里，只加标注；以排在前面的来源为准'}
+    return annotated, summary
 
 
 def revalidate_agent_process_memory(args: dict) -> dict:
@@ -506,7 +566,24 @@ def manage_agent_process_rollout(args: dict) -> dict:
     gate = process_runtime_disabled('record', 'rollout')
     if gate:
         return gate
-    record = _process_store().set_rollout(str(args.get('process_memory_id') or ''), str(args.get('action') or ''), experiment_id=args.get('experiment_id'), reason=str(args.get('reason') or ''), baseline=args.get('baseline'), memory=args.get('memory'))
+    store = _process_store()
+    if str(args.get('action') or '') == 'rollback' and args.get('to_version') is not None:
+        # H1：带版本谱系的技能/模式回滚到指定版本（高版本标 rolled_back，目标版本恢复；不删除任何版本）。
+        try:
+            to_version = int(args['to_version'])
+        except (TypeError, ValueError):
+            raise ValueError('to_version must be a positive integer') from None
+        wanted = str(args.get('process_memory_id') or '')
+        record = next((item for item in store.all() if item.get('process_memory_id') == wanted), None)
+        if record is None:
+            raise ValueError('process_memory_record_not_found')
+        from lib.process_layers import skill_lineage_key
+        kind = str(record.get('kind') or 'skill')
+        if kind not in {'skill', 'pattern'}:
+            raise ValueError('to_version is only valid for skill or pattern records')
+        result = store.rollback_to_version(skill_lineage_key(record), to_version, reason=str(args.get('reason') or ''), kind=kind)
+        return _process_reply({'schema': 'evolving-profile.agent-process-rollout.v1', 'status': 'rolled_back_to_version', 'rollback': result})
+    record = store.set_rollout(str(args.get('process_memory_id') or ''), str(args.get('action') or ''), experiment_id=args.get('experiment_id'), reason=str(args.get('reason') or ''), baseline=args.get('baseline'), memory=args.get('memory'))
     return _process_reply({'schema': 'evolving-profile.agent-process-rollout.v1', 'status': 'updated', 'record': record})
 
 
@@ -1036,7 +1113,8 @@ AGENT_PROMOTION_TOOL = {
     'name': 'promote_agent_process_memory',
     'description': '在验证证据满足条件后，将轨迹提升为Failure Episode、Repair Pattern或Procedural Skill。自我声明不能单独晋升。',
     'inputSchema': {'type':'object','additionalProperties':False,'properties': {
-        'target_kind': {'type':'string','enum':['episode','pattern','skill']},
+        'target_kind': {'type':'string','enum':['episode','pattern','skill','confirm_untrusted'],
+                        'description':'confirm_untrusted：把非可信分区的一条记录（source_ids 只给一个）凭 payload.verification_evidence 里的独立验证转正'},
         'source_ids': {'type':'array','items':{'type':'string'},'minItems':1,'maxItems':32},
         'payload': {'type':'object'},
     },'required':['target_kind','source_ids','payload']},
@@ -1066,6 +1144,7 @@ AGENT_SEARCH_TOOL = {
         'model_family': {'type':'string'}, 'model_version': {'type':'string'}, 'capability_fingerprint': {'type':'string'}, 'complexity': {'type':'string','enum':['low','normal','high']},
         'toolchain': {'type':'array','items':{'type':'string'}}, 'offset': {'type':'integer','minimum':0,'default':0}, 'limit': {'type':'integer','minimum':1,'maximum':50,'default':8}, 'workspace_id': {'type':'string'},
         'include_unverified': {'type':'boolean','default':True},
+        'include_untrusted': {'type':'boolean','default':False,'description':'另附非可信分区（外部文本、未验证自述）的命中，单独放在 untrusted_records，逐条标 trust=untrusted，不混进主列表'},
     },'required':['query']},
     'annotations': {'readOnlyHint':True,'destructiveHint':False,'idempotentHint':True,'openWorldHint':False},
 }
@@ -1077,7 +1156,8 @@ AGENT_RESEARCH_TOOL = {
         'query': {'type':'string','minLength':1}, 'facets': {'type':'array','items':{'type':'string'},'maxItems':8},
         'task_archetype': {'type':'string'}, 'model_family': {'type':'string'}, 'model_version': {'type':'string'},
         'capability_fingerprint': {'type':'string'}, 'toolchain': {'type':'array','items':{'type':'string'}},
-        'offset': {'type':'integer','minimum':0,'default':0}, 'limit': {'type':'integer','minimum':1,'maximum':50,'default':8}, 'workspace_id': {'type':'string'}, 'include_unverified': {'type':'boolean','default':True}
+        'offset': {'type':'integer','minimum':0,'default':0}, 'limit': {'type':'integer','minimum':1,'maximum':50,'default':8}, 'workspace_id': {'type':'string'}, 'include_unverified': {'type':'boolean','default':True},
+        'include_untrusted': {'type':'boolean','default':False,'description':'另附非可信分区的命中（untrusted_records，逐条标 trust=untrusted）'}
     },'required':['query']},
     'annotations': {'readOnlyHint':True,'destructiveHint':False,'idempotentHint':True,'openWorldHint':False},
 }
@@ -1095,6 +1175,7 @@ AGENT_CONTEXT_TOOL = {
         'model_family': {'type':'string'}, 'model_version': {'type':'string'}, 'capability_fingerprint': {'type':'string'},
         'toolchain': {'type':'array','items':{'type':'string'}}, 'primary_context': {'type':'object'},
         'complexity': {'type':'string','enum':['low','normal','high']}, 'offset': {'type':'integer','minimum':0,'default':0}, 'limit': {'type':'integer','minimum':1,'maximum':5,'default':3}, 'include_unverified': {'type':'boolean','default':True},
+        'claims': {'type':'array','maxItems':32,'items':{'type':'object'},'description':'可选（冲突裁决顺序开关打开时生效）：与提示可能冲突的主张 {id,key,value,source_type|source_class,at?,action?,targets?}；key 用提示的 process_memory_id 指向它'},
     },'required':['query']},
     'annotations': {'readOnlyHint':True,'destructiveHint':False,'idempotentHint':True,'openWorldHint':False},
 }
@@ -1134,6 +1215,7 @@ AGENT_ROLLOUT_TOOL = {
         'process_memory_id': {'type':'string'}, 'action': {'type':'string','enum':['shadow','canary','publish','rollback']},
         'experiment_id': {'type':'string'}, 'reason': {'type':'string'},
         'baseline': {'type':'array','items':{'type':'object'}}, 'memory': {'type':'array','items':{'type':'object'}},
+        'to_version': {'type':'integer','minimum':1,'description':'action=rollback 时可选：把该记录所属技能/模式谱系回滚到这个版本号（更高版本标 rolled_back，不删除）'},
     },'required':['process_memory_id','action']},
     'annotations': {'readOnlyHint':False,'destructiveHint':False,'openWorldHint':False},
 }
@@ -2693,9 +2775,22 @@ def scenario_followup(result):
         'boundary': 'Only verified Project identities are recommended; cwd buckets are navigation hints, not projects. Summary is not fact evidence.'}
 
 
+MCP_CONTEXT_INDEX_CACHE_ENV = 'EVOLVING_PROFILE_MCP_CONTEXT_INDEX_CACHE'
+
+
+def _read_context_index_for_followup():
+    """过程记忆场景定位只读索引。缓存版（H 报告第 6 节）解析后常驻约 1 GB、空闲 5 分钟才释放，
+    而每个会话各有一个适配器进程，短命子智能体也会各占一份，所以默认不用；设 EVOLVING_PROFILE_MCP_CONTEXT_INDEX_CACHE=1 才用。
+    本函数的调用方只读不改返回值（缓存版返回的是共享对象）。"""
+    if str(os.environ.get(MCP_CONTEXT_INDEX_CACHE_ENV) or '').strip().lower() in {'1', 'true', 'on', 'yes'}:
+        from lib.context_summary import read_context_index_cached
+        return read_context_index_cached(CONTEXT_INDEX_PATH)
+    return read_context_index(CONTEXT_INDEX_PATH)
+
+
 def agent_process_scenario_followup(records):
     """Project process-memory context IDs into scenario locators without reading summaries."""
-    index = read_context_index(CONTEXT_INDEX_PATH)
+    index = _read_context_index_for_followup()
     sessions = {str(row.get('session_id')): row for row in index.get('sessions') or [] if isinstance(row, dict) and row.get('session_id')}
     projects = {str(row.get('project_key') or row.get('context_id')): row for row in index.get('projects') or [] if isinstance(row, dict) and row.get('identity_status') == 'verified_project'}
     selected = {}
