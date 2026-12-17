@@ -16,6 +16,14 @@ MCP tools share one code path and one audit log.
 from __future__ import annotations
 
 import datetime as _dt
+try:
+    from . import ep_time as _ep_time
+except ImportError:  # 被当作顶层模块直接加载时
+    import importlib.util as _ilu
+    import os
+    _spec = _ilu.spec_from_file_location("ep_time", os.path.join(os.path.dirname(os.path.abspath(__file__)), "ep_time.py"))
+    _ep_time = _ilu.module_from_spec(_spec)
+    _spec.loader.exec_module(_ep_time)
 import fnmatch
 import hashlib
 import json
@@ -1474,7 +1482,7 @@ def overview() -> dict:
         res = _git(str(root), "log", "--since=7.days", "--name-only", "--format=")
         week_changes = len({l for l in res.stdout.splitlines() if l.strip()})
     weeks = []
-    today = _dt.date.today()
+    today = _ep_time.today()
     audit_rows = _read_jsonl(AUDIT_PATH)
     for i in range(11, -1, -1):
         start = today - _dt.timedelta(days=today.weekday() + 7 * i)
@@ -1809,7 +1817,7 @@ def _merged_text(target_text: str, proposal_text: str) -> str:
         if v and v not in srcs:
             srcs.append(v)
     keep["sources"] = srcs
-    keep["updated"] = _dt.date.today().isoformat()
+    keep["updated"] = _ep_time.today().isoformat()
     lines = ["---"]
     for k, v in keep.items():
         if isinstance(v, list):
@@ -1875,7 +1883,7 @@ def review_list() -> dict:
                              "mtime": p.stat().st_mtime})
     conn = _db()
     stale = []
-    today = _dt.date.today().isoformat()
+    today = _ep_time.today().isoformat()
     for rel in [r[0] for r in conn.execute("SELECT rel FROM docs WHERE mount=? AND rel LIKE 'wiki/%'", (m["id"],))]:
         fm, _ = parse_frontmatter((root / rel).read_text(encoding="utf-8", errors="ignore")) if (root / rel).exists() else ({}, "")
         if fm.get("stale_after") and str(fm["stale_after"]) <= today:
@@ -1946,7 +1954,7 @@ def _commit(root: Path, paths: list[str], message: str, host: str = "auto") -> t
 
 
 def _next_kb_id(conn) -> str:
-    day = _dt.date.today().strftime("%Y%m%d")
+    day = _ep_time.today().strftime("%Y%m%d")
     used = [r[0] for r in conn.execute("SELECT kb_id FROM docs WHERE kb_id LIKE ?", (f"kb-{day}-%",))]
     nums = [int(x.rsplit("-", 1)[1]) for x in used if x.rsplit("-", 1)[1].isdigit()]
     return f"kb-{day}-{(max(nums) + 1 if nums else 1):03d}"
@@ -2047,7 +2055,7 @@ def review_reject(path: str, reason: str, host: str = "console") -> dict:
     dest = _inside(root, dest_rel)
     text = src.read_text(encoding="utf-8", errors="ignore")
     fm, body = parse_frontmatter(text)
-    note = f"> **拒绝原因**（{_dt.date.today().isoformat()}）：{reason or '未填写'}\n\n"
+    note = f"> **拒绝原因**（{_ep_time.today().isoformat()}）：{reason or '未填写'}\n\n"
     if fm:
         end = FM_RE.match(text).end()
         new_text = text[:end] + "\n" + note + text[end:]
@@ -2089,7 +2097,7 @@ def review_restore(path: str, host: str = "console") -> dict:
 
 def review_defer(path: str, days: int = 7, host: str = "console") -> dict:
     state = _review_state()
-    until = (_dt.date.today() + _dt.timedelta(days=int(days))).isoformat()
+    until = (_ep_time.today() + _dt.timedelta(days=int(days))).isoformat()
     state[path] = {"deferred_until": until}
     _ensure_root()
     REVIEW_STATE_PATH.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -2246,7 +2254,7 @@ def apply_rule_patch(body: str, ops: list[dict], today: str | None = None, core_
     core_locked：核心区（core:begin / core:end 之间）是否只能由人改。开着人工闸门时为 True；
     不设人工闸门时由调用方传 False，核心区的条目同样可以按条修订，旧原文照常进“历史”区。
     """
-    today = today or _dt.date.today().isoformat()
+    today = today or _ep_time.today().isoformat()
     if not isinstance(ops, list) or not ops:
         raise ValueError("patch_ops_required")
     if len(ops) > PATCH_MAX_OPS:
@@ -2469,7 +2477,7 @@ def _config_plan(changes: list[dict]) -> dict:
             before = next((a.get("aliases") for a in cur if (a.get("mount"), a.get("path")) == key), None)
             cur = [a for a in cur if (a.get("mount"), a.get("path")) != key]
             if new:
-                cur.append({"mount": key[0], "path": key[1], "aliases": new, "added": _dt.date.today().isoformat(), "evidence": str(ch.get("evidence") or "")[:300]})
+                cur.append({"mount": key[0], "path": key[1], "aliases": new, "added": _ep_time.today().isoformat(), "evidence": str(ch.get("evidence") or "")[:300]})
             elif before is None:
                 raise ValueError("alias_noop")
             stored["aliases"] = cur
@@ -2489,7 +2497,7 @@ def _config_plan(changes: list[dict]) -> dict:
             cur = [o for o in cur if (o.get("mount"), o.get("path")) != (mt, pth)]
             if st or vol:
                 cur.append({"mount": mt, "path": pth, **({"status": st} if st else {}), **({"volatility": vol} if vol else {}),
-                            "note": str(ch.get("note") or "")[:200], "added": _dt.date.today().isoformat()})
+                            "note": str(ch.get("note") or "")[:200], "added": _ep_time.today().isoformat()})
             elif before is None:
                 raise ValueError("override_noop")
             stored["overrides"] = cur
@@ -3033,7 +3041,7 @@ def lag_metrics(days: int = 90) -> dict:
 
 def _pending_items(cfg: dict) -> list[dict]:
     """inbox 里要人决定的提案（不跑自动生效，只读；延后中的不算）。钩子与 review_pending 共用。"""
-    state, today = _review_state(), _dt.date.today().isoformat()
+    state, today = _review_state(), _ep_time.today().isoformat()
     items = []
     for it in _inbox_items(cfg):
         st = state.get(it["path"]) or {}
@@ -3136,7 +3144,7 @@ def _propose(title: str, body: str, host: str = "console", target_kb_id: str | N
                          "写清这是什么、为什么改、采纳前后同一场景会有什么不同、比喻及其失效点、风险与怎么撤销")
     prefix = (w.get("prefixes") or {}).get(host, f"{host}-")
     slug = re.sub(r"[\\/:*?\"<>|\s]+", "-", title)[:60].strip("-")
-    name = f"{prefix}{_dt.date.today().strftime('%Y%m%d')}-{slug}.md"
+    name = f"{prefix}{_ep_time.today().strftime('%Y%m%d')}-{slug}.md"
     inbox = root / w.get("inbox_dir", "inbox/")
     inbox.mkdir(parents=True, exist_ok=True)
     dest = inbox / name
@@ -4619,7 +4627,7 @@ def inbox_autoapply(host: str = "auto") -> dict:
     for it in _inbox_items(cfg):
         rel = it["path"]
         st = state.get(rel) or {}
-        if st.get("held") or (st.get("deferred_until") and str(st["deferred_until"]) >= _dt.date.today().isoformat()):
+        if st.get("held") or (st.get("deferred_until") and str(st["deferred_until"]) >= _ep_time.today().isoformat()):
             continue
         mtime = (root / rel).stat().st_mtime if (root / rel).exists() else 0
         if st.get("auto_error") and st.get("auto_error_mtime") == mtime:

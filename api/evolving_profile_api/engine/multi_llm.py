@@ -117,7 +117,9 @@ class TokenLedger:
 
     @staticmethod
     def _today() -> str:
-        return datetime.date.today().isoformat()
+        from .ep_time import today as _ep_today
+
+        return _ep_today().isoformat()
 
     @staticmethod
     def key(provider: Any, model: Any) -> str:

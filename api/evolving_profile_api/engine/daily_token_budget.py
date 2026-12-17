@@ -9,7 +9,9 @@ from contextvars import ContextVar
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
-from zoneinfo import ZoneInfo
+from zoneinfo import ZoneInfo  # noqa: F401
+
+from .ep_time import tz as _ep_tz
 
 from .db_utils import acquire_with_retry
 from .memory_engine import fq_table
@@ -18,7 +20,7 @@ DEFAULT_WARN_TOKENS = 8_000_000
 DEFAULT_DOWNGRADE_TOKENS = 15_000_000
 DEFAULT_HARD_CAP_TOKENS = 25_000_000
 _CACHE_TTL_SECONDS = 30.0
-_TZ_SHANGHAI = ZoneInfo("Asia/Shanghai")
+_TZ_SHANGHAI = _ep_tz()  # 默认 Asia/Shanghai，可由 EVOLVING_PROFILE_TZ 覆盖
 
 _downgrade_llm_ctx: ContextVar[Any | None] = ContextVar("ep_daily_budget_downgrade_llm", default=None)
 _eco_mode_ctx: ContextVar[bool] = ContextVar("ep_daily_budget_eco_mode", default=False)
