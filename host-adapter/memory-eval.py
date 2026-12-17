@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """记忆侧评测（EP 7.0 M1）：一条命令对黄金题跑 EP 的真实读路径，同时跑朴素基线，按组报分。
 
-  memory-eval.py validate [--bank 路径]                      只校验题库
+  memory-eval.py validate [--bank 路径或附加题库名]            只校验题库（--bank inventory-v1 读 <状态根>/eval/memory-golden/inventory-v1.jsonl）
   memory-eval.py run [--limit N] [--group dev,anchor] [--ids a,b] [--dry-run] [--no-baseline] [--label 名]
   memory-eval.py compare A B                                 两次结果的配对比较（A 旧 B 新），三态裁决
   memory-eval.py noise [--limit N] ...                       同一版本连跑两次估噪声底
@@ -30,7 +30,7 @@ def _split(value):
 
 
 def _load(args):
-    bank = Path(args.bank) if args.bank else me.default_bank_path()
+    bank = me.resolve_bank(args.bank)
     if not bank.is_file():
         print(f"题库不存在：{bank}", file=sys.stderr)
         raise SystemExit(1)
@@ -51,6 +51,14 @@ def _print_summary(result):
         print(f"  锚点题未过（阻断）：{', '.join(s['anchors_failed'])}")
     if s["trap_alarms"]:
         print(f"  陷阱题被'答对'（告警）：{', '.join(s['trap_alarms'])}")
+    inv = m.get("inventory")
+    if inv:
+        print(f"  盘点题 {inv['questions']} 道：命中 {inv['items_hit']}/{inv['items_expected']} 项，漏项率 {inv['miss_rate']}，"
+              f"完全不漏 {inv['full_recall_questions']}/{inv['questions']}；耗时 p50/p90 {inv['latency_ms']['p50']}/{inv['latency_ms']['p90']} ms")
+        print("    逐题 命中/应有：" + "  ".join(f"{p['id']} {p['hit']}/{p['expected']}" for p in inv["per_question"]))
+    sr = m.get("state_reversal")
+    if sr:
+        print(f"  状态反转 {sr['questions']} 题：答旧值（任一候选）{sr['answered_old_any']}，前 5 名口径 {sr['answered_old_top5']}")
     v2 = (m.get("hit_rate_v2") or {}).get("by_group") or {}
     for g, r in m["hit_rate"]["by_group"].items():
         n2 = v2.get(g) or {}
@@ -89,6 +97,8 @@ def main(argv=None):
             p.add_argument("--k", type=int, default=me.DEFAULT_BASELINE_K)
             p.add_argument("--quiet", action="store_true")
             p.add_argument("--json", action="store_true", help="把完整结果打印为 JSON")
+            p.add_argument("--inventory-reconcile", choices=("on", "off"), default=None,
+                           help="盘点题的 research 是否走枚举加对账（设置 EP_RESEARCH_INVENTORY_RECONCILE）；缺省按模块默认值")
             p.add_argument("--via", choices=("direct", "ep_find"), default="direct",
                            help="direct：按题库 tool 字段直调旧工具（默认）；ep_find：只把问题交给四入口 ep_find")
         if name == "compare":
@@ -103,6 +113,9 @@ def main(argv=None):
         print(json.dumps(out, ensure_ascii=False, indent=1))
         return 2 if out["decision"] == "fail" else 0
 
+    if getattr(args, "inventory_reconcile", None):
+        import os
+        os.environ["EP_RESEARCH_INVENTORY_RECONCILE"] = "1" if args.inventory_reconcile == "on" else "0"
     bank, questions, problems = _load(args)
     if args.cmd == "validate":
         print(f"题库 {bank.name}：合格 {len(questions)} 题，不合格 {len(problems)} 题")
