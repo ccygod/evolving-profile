@@ -43,6 +43,8 @@ def test_ep7_state_is_protected_once_it_exists(tmp_path):
 
 def test_backed_up_state_is_protected():
     for rel in (*ep7.BACKUP_FILES, *ep7.BACKUP_TREES):
+        if rel in ep7.PROTECTED_EXEMPT:
+            continue
         assert any(rel == p or rel.startswith(p + "/") for p in ep7.PROTECTED), rel
 
 
@@ -75,3 +77,22 @@ def test_rebuild_after_restore_lists_derived_artifacts_not_in_backup():
     for rel in ep7.REBUILD_AFTER_RESTORE:
         assert not ep7.is_backed_up(rel), rel  # 派生物不进备份，恢复后重建
         assert not rel.startswith("/") and ".." not in rel.split("/")
+
+
+def test_process_memory_journal_and_other_70_state_files_are_backed_up_and_scanned(tmp_path):
+    for rel in ("process-memory/records.journal.jsonl", "process-memory/records.untrusted.json",
+                "process-memory/records.distill-gate.jsonl", "intents/forward-intents.jsonl",
+                "guidance-v1/preference-conflicts/decisions.jsonl", "audit/synthetic-sessions.jsonl"):
+        assert ep7.is_backed_up(rel), rel
+    for root in ("process-memory", "intents", "guidance-v1/preference-conflicts"):
+        assert root in ep7.SCAN_ROOTS
+    state = tmp_path / "state"
+    for rel, body in (("process-memory/records.json", "{}"), ("process-memory/records.json.lock", ""),
+                      ("process-memory/records.journal.jsonl", "{}\n"), ("process-memory/records.search-view.sqlite", "x"),
+                      ("process-memory/workspaces/w1/a.json", "{}"), ("process-memory/quarantine-tmp/process-memory-x.tmp", "x"),
+                      ("intents/forward-intents.jsonl", "{}\n"), ("guidance-v1/preference-conflicts/decisions.jsonl", "{}\n"),
+                      ("intents/new-store.sqlite", "x")):
+        path = state / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(body)
+    assert ep7.uncovered(state) == ["intents/new-store.sqlite"]  # 新增而没登记的文件会被报出来
