@@ -42,6 +42,7 @@ BACKUP_TREES = {
     "audit/turn-traces": {".jsonl", ".gz"},                    # 只追加的轮次轨迹（含压缩归档）
     "model-tiers": {".json", ".jsonl"},                        # 校准、榜单先验、告警
     "guidance-v1/preference-backfill": {".json", ".jsonl"},    # 偏好回填工作目录（含按批回退所需的前像）
+    "retain-failed": {".json"},                                # 写入失败的待重试队列（含负载，可能有用户原话；只进加密备份）
 }
 
 # ---------------------------------------------------------------- 备份：配置（来源 runtime/config，归档名 ep/config-7/<名>）
@@ -77,6 +78,7 @@ PROTECTED = (
     "guidance-v1/preference-review-queue.json",
     "guidance-v1/publication-review-cache.json",
     "guidance-v1/preference-backfill",
+    "retain-failed",
 )
 
 # ---------------------------------------------------------------- 有意不备份的 7.0 状态（可重建或临时），登记以便覆盖检查不误报
@@ -93,7 +95,7 @@ NOT_BACKED_UP = {
 
 # 7.0 状态所在的顶层区域；覆盖检查只在这些区域里找"存在但没被备份"的文件。
 SCAN_ROOTS = ("eval/memory-golden", "eval/outcome-signals", "eval/utility", "audit/turn-traces", "model-tiers",
-              "mechanisms", "guidance-v1/preference-backfill")
+              "mechanisms", "guidance-v1/preference-backfill", "retain-failed")
 SCAN_SKIP_MARKERS = (".pre-", ".bak", ".tmp", ".lock", "-wal", "-shm", ".DS_Store")
 
 
