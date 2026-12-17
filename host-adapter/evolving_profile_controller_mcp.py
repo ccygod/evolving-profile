@@ -712,6 +712,7 @@ KB_PROPOSE_TOOL = {
     'description': '向 EP 知识库提交沉淀或提炼提案。只在用户明确要求沉淀、提炼或整理进知识库时使用；调用前先用 kb_read 读《沉淀与提炼说明书》（kb_id=kb-meta-003），按其中的四问判断值不值得沉淀，并先用 kb_search 查现状决定融合还是新建。融合已有文档时填 target_kb_id，body 写修订后的完整正文；但目标若是带编号条目的元认知文档（如 [g-01]、[r-01]），只能用 ops 按条修订（ADD 新增 / NARROW 收窄 / MERGE 合并 / DEPRECATE 停用，每批最多 3 条；核心区的条目也按条改，理由要写得更足），此时 body 写修订理由与依据信号；整篇重写会被拒绝。改控制面文档或提交配置类提案（config_changes：钩子请求类型、触发词、黄金题）时必须附 explain（采纳前讲解），这类提案同样自动生效（不设人工闸门），生效后系统自动跑一次黄金题回归并把结果随提案返回。写入个人知识库（主库）后自动生效：新建进 wiki/，或融合时整篇替换目标正文并保留其 kb_id（修订稿必须是完整正文）；过密钥检测与提交前体检，被拦下的留在 inbox 并返回原因；用户可在控制台 24 小时内撤销。返回里的 applied / target / apply_commit 说明生效位置。ComfyUI 经验、培训内容不要用它：按 kb_status.ownership 写回各自的库（ComfyUI 走 comfyui-vision-skill 流程）。',
     'inputSchema': {'type': 'object', 'additionalProperties': False, 'properties': {
         'title': {'type': 'string', 'minLength': 2, 'maxLength': 120}, 'body': {'type': 'string', 'minLength': 10},
+        'supersedes_kb_id': {'type': 'string', 'description': '新文档取代某篇旧文档时填旧文档的 kb_id（与 target_kb_id 二选一）；需知识平面配置 governance.route_enabled 开启，生效后旧文档标为 superseded 并指向新文档，旧文档不删除，可在合并账本里一步撤销'},
         'target_kb_id': {'type': 'string', 'description': '融合修订时填目标文档的 kb_id（没有 kb_id 的文件，如宪章，写成 path:相对路径）；此时 body 为目标文档修订后的完整正文，采纳后替换其正文并保留 kb_id'},
         'sources': {'type': 'array', 'items': {'type': 'string'}, 'description': '可选：出处（文件路径、URL、会话说明）'},
         'explain': {'type': 'string', 'description': '采纳前讲解（给用户看）。改控制面文档（说明书、RSI 通则等）或配置类提案时必填，≥80 字；其他提案也建议写。按《高吸收讲解协议》写：一句话直观结论（这是什么）→ 为什么改（依据的信号）→ 采纳前 vs 采纳后同一个具体场景会有什么不同 → 若用比喻须写明它在哪里失效 → 风险、代价与怎么撤销。单轮新概念 ≤3 个，不要术语墙。'},
@@ -820,7 +821,7 @@ def _kb_call(name, args):
         return _kp.read(kb_id=args.get('kb_id'), path=args.get('path'), mount=args.get('mount'), section=args.get('section'), host=host, check_id=check_id)
     if name == 'kb_propose':
         return _kp.dispatch('propose', {'title': args.get('title'), 'body': args.get('body'), 'host': host,
-                                        'target_kb_id': args.get('target_kb_id'), 'sources': args.get('sources'),
+                                        'target_kb_id': args.get('target_kb_id'), 'supersedes': args.get('supersedes_kb_id'), 'sources': args.get('sources'),
                                         'check_id': check_id, 'ops': args.get('ops'), 'explain': args.get('explain'), 'config_changes': args.get('config_changes')})
     if name == 'kb_reflect':
         return _kp.meta_review(days=int(args.get('days') or 30))
