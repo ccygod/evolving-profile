@@ -4,6 +4,7 @@ import { useState } from "react";
 import { CartesianGrid, Legend, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { useEp7 } from "@/lib/use-ep7";
 import { GROUP_COLORS, GROUP_LABELS, groupDeltas, pct, trendRows, type EvalRun, type Json } from "@/lib/ep7";
+import { UtilityPanel } from "@/components/utility-panels";
 import { Badge, BarList, Empty, Gate, PageHeader, Section, Stat, Unavailable, readOnlyNote } from "@/components/ep7-ui";
 
 const GROUP_ORDER = ["dev", "holdout", "anchor", "out_of_bank", "trap"];
@@ -107,11 +108,8 @@ function TraceSection() {
 
 function UtilitySection() {
   const state = useEp7("utility");
-  return <Section id="utility" title="效用看板（K9）" hint="各宿主相对“无记忆”的净胜率、有益/无效/有害占比、最有害的 10 条。">
-    {state.data && state.data.available === false
-      ? <div className="space-y-2"><Unavailable reason={state.data.reason} />
-        {(state.data.panels as string[] | undefined)?.length ? <ul className="list-inside list-disc text-xs text-muted-foreground">{(state.data.panels as string[]).map((panel) => <li key={panel}>{panel}</li>)}</ul> : null}</div>
-      : <Gate state={state}>{(data: Json) => <pre className="max-h-64 overflow-auto rounded bg-muted p-2 text-xs">{JSON.stringify(data, null, 1)}</pre>}</Gate>}
+  return <Section id="utility" title="效用看板（K9）" hint="各宿主相对“无记忆”的净胜率、有益/无效/有害占比、最有害的 10 条。样本不足时只写样本量，不画占比。">
+    <Gate state={state}>{(data: Json) => <UtilityPanel data={data} />}</Gate>
   </Section>;
 }
 

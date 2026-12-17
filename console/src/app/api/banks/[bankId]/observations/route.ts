@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { localizeApiErrorPayload } from "@/lib/i18n/api-errors";
-import { sdk, lowLevelClient } from "@/lib/evolving-client";
+import { sdk, lowLevelClient, dataplaneBankUrl, getDataplaneHeaders } from "@/lib/evolving-client";
 
 export async function GET(request: Request, { params }: { params: Promise<{ bankId: string }> }) {
   try {
@@ -17,14 +17,19 @@ export async function GET(request: Request, { params }: { params: Promise<{ bank
     }
 
     // Note: tags filtering is not supported by the list_memories API endpoint
-    const response = await sdk.listMemories({
-      client: lowLevelClient,
-      path: { bank_id: bankId },
-      query: {
-        type: "observation",
-        limit: 1000,
-      },
-    });
+    // include_superseded=true：按 id 找某条观察（例如从历史点进来）时，已被取代的也要找得到。
+    const includeSuperseded = new URL(request.url).searchParams.get("include_superseded") === "true";
+    const response = includeSuperseded
+      ? await fetch(dataplaneBankUrl(bankId, "/memories/list?type=observation&limit=1000&include_superseded=true"), { headers: getDataplaneHeaders(), cache: "no-store" })
+          .then(async (res) => (res.ok ? { data: await res.json(), error: undefined } : { data: undefined, error: await res.text() }))
+      : await sdk.listMemories({
+          client: lowLevelClient,
+          path: { bank_id: bankId },
+          query: {
+            type: "observation",
+            limit: 1000,
+          },
+        });
 
     if (response.error) {
       console.error("API error listing observations:", response.error);
@@ -38,7 +43,7 @@ export async function GET(request: Request, { params }: { params: Promise<{ bank
     }
 
     // Transform list memories response to observations format
-    const items = (response.data?.items || []).map((item) => ({
+    const items = ((response.data?.items || []) as Array<Record<string, any>>).map((item) => ({
       id: item.id,
       bank_id: bankId,
       text: item.text,

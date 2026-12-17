@@ -315,10 +315,11 @@ class EvolutionBudgetEpisodeTest(unittest.TestCase):
         self.assertTrue(out["available"])
         self.assertEqual(out["levels"]["session"]["docs"], 1)
 
-    def test_utility_placeholder(self):
+    def test_utility_never_raises_on_real_state_shape(self):
         out = ep7.utility_projection()
-        self.assertFalse(out["available"])
-        self.assertIn("reason", out)
+        self.assertIn("available", out)
+        if out["available"]:
+            self.assertFalse(out["passive"]["causal"])
 
 
 class CapAndRouteTest(unittest.TestCase):
@@ -349,6 +350,168 @@ class CapAndRouteTest(unittest.TestCase):
         source = (Path(__file__).with_name("evolving_profile_status_server.py")).read_text(encoding="utf-8")
         self.assertIn("ep7_projection.ROUTES", source)
 
+
+
+REGISTRY = {"mechanisms": [
+    {"id": "m_env", "name": "环境开关", "category": "写入", "kind": "model_workaround", "does": "做某事", "compensates": "弱模型会乱写",
+     "switch": {"type": "env", "key": "EP_TEST_FLAG_MODE", "off": "关（默认关）", "aliases": ["EP_TEST_FLAG_ALIAS", "some.config.key"]}},
+    {"id": "m_secret", "name": "名字像密钥", "category": "写入", "kind": "data_contract", "switch": {"type": "env", "key": "EP_TEST_API_KEY", "off": "删掉"}},
+    {"id": "m_cfg", "name": "配置开关", "category": "读路径", "kind": "safety_invariant",
+     "switch": {"type": "config", "file": "config/sample.json", "key": "deliver.mode", "off": "annotate", "aliases": ["EP_TEST_CFG_ENV"]}},
+    {"id": "m_obj", "name": "取值是对象", "category": "读路径", "kind": "resource_limit", "switch": {"type": "config", "file": "config/sample.json", "key": "deliver"}},
+    {"id": "m_code", "name": "代码常量", "category": "读路径", "kind": "resource_limit", "switch": {"type": "code", "file": "x.py", "marker": "MAX_X", "off": "改常量"}},
+    {"id": "m_none", "name": "未接线", "category": "读路径", "kind": "product_feature", "switch": {"type": "none", "planned": "以后加"}},
+]}
+
+
+class SwitchesProjectionTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.addCleanup(self.tmp.cleanup)
+        self.saved = {k: os.environ.get(k) for k in ("EP_STATUS_LAUNCHAGENTS_DIR", "EP_TEST_FLAG_MODE", "EP_TEST_API_KEY", "EVOLVING_PROFILE_RUNTIME_ROOT")}
+        os.environ["EP_STATUS_LAUNCHAGENTS_DIR"] = str(self.root / "agents")
+        os.environ["EVOLVING_PROFILE_RUNTIME_ROOT"] = str(self.root / "runtime")
+        for key in ("EP_TEST_FLAG_MODE", "EP_TEST_API_KEY"):
+            os.environ.pop(key, None)
+        self.addCleanup(self.restore)
+
+    def restore(self):
+        for key, value in self.saved.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+
+    def rows(self):
+        out = ep7.switches_projection(self.root, registry=REGISTRY)
+        self.assertTrue(out["available"])
+        return out, {row["mechanism"]: row for row in out["rows"]}
+
+    def test_env_value_comes_from_env_file_and_default_from_registry_text(self):
+        write(self.root / "profiles/evolving-profile-api.env", "# 注释\nEP_TEST_FLAG_MODE=on\nOTHER_PASSWORD=不能出现\n")
+        out, rows = self.rows()
+        self.assertEqual(rows["m_env"]["current"], "on")
+        self.assertTrue(rows["m_env"]["is_set"])
+        self.assertEqual(rows["m_env"]["source"], "API 环境文件")
+        self.assertEqual(rows["m_env"]["default"], "关")
+        self.assertEqual(rows["m_env"]["aliases"], ["EP_TEST_FLAG_ALIAS"])  # 非环境变量名的别名不当环境变量读
+        self.assertNotIn("不能出现", json.dumps(out, ensure_ascii=False))
+
+    def test_unset_switch_reports_unset_not_error(self):
+        _, rows = self.rows()
+        self.assertFalse(rows["m_env"]["is_set"])
+        self.assertIsNone(rows["m_env"]["current"])
+
+    def test_secret_named_switch_value_is_hidden_everywhere(self):
+        write(self.root / "profiles/evolving-profile-api.env", "EP_TEST_API_KEY=sk-真实密钥-123456\n")
+        os.environ["EP_TEST_API_KEY"] = "sk-真实密钥-123456"
+        out, rows = self.rows()
+        self.assertEqual(rows["m_secret"]["current"], "（已隐藏）")
+        self.assertNotIn("sk-真实密钥", json.dumps(out, ensure_ascii=False))
+
+    def test_launchagent_environment_is_read_and_url_values_hidden(self):
+        plist = {"EnvironmentVariables": {"EP_TEST_FLAG_MODE": "http://user:pw@host/x", "EP_TEST_CFG_ENV": "forced"}}
+        agents = self.root / "agents"
+        agents.mkdir()
+        import plistlib
+        (agents / "com.evolving-profile.demo.plist").write_bytes(plistlib.dumps(plist))
+        _, rows = self.rows()
+        self.assertEqual(rows["m_env"]["current"], "（已隐藏）")
+        self.assertEqual(rows["m_env"]["source"], "LaunchAgent demo")
+
+    def test_config_value_dotted_path_and_object_values_summarised(self):
+        write(self.root / "runtime/config/sample.json", json.dumps({"deliver": {"mode": "legacy", "token": "x"}}))
+        _, rows = self.rows()
+        self.assertEqual(rows["m_cfg"]["current"], "legacy")
+        self.assertEqual(rows["m_cfg"]["source"], "部署的配置文件")
+        self.assertEqual(rows["m_obj"]["current"], "对象（2 项）")
+
+    def test_env_override_beats_config_file(self):
+        write(self.root / "runtime/config/sample.json", json.dumps({"deliver": {"mode": "legacy"}}))
+        write(self.root / "profiles/evolving-profile-api.env", "EP_TEST_CFG_ENV=annotate\n")
+        _, rows = self.rows()
+        self.assertEqual(rows["m_cfg"]["current"], "annotate")
+        self.assertIn("环境变量覆盖", rows["m_cfg"]["source"])
+
+    def test_code_and_none_types_carry_no_value(self):
+        out, rows = self.rows()
+        self.assertEqual(rows["m_code"]["name"], "MAX_X")
+        self.assertIsNone(rows["m_code"]["current"])
+        self.assertEqual(rows["m_none"]["source"], "尚未接线")
+        self.assertEqual(out["counts"]["total"], 6)
+
+    def test_route_is_registered(self):
+        self.assertIn("/api/ep7/switches", ep7.ROUTES)
+
+    def test_data_gates_count_samples_against_thresholds(self):
+        saved = os.environ.get("EVOLVING_PROFILE_STATE_ROOT")
+        os.environ["EVOLVING_PROFILE_STATE_ROOT"] = str(self.root)
+        try:
+            write(self.root / "eval/utility/router-shadow.jsonl", "{}\n{}\n\n{}\n")
+            gates = {g["id"]: g for g in ep7.data_gates_projection(self.root)}
+        finally:
+            if saved is None:
+                os.environ.pop("EVOLVING_PROFILE_STATE_ROOT", None)
+            else:
+                os.environ["EVOLVING_PROFILE_STATE_ROOT"] = saved
+        self.assertEqual(gates["router_shadow"]["current"], 3)
+        self.assertFalse(gates["router_shadow"]["reached"])
+        self.assertIsNone(gates["arbiter_labels"]["current"])
+        self.assertIsNone(gates["arbiter_labels"]["progress"])
+
+
+class UtilityProjectionTest(unittest.TestCase):
+    def fake_modules(self, pairs):
+        class Cfg:
+            @staticmethod
+            def load_config():
+                return {"data": {"window_days": 30}, "report": {"min_samples_per_host": 30, "passive_min_turns_per_arm": 30}, "paths": {"credits_db": "x"}}
+
+            @staticmethod
+            def resolve_path(cfg, key):
+                return Path("/nonexistent/credits.sqlite")
+
+        class Data:
+            load_turns = staticmethod(lambda since=None: {})
+            load_signals = staticmethod(lambda: [])
+            covered_sessions = staticmethod(lambda: set())
+            signals_by_check = staticmethod(lambda signals: {})
+
+        class Report:
+            @staticmethod
+            def active_report(store, cfg):
+                return {"replayed_pairs": pairs, "hosts": {"claude": {"pairs": pairs, "sample_insufficient": True, "min_required": 30}},
+                        "memory_tier_counts_zh": {}, "memory_events": 0, "memories_with_credit": 0, "top_harmful": []}
+
+            @staticmethod
+            def passive_report(turns, signals, covered, cfg):
+                return {"by_family": {}, "overall": None, "dropped_turns": {}, "caveat": "只是相关"}
+
+        class Store:
+            def __init__(self, path):
+                self.conn = sqlite3.connect(":memory:")
+
+        return Cfg, Data, Report, Store
+
+    def test_small_sample_is_reported_honestly(self):
+        out = ep7.utility_projection(modules=self.fake_modules(4))
+        self.assertTrue(out["available"])
+        self.assertFalse(out["credits_db_present"])
+        self.assertEqual(out["active"]["replayed_pairs"], 4)
+        self.assertTrue(out["active"]["hosts"][0]["sample_insufficient"])
+        self.assertFalse(out["passive"]["causal"])
+
+    def test_missing_module_is_unavailable_not_error(self):
+        def boom():
+            raise ImportError("none")
+        original = ep7._utility_modules
+        ep7._utility_modules = boom
+        try:
+            out = ep7.utility_projection()
+        finally:
+            ep7._utility_modules = original
+        self.assertFalse(out["available"])
 
 if __name__ == "__main__":
     unittest.main()

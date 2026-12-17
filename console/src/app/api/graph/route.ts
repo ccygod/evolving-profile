@@ -41,6 +41,8 @@ export async function GET(request: NextRequest) {
     if (documentId) params.append("document_id", documentId);
     const chunkId = searchParams.get("chunk_id");
     if (chunkId) params.append("chunk_id", chunkId);
+    // 衍生层过滤打开后，默认看不到已退役/被取代的观察；需要看取代历史的页面显式带上 include_superseded=true。
+    if (searchParams.get("include_superseded") === "true") params.append("include_superseded", "true");
 
     const response = await fetch(`${DATAPLANE_URL}/v1/default/banks/${bankId}/graph?${params}`, {
       headers: getDataplaneHeaders(),

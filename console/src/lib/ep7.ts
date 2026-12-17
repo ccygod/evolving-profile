@@ -1,7 +1,7 @@
 // EP 7.0 只读投影的前端侧：资源白名单、类型、取数 hook 和几个纯函数（便于单测）。
 export const EP7_RESOURCES = [
   "overview", "eval", "turn-traces", "outcome-signals", "supersession", "preference-governance",
-  "kb-governance", "evolution", "episodes", "budget", "utility",
+  "kb-governance", "evolution", "episodes", "budget", "utility", "switches",
 ] as const;
 export type Ep7Resource = (typeof EP7_RESOURCES)[number];
 
@@ -65,3 +65,123 @@ export function daysUntil(date: string | null, today = new Date()): number | nul
 }
 
 export const pct = (value: number | null | undefined, digits = 1) => (value == null ? "—" : `${(value * 100).toFixed(digits)}%`);
+
+
+// ---------------------------------------------------------------- 样本量标注（K9、I11 面板共用）
+
+/** 样本太小就不下结论：n 缺失或小于门槛都算样本不足，页面写“样本不足（n=…）”，不画占比条。 */
+export const SAMPLE_MIN_DEFAULT = 10;
+export function sampleState(n: number | null | undefined, min = SAMPLE_MIN_DEFAULT): { insufficient: boolean; label: string } {
+  if (n == null || Number.isNaN(n)) return { insufficient: true, label: "样本不足（n 未知）" };
+  if (n < min) return { insufficient: true, label: `样本不足（n=${n}）` };
+  return { insufficient: false, label: `n=${n}` };
+}
+
+// ---------------------------------------------------------------- 7.0 开关与机制（U4，只读 + 复制命令）
+
+export type SwitchRow = {
+  mechanism: string; mechanism_name: string | null; category: string | null; class: "补偿类" | "不变类"; type: "env" | "config" | "code" | "none";
+  name: string | null; file: string | null; current: string | null; default: string | null; is_set: boolean; source: string | null;
+  aliases: string[]; how_off: string | null; note: string | null; does: string | null; compensates: string | null; restart: string | null;
+  enable_value: string | null; name_in_use?: string; env_override?: string[] | null;
+};
+
+export type SwitchFilter = "all" | "set" | "补偿类" | "不变类" | "env" | "config" | "code" | "none";
+
+export function filterSwitches(rows: SwitchRow[], filter: SwitchFilter, query = ""): SwitchRow[] {
+  const q = query.trim().toLowerCase();
+  const byFilter = rows.filter((row) => {
+    switch (filter) {
+      case "set": return row.is_set;
+      case "补偿类": case "不变类": return row.class === filter;
+      case "env": case "config": case "code": case "none": return row.type === filter;
+      default: return true;
+    }
+  });
+  if (!q) return byFilter;
+  return byFilter.filter((row) => [row.mechanism, row.mechanism_name, row.name, row.category, row.compensates].some((text) => String(text ?? "").toLowerCase().includes(q)));
+}
+
+const SAFE_VALUE = /^[A-Za-z0-9_.,:-]+$/;
+const PLACEHOLDER = "<值>";
+
+function pickValue(value: string | null | undefined): string {
+  return value && SAFE_VALUE.test(value) ? value : PLACEHOLDER;
+}
+
+/** 配置类开关当前是布尔就给相反的字面量，其余留占位让人自己填。 */
+function configEnableLiteral(row: SwitchRow): string {
+  const seen = (row.current ?? row.default ?? "").toLowerCase();
+  if (seen === "false") return "true";
+  if (seen === "true") return "false";
+  return "<JSON 值>";
+}
+
+const API_ENV = "$HOME/.evolving-profile/profiles/evolving-profile-api.env";
+
+/** 启用命令（只生成文本，控制台自己不执行任何东西）。code / none 类没有命令，返回 null。 */
+export function enableCommand(row: SwitchRow, value?: string): string | null {
+  if (row.type === "env" && row.name) {
+    const val = pickValue(value ?? row.enable_value);
+    if (row.name.startsWith("EVOLVING_PROFILE_API_")) {
+      return [
+        `# 启用「${row.mechanism_name ?? row.mechanism}」：写入 API 环境文件并重启 API；${val === PLACEHOLDER ? "先把 <值> 换成实际取值" : "值可按需调整"}`,
+        `F="${API_ENV}"; cp "$F" "$F.bak-$(date +%Y%m%d%H%M%S)" && { grep -q '^${row.name}=' "$F" && sed -i '' 's|^${row.name}=.*|${row.name}=${val}|' "$F" || echo '${row.name}=${val}' >> "$F"; } && launchctl kickstart -k gui/$(id -u)/com.evolving-profile.api-shadow`,
+      ].join("\n");
+    }
+    return [
+      `# 启用「${row.mechanism_name ?? row.mechanism}」：这是宿主侧环境变量，放进宿主的启动环境（shell 配置或宿主 settings 的 env 段），新会话生效`,
+      `export ${row.name}=${val}`,
+    ].join("\n");
+  }
+  if (row.type === "config" && row.name && row.file?.endsWith(".json")) {
+    const literal = configEnableLiteral(row);
+    return [
+      `# 启用「${row.mechanism_name ?? row.mechanism}」：改运行副本里的配置文件（先备份；仓库里的同名文件也要同步改，否则下次安装会被覆盖）${literal.startsWith("<") ? "；先把占位换成实际 JSON 值" : ""}`,
+      `F="$HOME/.evolving-profile/runtime/${row.file}"; cp "$F" "$F.bak-$(date +%Y%m%d%H%M%S)" && python3 -c 'import json,sys; p,k,v=sys.argv[1:4]; d=json.load(open(p)); o=d; ks=k.split("."); [o:=o.setdefault(x,{}) for x in ks[:-1]]; o[ks[-1]]=json.loads(v); json.dump(d,open(p,"w"),ensure_ascii=False,indent=2)' "$F" '${row.name}' '${literal}'`,
+    ].join("\n");
+  }
+  return null;
+}
+
+/** 回退命令：env 类删掉那一行（或恢复默认）后重启；config 类恢复备份。 */
+export function rollbackCommand(row: SwitchRow): string | null {
+  if (row.type === "env" && row.name) {
+    if (row.name.startsWith("EVOLVING_PROFILE_API_")) {
+      return `F="${API_ENV}"; sed -i '' '/^${row.name}=/d' "$F" && launchctl kickstart -k gui/$(id -u)/com.evolving-profile.api-shadow   # 或用启用时留下的 .bak-* 备份整体恢复`;
+    }
+    return `unset ${row.name}   # 并从宿主启动环境里删掉这一行，新会话生效`;
+  }
+  if (row.type === "config" && row.file?.endsWith(".json")) {
+    return `F="$HOME/.evolving-profile/runtime/${row.file}"; cp "$(ls -t "$F".bak-* | head -1)" "$F"   # 恢复最近一次备份`;
+  }
+  return null;
+}
+
+export type DataGate = { id: string; name: string; current: number | null; threshold: number; unit: string; enables: string; progress: number | null; reached: boolean };
+
+export function gateLabel(gate: DataGate): string {
+  if (gate.current == null) return "无数据文件";
+  if (gate.id === "thompson_gate") return gate.reached ? "已打开" : "未打开";
+  return `${gate.current} / ${gate.threshold} ${gate.unit}`;
+}
+
+// ---------------------------------------------------------------- 宿主归因（API：llm-requests/by-host）
+
+export type HostGroup = { host_id: string | null; host_model_id: string | null; count: number; errors: number; input_tokens: number; output_tokens: number; total_tokens: number };
+
+/** 宿主标识的人话：null 是归因功能上线前的旧记录，background:<类型> 是后台任务。 */
+export function describeHost(hostId: string | null | undefined): { label: string; kind: "host" | "background" | "legacy" } {
+  if (hostId == null || hostId === "") return { label: "（归因上线前的记录）", kind: "legacy" };
+  if (hostId.startsWith("background:")) return { label: `后台任务 · ${hostId.slice("background:".length) || "未分类"}`, kind: "background" };
+  return { label: hostId, kind: "host" };
+}
+
+export function summarizeHostGroups(groups: HostGroup[]) {
+  const total = groups.reduce((sum, row) => sum + row.total_tokens, 0);
+  const calls = groups.reduce((sum, row) => sum + row.count, 0);
+  const errors = groups.reduce((sum, row) => sum + row.errors, 0);
+  const attributed = groups.filter((row) => row.host_id != null).reduce((sum, row) => sum + row.count, 0);
+  return { totalTokens: total, calls, errors, attributedCalls: attributed, attributedShare: calls ? attributed / calls : null,
+    rows: groups.map((row) => ({ ...row, ...describeHost(row.host_id), share: total ? row.total_tokens / total : 0 })) };
+}

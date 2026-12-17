@@ -26,6 +26,11 @@ export async function GET(request: Request, { params }: { params: Promise<{ bank
     if (tagsMatch) {
       queryParams.append("tags_match", tagsMatch);
     }
+    // 只读列表可以只要元数据（名字、刷新时间），不必把每篇正文都拉下来。
+    const detail = searchParams.get("detail");
+    if (detail === "metadata" || detail === "content" || detail === "full") {
+      queryParams.append("detail", detail);
+    }
 
     const url = dataplaneBankUrl(
       bankId,

@@ -1,9 +1,12 @@
 "use client";
 
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
+import { useEffect, useState } from "react";
+import { useBank } from "@/lib/bank-context";
 import { useEp7 } from "@/lib/use-ep7";
 import { pct, type Json } from "@/lib/ep7";
-import { Badge, BarList, Empty, Gate, Section, Stat, readOnlyNote } from "@/components/ep7-ui";
+import { MethodQualityCards } from "@/components/utility-panels";
+import { Badge, BarList, Empty, Gate, Loading, Section, Stat, Unavailable, readOnlyNote } from "@/components/ep7-ui";
 
 const ROLE_LABELS: Record<string, string> = { user: "用户原话", assistant: "助手转述", inferred_projection: "推断投影", "(无)": "未标注来源角色" };
 const SIGNAL_LABELS: Record<string, string> = {
@@ -13,6 +16,27 @@ const SIGNAL_LABELS: Record<string, string> = {
 };
 
 // ---------------------------------------------------------------- 记忆页：取代链、来源权威、结果信号
+
+/** 被衍生层过滤隐藏的观察数：默认视图与 include_superseded=true 的总数之差。 */
+function VisibilitySection() {
+  const { currentBank } = useBank();
+  const [state, setState] = useState<Json | null>(null);
+  useEffect(() => {
+    if (!currentBank) return;
+    let alive = true;
+    fetch(`/api/evolving-profile/superseded-visibility?bank_id=${encodeURIComponent(currentBank)}`, { cache: "no-store" })
+      .then((response) => response.json()).then((body) => { if (alive) setState(body); })
+      .catch((error) => { if (alive) setState({ available: false, reason: String(error) }); });
+    return () => { alive = false; };
+  }, [currentBank]);
+  return <Section id="visibility" title="API 可见性对照" hint="同一个观察列表，默认视图与带 include_superseded=true 各取一次总数。API 的衍生层过滤打开后，不带这个参数的页面看不到已退役或被取代的观察；差值就是被隐藏的条数。">
+    {!state ? <Loading /> : state.available === false ? <Unavailable reason={state.reason} /> : <div className="grid gap-3 md:grid-cols-3" data-testid="visibility-counts">
+      <Stat label="默认视图的观察" value={state.current.toLocaleString()} />
+      <Stat label="含已取代的观察" value={state.with_superseded.toLocaleString()} hint="include_superseded=true" />
+      <Stat label="被过滤隐藏" value={state.hidden.toLocaleString()} hint={state.hidden ? "只在带参数的页面可见" : "衍生层过滤未开，或没有已退役的观察"} tone={state.hidden ? "warn" : undefined} />
+    </div>}
+  </Section>;
+}
 
 export function LifecyclePanel() {
   const supersession = useEp7("supersession");
@@ -44,6 +68,8 @@ export function LifecyclePanel() {
         </div>;
       }}</Gate>
     </Section>
+
+    <VisibilitySection />
 
     <Section id="authority" title="来源权威分布" hint="现行记忆按来源角色分；观察（派生）按有没有独立的用户原话来源分——只有助手转述或自我复述的来源不算用户证言。">
       <Gate state={supersession}>{(data: Json) => <div className="grid gap-4 xl:grid-cols-2">
@@ -155,8 +181,8 @@ export function KbGovernancePanel() {
         {data.merge_ledger?.items?.length ? <table className="w-full text-xs"><thead><tr className="text-left text-muted-foreground"><th className="py-1">账本 id</th><th>时间</th><th>路由</th><th>宿主</th><th>已撤销</th></tr></thead>
           <tbody>{(data.merge_ledger.items as Json[]).map((row) => <tr key={row.id} className="border-t"><td className="py-1 font-mono">{row.id}</td><td>{String(row.at ?? "").slice(5, 16).replace("T", " ")}</td><td><Badge>{row.route ?? row.branch ?? "—"}</Badge></td><td>{row.host}</td><td>{row.undone ? "是" : "否"}</td></tr>)}</tbody></table> : <Empty>账本里还没有四分支路由的记录（新建 / 并列 / 融合 / 取代都会在这里落账）</Empty>}
       </Section>
-      {data.method_quality && <Section id="method-quality" title="方法论质量五项（I11）" hint="有它没它的差值、跨项目复用率、不误伤邻近题、规则密度、可追溯。n 是样本量，样本小时只作趋势参考。">
-        <div className="grid gap-3 md:grid-cols-5">{["delta_with_vs_without", "cross_project_reuse", "no_collateral_damage", "rule_density", "traceability"].map((key) => { const row = data.method_quality[key] as Json | undefined; return <Stat key={key} label={{ delta_with_vs_without: "有它没它差值", cross_project_reuse: "跨项目复用率", no_collateral_damage: "不误伤邻近题", rule_density: "规则密度", traceability: "可追溯" }[key] ?? key} value={row?.value ?? "—"} hint={row ? `n=${row.n} · ${row.basis ?? ""}` : undefined} />; })}</div>
+      {<Section id="method-quality" title="方法论质量五项（I11）" hint="有它没它的差值、跨项目复用率、不误伤邻近题、规则密度、可追溯。n 是样本量，样本小时只作趋势参考。">
+        {data.method_quality ? <MethodQualityCards data={data.method_quality as Json} /> : <Empty>方法论质量暂无数据（取数失败或知识库未就绪）</Empty>}
       </Section>}
     </>}</Gate>
   </div>;

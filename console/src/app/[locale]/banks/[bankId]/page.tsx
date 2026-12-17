@@ -31,6 +31,8 @@ import { MemoryQualityEngineView } from "@/components/memory-quality-engine-view
 import { KnowledgePlaneView } from "@/components/knowledge-plane-view";
 import { EvalView } from "@/components/eval-view";
 import { EvolutionView } from "@/components/evolution-view";
+import { SwitchesView } from "@/components/switches-view";
+import { MentalModelReader } from "@/components/mental-model-pages";
 import { Ep7ChainMap } from "@/components/ep7-chain-map";
 import { LifecyclePanel, PreferenceGovernancePanel } from "@/components/ep7-governance-panels";
 import { FeatureNotEnabled } from "@/components/feature-not-enabled";
@@ -72,7 +74,7 @@ import { LlmHealthDialog } from "@/components/llm-health-dialog";
 import { ExtractDialog } from "@/components/extract-dialog";
 
 import { inlineUiText, setInlineLocale } from "@/lib/inline-i18n";
-type NavItem = "recall" | "data" | "documents" | "agent-memory" | "flow" | "quality" | "knowledge" | "profile" | "eval" | "evolution";
+type NavItem = "recall" | "data" | "documents" | "agent-memory" | "flow" | "quality" | "knowledge" | "profile" | "eval" | "evolution" | "switches";
 type BankConfigTab =
   | "general"
   | "data"
@@ -646,6 +648,17 @@ export default function BankPage() {
                       {locale.startsWith("zh") ? "取代链与信号" : "Supersession & signals"}
                     </button>
                     <button
+                      onClick={() => handleDataSubTabChange("mm-pages")}
+                      data-testid="data-subtab-mm-pages"
+                      className={`whitespace-nowrap rounded-lg px-3.5 py-1.5 text-sm font-medium transition-all ${
+                        subTab === "mm-pages"
+                          ? "bg-card text-foreground shadow-xs ring-1 ring-border/70"
+                          : "text-muted-foreground hover:text-foreground"
+                      }`}
+                    >
+                      {locale.startsWith("zh") ? "心智模型（分页）" : "Mental models (paged)"}
+                    </button>
+                    <button
                       onClick={() => handleDataSubTabChange("context")}
                       className={`whitespace-nowrap rounded-lg px-3.5 py-1.5 text-sm font-medium transition-all ${
                         subTab === "context"
@@ -683,6 +696,7 @@ export default function BankPage() {
                     </div>
                   )}
                   {subTab === "lifecycle" && <LifecyclePanel />}
+                  {subTab === "mm-pages" && <MentalModelReader />}
                   {subTab === "context" && <ContextMemoryView bankId={bankId} />}
                 </div>
               </div>
@@ -720,6 +734,7 @@ export default function BankPage() {
             {view === "knowledge" && <KnowledgePlaneView />}
             {view === "eval" && <EvalView />}
             {view === "evolution" && <EvolutionView />}
+            {view === "switches" && <SwitchesView />}
           </div>
         </main>
       </div>

@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { localizeApiErrorPayload } from "@/lib/i18n/api-errors";
-import { evolvingProfileClient } from "@/lib/evolving-client";
+import { dataplaneBankUrl, evolvingProfileClient, getDataplaneHeaders } from "@/lib/evolving-client";
 
 export async function GET(request: NextRequest) {
   try {
@@ -32,6 +32,20 @@ export async function GET(request: NextRequest) {
     const stateParam = searchParams.get("state");
     const state = stateParam === "valid" || stateParam === "invalidated" ? stateParam : undefined;
     const documentId = searchParams.get("document_id") || undefined;
+
+    // 客户端库还没有 include_superseded 参数：要看被取代记录时直连数据面，其余走原有客户端。
+    if (searchParams.get("include_superseded") === "true") {
+      const params = new URLSearchParams({ include_superseded: "true" });
+      if (limit !== undefined) params.set("limit", String(limit));
+      if (offset !== undefined) params.set("offset", String(offset));
+      if (type) params.set("type", type);
+      if (q) params.set("q", q);
+      if (consolidationState) params.set("consolidation_state", consolidationState);
+      if (state) params.set("state", state);
+      if (documentId) params.set("document_id", documentId);
+      const direct = await fetch(dataplaneBankUrl(bankId, `/memories/list?${params}`), { headers: getDataplaneHeaders(), cache: "no-store" });
+      return NextResponse.json(await direct.json(), { status: direct.status });
+    }
 
     const response = await evolvingProfileClient.listMemories(bankId, {
       limit,

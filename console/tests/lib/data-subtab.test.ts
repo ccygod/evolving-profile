@@ -13,5 +13,11 @@ describe("normalizeDataSubTab", () => {
   it("keeps supported data views unchanged", () => {
     expect(normalizeDataSubTab("experience")).toBe("experience");
     expect(normalizeDataSubTab("preferences")).toBe("preferences");
+    expect(normalizeDataSubTab("lifecycle")).toBe("lifecycle");
+    expect(normalizeDataSubTab("mm-pages")).toBe("mm-pages");
+  });
+
+  it("the old mental-models bookmark still lands on preferences, not the new paged reader", () => {
+    expect(normalizeDataSubTab("mental-models")).toBe("preferences");
   });
 });
