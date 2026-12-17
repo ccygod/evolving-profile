@@ -155,9 +155,16 @@ _derived_include_retired: ContextVar[bool] = ContextVar("ep_derived_include_reti
 
 
 def derived_filter_enabled() -> bool:
+    """On when ``EVOLVING_PROFILE_API_DERIVED_LIFECYCLE_FILTER`` is set, AND whenever the
+    supersession chain is on (B5, review 2026-12-17): with the chain on, consolidation keeps
+    withdrawn observations as marked rows instead of deleting them, so every derived-layer read
+    has to hide them — otherwise they show up as current in lists, graph and stats while the
+    scope counts (which follow the chain flag) hide them, and the two numbers disagree."""
     import os
 
-    return os.environ.get(ENV_DERIVED_FILTER, "").strip().lower() in ("1", "true", "yes", "on")
+    if os.environ.get(ENV_DERIVED_FILTER, "").strip().lower() in ("1", "true", "yes", "on"):
+        return True
+    return supersession_enabled()
 
 
 def set_derived_include_retired(value: bool) -> Token:

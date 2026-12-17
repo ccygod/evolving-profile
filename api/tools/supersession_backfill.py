@@ -44,7 +44,8 @@ adjudicated carry no mark.
 
 The database URL comes from ``--dsn`` or ``EVOLVING_PROFILE_API_DATABASE_URL``. ``--expect-db``
 refuses to run when ``current_database()`` differs (guards against a derived DSN pointing at the
-wrong database).
+wrong database). Any mode that writes (``--apply`` without ``--dry-run``, ``--rollback``)
+requires it.
 """
 
 from __future__ import annotations
@@ -127,12 +128,14 @@ def parse_args(argv=None) -> argparse.Namespace:
 async def run(args: argparse.Namespace) -> dict:
     if not args.dsn:
         raise SystemExit("database URL missing (--dsn or EVOLVING_PROFILE_API_DATABASE_URL)")
+    writing = bool((args.apply and not args.dry_run) or args.rollback)
+    if writing and not args.expect_db:
+        raise SystemExit("--expect-db is required with --apply / --rollback (name the database you mean to write)")
     conn = await asyncpg.connect(args.dsn)
     try:
         db = await conn.fetchval("select current_database()")
         if args.expect_db and db != args.expect_db:
             raise SystemExit(f"current_database() is {db!r}, expected {args.expect_db!r}")
-        writing = bool((args.apply and not args.dry_run) or args.rollback)
         if not writing:
             await conn.execute("SET default_transaction_read_only = on")
         pool = _Pool(conn)

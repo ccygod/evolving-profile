@@ -1,4 +1,4 @@
-"""A chain A->B, B->C decided in the same batch is recorded as it was written."""
+"""A chain A->B, B->C decided in the same batch ends at one current value (C)."""
 
 import uuid
 from datetime import timedelta
@@ -52,7 +52,10 @@ async def test_chain_in_one_batch(memory, order):
         print(order, actions, stats.superseded, await _sup(conn, a), await _sup(conn, b))
         # records agree with what was written
         assert stats.superseded == sum(1 for x in actions if x == "supersede")
-        assert await _sup(conn, a) == b and await _sup(conn, b) == c and await _sup(conn, c) is None
+        # A4: with B already superseded by C, "B replaces A" attaches A to the current tail C
+        # (a successor is always a current row); in written order it is the plain chain A->B->C.
+        expected_a = b if order == "ab_first" else c
+        assert await _sup(conn, a) == expected_a and await _sup(conn, b) == c and await _sup(conn, c) is None
         await _clean(conn, BANK)
 
 

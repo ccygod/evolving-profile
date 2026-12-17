@@ -179,11 +179,56 @@ def version_step_plausible(old_value: Any, new_value: Any) -> bool:
     return a[0] == b[0] and b > a
 
 
+#: The calendar a "same day" is judged in (B6): the user's day, not UTC's. 07:00 and 09:00
+#: Beijing time are one day; in UTC they straddle midnight.
+LOCAL_TZ = "Asia/Shanghai"
+
+
+def _local_date(value: datetime):
+    from zoneinfo import ZoneInfo
+
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=UTC)
+    return value.astimezone(ZoneInfo(LOCAL_TZ)).date()
+
+
 def _same_day(pair: CandidatePair) -> bool:
     a, b = pair.old.known_at, pair.new.known_at
     if a is None or b is None:
         return True
-    return a.date() == b.date()
+    return _local_date(a) == _local_date(b)
+
+
+def backlog_guard(pair: CandidatePair, attribute: str, old_value: Any, new_value: Any, verdict: str, reason: str) -> tuple[str, str]:
+    """The backlog's extra protections, applied to a verdict BEFORE the common gate (B6).
+
+    Backlog rows are legacy rows; hiding one wrongly hides the current value. So a model
+    "supersede" becomes a "conflict" (both kept, annotated) when
+
+    * both statements fall on the same local calendar day — legacy rows often carry day-level
+      times, so their order within a day is not reliable;
+    * the attribute is a version and the step is implausible for one subject (lower, or another
+      major line);
+    * the attribute is not a version at all — legacy rows often hold several amounts or counts at
+      once (a total plus line items), so the extracted pair may not be the one the model saw.
+
+    Used by :func:`adjudicate_backlog` and by ``--apply decisions``
+    (:func:`.supersession_backfill.apply_decisions`), so an external verdict file cannot bypass
+    them. Day-to-day (online) writes are not affected. Idempotent: replaying this tool's own
+    verdicts log (already downgraded) changes nothing.
+    """
+    if str(verdict or "").strip().lower() != "supersede":
+        return verdict, reason
+    if _same_day(pair):
+        return "conflict", f"same-day order uncertain; model said supersede: {reason}"
+    if attribute == "version" and not version_step_plausible(old_value, new_value):
+        return "conflict", f"version step implausible for one subject; model said supersede: {reason}"
+    if attribute != "version":
+        return (
+            "conflict",
+            f"non-version value on a legacy row is annotated, not hidden; model said supersede: {reason}",
+        )
+    return verdict, reason
 
 
 async def adjudicate_backlog(
@@ -223,26 +268,7 @@ async def adjudicate_backlog(
         async with pool.acquire() as conn:
             async with conn.transaction():
                 for vp, pair, verdict, reason in buffer:
-                    # Backlog only: legacy rows often carry day-level times, so within one calendar
-                    # day the order of two statements is not reliable. A wrong direction would hide
-                    # the current value, so a same-day supersede is recorded as a conflict for review.
-                    if verdict == "supersede" and _same_day(pair):
-                        verdict, reason = "conflict", f"same-day order uncertain; model said supersede: {reason}"
-                    elif verdict == "supersede" and vp.attribute == "version" and not version_step_plausible(
-                        vp.old_value, vp.new_value
-                    ):
-                        verdict, reason = (
-                            "conflict",
-                            f"version step implausible for one subject; model said supersede: {reason}",
-                        )
-                    elif verdict == "supersede" and vp.attribute != "version":
-                        # Legacy rows often hold several amounts or counts at once (a total plus line
-                        # items), so the extracted pair may not be the pair the model reasoned about.
-                        # Annotate instead of hiding; day-to-day writes are not affected.
-                        verdict, reason = (
-                            "conflict",
-                            f"non-version value on a legacy row is annotated, not hidden; model said supersede: {reason}",
-                        )
+                    verdict, reason = backlog_guard(pair, vp.attribute, vp.old_value, vp.new_value, verdict, reason)
                     gated = decide(pair, verdict, reason)
                     action = await record_decision(
                         conn,
