@@ -1,8 +1,8 @@
 {
   "product": "Evolving Profile",
-  "product_version": "6.2.11",
+  "product_version": "7.0.0",
   "release_channel": "stable",
-  "build_id": "ep6211-console-map-staleness",
+  "build_id": "ep700",
   "schema_versions": {
     "runtime_settings": "1",
     "backup_settings": "1",
