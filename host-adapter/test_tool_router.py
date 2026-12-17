@@ -101,6 +101,16 @@ class DefaultRoutingTests(unittest.TestCase):
         self.assertEqual(out["kinds"], list(r.MAIN_KINDS))
         self.assertEqual(out["router_mode"], "all")
 
+    def test_collaboration_conventions_also_query_preference(self):
+        for text in ("周报里的图表要不要加图例", "帮我订会议室要注意什么", "我对配色提过什么要求", "做完的活什么时候才算交付"):
+            with self.subTest(text=text):
+                self.assertIn("preference", r.route(text, signals=plan())["kinds"])
+
+    def test_procedure_and_switch_questions_also_query_process(self):
+        for text in ("发布前的检查流程是什么", "为什么没用新的缓存方案", "把队列换成另一个实现行不行"):
+            with self.subTest(text=text):
+                self.assertIn("process", r.route(text, signals=plan())["kinds"])
+
     def test_real_hook_signals_load_without_network(self):
         out = r.route("上周都做了哪些项目")
         self.assertIn("fact", out["kinds"])
