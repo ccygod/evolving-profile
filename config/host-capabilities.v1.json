@@ -1,0 +1,269 @@
+{
+  "schema": "ep.host-capabilities.v1",
+  "revision": "2026-12-17.1",
+  "note": "每个宿主的接入方式、注入上限、能力位与投递默认覆盖。机器可读，供 U4 控制台设置（J15 宿主能力分档）、C6 探针、C5 压缩交接与读路径的限长使用。事实来源：宿主配置、钩子日志与近 30 天回执；source 字段标明每个数字是量到的、文档写的还是未知。投递默认覆盖里 null 表示继承 recall-policy.json 的全局值，不是关闭。",
+  "enums": {
+    "integration_mode": ["hook_bridge", "hook_direct", "ledger", "mcp_only"],
+    "limit_source": ["measured", "documented", "unknown"],
+    "model_report": ["hook_input", "hook_input_except_prompt", "transcript", "ledger", "none", "unknown"],
+    "user_input": ["prompt_hook", "prompt_hook_partial", "transcript_only", "ledger_only", "none"],
+    "usage": ["in_use", "configured_idle", "retired", "not_a_memory_host"]
+  },
+  "defaults": {
+    "delivery_override": {"injection_mode": null, "annotate": null, "tier_hint": null},
+    "unknown_host_policy": "unidentified:<entry>，照常采集与注入，回执里留标记（标注不拒绝）"
+  },
+  "hosts": [
+    {
+      "id": "claude-desktop",
+      "registry_profile": "claude_code_desktop_local",
+      "label": "Claude 桌面端（Cowork / 本地 Code）",
+      "usage": "in_use",
+      "observed_30d": {"prompt_ingress": 886, "mcp_calls": 1386, "last_seen": "2026-12-17", "model_in_prompt_receipt": "0%"},
+      "integration": {
+        "mode": "hook_bridge",
+        "bridge": "claude-code/hook_bridge_desktop.py",
+        "registered_via": ["org plugin (claude-code/install-desktop-plugin.sh)", "~/.claude/settings.json hooks (claude-code/install_cli_hooks.py)"],
+        "hooks": [
+          {"event": "SessionStart", "bridge_arg": "session", "timeout_s": 10, "injects": true, "carries": ["source", "model"]},
+          {"event": "UserPromptSubmit", "bridge_arg": "recall", "timeout_s": 65, "injects": true, "carries": ["prompt"]},
+          {"event": "PreToolUse", "bridge_arg": "pretool", "timeout_s": 6, "injects": true, "matcher": "Bash/Write/Edit/MultiEdit 与 EP 检索工具", "carries": ["model"]},
+          {"event": "PostToolUse", "bridge_arg": "posttool", "timeout_s": 18, "injects": false, "carries": ["model"]},
+          {"event": "PreCompact", "bridge_arg": "precompact", "timeout_s": 8, "injects": false, "carries": ["trigger"]},
+          {"event": "Stop", "bridge_arg": "retain", "timeout_s": 45, "injects": false, "carries": ["model"]}
+        ],
+        "mcp": {"registered_via": "~/.claude.json mcpServers.evolving_profile_controller", "launcher": "bin/evolving-profile-controller-mcp.zsh", "host_binding": "启动脚本按 CLAUDE_CODE_ENTRYPOINT 设 EVOLVING_PROFILE_HOST_ID"}
+      },
+      "limits": {
+        "inline_context_chars": {"value": 10000, "ep_budget": 9000, "source": "measured", "behavior_over_limit": "超限整段写入文件，模型只看到开头 2KB 预览；EP 的 fit_to_limit 在 9000 处主动压缩"},
+        "measured_over_limit_share": {"value": "12%", "window": "近 14 天 Claude 转录里的 EP 注入", "n": 1685}
+      },
+      "capabilities": {
+        "user_input": "prompt_hook",
+        "model_id": "hook_input_except_prompt",
+        "model_id_note": "UserPromptSubmit 的输入没有 model；桥接把带 model 的主代理事件缓存成会话模型，提问事件从缓存取，缓存没有再读转录尾部",
+        "compaction": {"pre": "PreCompact", "post": "SessionStart(source=compact)", "resume": "SessionStart(source=resume)", "signal_to_adapter": "ep_post_compact（payload）与 EVOLVING_PROFILE_POST_COMPACT（环境变量）"},
+        "subagent_hooks": true,
+        "subagent_marker": "payload.agent_id",
+        "transcript_path": true,
+        "transcript_self_pollution_guard": "desktop_rollout.LEADING_HOST_BLOCK 认成对块与自闭合去重标记"
+      },
+      "delivery_override": {"injection_mode": null, "annotate": null, "tier_hint": null,
+        "recommend": "annotate.char_budget 对这个宿主实际受 9000 字符上限约束；候选多时由读路径侧在上限内取舍，别靠宿主截断"},
+      "known_gaps": ["UserPromptSubmit 无 model", "超限注入（约 12%）丢失尾部护栏", "无 PostCompact 专用事件，靠 SessionStart(compact)"]
+    },
+    {
+      "id": "claude-cli",
+      "registry_profile": "claude_code_cli",
+      "label": "Claude Code 命令行",
+      "usage": "configured_idle",
+      "observed_30d": {"prompt_ingress": 0, "mcp_calls": 0, "last_seen": null},
+      "integration": {
+        "mode": "hook_bridge",
+        "bridge": "claude-code/hook_bridge.py（转到 hook_bridge_desktop.py）",
+        "registered_via": ["~/.claude/settings.json hooks（与桌面端共用同一份）"],
+        "hooks": [
+          {"event": "SessionStart", "bridge_arg": "session", "timeout_s": 10, "injects": true},
+          {"event": "UserPromptSubmit", "bridge_arg": "recall", "timeout_s": 65, "injects": true},
+          {"event": "PreToolUse", "bridge_arg": "pretool", "timeout_s": 6, "injects": true},
+          {"event": "PostToolUse", "bridge_arg": "posttool", "timeout_s": 18, "injects": false},
+          {"event": "PreCompact", "bridge_arg": "precompact", "timeout_s": 8, "injects": false},
+          {"event": "Stop", "bridge_arg": "retain", "timeout_s": 45, "injects": false}
+        ],
+        "mcp": {"registered_via": "~/.claude.json", "launcher": "bin/evolving-profile-controller-mcp.zsh", "host_binding": "CLAUDE_CODE_ENTRYPOINT=cli -> claude-cli"}
+      },
+      "limits": {"inline_context_chars": {"value": 10000, "ep_budget": 9000, "source": "documented"}},
+      "capabilities": {
+        "user_input": "prompt_hook",
+        "model_id": "hook_input_except_prompt",
+        "compaction": {"pre": "PreCompact", "post": "SessionStart(source=compact)", "resume": "SessionStart(source=resume)", "signal_to_adapter": "ep_post_compact"},
+        "subagent_hooks": true,
+        "subagent_marker": "payload.agent_id",
+        "transcript_path": true
+      },
+      "delivery_override": {"injection_mode": null, "annotate": null, "tier_hint": null},
+      "known_gaps": ["近 30 天没有流量，探针需要人工在命令行里发一句话"]
+    },
+    {
+      "id": "claude-code",
+      "registry_profile": "claude_code_cli",
+      "label": "Claude Code（其他入口：sdk / ide / 未知）",
+      "usage": "configured_idle",
+      "observed_30d": {"prompt_ingress": 2, "mcp_calls": 5, "last_seen": "2026-12-13"},
+      "integration": {"mode": "hook_bridge", "bridge": "claude-code/hook_bridge_desktop.py", "registered_via": ["~/.claude/settings.json hooks"], "hooks": [], "mcp": {"host_binding": "CLAUDE_CODE_ENTRYPOINT 非空且不是 cli/桌面值 -> claude-code"}},
+      "limits": {"inline_context_chars": {"value": 10000, "ep_budget": 9000, "source": "documented"}},
+      "capabilities": {"user_input": "prompt_hook", "model_id": "hook_input_except_prompt", "compaction": {"pre": "PreCompact", "post": "SessionStart(source=compact)"}, "subagent_hooks": true, "subagent_marker": "payload.agent_id", "transcript_path": true},
+      "delivery_override": {"injection_mode": null, "annotate": null, "tier_hint": null},
+      "known_gaps": ["入口名未知时统一记 claude-code，桥接日志里的 entrypoint 字段可看到原值"]
+    },
+    {
+      "id": "codex",
+      "registry_profile": "codex",
+      "label": "Codex",
+      "usage": "in_use",
+      "observed_30d": {"prompt_ingress": 84, "mcp_calls": 46, "last_seen": "2026-12-16", "model_in_prompt_receipt": "93%"},
+      "integration": {
+        "mode": "hook_direct",
+        "bridge": null,
+        "registered_via": ["~/.codex/hooks.json（直接指向 runtime/host-adapter 的脚本）"],
+        "hooks": [
+          {"event": "SessionStart", "script": "session_start.py", "timeout_s": 15, "injects": true},
+          {"event": "UserPromptSubmit", "script": "recall.py", "timeout_s": 30, "injects": true},
+          {"event": "PostToolUse", "script": "post_tool_use.py", "timeout_s": 15, "injects": false},
+          {"event": "PreCompact", "script": "pre_compact.py", "timeout_s": 10, "injects": false},
+          {"event": "Stop", "script": "retain.py", "timeout_s": 45, "injects": false}
+        ],
+        "mcp": {"registered_via": "~/.codex/config.toml 目前没有 evolving 条目（近 30 天仍有 46 次 MCP 调用，最后一次 12-14）", "host_binding": "无环境变量；靠 CODEX_THREAD_ID 等标记与转录路径 /.codex/ 识别"}
+      },
+      "limits": {"inline_context_chars": {"value": null, "source": "unknown"}},
+      "capabilities": {
+        "user_input": "prompt_hook",
+        "model_id": "hook_input",
+        "compaction": {"pre": "PreCompact", "post": "SessionStart（compact/resume）", "signal_to_adapter": "无桥接，适配器需自己看 SessionStart 的 source"},
+        "subagent_hooks": "unknown",
+        "transcript_path": true,
+        "no_pretooluse_hook": true
+      },
+      "delivery_override": {"injection_mode": null, "annotate": null, "tier_hint": null},
+      "known_gaps": ["没有桥接层，7.0 的压缩后首轮信号要由读路径自己根据 SessionStart.source 判断", "没有 PreToolUse 钩子，pre_tool_use 守卫不适用", "注入上限未知，需探针测"]
+    },
+    {
+      "id": "antigravity",
+      "registry_profile": "antigravity",
+      "label": "Antigravity",
+      "usage": "in_use",
+      "observed_30d": {"prompt_ingress": 654, "mcp_calls": 243, "last_seen": "2026-12-17", "model_in_prompt_receipt": "100%"},
+      "integration": {
+        "mode": "hook_bridge",
+        "bridge": "~/.gemini/config/hooks/ep_antigravity_hook.py（不在仓库里，路径写死）",
+        "registered_via": ["~/.gemini/config/hooks.json 的 evolving-profile 段"],
+        "hooks": [
+          {"event": "SessionStart", "bridge_arg": "session", "timeout_s": 15, "injects": true},
+          {"event": "PreInvocation", "bridge_arg": "recall", "timeout_s": 30, "injects": true, "note": "每次模型调用前触发，不是每次用户提问；输入里的 lastUserInput 为空时桥接直接放行不注入"},
+          {"event": "PostToolUse", "bridge_arg": "posttool", "timeout_s": 15, "injects": false},
+          {"event": "Stop", "bridge_arg": "retain", "timeout_s": 45, "injects": false}
+        ],
+        "mcp": {"registered_via": "~/.gemini/config/mcp_config.json", "launcher": "bin/evolving-profile-controller-mcp.zsh", "host_binding": "mcp_config.json 的 env 传 EVOLVING_PROFILE_HOST_ID"},
+        "inject_format": "{\"injectSteps\":[{\"systemMessage\":{\"systemMessage\":<文本>}}]}"
+      },
+      "limits": {"inline_context_chars": {"value": null, "source": "unknown"}},
+      "capabilities": {
+        "user_input": "prompt_hook_partial",
+        "user_input_note": "PreInvocation 的 lastUserInput 在由工具结果触发的调用里为空（PRD 所说拿不到用户输入）；这类调用不注入，靠同一轮第一次调用的注入。需要探针确认注入的 systemMessage 是否随后续调用保留",
+        "model_id": "hook_input",
+        "model_id_note": "modelName 带思考档位后缀（-medium/-high/-tiered-xhigh），host_identity.normalize_host_model 先拆后归一",
+        "compaction": {"pre": null, "post": null, "resume": null},
+        "subagent_hooks": "unknown",
+        "transcript_path": true,
+        "transcript_format": "transcript.jsonl（USER_INPUT / PLANNER_RESPONSE），桥接转成 user/assistant 再给 retain"
+      },
+      "delivery_override": {"injection_mode": null, "annotate": null, "tier_hint": null},
+      "known_gaps": ["无压缩事件，压缩后的交接卡无法由事件触发", "桥接脚本不在仓库，改动无法随版本发布", "桥接用 /tmp 去重缓存，重启后可能重复注入同一句"]
+    },
+    {
+      "id": "trae",
+      "registry_profile": "trae",
+      "label": "Trae / Trae CN",
+      "usage": "in_use",
+      "observed_30d": {"prompt_ingress": 6, "mcp_calls": 0, "last_seen": "2026-12-14", "model_in_prompt_receipt": "0%"},
+      "integration": {
+        "mode": "hook_bridge",
+        "bridge": "~/.evolving-profile/trae/trae_hook_bridge.py（不在仓库里）",
+        "registered_via": ["Trae CN 的 Claude 兼容钩子配置"],
+        "hooks": [
+          {"event": "SessionStart", "bridge_arg": "session", "injects": true},
+          {"event": "UserPromptSubmit", "bridge_arg": "recall", "injects": true},
+          {"event": "PreToolUse", "bridge_arg": "pretool", "injects": true},
+          {"event": "PostToolUse", "bridge_arg": "posttool", "injects": false},
+          {"event": "PreCompact", "bridge_arg": "precompact", "injects": false},
+          {"event": "Stop", "bridge_arg": "retain", "injects": false}
+        ],
+        "mcp": {"registered_via": "Trae 自管（host_managed）", "host_binding": "桥接固定设 HINDSIGHT_AGENT_NAME=trae"}
+      },
+      "limits": {"inline_context_chars": {"value": null, "source": "unknown"}},
+      "capabilities": {
+        "user_input": "prompt_hook",
+        "model_id": "unknown",
+        "model_id_note": "近 30 天 6 条回执全无模型；桥接按字段名变体归一，未必取了 model",
+        "compaction": {"pre": "PreCompact（声明兼容，未见触发记录）", "post": null},
+        "subagent_hooks": "unknown",
+        "transcript_path": false,
+        "transcript_note": "Trae 不提供 transcript_path，桥接用提问与工具事件合成转录"
+      },
+      "delivery_override": {"injection_mode": null, "annotate": null, "tier_hint": null},
+      "known_gaps": ["流量很低，行为未被近期数据验证", "桥接不在仓库", "模型标识缺失"]
+    },
+    {
+      "id": "workbuddy",
+      "registry_profile": "workbuddy",
+      "label": "腾讯 WorkBuddy",
+      "usage": "in_use",
+      "observed_30d": {"prompt_ingress": 0, "mcp_calls": 1, "last_seen": "2026-12-10", "signals": 2},
+      "integration": {
+        "mode": "ledger",
+        "bridge": null,
+        "registered_via": ["宿主自管 MCP 配置（.workbuddy/mcp.json）", "转录经事件台账 / host-rollouts/workbuddy 进场景纪要与写入"],
+        "hooks": [],
+        "mcp": {"host_binding": "启动脚本识别 CODEBUDDY_HOST=workbuddy-desktop -> workbuddy"}
+      },
+      "limits": {"inline_context_chars": {"value": null, "source": "unknown"}},
+      "capabilities": {"user_input": "ledger_only", "model_id": "unknown", "compaction": {"pre": null, "post": null}, "subagent_hooks": false, "transcript_path": "台账转录"},
+      "delivery_override": {"injection_mode": null, "annotate": null, "tier_hint": null},
+      "known_gaps": ["注册表标注有提问钩子（文档），但近 30 天没有提问回执；写入走台账，读路径靠 MCP 主动查"]
+    },
+    {
+      "id": "doubao",
+      "registry_profile": "doubao_work",
+      "label": "豆包",
+      "usage": "in_use",
+      "observed_30d": {"prompt_ingress": 0, "mcp_calls": 0, "last_seen": null, "note": "桥接清掉全部宿主变量，回执与 MCP 记录里没有 doubao 标识；写入侧台账与记忆标签里有（近 7 天 68 条记忆）"},
+      "integration": {
+        "mode": "ledger",
+        "bridge": "~/.evolving-profile/doubao/ep.py（不在仓库里；bind / tools / call 三个子命令，自己扮演 UserPromptSubmit）",
+        "registered_via": ["豆包通过 shell 调 ep.py"],
+        "hooks": [],
+        "mcp": {"host_binding": "ep.py 为避开命名空间绑定而清掉 EVOLVING_PROFILE_HOST_ID / HINDSIGHT_AGENT_NAME，等于走历史直连入口"}
+      },
+      "limits": {"inline_context_chars": {"value": null, "source": "unknown"}},
+      "capabilities": {"user_input": "ledger_only", "model_id": "none", "compaction": {"pre": null, "post": null}, "subagent_hooks": false, "transcript_path": "台账转录"},
+      "delivery_override": {"injection_mode": null, "annotate": null, "tier_hint": null},
+      "known_gaps": ["调用侧归因丢失：ep.py 应改设 EVOLVING_PROFILE_AGENT_NAME=doubao（只影响归因，不触发命名空间绑定）", "无钩子，没有压缩事件"]
+    },
+    {
+      "id": "claude-desktop-chat",
+      "registry_profile": "claude_desktop_chat",
+      "label": "Claude 桌面端·聊天",
+      "usage": "configured_idle",
+      "observed_30d": {"prompt_ingress": 0, "mcp_calls": 0},
+      "integration": {"mode": "mcp_only", "bridge": null, "hooks": [], "mcp": {"registered_via": "宿主 MCP 配置", "host_binding": "无 Code 入口变量，识别不出时记 unidentified:<入口>"}},
+      "limits": {"inline_context_chars": {"value": null, "source": "unknown"}},
+      "capabilities": {"user_input": "none", "model_id": "none", "compaction": {"pre": null, "post": null}, "subagent_hooks": false, "transcript_path": false},
+      "delivery_override": {"injection_mode": null, "annotate": null, "tier_hint": null},
+      "known_gaps": ["只有 MCP，没有钩子；没有主动注入"]
+    },
+    {
+      "id": "wps",
+      "registry_profile": null,
+      "label": "WPS",
+      "usage": "not_a_memory_host",
+      "observed_30d": {"prompt_ingress": 0, "mcp_calls": 0},
+      "integration": {"mode": "mcp_only", "bridge": null, "hooks": [], "mcp": {}, "role": "备份同步目标：~/.evolving-profile/wps-sync/ 与 runtime/wps-cloud-upload-receipt.json，不是产生记忆的宿主"},
+      "limits": {"inline_context_chars": {"value": null, "source": "unknown"}},
+      "capabilities": {"user_input": "none", "model_id": "none", "compaction": {"pre": null, "post": null}, "subagent_hooks": false, "transcript_path": false},
+      "delivery_override": {"injection_mode": null, "annotate": null, "tier_hint": null},
+      "known_gaps": ["PRD C6 的「WPS 同步」指备份上传，没有宿主钩子可适配；探针只核对上传回执"]
+    },
+    {
+      "id": "hermes",
+      "registry_profile": "hermes",
+      "label": "Hermes / iPhone 网关",
+      "usage": "retired",
+      "observed_30d": {"prompt_ingress": 0, "mcp_calls": 0},
+      "integration": {"mode": "mcp_only", "bridge": null, "hooks": [], "mcp": {}},
+      "limits": {"inline_context_chars": {"value": null, "source": "unknown"}},
+      "capabilities": {"user_input": "none", "model_id": "none", "compaction": {"pre": null, "post": null}, "subagent_hooks": false, "transcript_path": false},
+      "delivery_override": {"injection_mode": null, "annotate": null, "tier_hint": null},
+      "known_gaps": ["已停用，不修、不当故障"]
+    }
+  ]
+}
