@@ -33,9 +33,23 @@ def _parse(ts: Any) -> datetime | None:
         return None
 
 
+def model_index_from_records(records: Iterable[dict[str, Any]]) -> dict[str, str]:
+    """过程记忆里每次 MCP 工具调用都有一条 trace，带 tool_call_id 和 model_profile.family（来自会话绑定）。
+    用它给加载审计补模型标识：审计行自己没有模型字段时，按 tool_call_id 对上 trace。unknown 不收。"""
+    index: dict[str, str] = {}
+    for record in records:
+        call = record.get("tool_call_id")
+        family = (record.get("model_profile") or {}).get("family")
+        if call and family and str(family).casefold() not in {"unknown", "historical_unknown", "none", ""}:
+            index[str(call)] = str(family)
+    return index
+
+
 def load_events(activity_path: str | Path, *, model_of: Callable[[str, str], str | None] | None = None,
-                skill_of: Callable[[str], str] | None = None) -> list[dict[str, Any]]:
-    """读工具调用审计，展开成（技能 id，会话，时间，模型家族）事件。"""
+                skill_of: Callable[[str], str] | None = None, model_by_call: dict[str, str] | None = None) -> list[dict[str, Any]]:
+    """读工具调用审计，展开成（技能 id，会话，时间，模型家族）事件。
+    模型标识的取值顺序：审计行自带的 model_family / model（控制器补上该字段后）、按 tool_call_id 对上的 trace（model_by_call）、
+    调用方给的 model_of(session, at)，都没有则 unknown。"""
     events: list[dict[str, Any]] = []
     path = Path(activity_path)
     if not path.exists():
@@ -51,7 +65,10 @@ def load_events(activity_path: str | Path, *, model_of: Callable[[str, str], str
             continue
         ids = [str(i) for i in (row.get("memory_ids") or []) if str(i).startswith("pm_")]
         for pid in ids:
-            family = (model_of(row["session_id"], row.get("at")) if model_of else None) or "unknown"
+            own = row.get("model_family") or row.get("model")
+            family = ((own if str(own or "").casefold() not in {"", "unknown"} else None)
+                      or (model_by_call or {}).get(str(row.get("tool_call_id") or ""))
+                      or (model_of(row["session_id"], row.get("at")) if model_of else None) or "unknown")
             events.append({"skill_id": skill_of(pid) if skill_of else pid, "session_id": str(row["session_id"]), "at": row.get("at"), "model_family": family})
     return events
 

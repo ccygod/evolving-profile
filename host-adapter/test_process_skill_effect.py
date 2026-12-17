@@ -45,3 +45,19 @@ def test_signals_outside_window_or_other_session_ignored(tmp_path):
     loads = [("s0", "2026-01-01T10:00:00+00:00", ["pm_x"])]
     sig = _signals(tmp_path, [("correction", "s0", "2026-01-02T10:00:00+00:00"), ("correction", "other", "2026-01-01T10:10:00+00:00")])
     assert se.summarize(se.load_events(_activity(tmp_path, loads)), se.load_signals(sig))["rows"][0]["unobserved"] == 1
+
+
+def test_model_identity_from_audit_row_or_matching_trace(tmp_path):
+    from lib import process_skill_effect as se
+    rows = [
+        {"tool": "agent_recall", "session_id": "s1", "at": "2026-01-01T00:00:00+00:00", "memory_ids": ["pm_a"], "tool_call_id": "mcp:1", "model": "fam-x"},
+        {"tool": "agent_recall", "session_id": "s1", "at": "2026-01-01T00:01:00+00:00", "memory_ids": ["pm_a"], "tool_call_id": "mcp:2"},
+        {"tool": "agent_recall", "session_id": "s1", "at": "2026-01-01T00:02:00+00:00", "memory_ids": ["pm_a"], "tool_call_id": "mcp:3"},
+    ]
+    path = tmp_path / "activity.jsonl"
+    path.write_text("\n".join(json.dumps(r) for r in rows), encoding="utf-8")
+    index = se.model_index_from_records([{"tool_call_id": "mcp:2", "model_profile": {"family": "fam-y"}},
+                                         {"tool_call_id": "mcp:3", "model_profile": {"family": "unknown"}}])
+    assert index == {"mcp:2": "fam-y"}
+    assert [e["model_family"] for e in se.load_events(path, model_by_call=index)] == ["fam-x", "fam-y", "unknown"]
+    assert [e["model_family"] for e in se.load_events(path)] == ["fam-x", "unknown", "unknown"]
