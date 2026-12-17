@@ -19,7 +19,7 @@ import sys
 import uuid
 from pathlib import Path
 
-HOME = Path(os.environ.get("EP_PROBE_HOME") or Path.home())
+HOME = Path.home()
 EP = HOME / ".evolving-profile"
 PROBE_DIR = EP / "probe-workspace"
 PYTHON = EP / "runtime" / "python-3.11" / "bin" / "python"

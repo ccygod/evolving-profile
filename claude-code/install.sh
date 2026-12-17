@@ -29,7 +29,7 @@ fi
 
 echo "== 1. copy the kit to $DEST (logs, rollouts and transcripts already there are kept)"
 run mkdir -p $DEST
-for f in hook_bridge_desktop.py hook_bridge.py desktop_rollout.py install_cli_hooks.py install-desktop-plugin.sh install.sh; do
+for f in hook_bridge_desktop.py hook_bridge.py desktop_rollout.py cross_agent_lineage.py install_cli_hooks.py install-desktop-plugin.sh install.sh; do
   [[ $HERE == $DEST ]] || run cp $HERE/$f $DEST/$f
 done
 [[ $HERE == $DEST ]] || { run rm -rf $DEST/compat $DEST/desktop-plugin; run cp -R $HERE/compat $HERE/desktop-plugin $DEST/; }
