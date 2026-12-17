@@ -54,7 +54,7 @@ function SwitchTable({ rows }: { rows: SwitchRow[] }) {
       <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="按机制、开关名搜索" data-testid="switch-search"
         className="ml-auto w-56 rounded-lg border bg-background px-2.5 py-1 text-xs" />
     </div>
-    {shown.length ? <div className="overflow-x-auto"><table className="w-full text-sm" data-testid="switch-table">
+    {shown.length ? <div className="overflow-x-auto"><table className="w-full text-sm [&_td]:pr-3 [&_th]:pr-3" data-testid="switch-table">
       <thead><tr className="text-left text-xs text-muted-foreground"><th className="py-1">机制</th><th>开关</th><th>当前值</th><th>默认值</th><th>生效方式</th><th>回退办法</th><th /></tr></thead>
       <tbody>{shown.map((row) => {
         const key = `${row.mechanism}:${row.name ?? row.type}`;
