@@ -2435,6 +2435,8 @@ class MemoryEngine(MemoryEngineInterface):
                 "observations_skipped": result.observations_skipped,
                 "skipped_document_ids": result.skipped_document_ids,
                 "remapped_document_ids": result.remapped_document_ids,
+                # Supersession chain / warm-tier restore counts (schema-version-2 archives).
+                "lifecycle": result.lifecycle.as_dict(),
             }
             backend = await self._get_backend()
             async with acquire_with_retry(backend) as conn:

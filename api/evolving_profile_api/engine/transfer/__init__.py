@@ -13,9 +13,12 @@ the target bank.
 """
 
 from .export import export_bank, export_documents
-from .importer import BankImportResult, ImportResult, import_bank, import_documents
+from .importer import BankImportResult, ImportResult, LifecycleReport, import_bank, import_documents
 from .schema import (
+    LEGACY_SCHEMA_VERSION,
+    LIFECYCLE_TABLES,
     SCHEMA_VERSION,
+    SUPPORTED_SCHEMA_VERSIONS,
     TransferCausalRelation,
     TransferChunk,
     TransferDocument,
@@ -23,10 +26,18 @@ from .schema import (
     TransferManifest,
     TransferObservation,
     TransferObservationSource,
+    TransferWarm,
+    transfer_lifecycle_enabled,
 )
 
 __all__ = [
+    "LEGACY_SCHEMA_VERSION",
+    "LIFECYCLE_TABLES",
     "SCHEMA_VERSION",
+    "SUPPORTED_SCHEMA_VERSIONS",
+    "LifecycleReport",
+    "TransferWarm",
+    "transfer_lifecycle_enabled",
     "BankImportResult",
     "ImportResult",
     "TransferCausalRelation",

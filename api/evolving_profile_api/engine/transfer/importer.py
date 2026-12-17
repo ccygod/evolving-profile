@@ -12,6 +12,7 @@ from __future__ import annotations
 import io
 import json
 import logging
+import re
 import uuid
 import zipfile
 from collections.abc import Awaitable, Callable
@@ -36,12 +37,16 @@ from .schema import (
     CARRIED_HISTORY_TABLES,
     HISTORY_TABLES,
     SCHEMA_VERSION,
+    SCOPE_SUCCESSOR_MISSING_KEY,
+    SUPPORTED_SCHEMA_VERSIONS,
     BankRowsJSONEncoding,
     TransferDocument,
     TransferFact,
     TransferKnowledgePage,
     TransferManifest,
     TransferObservation,
+    TransferWarm,
+    transfer_lifecycle_enabled,
 )
 
 logger = logging.getLogger(__name__)
@@ -66,6 +71,35 @@ class ImportedDocument:
 
 
 @dataclass
+class LifecycleReport:
+    """What the lifecycle restore did (schema-version-2 archives; all zero for a version-1 archive).
+
+    ``superseded_successor_missing`` is the number of units that the source marked superseded but
+    whose successor is not part of this import (not in the archive subset, dropped on insert, or a
+    retired unit). They are NOT turned back into current memories: they are kept hidden (pointer to
+    themselves, the convention for a retracted unit) and flagged ``ep_supersession_successor_missing``
+    with the original successor id, so a later repair can re-link them.
+    """
+
+    superseded_restored: int = 0
+    superseded_successor_missing: int = 0
+    warm_restored: int = 0
+    warm_merged_into_missing: int = 0
+    warm_skipped: int = 0  # warm records with no warm table / store-owned bank
+    metadata_ids_remapped: int = 0
+    invalidated_imported: int = 0
+    invalidated_successor_missing: int = 0
+    tombstones_imported: int = 0
+    tombstone_ids_unmapped: int = 0  # tombstones whose old/new unit id could not be re-aimed (kept, ids NULL)
+    skipped_reason: str | None = None  # why the unit-level restore did not run (e.g. store-owned bank)
+
+    def as_dict(self) -> dict[str, Any]:
+        from dataclasses import asdict
+
+        return asdict(self)
+
+
+@dataclass
 class ImportResult:
     """Outcome of importing a transfer archive into a bank."""
 
@@ -81,6 +115,11 @@ class ImportResult:
     # Per-document outcomes, for the engine's post-retain hook. Not serialized
     # into operation result_metadata (the worker handler writes counts only).
     imported_documents: list[ImportedDocument] = field(default_factory=list)
+    # Source unit id -> unit id minted on this import (facts and observations carrying ``source_id``).
+    # Not serialized into operation metadata; ``import_bank`` uses it for the retired-unit archive and
+    # tombstones.
+    id_map: dict[str, str] = field(default_factory=dict)
+    lifecycle: LifecycleReport = field(default_factory=LifecycleReport)
 
 
 @dataclass
@@ -89,6 +128,8 @@ class _ObservationOutcome:
 
     imported: int = 0
     skipped: int = 0
+    # (observation, new unit id), in insert order.
+    units: list[tuple[TransferObservation, str]] = field(default_factory=list)
 
 
 @dataclass
@@ -139,10 +180,10 @@ def parse_archive(archive_bytes: bytes) -> ParsedArchive:
     with _open_archive(archive_bytes, produced_by="the document export endpoint") as zf:
         names = set(zf.namelist())
         manifest = TransferManifest.model_validate_json(zf.read("manifest.json"))
-        if manifest.schema_version != SCHEMA_VERSION:
+        if manifest.schema_version not in SUPPORTED_SCHEMA_VERSIONS:
             raise ValueError(
                 f"Unsupported transfer archive schema version {manifest.schema_version} "
-                f"(this build supports {SCHEMA_VERSION})"
+                f"(this build supports {', '.join(str(v) for v in SUPPORTED_SCHEMA_VERSIONS)}; current {SCHEMA_VERSION})"
             )
         doc_names = sorted(n for n in names if n.startswith("documents/") and n.endswith(".json"))
         documents = [TransferDocument.model_validate_json(zf.read(name)) for name in doc_names]
@@ -195,6 +236,8 @@ async def import_documents(
     # (original document_id, fact ordinal) -> freshly inserted unit id. Used to
     # resolve observation source references after all facts exist.
     ref_map: dict[tuple[str, int], str] = {}
+    # Units that carry lifecycle state (superseded / warm / id-bearing metadata) and the source-id table.
+    lifecycle_units: list[_LifecycleUnit] = []
 
     for document in parsed.documents:
         target_id = await _resolve_target_id(backend, bank_id, document.id, on_conflict)
@@ -229,6 +272,9 @@ async def import_documents(
         )
         for ordinal, unit_id in zip(imported_facts.original_ordinals, imported_facts.unit_ids, strict=True):
             ref_map[(document.id, ordinal)] = unit_id
+            fact = document.facts[ordinal]
+            if fact.source_id:
+                lifecycle_units.append(_LifecycleUnit.from_transfer(unit_id, fact))
 
     if parsed.observations:
         outcome = await _import_observations(
@@ -241,6 +287,13 @@ async def import_documents(
         )
         result.observations_imported = outcome.imported
         result.observations_skipped = outcome.skipped
+        for obs, unit_id in outcome.units:
+            if obs.source_id:
+                lifecycle_units.append(_LifecycleUnit.from_transfer(unit_id, obs))
+
+    result.id_map = {u.source_id: u.new_id for u in lifecycle_units}
+    if lifecycle_units and transfer_lifecycle_enabled():
+        result.lifecycle = await _restore_unit_lifecycle(backend, bank_id, lifecycle_units, result.id_map)
 
     logger.info(
         "[transfer] Imported %d document(s), %d fact(s), %d observation(s) into bank %s "
@@ -277,6 +330,13 @@ class BankImportResult:
     directives_imported: int = 0
     webhooks_imported: int = 0
     history_rows_imported: int = 0
+    # Lifecycle restore (schema version 2): supersession chain, warm tier, retired-unit archive,
+    # tombstones; see LifecycleReport. All zero for a version-1 archive.
+    lifecycle: LifecycleReport = field(default_factory=LifecycleReport)
+    # The embedding-model stamp the restored bank carries, against the model that embedded it here.
+    # The stamp is carried verbatim and NOT re-written: ``status == "mismatch"`` means the bank's dense
+    # arms stay off (embedding guard) until an operator re-stamps with tools/stamp_embedding_model.py.
+    embedding_stamp: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass
@@ -290,6 +350,8 @@ class ParsedBankArchive:
     knowledge_pages: list[TransferKnowledgePage] = field(default_factory=list)
     # table name -> rows (audit_log, llm_requests), present only with --include-history
     history_rows: dict[str, list[dict]] = field(default_factory=dict)
+    # table name -> rows (invalidated_memory_units, superseded_claim_tombstones); schema version 2 only
+    lifecycle_rows: dict[str, list[dict]] = field(default_factory=dict)
 
 
 def parse_bank_archive(archive_bytes: bytes) -> ParsedBankArchive:
@@ -316,8 +378,17 @@ def parse_bank_archive(archive_bytes: bytes) -> ParsedBankArchive:
             fname = f"history/{table}.json"
             if fname in names:
                 history_rows[table] = json.loads(zf.read(fname))
+        lifecycle_rows: dict[str, list[dict]] = {}
+        for table in ("invalidated_memory_units", "superseded_claim_tombstones"):
+            fname = f"lifecycle/{table}.json"
+            if fname in names:
+                lifecycle_rows[table] = json.loads(zf.read(fname))
     return ParsedBankArchive(
-        manifest=manifest, bank_rows=bank_rows, knowledge_pages=knowledge_pages, history_rows=history_rows
+        manifest=manifest,
+        bank_rows=bank_rows,
+        knowledge_pages=knowledge_pages,
+        history_rows=history_rows,
+        lifecycle_rows=lifecycle_rows,
     )
 
 
@@ -528,7 +599,7 @@ async def import_bank(
     # Remapping to a different id: rewrite the carried bank_id on every row so FKs
     # and PKs line up with the (also-remapped) documents/facts.
     if bank_id != source_bank_id:
-        for rows in (*parsed.bank_rows.values(), *parsed.history_rows.values()):
+        for rows in (*parsed.bank_rows.values(), *parsed.history_rows.values(), *parsed.lifecycle_rows.values()):
             for row in rows:
                 if "bank_id" in row:
                     row["bank_id"] = bank_id
@@ -602,7 +673,9 @@ async def import_bank(
         documents_imported=doc_result.documents_imported,
         facts_imported=doc_result.facts_imported,
         observations_imported=doc_result.observations_imported,
+        lifecycle=doc_result.lifecycle,
     )
+    id_map = dict(doc_result.id_map)
 
     # Re-embed restored mental models off-connection (the source embedding was
     # stripped on export), so no DB connection is held across the embedding call.
@@ -641,6 +714,26 @@ async def import_bank(
             parsed.bank_rows.get("webhooks", []),
             bank_rows_json_encoding=bank_rows_json_encoding,
         )
+        if transfer_lifecycle_enabled():
+            # After the live units (their new ids are the pointer targets); the retired-unit archive
+            # first because tombstones may name one of its units.
+            await _restore_invalidated_units(
+                conn,
+                bank_id,
+                source_bank_id,
+                parsed.lifecycle_rows.get("invalidated_memory_units", []),
+                id_map,
+                bank_rows_json_encoding,
+                result.lifecycle,
+            )
+            await _restore_tombstones(
+                conn,
+                bank_id,
+                parsed.lifecycle_rows.get("superseded_claim_tombstones", []),
+                id_map,
+                result.lifecycle,
+            )
+        result.embedding_stamp = await _embedding_stamp_report(conn, bank_id, embeddings_model)
         if include_history:
             for table in HISTORY_TABLES:
                 result.history_rows_imported += await _restore_rows(
@@ -653,7 +746,7 @@ async def import_bank(
     logger.info(
         "[transfer] Imported bank %s: %d doc(s), %d fact(s), %d observation(s), "
         "%d mental model(s), %d mm-history row(s), %d knowledge page(s), %d directive(s), "
-        "%d webhook(s), %d history row(s)",
+        "%d webhook(s), %d history row(s); lifecycle %s; embedding stamp %s",
         bank_id,
         result.documents_imported,
         result.facts_imported,
@@ -664,8 +757,157 @@ async def import_bank(
         result.directives_imported,
         result.webhooks_imported,
         result.history_rows_imported,
+        result.lifecycle.as_dict(),
+        result.embedding_stamp,
     )
+    if result.embedding_stamp.get("status") == "mismatch":
+        logger.warning(
+            "[transfer] Bank %s carries embedding stamp %r but this instance embeds with %r: the facts were "
+            "re-embedded here, yet the stamp was kept, so the embedding guard keeps dense recall OFF for this "
+            "bank until it is re-stamped (tools/stamp_embedding_model.py --bank-id %s --apply ...).",
+            bank_id,
+            result.embedding_stamp.get("stamp"),
+            result.embedding_stamp.get("running"),
+            bank_id,
+        )
     return result
+
+
+def _decode_json_cell(value: Any, encoding: BankRowsJSONEncoding) -> Any:
+    """A jsonb cell of an archive row as a Python object (rows are 'decoded' or JSON text)."""
+    if encoding == "serialized" and isinstance(value, str):
+        try:
+            return json.loads(value)
+        except ValueError:
+            return value
+    return value
+
+
+async def _embedding_stamp_report(conn: Any, bank_id: str, embeddings_model: Any) -> dict[str, Any]:
+    """The restored bank's embedding-model stamp against the model that embedded it on this instance."""
+    from ..search import embedding_guard as eg
+
+    try:
+        stamp = await eg.read_stamp(conn, fq_table("banks"), bank_id)
+        running = eg.embedding_model_id(embeddings_model)
+    except Exception:  # noqa: BLE001 - reporting only; never fail a restore for it
+        logger.debug("embedding stamp report failed", exc_info=True)
+        return {"status": "error"}
+    stored = (stamp or {}).get("id")
+    status = "unstamped" if not stored else ("match" if stored == running else "mismatch")
+    return {"status": status, "stamp": stored, "running": running}
+
+
+async def _restore_invalidated_units(
+    conn: Any,
+    bank_id: str,
+    source_bank_id: str,
+    rows: list[dict],
+    id_map: dict[str, str],
+    encoding: BankRowsJSONEncoding,
+    report: LifecycleReport,
+) -> None:
+    """Restore the retired-unit archive with fresh ids and re-aimed pointers.
+
+    * ``id`` is re-minted (the table has a global unique index on it, so a copy next to its source on
+      the same instance would collide) and entered in ``id_map`` so tombstones can find it;
+    * ``entity_ids`` are source-bank entity ids and mean nothing here -> cleared;
+    * ``source_memory_ids`` keep only the units that exist in this import;
+    * ``superseded_by_id`` follows the same rule as live units: re-aimed, or (successor not imported)
+      pointed at the row itself and flagged ``ep_supersession_successor_missing``;
+    * ``document_id`` / ``chunk_id`` are kept only when the document exists here (foreign key).
+    """
+    if not rows or not await _table_present(conn, "invalidated_memory_units"):
+        return
+    existing_docs = {
+        r["id"] for r in await conn.fetch(f"SELECT id FROM {fq_table('documents')} WHERE bank_id = $1", bank_id)
+    }
+    minted: dict[str, uuid.UUID] = {}
+    for row in rows:
+        old = str(row.get("id") or "").lower()
+        if old:
+            minted[old] = uuid.uuid4()
+    # Invalidated units take part in id remapping (tombstones, other archive rows' markers).
+    for old, new in minted.items():
+        id_map[old] = str(new)
+
+    prepared: list[dict] = []
+    for row in rows:
+        old = str(row.get("id") or "").lower()
+        new_id = minted.get(old) or uuid.uuid4()
+        out = dict(row)
+        out["id"] = str(new_id)
+        out["bank_id"] = bank_id
+        out["entity_ids"] = []
+        out["source_memory_ids"] = [id_map[s] for s in (row.get("source_memory_ids") or []) if str(s).lower() in id_map]
+        metadata = _decode_json_cell(row.get("metadata"), encoding)
+        metadata = dict(metadata) if isinstance(metadata, dict) else {}
+        for key, value in list(metadata.items()):
+            if isinstance(value, str) and _UUID_RE.search(value):
+                metadata[key] = _remap_ids_in_text(value, id_map)
+        links = _decode_json_cell(row.get("causal_links"), encoding)
+        out["causal_links"] = (
+            json.loads(_remap_ids_in_text(json.dumps(links), id_map)) if links is not None else []
+        )
+        out["observation_scopes"] = _decode_json_cell(row.get("observation_scopes"), encoding)
+        succ_old = str(row.get("superseded_by_id") or "").lower()
+        if succ_old:
+            succ_new = id_map.get(succ_old)
+            if succ_new is None:
+                report.invalidated_successor_missing += 1
+                succ_new = str(new_id)
+                metadata[SCOPE_SUCCESSOR_MISSING_KEY] = succ_old
+            out["superseded_by_id"] = succ_new
+        out["metadata"] = metadata
+        doc_id = row.get("document_id")
+        if doc_id is not None and doc_id not in existing_docs:
+            out["document_id"] = None
+            out["chunk_id"] = None
+        elif isinstance(out.get("chunk_id"), str) and out["chunk_id"].startswith(f"{source_bank_id}_"):
+            out["chunk_id"] = f"{bank_id}_{out['chunk_id'][len(source_bank_id) + 1:]}"
+        prepared.append(out)
+    # Everything jsonb is now a plain Python object -> restore as 'decoded'.
+    report.invalidated_imported += await _restore_rows(
+        conn, "invalidated_memory_units", prepared, bank_rows_json_encoding="decoded"
+    )
+
+
+async def _restore_tombstones(
+    conn: Any,
+    bank_id: str,
+    rows: list[dict],
+    id_map: dict[str, str],
+    report: LifecycleReport,
+) -> None:
+    """Restore ``superseded_claim_tombstones`` (the reflux guard) with unit ids re-aimed.
+
+    What the guard matches on -- scope key, claim text, ``effective_from`` -- is carried unchanged, so an
+    overturned claim stays blocked after the move. The two unit ids are informational: when a unit is
+    not part of this import its id is set NULL (no pointer into another bank's rows) and the source id
+    is appended to ``reason`` so nothing is lost; ``tombstone_ids_unmapped`` counts those rows.
+    """
+    if not rows or not await _table_present(conn, "superseded_claim_tombstones"):
+        return
+    prepared: list[dict] = []
+    for row in rows:
+        out = {k: v for k, v in row.items() if k != "id"}  # fresh id from the column default
+        out["bank_id"] = bank_id
+        notes: list[str] = []
+        for column in ("old_memory_id", "superseded_by_id"):
+            src = str(row.get(column) or "").lower()
+            if not src:
+                continue
+            mapped = id_map.get(src)
+            if mapped is None:
+                notes.append(f"{column}={src}")
+            out[column] = mapped
+        if notes:
+            report.tombstone_ids_unmapped += 1
+            out["reason"] = f"{row.get('reason') or ''} [source ids not in this bank: {', '.join(notes)}]".strip()[:1000]
+        prepared.append(out)
+    report.tombstones_imported += await _restore_rows(
+        conn, "superseded_claim_tombstones", prepared, bank_rows_json_encoding="decoded"
+    )
 
 
 async def _resolve_target_id(backend: Any, bank_id: str, document_id: str, on_conflict: OnConflict) -> str | None:
@@ -934,6 +1176,154 @@ async def _restore_fact_lifecycle(
     )
 
 
+_UUID_RE = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
+
+
+def _remap_ids_in_text(text: str, id_map: dict[str, str]) -> str:
+    """Replace every source unit id inside ``text`` by the id it was given on import (others untouched)."""
+    if not text or not id_map:
+        return text
+    return _UUID_RE.sub(lambda m: id_map.get(m.group(0).lower(), m.group(0)), text)
+
+
+@dataclass
+class _LifecycleUnit:
+    """An imported unit (fact or observation) together with its source lifecycle state."""
+
+    new_id: str
+    source_id: str
+    superseded_by_id: str | None
+    supersession_scope: str | None
+    metadata: dict[str, str]
+    warm: TransferWarm | None
+
+    @classmethod
+    def from_transfer(cls, new_id: str, unit: Any) -> "_LifecycleUnit":
+        return cls(
+            new_id=str(new_id),
+            source_id=str(unit.source_id).lower(),
+            superseded_by_id=str(unit.superseded_by_id).lower() if unit.superseded_by_id else None,
+            supersession_scope=unit.supersession_scope,
+            metadata=dict(getattr(unit, "metadata", None) or {}),
+            warm=unit.warm,
+        )
+
+
+async def _table_present(conn: Any, table: str) -> bool:
+    return await conn.fetchval("SELECT to_regclass($1) IS NOT NULL", fq_table(table)) is True
+
+
+async def _restore_unit_lifecycle(
+    backend: Any,
+    bank_id: str,
+    units: list[_LifecycleUnit],
+    id_map: dict[str, str],
+) -> LifecycleReport:
+    """Re-apply the source's supersession chain, warm-tier state and id-bearing markers to the new rows.
+
+    Runs once, AFTER every fact and observation of the import exists, because a pointer can aim at a
+    unit of any document. In one transaction:
+
+    * ``superseded_by_id`` / ``supersession_scope`` -- the successor's source id is translated through
+      ``id_map``. A chain A->B->C comes out as A->B, B->C (each unit keeps its DIRECT successor, as
+      in the source). A successor that is not part of this import does not leave a dangling pointer
+      and does not resurrect the unit: it is pointed at itself (hidden, like a retracted unit), keeps
+      its scope, and gets ``ep_supersession_successor_missing = <source successor id>``.
+    * metadata values that embed unit ids (``ep_superseded_by``, ``ep_supersedes``,
+      ``ep_supersedes_log``, ``ep_conflict_with``, and the JSON in ``supporting_source_authority`` ...)
+      are re-aimed with the same table (ids it does not know are left alone), so the markers keep
+      agreeing with the column (the supersession rollback compares the two).
+    * warm tier -- the unit gets its warm record back: the freshly computed vector (target embedding
+      model) moves to ``memory_unit_warm`` and the row's own vector is cleared, which is what "warm"
+      means in the source.
+    """
+    report = LifecycleReport()
+    from ..memories import get_memories
+
+    try:
+        if not get_memories().writes_memory_rows_in_sql_for(bank_id):
+            report.skipped_reason = "memory rows live in an external store; lifecycle restore is SQL-only"
+            return report
+    except Exception:  # noqa: BLE001 - no store configured: SQL-backed
+        pass
+
+    patches: dict[str, dict[str, str]] = {}
+    pointer_updates: list[tuple[uuid.UUID, uuid.UUID, str | None]] = []
+    for unit in units:
+        patch: dict[str, str] = {}
+        for key, value in unit.metadata.items():
+            if _UUID_RE.search(value or ""):
+                remapped = _remap_ids_in_text(value, id_map)
+                if remapped != value:
+                    patch[key] = remapped
+        if unit.superseded_by_id:
+            successor = id_map.get(unit.superseded_by_id)
+            if successor is None:
+                report.superseded_successor_missing += 1
+                successor = unit.new_id
+                patch[SCOPE_SUCCESSOR_MISSING_KEY] = unit.superseded_by_id
+            else:
+                report.superseded_restored += 1
+            pointer_updates.append((uuid.UUID(unit.new_id), uuid.UUID(successor), unit.supersession_scope))
+        if patch:
+            patches[unit.new_id] = patch
+            report.metadata_ids_remapped += 1
+
+    warm_units = [u for u in units if u.warm is not None]
+    async with acquire_with_retry(backend) as conn:
+        async with conn.transaction():
+            if pointer_updates:
+                await conn.executemany(
+                    f"UPDATE {fq_table('memory_units')} SET superseded_by_id = $2, supersession_scope = $3 "
+                    f"WHERE id = $1 AND bank_id = $4",
+                    [(uid, succ, scope, bank_id) for uid, succ, scope in pointer_updates],
+                )
+            if patches:
+                await conn.executemany(
+                    f"UPDATE {fq_table('memory_units')} "
+                    f"SET metadata = COALESCE(metadata, '{{}}'::jsonb) || $2::jsonb WHERE id = $1 AND bank_id = $3",
+                    [(uuid.UUID(uid), json.dumps(patch, ensure_ascii=False), bank_id) for uid, patch in patches.items()],
+                )
+            if warm_units:
+                if not await _table_present(conn, "memory_unit_warm"):
+                    report.warm_skipped = len(warm_units)
+                else:
+                    for unit in warm_units:
+                        warm = unit.warm
+                        assert warm is not None
+                        merged = id_map.get(str(warm.merged_into).lower()) if warm.merged_into else None
+                        if warm.merged_into and merged is None:
+                            report.warm_merged_into_missing += 1
+                        status = await conn.execute(
+                            f"INSERT INTO {fq_table('memory_unit_warm')} "
+                            f"(unit_id, bank_id, embedding, reason, merged_into, moved_at, links_removed) "
+                            f"SELECT id, bank_id, embedding, $3, $4, COALESCE($5, now()), $6 "
+                            f"FROM {fq_table('memory_units')} WHERE id = $1 AND bank_id = $2 "
+                            f"ON CONFLICT (unit_id) DO NOTHING",
+                            uuid.UUID(unit.new_id),
+                            bank_id,
+                            warm.reason,
+                            uuid.UUID(merged) if merged else None,
+                            warm.moved_at,
+                            warm.links_removed or 0,
+                        )
+                        if str(status).endswith(" 1"):
+                            await conn.execute(
+                                f"UPDATE {fq_table('memory_units')} SET embedding = NULL WHERE id = $1 AND bank_id = $2",
+                                uuid.UUID(unit.new_id),
+                                bank_id,
+                            )
+                            report.warm_restored += 1
+    if report.superseded_successor_missing:
+        logger.warning(
+            "[transfer] %d unit(s) are superseded in the source but their successor is not in this import; "
+            "kept hidden and flagged %s",
+            report.superseded_successor_missing,
+            SCOPE_SUCCESSOR_MISSING_KEY,
+        )
+    return report
+
+
 async def _import_observations(
     *,
     backend: Any,
@@ -986,7 +1376,9 @@ async def _import_observations(
             occurred_end=obs.occurred_end,
             mentioned_at=_observation_mentioned_at(obs),
             context="",
-            metadata={},
+            # Version-2 archives carry the observation's metadata bag (supersession / review /
+            # embedding-skipped markers); version-1 archives have none (-> {}), as before.
+            metadata=dict(obs.metadata) if transfer_lifecycle_enabled() else {},
             tags=list(obs.tags),
             observation_scopes=obs.observation_scopes,
             document_id=None,
@@ -1028,6 +1420,7 @@ async def _import_observations(
                 )
 
     outcome.imported = len(resolved)
+    outcome.units = [(obs, obs_unit_id) for (obs, _sources), obs_unit_id in zip(resolved, obs_unit_ids, strict=True)]
     return outcome
 
 
