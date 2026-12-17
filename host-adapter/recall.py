@@ -42,6 +42,7 @@ from datetime import datetime, timezone
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from guidance_entry import prepare_agent_owned_entry, run_entry_check, simple_self_contained
+from lib import ep_paths as _ep_paths
 from lib.memory_policy import classify_memory_policy
 
 # Filled once per UserPromptSubmit.  It is prepended to every Hook output,
@@ -85,7 +86,7 @@ from lib.context_coordination import (
     select_live_context_reactivations,
 )
 from lib.session_context_index import (
-    DEFAULT_INDEX_PATH as SESSION_CONTEXT_INDEX_PATH,
+    default_index_path as _session_context_index_path,
     index_transcript as index_session_transcript,
     retrieve_context_bundle,
 )
@@ -247,7 +248,7 @@ def qwen_full_prompt_fallback(prompt: str, messages: list[dict], *, timeout_ms: 
     serialized = json.dumps([dict(message, message_index=i) for i, message in enumerate(history)], ensure_ascii=False)
     if len(serialized.encode("utf-8")) > 48000:
         return {"ok": False, "reason": "context_slice_exceeds_full_prompt_transport_boundary", "context_slice": slice_receipt}
-    env = _load_dotenv_values(Path("~/.evolving-profile/profiles/agentmemory.env").expanduser())
+    env = _load_dotenv_values(_ep_paths.resolve("~/.evolving-profile/profiles/agentmemory.env"))
     base_url = str(env.get("EVOLVING_PROFILE_API_LLM_BASE_URL") or env.get("HINDSIGHT_API_LLM_BASE_URL") or "").rstrip("/")
     api_key = str(env.get("EVOLVING_PROFILE_API_LLM_API_KEY") or env.get("HINDSIGHT_API_LLM_API_KEY") or "")
     model = str(env.get("EVOLVING_PROFILE_API_LLM_MODEL") or env.get("HINDSIGHT_API_LLM_MODEL") or "qwen3.7-plus")
@@ -323,7 +324,7 @@ def _host_inline_limit():
     host = resolve_host_id("recall")
     overrides = None
     try:
-        with open(Path.home() / ".evolving-profile/config/guidance-settings.json", encoding="utf-8") as stream:
+        with open(_ep_paths.state_root() / "config/guidance-settings.json", encoding="utf-8") as stream:
             overrides = json.load(stream).get("host_inline_limits")
     except (OSError, ValueError, AttributeError):
         pass
@@ -362,17 +363,28 @@ def _arranged_entry(combined: str, binding: str, *, record: bool) -> str:
     if key not in _ARRANGED:
         session_id = str((CURRENT_HOOK_INPUT or {}).get("session_id") or "")
         try:
-            from guidance_entry import TASK_STATE_ROOT
+            from guidance_entry import task_state_root
+            TASK_STATE_ROOT = task_state_root()
         except Exception:  # noqa: BLE001
             TASK_STATE_ROOT = None
-        ledger = injection_layout.InjectionLedger(TASK_STATE_ROOT, session_id)
+        try:
+            _dedupe_instruction = injection_layout.instruction_dedupe_enabled(resolve_host_id("recall", CURRENT_HOOK_INPUT or {}))
+        except Exception:  # noqa: BLE001
+            _dedupe_instruction = False
+        ledger = injection_layout.InjectionLedger(TASK_STATE_ROOT, session_id, instruction_dedupe=_dedupe_instruction)
         head, tail, stats = injection_layout.arrange(combined, ledger=ledger)
         body = head + ("\n" + tail if head and tail else tail)
         fit = None
         try:
             # 宿主限长时有序降级；check_id 绑定不参与（总在最前），路由护栏在尾且永不被挤掉。
             limit = _host_inline_limit()
-            body, fit = _fit(body, limit - len(binding) - 1 if limit and binding else limit, ledger=ledger)
+            fitted_body, fit = _fit(body, limit - len(binding) - 1 if limit and binding else limit, ledger=ledger)
+            if fit and fit.get("steps"):
+                try:
+                    ledger.reconcile_after_fit(body, fitted_body)
+                except Exception:  # noqa: BLE001
+                    pass
+            body = fitted_body
         except Exception:
             fit = None
         _ARRANGED[key] = (body, stats, ledger, fit)
@@ -413,7 +425,7 @@ def _with_entry_guidance(context: str = "", *, record: bool = False) -> str:
 
 def _record_host_fit(fit: dict) -> None:
     try:
-        target = Path.home() / ".evolving-profile/audit/host-fit.jsonl"
+        target = _ep_paths.audit_root() / "host-fit.jsonl"
         target.parent.mkdir(parents=True, exist_ok=True)
         if target.exists() and target.stat().st_size > 1_000_000:
             target.replace(target.with_suffix(".jsonl.1"))
@@ -449,7 +461,7 @@ def record_agent_choice_pending_receipt(hook_input: dict, prompt: str, config: d
     until a same-turn PostToolUse receipt arrives.
     """
     try:
-        root=Path(os.path.expanduser(config.get("hookOutputReceiptRoot", "~/.evolving-profile/audit/hook-output-receipts")))/"production"
+        root=_ep_paths.resolve(config.get("hookOutputReceiptRoot", "~/.evolving-profile/audit/hook-output-receipts"))/"production"
         root.mkdir(parents=True,exist_ok=True)
         receipt={
             "at":datetime.now(timezone.utc).isoformat(),
@@ -582,7 +594,7 @@ def publish_injection(context: str, payload: dict, config: dict) -> bool:
     # Local output evidence must not depend on the HTTP audit queue catching
     # up. Keep small, atomic occurrence-keyed receipts in independent lanes.
     if payload.get("session_id") and payload.get("hook_invocation_id"):
-        root=Path(os.path.expanduser(config.get("hookOutputReceiptRoot", "~/.evolving-profile/audit/hook-output-receipts")))
+        root=_ep_paths.resolve(config.get("hookOutputReceiptRoot", "~/.evolving-profile/audit/hook-output-receipts"))
         lane="diagnostic" if is_shadow_replay() or payload.get('prompt_origin')=='test_probe' else "production"
         root=root/lane;root.mkdir(parents=True,exist_ok=True)
         receipt={key:payload[key] for key in (
@@ -788,7 +800,7 @@ def persist_hook_state(name: str, value: dict) -> None:
         write_state(name, value)
         return
     try:
-        target = Path.home() / ".evolving-profile/audit/replay-state" / name
+        target = _ep_paths.audit_root() / "replay-state" / name
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(json.dumps(value, ensure_ascii=False, indent=2), encoding="utf-8")
     except OSError:
@@ -822,7 +834,7 @@ def post_memory_feedback(config: dict, payload: dict) -> bool:
 def ham_shadow_canary(hook_input: dict, query: str, v1_results: int) -> None:
     """Run a bounded v2 shadow query; it never changes the injected v1 response."""
     try:
-        contract = json.loads(Path("~/.evolving-profile/memory-contract-v5.json").expanduser().read_text(encoding="utf-8")).get("memoryOS") or {}
+        contract = json.loads(_ep_paths.resolve("~/.evolving-profile/memory-contract-v5.json").read_text(encoding="utf-8")).get("memoryOS") or {}
         percent = int(contract.get("canaryShadowPercent", 0) or 0)
         if contract.get("phase") != "6" or percent <= 0:
             return
@@ -836,7 +848,7 @@ def ham_shadow_canary(hook_input: dict, query: str, v1_results: int) -> None:
         with urllib.request.urlopen(request, timeout=0.75) as response:
             value = json.loads(response.read().decode("utf-8"))
         record = {"at": datetime.now(timezone.utc).isoformat(), "schema": "ham.canary.shadow.v1", "bucket": bucket, "percent": percent, "v1_result_count": v1_results, "v2_evidence_count": value.get("progress", {}).get("available_evidence_count"), "v2_execution_status": value.get("execution_status"), "v2_coverage_status": value.get("coverage_status"), "trace_id": value.get("trace_id")}
-        target = Path("~/.evolving-profile/audit/ham-canary-shadow.jsonl").expanduser(); target.parent.mkdir(parents=True, exist_ok=True)
+        target = _ep_paths.audit_root() / "ham-canary-shadow.jsonl"; target.parent.mkdir(parents=True, exist_ok=True)
         with target.open("a", encoding="utf-8") as out: out.write(json.dumps(record, ensure_ascii=False, sort_keys=True) + "\n")
     except Exception:
         return
@@ -1508,9 +1520,9 @@ def _invalid_mental_model(content: str, model: dict, config: dict) -> bool:
 
 
 def load_cached_mental_model(route: dict, config: dict) -> Optional[dict]:
-    path = Path(os.path.expanduser(config.get(
+    path = _ep_paths.resolve(config.get(
         "mentalModelCachePath", "~/.evolving-profile/control-plane/mental-model-cache.json"
-    )))
+    ))
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -1532,11 +1544,11 @@ def load_cached_mental_model(route: dict, config: dict) -> Optional[dict]:
 
 
 def append_recall_audit(config: dict, payload: dict) -> None:
-    path = Path(os.path.expanduser(config.get(
+    path = _ep_paths.resolve(config.get(
         "semanticAuditPath", "~/.evolving-profile/audit/recall-semantic.jsonl"
-    )))
+    ))
     if is_shadow_replay():
-        path = Path.home() / ".evolving-profile/audit/replay-semantic.jsonl"
+        path = _ep_paths.audit_root() / "replay-semantic.jsonl"
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         payload = {"at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), **payload}
@@ -1554,9 +1566,9 @@ def record_prompt_ingress(config: dict, prompt: str, session_id: str, cwd: str, 
     ran or that a memory was injected.
     """
     try:
-        path = Path(os.path.expanduser(config.get(
+        path = _ep_paths.resolve(config.get(
             "promptIngressAuditPath", "~/.evolving-profile/audit/prompt-ingress.jsonl"
-        )))
+        ))
         normalized = " ".join(str(prompt or "").split())
         if not normalized:
             return False
@@ -1615,11 +1627,20 @@ def record_prompt_ingress(config: dict, prompt: str, session_id: str, cwd: str, 
 def record_memory_route_probe(hook_input: dict, prompt: str, config: dict, invocation_id: str) -> dict:
     """Run the cheap catalog route and bind its evidence to this prompt."""
     try:
-        root=Path(os.path.expanduser(config.get("memoryRouteReceiptRoot", "~/.evolving-profile/audit/memory-route-receipts")))
+        root=_ep_paths.resolve(config.get("memoryRouteReceiptRoot", "~/.evolving-profile/audit/memory-route-receipts"))
         root.mkdir(parents=True,exist_ok=True)
         normalized=" ".join(str(prompt or "").split())
         guidance_task=((ENTRY_GUIDANCE_RECEIPT or {}).get('request') or {}).get('task') or {}
         route_query=normalized
+        quoted_kinds=[]
+        try:
+            # 被转述内容（子智能体报告、粘贴、工具输出）不当用户意图：路由判定只看用户原话；原话几乎为空时才用全文
+            from lib.coverage_intent import split_quoted
+            own,quoted_kinds=split_quoted(normalized)
+            if quoted_kinds and len(own)>=4:
+                route_query=own
+        except Exception:
+            quoted_kinds=[]
         if guidance_task.get('continuation') and str(guidance_task.get('context_summary') or '').strip():
             route_query += '\n必要前文：' + str(guidance_task.get('context_summary'))[:2000]
         status_url=str(config.get('memoryRouteStatusUrl') or os.environ.get('EVOLVING_PROFILE_STATUS_API_URL') or 'http://127.0.0.1:12098').rstrip('/')
@@ -1633,6 +1654,8 @@ def record_memory_route_probe(hook_input: dict, prompt: str, config: dict, invoc
                    "reason":"目录探针不可用；Codex仍按当前上下文和记忆说明判断。","matched_nodes":[],"catalog_hints":[],
                    "catalog_probe":{"status":"unavailable","candidate_count":None,"matched_entities":[],"error_type":type(error).__name__},
                    "confidence":0.0,"requires_receipt":True,"agent_may_override":True}
+        if quoted_kinds:
+            value['prompt_quoted']=quoted_kinds
         value.update(check_id=invocation_id,raw_prompt=normalized,tool='memory_check',bank_detail_read=False,
             prompt_binding={"session_id":hook_input.get("session_id"),"turn_id":hook_input.get("turn_id"),"hook_invocation_id":invocation_id,
                             "prompt_fingerprint":hashlib.sha256(normalized.encode()).hexdigest()[:16],"prompt_preview":normalized[:600]})
@@ -1649,6 +1672,17 @@ def _coverage_instruction(contract) -> str:
         return instruction(contract)
     except Exception:
         return "这是时间段/盘点类问题：先调用 ep_exhaustive_search 获取全量分组与总数，再用 recall/research 补细节。"
+
+
+def _own_text(value: dict) -> str:
+    """提问里用户原话的部分（去掉被转述内容）；拿不准时用全文。"""
+    text=str(value.get('raw_prompt') or value.get('query') or '')
+    try:
+        from lib.coverage_intent import split_quoted
+        own,kinds=split_quoted(text)
+        return own if kinds and len(own)>=4 else text
+    except Exception:
+        return text
 
 
 def format_memory_route_context(value: dict) -> str:
@@ -1670,12 +1704,17 @@ def format_memory_route_context(value: dict) -> str:
         coverage=_coverage_detect(str(value.get('raw_prompt') or value.get('query') or ''))
     except Exception:
         coverage=None
+    weak_coverage=None
+    if coverage and coverage.get('strength')=='weak':
+        # 触发文字只在被转述内容里：不改路由，只加一条弱提示
+        weak_coverage,coverage=coverage,None
+        payload['coverage_hint']={'window':weak_coverage.get('window'),'source':'quoted','quoted_kinds':weak_coverage.get('quoted_kinds')}
     if coverage:
         payload['probe_route']=route
         payload['recommended_route']=route='exhaustive'
         payload['coverage_contract']={k:coverage.get(k) for k in ('window','inventory','time_zone')}
     elif route in ('recall','research'):
-        aligned=_aligned_route(str(value.get('raw_prompt') or value.get('query') or ''))
+        aligned=_aligned_route(_own_text(value))
         if aligned:
             payload['probe_route']=route
             payload['recommended_route']=route=aligned
@@ -1703,6 +1742,26 @@ def format_memory_route_context(value: dict) -> str:
         payload['route_enforcement'] = 'advisory'
         route_instruction = _advisory(route_instruction)
         tail_rule = '目录只用于判断是否需要历史读取，不是事实证据；目录未命中不等于Bank不存在。空的 system_probe 只代表没有候选注入，不等于已检索；以上路线只是提示，是否调用、调用哪个由你按证据缺口判断。'
+    if weak_coverage:
+        try:
+            from lib.coverage_intent import weak_hint
+            route_instruction += weak_hint(weak_coverage)
+        except Exception:
+            pass
+    quoted_only = False
+    try:
+        from lib.coverage_intent import split_quoted
+        _own, _kinds = split_quoted(str(value.get('raw_prompt') or value.get('query') or ''))
+        quoted_only = bool(_kinds) and len(_own) < 4
+        if quoted_only:
+            value = dict(value, prompt_quoted=_kinds)
+    except Exception:
+        quoted_only = False
+    if quoted_only and _route_enforcement() != 'advisory':
+        # 整条提问都是被转述内容：路由只作提示，不用"必须"级措辞
+        payload['route_enforcement'] = 'advisory'
+        payload['prompt_quoted'] = value.get('prompt_quoted')
+        route_instruction, tail_rule = _advisory(route_instruction), _advisory(tail_rule)
     try:
         from lib.instruction_entry import surface_mode, route_tool_names
         mode = surface_mode(hook_input=CURRENT_HOOK_INPUT)
@@ -1788,7 +1847,7 @@ def capture_hook_cassette(config: dict, hook_input: dict, raw_prompt: str, promp
     if is_shadow_replay() or not raw_prompt:
         return
     try:
-        root = Path(os.path.expanduser(config.get("hookCassettePath", "~/.evolving-profile/audit/hook-cassettes")))
+        root = _ep_paths.resolve(config.get("hookCassettePath", "~/.evolving-profile/audit/hook-cassettes"))
         root.mkdir(parents=True, exist_ok=True)
         event_id = uuid.uuid4().hex
         safe_input = {
@@ -2986,6 +3045,16 @@ def main():
                 ENTRY_GUIDANCE_CONTEXT += '\n' + _kb["text"]
         except Exception as _kb_error:
             sys.stderr.write('knowledge-plane hook probe skipped: ' + type(_kb_error).__name__ + '\n')
+        # 前瞻意图 / 主动记忆（接口预留，开关默认关；关时只读两个环境变量，零开销）
+        try:
+            if os.environ.get('EP_FORWARD_INTENTS') or os.environ.get('EP_PROACTIVE_MODE'):
+              from lib import forward_entry as _forward
+              if _forward.enabled():
+                _due_text, _ = _forward.due_block(str(session_id or ''), prompt, project=str(hook_input.get('project_key') or ''), host=str(resolve_host_id('recall', hook_input) or ''))
+                if _due_text:
+                    ENTRY_GUIDANCE_CONTEXT += '\n' + _due_text
+        except Exception:
+            pass
         # 用户以“元认知：……”开头：原话记为最高权重的飞轮信号（显式标记，零误报）。测试流量不记。
         if prompt_origin == 'user_direct':
             try:
@@ -3182,11 +3251,11 @@ def main():
         try:
             session_context_index = index_session_transcript(
                 transcript_path,
-                SESSION_CONTEXT_INDEX_PATH,
+                _session_context_index_path(),
                 bootstrap_tail_bytes=live_tail_bytes,
             )
             session_context_bundle = retrieve_context_bundle(
-                prompt, SESSION_CONTEXT_INDEX_PATH, source_path=transcript_path,
+                prompt, _session_context_index_path(), source_path=transcript_path,
                 recent_limit=int(config.get("fullPromptSessionRecentTurns", 8)),
                 older_limit=int(config.get("fullPromptSessionOlderMatches", 8)),
                 max_bytes=int(config.get("fullPromptSessionEvidenceMaxBytes", 28000)),

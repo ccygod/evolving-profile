@@ -33,7 +33,7 @@ class ManualEntryIntegrationTest(unittest.TestCase):
             return Response()
         packet={'included':[{'id':'pref-test','text':'明确完成状态和来源。','applies_when':['历史盘点'],'exceptions':['当前要求优先']}],'coverage':'complete_active_set'}
         for patcher in (
-            patch.dict(os.environ,{'EVOLVING_PROFILE_STATE_ROOT':str(self.root),'EVOLVING_PROFILE_EXECUTION_MODE':''}),
+            patch.dict(os.environ,{'EVOLVING_PROFILE_STATE_ROOT':str(self.root),'EVOLVING_PROFILE_INSTRUCTION_DEDUPE':'0','EVOLVING_PROFILE_EXECUTION_MODE':''}),
             patch.object(recall,'load_config',return_value=cfg),
             patch.object(recall,'persist_hook_state',return_value=None),
             patch.object(recall,'post_memory_feedback',return_value=True),

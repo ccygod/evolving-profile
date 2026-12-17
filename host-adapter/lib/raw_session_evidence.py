@@ -6,6 +6,7 @@ Raw line hashes are rechecked at readback. Assistant claims stay claims.
 from __future__ import annotations
 
 from . import platform_lock as fcntl
+from .ep_paths import audit_root as _ep_audit_root
 import hashlib
 import json
 import re
@@ -61,7 +62,7 @@ def read_evidence(session_id, root, *, turn_id=None, max_chars=12000, cache_root
     sid = str(uuid.UUID(str(session_id)))
     if raw_line_sha256 is not None and not re.fullmatch('[0-9a-f]{64}',raw_line_sha256):raise ValueError('raw_record_hash_invalid')
     root = Path(root).expanduser()
-    cache = Path(cache_root or Path.home() / ".evolving-profile/audit/raw-session-locators")
+    cache = Path(cache_root or _ep_audit_root() / "raw-session-locators")
     located = session_paths(root,sid)
     if coverage_root and raw_line_sha256:
         from .scenario_raw_readback import read_materialized

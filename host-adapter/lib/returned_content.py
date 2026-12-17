@@ -4,6 +4,7 @@ import json
 import os
 import uuid
 from pathlib import Path
+from .ep_paths import audit_root as _ep_audit_root
 
 PREVIEW_CHARS = 2000
 PREVIEW_TOTAL_CHARS = 32000
@@ -130,7 +131,7 @@ def archive_returned_items(home, tool, items, binding, call):
         payload['host_namespace']={key:binding[key] for key in ('owner_id','host_id','installation_id')}
     encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True).encode()
     reference = hashlib.sha256(encoded).hexdigest()
-    root = Path(home) / '.evolving-profile/audit/returned-content'
+    root = (_ep_audit_root() if os.environ.get('EVOLVING_PROFILE_STATE_ROOT') else Path(home) / '.evolving-profile/audit') / 'returned-content'
     root.mkdir(parents=True, exist_ok=True, mode=0o700)
     target = root / f'{reference}.json'
     if not target.exists():

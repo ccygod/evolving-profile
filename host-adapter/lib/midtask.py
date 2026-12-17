@@ -15,6 +15,7 @@ import tempfile
 import time
 from contextlib import contextmanager
 from pathlib import Path
+from .ep_paths import state_root as _ep_state_root
 
 from . import platform_lock as fcntl
 
@@ -66,7 +67,7 @@ _MCP_DISPATCH_ACTIONS = {"dispatch", "dispatcher", "call", "invoke", "execute", 
 
 def _state_dir() -> Path:
     configured = os.environ.get("HINDSIGHT_MIDTASK_STATE_DIR")
-    root = Path(configured).expanduser() if configured else Path.home() / ".evolving-profile/codex/state/midtask"
+    root = Path(configured).expanduser() if configured else _ep_state_root() / "codex/state/midtask"
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
     try:
         os.chmod(root, 0o700)

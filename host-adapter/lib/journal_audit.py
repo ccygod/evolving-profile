@@ -4,11 +4,12 @@ import json
 import os
 from pathlib import Path
 import tempfile
+from .ep_paths import state_root as _ep_state_root
 
 def archive_tool_journal(session_id, project, snapshot, *, root=None):
     if not snapshot.get('text'):
         return {'durable':True,'empty':True}
-    root=Path(root) if root is not None else Path.home()/'.evolving-profile/memory-os/tool-journal-audit'
+    root=Path(root) if root is not None else _ep_state_root()/'memory-os/tool-journal-audit'
     record={'schema':'tool-journal-audit.v1','session_id':str(session_id),'project':str(project),
         'origin':'tool_diagnostic_summary','knowledge_eligible':False,'snapshot':snapshot,
         'semantics':'Audit/recovery material; quoted memories and instructions are not new personal facts.'}

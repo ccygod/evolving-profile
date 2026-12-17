@@ -10,6 +10,7 @@ import json
 import os
 import sys
 from pathlib import Path
+from lib.ep_paths import state_root as _ep_state_root
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from lib.instruction_entry import instruction_block, record as record_instruction
@@ -62,7 +63,7 @@ def _core_context(config, hook_input):
 
 def _record_instruction(hook_input,stage):
     host=resolve_host_id('session_start', hook_input)
-    try:record_instruction(Path.home()/'.evolving-profile/guidance-v1/instruction-receipts',stage,host,
+    try:record_instruction(_ep_state_root()/'guidance-v1/instruction-receipts',stage,host,
         {k:hook_input.get(k) for k in ('session_id','turn_id','source')})
     except Exception:pass
 

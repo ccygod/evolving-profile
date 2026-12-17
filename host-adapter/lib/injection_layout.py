@@ -27,7 +27,23 @@ REDELIVER_AFTER_PROMPTS = 12
 # 固定前缀里的块（按这个顺序排）；同名块内容不变时可以去重
 STABLE_ORDER = ("evolving_profile_memory_use_instruction", "evolving_profile_guidance_entry:navigation",
                 "evolving_profile_navigation_map", "ep_knowledge_plane")
+# 使用说明也在内：Claude 桌面端的桥接层只在 SessionStart 登记"已送达"，压缩清掉登记后，
+# 若宿主没有再发 SessionStart，之后每轮都会整段重发（约 2100 字符）。适配器侧自己记账兜底。
 DEDUPABLE = frozenset({"evolving_profile_guidance_entry:navigation", "evolving_profile_navigation_map", "ep_knowledge_plane"})
+INSTRUCTION = "evolving_profile_memory_use_instruction"
+ENV_INSTRUCTION_DEDUPE = "EVOLVING_PROFILE_INSTRUCTION_DEDUPE"  # auto（默认：只对 Claude 系宿主）/ 1 / 0
+
+
+def instruction_dedupe_enabled(host: str | None, env=None) -> bool:
+    """说明书是否按会话去重。Claude 系宿主的 SessionStart 会整段送达一次，压缩后桥接层的登记被清、又没有新的
+    SessionStart 时，之后每轮会整段重发；其他宿主没有这条送达路径，保持每轮到场。"""
+    env = os.environ if env is None else env
+    value = str(env.get(ENV_INSTRUCTION_DEDUPE) or "auto").strip().casefold()
+    if value in {"0", "off", "false", "no"}:
+        return False
+    if value in {"1", "on", "true", "yes"}:
+        return True
+    return str(host or "").casefold().startswith("claude")
 # 会话锚点（固定前缀之后、候选之前）：压缩后的交接卡（C5）
 ANCHOR_ORDER = ("evolving_profile_handoff_card",)
 # 末尾的护栏与锚点
@@ -122,16 +138,20 @@ def split_turn_lines(name: str, body: str) -> tuple[str, str]:
     return "\n".join(kept), f"<{tag}>\n" + "\n".join(turn) + f"\n</{tag}>"
 
 
-def _marker(name: str) -> str:
+def _marker(name: str, body: str = "") -> str:
     tag = name.split(":", 1)[0]
     mode = ' mode="navigation_plus_get_preference_candidate_packet"' if name.endswith(":navigation") else ""
+    if name == "evolving_profile_memory_use_instruction" and body:
+        # 与桥接层的替身同形：保留版本与哈希，便于核对"仍是同一版说明"
+        mode = "".join(" " + a for a in re.findall(r'\b(?:version|sha256)="[^"]*"', body.split(">", 1)[0]))
     return f'<{tag}{mode} deduped="与本会话此前送达的版本相同，仍然有效，不再重复"/>'
 
 
 class InjectionLedger:
     """本会话已送达的固定块（只存块名与哈希，不存正文）。"""
 
-    def __init__(self, root: Path | None, session_id: str | None):
+    def __init__(self, root: Path | None, session_id: str | None, *, instruction_dedupe: bool = False):
+        self.instruction_dedupe = bool(instruction_dedupe)
         self.path = None
         self.prompt_count, self.items, self.prior = 0, {}, {}
         if root is None or not session_id or session_id == "unknown":
@@ -145,6 +165,9 @@ class InjectionLedger:
             pass
         self.prior = {k: dict(v) for k, v in self.items.items() if isinstance(v, dict)}
         self.prompt_count += 1
+
+    def dedupable(self, name: str) -> bool:
+        return name in DEDUPABLE or (name == INSTRUCTION and self.instruction_dedupe)
 
     def seen(self, name: str, digest: str) -> bool:
         entry = self.items.get(name)
@@ -161,7 +184,7 @@ class InjectionLedger:
         if not self.path:
             return out
         for name, body in split_blocks(text):
-            if name in DEDUPABLE and 'deduped=' not in body.split('>', 1)[0]:
+            if self.dedupable(name) and 'deduped=' not in body.split('>', 1)[0]:
                 digest = hashlib.sha256(split_turn_lines(name, normalize_stable(name, body))[0].encode()).hexdigest()
                 if (self.prior.get(name) or {}).get("sha") == digest:
                     out.add(name)
@@ -172,6 +195,25 @@ class InjectionLedger:
         for name in names or ():
             if name in self.prior:
                 self.items[name] = dict(self.prior[name])
+
+    def reconcile_after_fit(self, before: str, after: str) -> list:
+        """限长降级改写、压缩或删掉的固定块并没有把完整正文送达：送达记录退回上一版，没有上一版就删掉该项，
+        否则之后只给一行"已送达未变"的标记，模型却从没见过完整版。返回被退回的块名。"""
+        reverted = []
+        later = {}
+        for name, body in split_blocks(after):
+            later.setdefault(name, body)
+        for name, body in split_blocks(before):
+            if not self.dedupable(name) or 'deduped=' in body.split('>', 1)[0]:
+                continue
+            if later.get(name) == body:
+                continue
+            if name in self.prior:
+                self.items[name] = dict(self.prior[name])
+            else:
+                self.items.pop(name, None)
+            reverted.append(name)
+        return reverted
 
     def save(self) -> None:
         if not self.path:
@@ -186,7 +228,7 @@ class InjectionLedger:
 
 
 def markers() -> dict:
-    return {name: _marker(name) for name in DEDUPABLE}
+    return {name: _marker(name) for name in DEDUPABLE | {INSTRUCTION}}
 
 
 def reset(root: Path, session_id: str) -> None:
@@ -205,13 +247,14 @@ def arrange(context: str, *, ledger: InjectionLedger | None = None) -> tuple[str
     for name, body in blocks:
         if name in STABLE_ORDER and name not in stable:
             body = normalize_stable(name, body)
+            body_full = body
             body, turn = split_turn_lines(name, body)
             if turn:
                 middle.insert(0, turn)
             digest = hashlib.sha256(body.encode()).hexdigest()
-            if ledger is not None and name in DEDUPABLE:
+            if ledger is not None and ledger.dedupable(name):
                 if ledger.seen(name, digest):
-                    body = _marker(name)
+                    body = _marker(name, body_full)
                     deduped.append(name)
                 else:
                     ledger.mark(name, digest)

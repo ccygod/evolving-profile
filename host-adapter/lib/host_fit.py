@@ -118,8 +118,9 @@ from pathlib import Path as _Path
 
 ENV_DEGRADE = 'EVOLVING_PROFILE_HOST_FIT_DEGRADE'
 ENV_UNKNOWN_LIMIT = 'EVOLVING_PROFILE_HOST_FIT_UNKNOWN_LIMIT'
-# 上限未知的宿主取保守默认：与 Claude 的 EP 预算相同（宿主 1 万字符、留 1 千余量）
-UNKNOWN_HOST_LIMIT = 9000
+# 上限未知的宿主默认不限（只对能力矩阵或设置里登记了上限的宿主降级）；
+# 想给未知宿主一个保守值，设环境变量 EVOLVING_PROFILE_HOST_FIT_UNKNOWN_LIMIT=9000
+UNKNOWN_HOST_LIMIT = None
 LOW_CONF_PREVIEW = 120
 QUOTE_PREVIEW = 200
 TASK_STATE_VALUE = 160
@@ -160,7 +161,7 @@ def capability_limits(path=None) -> dict:
 
 
 def resolve_limit(host: str, overrides: dict | None = None, *, env=None, caps: dict | None = None) -> int | None:
-    """宿主上限：设置覆盖 > 宿主能力矩阵 > 内置表 > 未知宿主保守默认（开关关时未知宿主不限）。"""
+    """宿主上限：设置覆盖 > 宿主能力矩阵 > 内置表 > 未知宿主默认不限（可用环境变量给一个保守值）。"""
     env = _os.environ if env is None else env
     key = str(host or '').casefold()
     table = {**DEFAULT_HOST_LIMITS, **(capability_limits() if caps is None else caps),
@@ -175,7 +176,7 @@ def resolve_limit(host: str, overrides: dict | None = None, *, env=None, caps: d
         try:
             value = int(raw)
         except ValueError:
-            value = UNKNOWN_HOST_LIMIT
+            value = 0
         return value if value > 0 else None
     star = table.get('*')
     return int(star) if isinstance(star, (int, float)) and star > 0 else UNKNOWN_HOST_LIMIT
@@ -253,6 +254,52 @@ def _task_state_short(block: str) -> str:
         return block
     short['projection_truncated'] = True
     return match.group(1) + json.dumps(short, ensure_ascii=False, separators=(',', ':')).replace('<', '\\u003c') + match.group(3)
+
+
+def _task_state_stub(block: str) -> str:
+    match = re.match(r'(<evolving_profile_task_state[^>]*>\s*)([\s\S]*?)(\s*</evolving_profile_task_state>)$', block)
+    if not match:
+        return block
+    path = ''
+    try:
+        value = json.loads(match.group(2))
+        if isinstance(value, dict):
+            path = str(value.get('full_state_file') or '')
+    except ValueError:
+        pass
+    return match.group(1) + json.dumps({'projection_truncated': True, 'full_state_file': path}, ensure_ascii=False,
+                                        separators=(',', ':')) + match.group(3)
+
+
+_ANY_TAG = re.compile(r'<(/?)([A-Za-z_][\w\-]*)(?:\s[^>]*)?(/?)>')
+
+
+def _close_open_tags(fragment: str) -> str:
+    """片段里被切开、还没闭合的标签，按逆序补上结束标签。"""
+    stack = []
+    for m in _ANY_TAG.finditer(fragment):
+        closing, name, selfclose = m.group(1), m.group(2), m.group(3)
+        if selfclose:
+            continue
+        if closing:
+            if name in stack:
+                while stack and stack.pop() != name:
+                    pass
+        else:
+            stack.append(name)
+    return ''.join(f'</{name}>' for name in reversed(stack))
+
+
+DUE_TAG = 'evolving_profile_due_intents'
+
+
+def _due_short(block: str) -> str:
+    """到期意图块缩成一条、每条一行的短写（保留来源与依据的开头）。"""
+    lines = block.split('\n')
+    head = lines[0]
+    tail = lines[-1]
+    items = [line for line in lines[1:-1] if line.startswith('- ')][:1]
+    return '\n'.join([head] + [_cut(line, 160) for line in items] + [tail])
 
 
 class _Fitter:
@@ -348,10 +395,16 @@ class _Fitter:
             open_match = re.match(r'<[^>]*>', body)
             tag = name.split(':')[0]
             close = '</' + tag + '>'
-            if open_match and body.endswith(close) and name != 'text':
+            if tag == 'evolving_profile_task_state' and open_match and body.endswith(close):
+                # 任务状态是 JSON：不能切成半个，整块换成合法的"已截断"投影
+                trimmed = _task_state_stub(body)
+            elif open_match and body.endswith(close) and name != 'text':
                 inner = body[open_match.end():-len(close)]
                 keep = max(0, len(inner) - need - 2)
-                trimmed = open_match.group(0) + inner[:keep] + ('…\n' if keep < len(inner) else '') + close
+                cut = inner[:keep]
+                if keep < len(inner) and '\n' in cut:
+                    cut = cut[:cut.rindex('\n')]  # 回退到最近的换行，不切在行中间
+                trimmed = open_match.group(0) + cut + _close_open_tags(cut) + ('…\n' if keep < len(inner) else '') + close
                 if keep == 0:
                     trimmed = open_match.group(0) + '…' + close
             else:
@@ -412,10 +465,14 @@ def fit_injection(text: str, limit: int | None, *, delivered=(), markers: dict |
         fitter.apply('task_state_values', lambda t: _sub_block(t, 'evolving_profile_task_state', _task_state_short))
     if fitter.over():
         fitter.apply('low_confidence_previews', lambda t: _sub_block(t, 'evolving_profile_memories', _shorten_low_conf))
+    if fitter.over():  # 到期意图（优先级低于交接卡、高于低置信候选）：先缩成一条一行，最后才整块去掉
+        fitter.apply('due_intents_short', lambda t: _sub_block(t, DUE_TAG, _due_short))
     if fitter.over():
         fitter.collapse_preferences()
     if fitter.over():
         fitter.drop_candidates()
+    if fitter.over():
+        fitter.apply('due_intents_dropped', lambda t: _sub_block(t, DUE_TAG, lambda _b: ''))
     fitter.hard_cap()
     fitter.note()
     report['steps'] = report['steps'] + fitter.steps

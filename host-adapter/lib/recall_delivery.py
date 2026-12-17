@@ -225,6 +225,8 @@ def lifecycle_notes(metadata: dict | None, *, superseded_by: Any = None) -> list
         notes.append("与另一条记录冲突，两条都保留：" + "、".join(conflicts[:3]))
     if str(meta.get("ep_needs_review") or "").strip().casefold() == "true":
         notes.append("它所依据的原始记录已被取代，这条归纳待复核")
+    if str(meta.get("ep_host_generated_source") or "").strip().casefold() in ("true", "1"):
+        notes.append("来源是宿主压缩摘要（模型写的回顾），不是用户原话")
     return notes
 
 
@@ -333,15 +335,36 @@ def _join(sentences: list[str], chosen: set[int], limit: int) -> str:
     return (excerpt[:limit] if len(excerpt) > limit else excerpt) + "…"
 
 
+ENV_LOW_TOP_RANK = "EVOLVING_PROFILE_LOW_CONF_TOP_RANK"
+
+
+def low_conf_top_rank(settings: dict | None = None, env=None) -> int:
+    """低置信候选里检索名次靠前的前 N 名按正常预览给（默认 0 = 关）。依据：验收补测里 94% 的候选落在低置信档、
+    65% 的题目标只在低置信档，置信档区分度弱，名次才有区分度（前 20 名含目标 182/242）。"""
+    env = os.environ if env is None else env
+    raw = env.get(ENV_LOW_TOP_RANK)
+    if raw is None or str(raw).strip() == "":
+        raw = (settings or {}).get("low_confidence_top_rank")
+    try:
+        return max(0, int(raw or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
 def fit_budget(rows: list[dict], query: str, *, char_budget: int, preview_chars: int, min_item_chars: int,
-               low_preview_chars: int | None = None) -> list[dict]:
+               low_preview_chars: int | None = None, low_top_rank: int = 0) -> list[dict]:
     """分层预览：高/中置信每条按 preview_chars 取关键句；低置信按 low_preview_chars 取命中词附近的关键句。
     总量超预算时等比压缩每条（不低于 min_item_chars），不砍掉后面的条目。"""
     def full(row):
         return str(row.get("_full_text") if row.get("_full_text") is not None else row.get("text") or "")
 
+    def is_low(row):
+        if not low_preview_chars or row.get("confidence") != "low":
+            return False
+        return not (low_top_rank and row.get("_rank") is not None and int(row["_rank"]) < int(low_top_rank))
+
     def limit(row, per_item):
-        if low_preview_chars and row.get("confidence") == "low":
+        if is_low(row):
             return min(per_item, int(low_preview_chars))
         return per_item
     per_item = preview_chars
@@ -349,7 +372,7 @@ def fit_budget(rows: list[dict], query: str, *, char_budget: int, preview_chars:
     if rows and total > char_budget:
         per_item = max(min_item_chars, char_budget // len(rows))
     for row in rows:
-        low = bool(low_preview_chars) and row.get("confidence") == "low"
+        low = is_low(row)
         text, cut = key_sentence_excerpt(full(row), query, limit(row, per_item), lead=not low)
         row["text"] = text
         row["text_truncated"] = cut

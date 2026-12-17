@@ -1,5 +1,6 @@
 """宿主超限的有序降级（C 统一接线第 1 项）：随机内容下永不超限、首部绑定与尾部护栏永在。"""
 import json
+import re
 import random
 import sys
 import unittest
@@ -131,7 +132,8 @@ class LimitTests(unittest.TestCase):
     def test_known_unknown_and_switch(self):
         caps = {'claude-desktop': 9000}
         self.assertEqual(resolve_limit('claude-desktop', env={}, caps=caps), 9000)
-        self.assertEqual(resolve_limit('codex', env={}, caps=caps), host_fit.UNKNOWN_HOST_LIMIT)
+        self.assertIsNone(resolve_limit('codex', env={}, caps=caps))  # 未知宿主默认不限（评审 B3）
+        self.assertEqual(resolve_limit('codex', env={host_fit.ENV_UNKNOWN_LIMIT: '9000'}, caps=caps), 9000)
         self.assertEqual(resolve_limit('codex', env={host_fit.ENV_UNKNOWN_LIMIT: '0'}, caps=caps), None)
         self.assertIsNone(resolve_limit('codex', env={host_fit.ENV_DEGRADE: 'off'}, caps=caps))
         self.assertEqual(resolve_limit('codex', {'codex': 20000}, env={}, caps=caps), 20000)
@@ -151,3 +153,31 @@ class RecallWiringTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class HardCapStructureTests(unittest.TestCase):
+    """评审 B2：兜底截断不留未闭合的内层标签，任务状态块仍是合法 JSON。"""
+
+    def build(self):
+        state = json.dumps({'current_objective': '目标' * 400, 'full_state_file': '/x/y.json', 'working_state': {'goal': '甲' * 600}}, ensure_ascii=False)
+        memories = ('<evolving_profile_memories>\n<live_task_context_reactivation>\n' + '\n'.join('行%d%s' % (i, '文' * 60) for i in range(60))
+                    + '\n</live_task_context_reactivation>\n</evolving_profile_memories>')
+        route = '<evolving_profile_memory_route check_id="c">\n路由\n</evolving_profile_memory_route>'
+        return '\n'.join(['<evolving_profile_task_state>\n' + state + '\n</evolving_profile_task_state>', memories, route])
+
+    def test_cut_keeps_inner_tags_closed_and_task_state_valid_json(self):
+        from lib.host_fit import fit_injection
+        text = self.build()
+        for limit in (3000, 1800, 1000):
+            fitted, report = fit_injection(text, limit)
+            self.assertLessEqual(len(fitted), limit)
+            self.assertEqual(fitted.count('<live_task_context_reactivation>'), fitted.count('</live_task_context_reactivation>'))
+            m = re.search(r'<evolving_profile_task_state>\s*([\s\S]*?)\s*</evolving_profile_task_state>', fitted)
+            if m:
+                self.assertIsInstance(json.loads(m.group(1)), dict)
+            self.assertIn('</evolving_profile_memory_route>', fitted)
+
+    def test_close_open_tags_helper(self):
+        from lib.host_fit import _close_open_tags
+        self.assertEqual(_close_open_tags('<a><b>x</b><c attr="1">y'), '</c></a>')
+        self.assertEqual(_close_open_tags('<a/>x'), '')

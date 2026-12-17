@@ -49,7 +49,7 @@ def resolve_prompt_binding(check_id, event_at, home=None):
     rows = []
     try:
         recent = deque(maxlen=4000)
-        with (home / '.evolving-profile/audit/prompt-ingress.jsonl').open(encoding='utf-8') as stream:
+        with ((Path(os.environ['EVOLVING_PROFILE_STATE_ROOT']) / 'audit' if os.environ.get('EVOLVING_PROFILE_STATE_ROOT') else home / '.evolving-profile/audit') / 'prompt-ingress.jsonl').open(encoding='utf-8') as stream:
             recent.extend(stream)
         for line in recent:
             try:
