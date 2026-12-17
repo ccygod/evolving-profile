@@ -1274,7 +1274,59 @@ async def _extract_and_embed(
             if suppressed:
                 log_buffer.append(f"  Tombstone reflux guard: suppressed {len(suppressed)} overturned claim(s)")
 
+    if pool is not None and bank_id and out_processed:
+        out_extracted, out_processed = await _drop_exact_reimports(pool, bank_id, out_extracted, out_processed, log_buffer)
+
     return out_extracted, out_processed, chunks, usage
+
+
+async def _drop_exact_reimports(
+    pool: Any,
+    bank_id: str,
+    extracted_facts: list,
+    processed_facts: list[ProcessedFact],
+    log_buffer: list[str],
+) -> tuple[list, list[ProcessedFact]]:
+    """E6: drop facts that re-import an existing memory verbatim from the same provenance.
+
+    Gated by ``memory_supersession_enabled``. Survivors keep their causal relations, remapped
+    onto the retained sequence exactly like the degenerate-text filter does.
+    """
+    from ..memories.lifecycle import supersession_enabled
+
+    if not supersession_enabled() or len(extracted_facts) != len(processed_facts):
+        return extracted_facts, processed_facts
+    from ..memories import exact_dedup
+
+    try:
+        existing = await exact_dedup.fetch_existing(
+            pool, fq_table, bank_id, [pf.fact_text for pf in processed_facts]
+        )
+    except Exception as exc:  # the guard is an optimisation; never fail a retain on it
+        logger.warning("[RETAIN] exact re-import guard skipped: %s", exc)
+        return extracted_facts, processed_facts
+    items = [
+        (pf.fact_text, pf.fact_type, exact_dedup.provenance(pf.metadata, pf.document_id)) for pf in processed_facts
+    ]
+    mask = exact_dedup.duplicate_mask(items, existing)
+    if not any(mask):
+        return extracted_facts, processed_facts
+    retained_index_by_original: list[int | None] = []
+    kept_ex: list = []
+    kept_pr: list[ProcessedFact] = []
+    for ef, pf, dup in zip(extracted_facts, processed_facts, mask, strict=True):
+        if dup:
+            retained_index_by_original.append(None)
+            continue
+        retained_index_by_original.append(len(kept_pr))
+        kept_ex.append(ef)
+        kept_pr.append(pf)
+    remapped = _remap_causal_relations([pf.causal_relations for pf in processed_facts], retained_index_by_original)
+    for ef, pf, relations in zip(kept_ex, kept_pr, remapped, strict=True):
+        ef.causal_relations = relations
+        pf.causal_relations = relations
+    log_buffer.append(f"  Exact re-import guard: dropped {sum(mask)} verbatim duplicate fact(s)")
+    return kept_ex, kept_pr
 
 
 def _remap_causal_relations(

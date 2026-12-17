@@ -77,6 +77,10 @@ async def _find_semantic_seeds(
         updated_range_params.append(created_before)
         updated_range_clause += f" AND updated_at < ${_next_idx}"
         _next_idx += 1
+    # Lifecycle view (superseded / as_of) — "" when the feature is off.
+    from ..memories.lifecycle import lifecycle_clause
+
+    updated_range_clause += lifecycle_clause("")
 
     params = [query_embedding_str, bank_id, fact_type, threshold, limit]
     if tags:
