@@ -217,3 +217,9 @@ def test_chain_rollup_error_does_not_raise_and_nothing_written(monkeypatch):
     monkeypatch.setattr(sm, "run_rollup", lambda *a: 1 / 0)
     out = sp.chain_rollup(["codex:a"], now=NOW, conn_factory=lambda: _Conn({"codex:a": ("2026-12-14", "2026-12-14", [])}))
     assert out["errors"] == 2 and out["day"] == 0   # day 与 week 各失败一次，project 无
+
+
+def test_plan_defers_oversized_sessions():
+    r = run_classify([cand(1, hours_ago=5, chars=900000), cand(2, hours_ago=6)])
+    chosen, rest = sp.plan(r["pending"], 10 ** 9, 10, max_session_tokens=40000)
+    assert [c["key"] for c in chosen] == ["codex:sess0002"] and rest[0]["key"] == "codex:sess0001"

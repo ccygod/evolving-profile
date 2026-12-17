@@ -231,10 +231,14 @@ def classify(cands: list[dict], *, now: datetime, quiet: timedelta, min_events: 
     return {"pending": pending, "skipped": skipped, "eligible_total": total_real}
 
 
-def plan(pending: list[dict], budget_tokens: int, max_sessions: int) -> tuple[list[dict], list[dict]]:
-    """按顺序（新的优先）装入预算与会话数上限；放不下的单个大会话跳过去看后面的，不阻塞队列。"""
+def plan(pending: list[dict], budget_tokens: int, max_sessions: int, max_session_tokens: int | None = None) -> tuple[list[dict], list[dict]]:
+    """按顺序（新的优先）装入预算与会话数上限；放不下的单个大会话跳过去看后面的，不阻塞队列。
+    max_session_tokens：单个会话估算超过它的不进本次（超长会话一个就吃掉大半夜预算，留给单独手动跑）。"""
     chosen, rest, used = [], [], 0
     for c in pending:
+        if max_session_tokens and c["est_tokens"] > max_session_tokens:
+            rest.append(c)
+            continue
         if len(chosen) < max_sessions and used + c["est_tokens"] <= budget_tokens:
             chosen.append(c)
             used += c["est_tokens"]
@@ -395,14 +399,14 @@ def make_runner(cfg, counter, now, hook_factory=None):
     return runner
 
 
-def format_dry_run(info, chosen, rest, budget, max_sessions, cfg_ok, table=None, show=20) -> str:
+def format_dry_run(info, chosen, rest, budget, max_sessions, cfg_ok, table=None, show=20, big=10 ** 12) -> str:
     sk = info["skipped"]
     lines = ["调度干跑（只读，不调模型、不写任何文件）",
              "格式: %s" % ("六栏 (EP_EPISODE_SIX_COLUMN=1)" if six_column() else "旧格式 (EP_EPISODE_SIX_COLUMN=0)"),
              "可生成纪要的真实会话总数: %d" % info["eligible_total"],
              "待处理（无纪要或纪要后有新事件，且已静默）: %d，估算词元 %d" % (len(info["pending"]), sum(c["est_tokens"] for c in info["pending"])),
              "本次将处理: %d 个会话，估算词元 %d（预算 %d，上限 %d 个会话）" % (len(chosen), sum(c["est_tokens"] for c in chosen), budget, max_sessions),
-             "留待后续: %d 个" % len(rest),
+             "留待后续: %d 个（其中单会话估算超过上限的 %d 个）" % (len(rest), sum(1 for c in rest if c["est_tokens"] > big)),
              "跳过计数: " + ", ".join("%s=%d" % kv for kv in sk.items()),
              "模型配置: %s" % ("齐全" if cfg_ok else "缺失或提供方不兼容")]
     for c in chosen[:show]:
@@ -423,6 +427,7 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="纪要生成调度入口")
     ap.add_argument("--budget-tokens", type=int, default=150000)
     ap.add_argument("--max-sessions", type=int, default=40)
+    ap.add_argument("--max-session-tokens", type=int, default=40000, help="单个会话估算超过它的不进本次（0=不限）")
     ap.add_argument("--quiet-hours", type=float, default=2.0)
     ap.add_argument("--min-events", type=int, default=6)
     ap.add_argument("--since")
@@ -446,7 +451,7 @@ def main(argv=None) -> int:
     state = _load_json(state_path, {})
     info = classify(cands, now=now, quiet=timedelta(hours=a.quiet_hours), min_events=a.min_events, synthetic=synthetic_session_ids(),
                     state=state, since=since, until=until)
-    chosen, rest = plan(info["pending"], a.budget_tokens, a.max_sessions)
+    chosen, rest = plan(info["pending"], a.budget_tokens, a.max_sessions, a.max_session_tokens or None)
     try:
         cfg = sm.load_llm_config()
     except OSError:
@@ -455,7 +460,7 @@ def main(argv=None) -> int:
     if a.dry_run:
         table = backlog_table(info["pending"], [c for c in cands if c["turns"] and c["session_id"] not in synthetic_session_ids()
                                                 and (c["events"] or 0) >= a.min_events], now) if a.backlog_table else None
-        print(format_dry_run(info, chosen, rest, a.budget_tokens, a.max_sessions, cfg_ok, table))
+        print(format_dry_run(info, chosen, rest, a.budget_tokens, a.max_sessions, cfg_ok, table, big=a.max_session_tokens or 10 ** 12))
         return 0
     if not cfg_ok:
         print("BLOCKED: 模型配置缺失或提供方不兼容")
