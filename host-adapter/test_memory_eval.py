@@ -456,3 +456,29 @@ def test_as_of_mode_defaults_to_native_and_accepts_post_filter():
     assert me.as_of_mode({}) == "native"
     assert me.as_of_mode({"EP_EVAL_AS_OF": "post_filter"}) == "post_filter"
     assert me.as_of_mode({"EP_EVAL_AS_OF": "bogus"}) == "native"
+
+
+def test_as_of_superseded_rule_counts_only_values_superseded_by_then():
+    """M2 第二轮：带 as_of 时，"当时有效、后来才被取代"的记录不算返回了旧值。"""
+    question = q(check="contains", as_of="2026-03-10T23:59:59+08:00",
+                 expected={"must_include": ["三月三日"], "must_not_include": ["二月二日"]})
+    hit = {"id": "mem-1", "text": "生日三月三日"}
+    later = {"id": "old", "text": "旧记录写二月二日", "lifecycle_checked": True, "superseded": True,
+             "superseded_at": "2026-04-01T00:00:00+08:00", "mentioned_at": "2026-03-01T00:00:00+08:00"}
+    r = me.judge(question, {**read(hit, later), "as_of_native": True})
+    assert r["outcome"] is True and not r["superseded_hit"] and r["must_not_unlinked"] == []
+    earlier = dict(later, superseded_at="2026-03-05T00:00:00+08:00")
+    r = me.judge(question, {**read(hit, earlier), "as_of_native": True})
+    assert r["outcome"] is False and r["reason"] == "superseded_value_returned"
+    no_time = dict(later, superseded_at=None)  # 已被取代但没记时刻：保守算失败
+    assert me.judge(question, {**read(hit, no_time), "as_of_native": True})["superseded_hit"]
+    unlinked = {"id": "u", "text": "旧记录写二月二日", "lifecycle_checked": True, "superseded": False,
+                "mentioned_at": "2026-03-01T00:00:00+08:00"}
+    r = me.judge(question, {**read(hit, unlinked), "as_of_native": True})
+    assert r["outcome"] is True and r["must_not_unlinked"] == ["二月二日"]
+    # 没有 as_of：照旧只看字面
+    r = me.judge(dict(question, as_of=None), read(hit, unlinked))
+    assert r["outcome"] is False and r["superseded_hit"]
+    # 没查过取代状态（离线夹具）：照旧
+    r = me.judge(question, {**read(hit, {"id": "x", "text": "二月二日", "mentioned_at": "2026-03-01T00:00:00+08:00"}), "as_of_native": True})
+    assert r["superseded_hit"]

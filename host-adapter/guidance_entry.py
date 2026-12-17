@@ -278,12 +278,16 @@ ANNOTATE_MIN_CANDIDATES = 12
 POINTER_CHARS = 36
 
 
-def _preference_relevance(prompt: str, row: dict) -> str:
-    """与主动检索共用的相关度判定（lib/recall_relevance.classify_candidate，PRD C3）。"""
-    from lib.recall_relevance import classify_candidate
+def _preference_relevance(prompt: str, row: dict, *, context: str = '', task: dict | None = None) -> str:
+    """与主动检索共用的相关度判定（lib/recall_relevance.classify_candidate，PRD C3），
+    再补偏好自带作用范围（applies_when / scope）与提问、任务目标的匹配：任一命中就算相关。"""
+    from lib.recall_relevance import classify_candidate, preference_scope_signal
     text = ' '.join(str(row.get(key) or '') for key in ('text', 'content', 'applies_when', 'exceptions'))
     try:
-        return classify_candidate(prompt, {'text': text})['level']
+        level = classify_candidate(prompt, {'text': text})['level']
+        if level in ('none', 'unknown') and preference_scope_signal(row, prompt, context=context, task=task)['matched']:
+            return 'weak'
+        return level
     except Exception:  # noqa: BLE001 — 判定失败按相关处理，宁多勿漏
         return 'weak'
 
@@ -296,7 +300,7 @@ def _pointer(row: dict) -> str:
 
 
 def render_entry(result: dict, prompt: str = "", *, max_chars=None, include_instruction=True, ledger=None,
-                 relevance: bool = False) -> tuple[str, dict]:
+                 relevance: bool = False, context: str = "", task: dict | None = None) -> tuple[str, dict]:
     """Pack whole records; the receipt describes exactly the emitted bodies.
 
     With a ``ledger``, records the session already holds are named in one line
@@ -324,7 +328,7 @@ def render_entry(result: dict, prompt: str = "", *, max_chars=None, include_inst
             if ledger is not None and text and ledger.still_delivered(row):
                 repeated.append(identity)
                 continue
-            if relevance and kind == '候选偏好' and _preference_relevance(prompt, row) in ('none', 'unknown'):
+            if relevance and kind == '候选偏好' and _preference_relevance(prompt, row, context=context, task=task) in ('none', 'unknown'):
                 pointers.append(row)
                 continue
             body = f'- {kind} {identity}：{text}'
@@ -450,7 +454,9 @@ def prepare_agent_owned_entry(hook_input: dict, prompt: str, *, memory_policy: s
             guidance_result=_call_preference(candidate_request)
             remaining=max(0,AGENT_ENTRY_MAX_CONTEXT_CHARS-len(context)-400)
             ledger=SessionDeliveryLedger(TASK_STATE_ROOT,session_id) if session_id else None
-            guidance_context,guidance_rendered=render_entry(guidance_result,prompt,max_chars=remaining,include_instruction=False,ledger=ledger,relevance=relevance)
+            goal=str((task_state or {}).get('current_objective') or '')
+            guidance_context,guidance_rendered=render_entry(guidance_result,prompt,max_chars=remaining,include_instruction=False,ledger=ledger,
+                relevance=relevance,context=goal if goal!=prompt else '',task=request.get('task'))
             if remaining and guidance_context:
                 context += '\n' + guidance_context
             if ledger is not None:

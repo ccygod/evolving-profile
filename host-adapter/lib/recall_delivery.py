@@ -27,6 +27,12 @@ DEFAULT_ANNOTATE = {
     "char_budget": 24000,
     "preview_chars": 1200,
     "min_item_chars": 240,
+    # 低置信候选（annotate 档新放出来的）用短预览：围绕命中词取关键句，需要时 read_source 回读。
+    # None 表示与 preview_chars 相同（不分层）。取值依据见 config/recall-policy.json 的 annotate_basis。
+    "low_confidence_preview_chars": None,
+    # 宿主投影里把逐条重复的字段（置信度、来源等级、类型、降级原因、项目）提到包头说一次、
+    # 文档 id 换短别名、时间只留日期。False 时投影与上一版相同。
+    "compact_rows": False,
 }
 
 # API 的 ep_source_authority → 给模型看的短标签
@@ -212,8 +218,21 @@ def _query_terms(query: str) -> list[str]:
     return list(dict.fromkeys(t.casefold() for t in terms))
 
 
-def key_sentence_excerpt(text: str, query: str, limit: int) -> tuple[str, bool]:
-    """超长正文压到 limit 字以内：保留开头一句，再按与问题的词重合度挑句子，保持原顺序。"""
+def _hit_window(text: str, terms: list[str], limit: int) -> str:
+    """没有能整句放下的命中句时：取第一个命中词附近的一段（前 1/3、后 2/3）。"""
+    lowered = text.casefold()
+    positions = [lowered.find(t) for t in terms if t in lowered]
+    if not positions:
+        return text[:limit]
+    start = max(0, min(positions) - limit // 3)
+    return ("…" if start else "") + text[start:start + limit]
+
+
+def key_sentence_excerpt(text: str, query: str, limit: int, *, lead: bool = True) -> tuple[str, bool]:
+    """超长正文压到 limit 字以内，保持原顺序。
+
+    lead=True：保留开头一句，再按与问题的词重合度挑句子（高置信候选）。
+    lead=False：只挑与问题重合的句子，没有就取命中词附近一段（低置信候选的短预览）。"""
     text = str(text or "")
     if len(text) <= limit:
         return text, False
@@ -221,7 +240,20 @@ def key_sentence_excerpt(text: str, query: str, limit: int) -> tuple[str, bool]:
     if not sentences:
         return text[:limit], True
     terms = _query_terms(query)
-    scored = sorted(range(len(sentences)), key=lambda i: (-sum(1 for t in terms if t in sentences[i].casefold()), i))
+    hits = [sum(1 for t in terms if t in sentence.casefold()) for sentence in sentences]
+    scored = sorted(range(len(sentences)), key=lambda i: (-hits[i], i))
+    if not lead:
+        chosen, used = set(), 0
+        for i in scored:
+            if hits[i] == 0 and chosen:
+                break
+            if used + len(sentences[i]) + 1 > limit:
+                continue
+            chosen.add(i)
+            used += len(sentences[i]) + 1
+        if not chosen or (any(hits) and not any(hits[i] for i in chosen)):
+            return _hit_window(text, terms, limit) + "…", True
+        return _join(sentences, chosen, limit), True
     chosen, used = {0}, len(sentences[0])
     for i in scored:
         if i in chosen:
@@ -230,26 +262,38 @@ def key_sentence_excerpt(text: str, query: str, limit: int) -> tuple[str, bool]:
             continue
         chosen.add(i)
         used += len(sentences[i]) + 1
+    return _join(sentences, chosen, limit), True
+
+
+def _join(sentences: list[str], chosen: set[int], limit: int) -> str:
     parts, last = [], -1
     for i in sorted(chosen):
-        if last >= 0 and i != last + 1:
+        if (last >= 0 and i != last + 1) or (last < 0 and i > 0):
             parts.append("…")
         parts.append(sentences[i])
         last = i
     excerpt = "".join(parts)
-    return (excerpt[:limit] if len(excerpt) > limit else excerpt) + "…", True
+    return (excerpt[:limit] if len(excerpt) > limit else excerpt) + "…"
 
 
-def fit_budget(rows: list[dict], query: str, *, char_budget: int, preview_chars: int, min_item_chars: int) -> list[dict]:
-    """先按每条 preview_chars 取关键句；总量超预算时等比压缩每条，不砍掉后面的条目。"""
+def fit_budget(rows: list[dict], query: str, *, char_budget: int, preview_chars: int, min_item_chars: int,
+               low_preview_chars: int | None = None) -> list[dict]:
+    """分层预览：高/中置信每条按 preview_chars 取关键句；低置信按 low_preview_chars 取命中词附近的关键句。
+    总量超预算时等比压缩每条（不低于 min_item_chars），不砍掉后面的条目。"""
     def full(row):
         return str(row.get("_full_text") if row.get("_full_text") is not None else row.get("text") or "")
+
+    def limit(row, per_item):
+        if low_preview_chars and row.get("confidence") == "low":
+            return min(per_item, int(low_preview_chars))
+        return per_item
     per_item = preview_chars
-    total = sum(min(len(full(r)), per_item) for r in rows)
+    total = sum(min(len(full(r)), limit(r, per_item)) for r in rows)
     if rows and total > char_budget:
         per_item = max(min_item_chars, char_budget // len(rows))
     for row in rows:
-        text, cut = key_sentence_excerpt(full(row), query, per_item)
+        low = bool(low_preview_chars) and row.get("confidence") == "low"
+        text, cut = key_sentence_excerpt(full(row), query, limit(row, per_item), lead=not low)
         row["text"] = text
         row["text_truncated"] = cut
     return rows

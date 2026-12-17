@@ -557,6 +557,73 @@ def classify_candidate(query: str, record: Any, main_query: str | None = None) -
     return result("weak", "partial_content_relation:" + ",".join(overlap), 0.3 + min(coverage, 1) * 0.2)
 
 
+# ---------------------------------------------------------------- 偏好的作用范围信号（M2 第二轮）
+# 偏好不是事实记录：它的"相关"由适用条件决定，而不是正文与提问的字面重合。classify_candidate 对偏好
+# 只看字面时，八成以上被判无关。这里补一个便宜的确定性信号：偏好自带的作用范围（scope.domains / media /
+# project_ids）与本轮任务对得上，或 applies_when 里的条件词出现在提问、任务目标或续接上下文里，就算相关。
+# 不调模型、不做向量检索；补的是"词面闸门读不懂适用条件"这个短板，语义判断留给下一个里程碑统一做。
+_SCOPE_TEMPLATE_GRAMS = frozenset({
+    "场景", "用于", "适用", "用户", "需要", "任务", "涉及", "要求", "进行", "明确", "所有", "面向", "执行",
+    "相关", "处理", "内容", "问题", "情况", "时候", "包括", "以及", "或者", "可以", "使用", "当前", "本轮",
+    "各类", "任何", "一切", "其他", "通用", "默认", "全部", "主导", "过程", "方面", "工作",
+})
+_FUNCTION_CHARS = frozenset("的于等时中了是在为与和或及并且也都把被对从向而之其该此这那")
+
+
+SCOPE_MIN_HIT_SHARE = 0.25
+
+
+_SCOPE_SPLIT = re.compile("|".join(sorted(_SCOPE_TEMPLATE_GRAMS, key=len, reverse=True)) + "|[" + "".join(sorted(_FUNCTION_CHARS)) + "]")
+
+
+def _scope_grams(text: str) -> set[str]:
+    """实词二元组：先把模板词和虚字换成分隔符再切，避免跨词边界拼出"户需"这类假词。"""
+    out = set()
+    for run in re.findall(r"[\u3400-\u9fff]{2,}", _SCOPE_SPLIT.sub(" ", str(text or ""))):
+        out |= {run[i:i + 2] for i in range(len(run) - 1)}
+    out |= {w.casefold() for w in re.findall(r"[A-Za-z][A-Za-z0-9_\-]{2,}", str(text or ""))}
+    return out
+
+
+_INJECTED_BLOCK = re.compile(r"<(agent-message|task-notification|system-reminder|pasted_content)\b[^>]*>.*?(</\1>|$)", re.S)
+SCOPE_TEXT_CHARS = 600
+
+
+def _scope_text(text: Any) -> str:
+    """只用用户本人的话：去掉宿主/子代理注入的整块内容，并限制长度（长文随机碰中条件词的概率高）。"""
+    return _INJECTED_BLOCK.sub(" ", str(text or ""))[:SCOPE_TEXT_CHARS]
+
+
+def _as_list(value: Any) -> list[str]:
+    if isinstance(value, (list, tuple, set)):
+        return [str(v) for v in value if str(v).strip()]
+    return [str(value)] if isinstance(value, str) and value.strip() else []
+
+
+def preference_scope_signal(row: dict[str, Any], prompt: str, *, context: str = "",
+                            task: dict[str, Any] | None = None) -> dict[str, Any]:
+    """偏好与本轮是否相关的补充信号。返回 {matched, by, condition}；matched=False 时仍应以 classify_candidate 为准。"""
+    task = task or {}
+    scope = row.get("scope") if isinstance(row.get("scope"), dict) else {}
+    for key, task_key in (("domains", "domains"), ("media", "media"), ("project_ids", "project_ids")):
+        wanted = {v.casefold() for v in _as_list(scope.get(key))}
+        have = {v.casefold() for v in _as_list(task.get(task_key))}
+        if wanted and wanted & have:
+            return {"matched": True, "by": "scope." + key, "condition": sorted(wanted & have)[0]}
+    text_grams = _scope_grams(_scope_text(prompt) + "\n" + _scope_text(context))
+    if not text_grams:
+        return {"matched": False, "by": None, "condition": None}
+    for condition in _as_list(row.get("applies_when")):
+        grams = _scope_grams(condition)
+        if not grams:
+            continue
+        hits = grams & text_grams
+        # 长条件实词多，长文本随机碰中两个很常见：再要求命中占条件实词的一定比例
+        if (len(hits) >= 2 and len(hits) >= SCOPE_MIN_HIT_SHARE * len(grams)) or (hits and len(grams) <= 2):
+            return {"matched": True, "by": "applies_when", "condition": condition}
+    return {"matched": False, "by": None, "condition": None}
+
+
 def apply_relevance_policy(query: str, records: list[dict[str, Any]], policy: Any = None, *, main_query: str | None = None) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     if isinstance(policy, str):
         resolved = resolve_min_relevance({"recall_policy": {"default_min_relevance": policy}})
