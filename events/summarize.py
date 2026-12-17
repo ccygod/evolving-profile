@@ -94,7 +94,9 @@ def build_request(cfg, system, user):
     body = json.dumps({"model": cfg["model"], "temperature": 0,
                        "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]},
                       ensure_ascii=False).encode()
-    return url, {"Content-Type": "application/json", "Authorization": "Bearer " + cfg["token"]}, body
+    # CDN-fronted LLM gateways reject urllib's default User-Agent (403/1010).
+    return url, {"Content-Type": "application/json", "Authorization": "Bearer " + cfg["token"],
+                 "User-Agent": "evolving-profile/1.0"}, body
 
 
 def call_llm(cfg, system, user, timeout=300):
