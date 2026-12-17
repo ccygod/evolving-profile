@@ -249,25 +249,109 @@ async def record_decision(
             decided_by=decided_by,
             batch_id=batch_id,
         )
+        chained_from: str | None = None
+        if not res.applied and res.reason == "already_superseded" and chain_follow_enabled():
+            # Same batch, A -> B already written and the verdict says C replaces A too: the value
+            # moved on again, so B -> C is the missing link (A keeps its direct successor B).
+            res, chained_from = await _follow_chain(
+                conn, fq_table, bank_id=bank_id, pair=pair, reason=decision.reason, decided_by=decided_by, batch_id=batch_id
+            )
         if res.applied:
             stats.superseded += 1
+            stale_id = chained_from or pair.old.id
             stats.reviews_marked += len(
-                await mark_dependents_for_review(conn, fq_table, bank_id=bank_id, superseded_ids=[pair.old.id], batch_id=batch_id)
+                await mark_dependents_for_review(conn, fq_table, bank_id=bank_id, superseded_ids=[stale_id], batch_id=batch_id)
             )
             stats.reviews_marked += await mark_mental_model_entries_for_review(
-                conn, fq_table, bank_id=bank_id, superseded_ids=[pair.old.id], batch_id=batch_id
+                conn, fq_table, bank_id=bank_id, superseded_ids=[stale_id], batch_id=batch_id
             )
+        else:
+            return _not_written(stats, res.reason, "supersede")
     elif decision.action == "conflict":
         res = await apply_conflict(
             conn, fq_table, bank_id=bank_id, a_id=pair.old.id, b_id=pair.new.id, reason=decision.reason, batch_id=batch_id
         )
         if res.applied:
             stats.conflicts += 1
+        else:
+            return _not_written(stats, res.reason, "conflict")
     else:
         stats.coexist += 1
         if record_coexist:
             await apply_coexist(conn, fq_table, bank_id=bank_id, a_id=pair.old.id, b_id=pair.new.id, batch_id=batch_id)
     return decision.action
+
+
+def chain_follow_enabled() -> bool:
+    import os
+
+    return os.environ.get("EVOLVING_PROFILE_API_SUPERSESSION_CHAIN", "1").strip().lower() not in ("0", "false", "no", "off")
+
+
+def honest_actions_enabled() -> bool:
+    import os
+
+    return os.environ.get("EVOLVING_PROFILE_API_SUPERSESSION_HONEST_ACTION", "1").strip().lower() not in ("0", "false", "no", "off")
+
+
+def _not_written(stats: PassStats, reason: str, intended: str) -> str:
+    """The verdict said ``intended`` but nothing was written: say so in the record, not ``intended``."""
+    if not honest_actions_enabled():
+        return intended
+    if stats.decisions:
+        stats.decisions[-1].update(action=f"skipped:{reason}", intended=intended, written=False)
+    return f"skipped:{reason}"
+
+
+async def _follow_chain(conn, fq_table, *, bank_id: str, pair, reason: str, decided_by: str, batch_id: str):
+    """Walk ``pair.old``'s successors to the tail; link the tail to ``pair.new`` when it is older.
+
+    Returns ``(WriteResult, tail_id | None)``; a result that is not applied carries the reason the
+    chain was not extended (``already_chained`` when the tail already is ``pair.new``).
+    """
+    from .supersession_store import WriteResult
+
+    mu = fq_table("memory_units")
+    cur = str(pair.old.id)
+    seen = {cur}
+    for _ in range(25):
+        row = await conn.fetchrow(
+            f"SELECT id, superseded_by_id, COALESCE(mentioned_at, created_at) AS known FROM {mu} WHERE bank_id = $1 AND id = $2",
+            bank_id,
+            uuid.UUID(cur),
+        )
+        if row is None:
+            return WriteResult(False, "chain_broken"), None
+        nxt = row["superseded_by_id"]
+        if nxt is None:
+            tail, tail_known = cur, row["known"]
+            break
+        nxt = str(nxt)
+        if nxt in seen:  # self reference = retracted, or a cycle: nothing to extend
+            return WriteResult(False, "already_superseded"), None
+        if nxt == str(pair.new.id):
+            return WriteResult(False, "already_chained"), None
+        seen.add(nxt)
+        cur = nxt
+    else:
+        return WriteResult(False, "chain_too_long"), None
+    if tail == str(pair.new.id):
+        return WriteResult(False, "already_chained"), None
+    if tail_known is not None and pair.new.known_at is not None and pair.new.known_at <= tail_known:
+        return WriteResult(False, "already_superseded"), None
+    res = await apply_supersession(
+        conn,
+        fq_table,
+        bank_id=bank_id,
+        old_id=tail,
+        new_id=pair.new.id,
+        new_known_at=pair.new.known_at,
+        reason=f"chain via {pair.old.id}: {reason}"[:500],
+        basis=pair.basis(),
+        decided_by=decided_by,
+        batch_id=batch_id,
+    )
+    return res, (tail if res.applied else None)
 
 
 def _already_conflicting(pair: CandidatePair) -> bool:
