@@ -765,11 +765,211 @@ def budget_projection(root: Path | None = None, days: int = 14) -> dict:
               today_ledger={"day": ledger.get("day"), "tokens": _ledger_total(ledger.get("tokens"))})
 
 
-# --------------------------------------------------------------------------- 效用（预留）
+# --------------------------------------------------------------------------- 效用看板（K9）
 
-def utility_projection(root: Path | None = None) -> dict:
-    """K9 效用看板的接口尚未定：先返回“暂无数据”，页面位已留好。"""
-    return unavailable("效用闭环尚未接入（K9 接口未定）", panels=["各宿主相对无记忆的净胜率", "有益/无效/有害占比", "最有害的 10 条"])
+# 样本量低于这个数就只给“样本不足”，页面不画占比条
+UTILITY_MIN_PAIRS = 30
+
+
+def _utility_modules():
+    _ensure_path(host_adapter_root())
+    from lib import utility_config as cfg_mod  # type: ignore
+    from lib import utility_data as data_mod  # type: ignore
+    from lib import utility_report as report_mod  # type: ignore
+    from lib.utility_credits import CreditStore  # type: ignore
+    return cfg_mod, data_mod, report_mod, CreditStore
+
+
+def _readonly_credit_store(CreditStore, db: Path):
+    """信用库不存在时用内存空库，保证只读；存在时用只读连接。"""
+    if not Path(db).exists():
+        return CreditStore(":memory:"), False
+    store = CreditStore.__new__(CreditStore)
+    store.path = Path(db)
+    store.conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+    store.conn.row_factory = sqlite3.Row
+    return store, True
+
+
+def utility_projection(root: Path | None = None, modules=None) -> dict:
+    """K9 效用看板：主动版（重放的配对结果，可谈因果）与被动版（回执+结果信号，只是相关）。
+
+    每个数字都带样本量；样本不足时 ``sample_insufficient`` 为真，页面只写“样本不足（n=…）”。
+    只读：不创建信用库，不写任何状态文件。"""
+    try:
+        C, D, U, CreditStore = modules or _utility_modules()
+    except Exception as error:
+        return unavailable(f"效用模块不可用：{type(error).__name__}: {str(error)[:120]}")
+    cfg = C.load_config()
+    days = int(cfg["data"]["window_days"])
+    since = dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=days)
+    turns = D.load_turns(since=since)
+    signals = D.load_signals()
+    covered = D.covered_sessions()
+    store, present = _readonly_credit_store(CreditStore, C.resolve_path(cfg, "credits_db"))
+    try:
+        active = U.active_report(store, cfg)
+    finally:
+        try:
+            store.conn.close()
+        except Exception:
+            pass
+    passive = U.passive_report(turns, D.signals_by_check(signals), covered, cfg)
+    hosts = [{"family": family, **{k: v for k, v in row.items()}} for family, row in (active.get("hosts") or {}).items()]
+    inventory = {"turns_with_receipt": len(turns), "turns_with_injection": sum(1 for t in turns.values() if t.get("injected_ids")),
+                 "signals_total": len(signals), "signals_with_check_id": sum(1 for s in signals if s.get("check_id")),
+                 "sessions_covered": len(covered)}
+    return ok(window_days=days, credits_db_present=present, inventory=inventory,
+              active={"causal": True, "replayed_pairs": active.get("replayed_pairs", 0), "hosts": hosts,
+                      "memory_tier_counts": active.get("memory_tier_counts_zh") or {}, "memory_events": active.get("memory_events", 0),
+                      "memories_with_credit": active.get("memories_with_credit", 0), "top_harmful": active.get("top_harmful") or [],
+                      "min_pairs_per_host": int(cfg["report"]["min_samples_per_host"]), "note": active.get("note")},
+              passive={"causal": False, "by_family": [{"family": f, **row} for f, row in (passive.get("by_family") or {}).items()],
+                       "overall": passive.get("overall"), "dropped_turns": passive.get("dropped_turns"), "caveat": passive.get("caveat")})
+
+
+# --------------------------------------------------------------------------- 7.0 开关与机制（U4，只读）
+
+import plistlib
+import re
+
+# 名字里带这些词的键不出值；值像连接串或过长的也不出
+_SECRET_NAME = re.compile(r"(KEY|TOKEN|SECRET|PASSW|DSN|CREDENTIAL|URL|URI|CONNECTION|AUTH)", re.I)
+_ENV_NAME = re.compile(r"^[A-Z][A-Z0-9_]{3,}$")
+_DEFAULT_IN_TEXT = re.compile(r"默认\s*([^）)，,;；\s]+)")
+
+
+def _safe_value(name: str, value) -> str | None:
+    """能公开的值：开关值、数字、短字符串。密钥、连接串、过长的一律返回占位。"""
+    if value is None:
+        return None
+    if _SECRET_NAME.search(name or ""):
+        return "（已隐藏）"
+    if isinstance(value, (dict, list)):
+        return f"{'对象' if isinstance(value, dict) else '列表'}（{len(value)} 项）"
+    text = str(value if not isinstance(value, bool) else str(value).lower())
+    if "://" in text or len(text) > 80:
+        return "（已隐藏）"
+    return text
+
+
+def _env_sources(root: Path) -> list[tuple[str, dict]]:
+    """读各处环境配置（只保留调用方点名要的键，这里先整体解析，出口再按白名单过滤）。"""
+    sources: list[tuple[str, dict]] = []
+    for label, path in (("API 环境文件", root / "profiles" / "evolving-profile-api.env"), ("检索模型环境文件", root / "config" / "retrieval-models.env")):
+        values: dict = {}
+        try:
+            for line in path.read_text(encoding="utf-8").splitlines():
+                line = line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                key, _, value = line.partition("=")
+                values[key.strip().removeprefix("export ").strip()] = value.strip().strip("'\"")
+        except OSError:
+            continue
+        sources.append((label, values))
+    agents = Path(os.environ.get("EP_STATUS_LAUNCHAGENTS_DIR") or (HOME / "Library" / "LaunchAgents"))
+    try:
+        for plist in sorted(agents.glob("com.evolving-profile.*.plist")):
+            try:
+                env = (plistlib.loads(plist.read_bytes()).get("EnvironmentVariables") or {})
+            except Exception:
+                continue
+            sources.append((f"LaunchAgent {plist.stem.removeprefix('com.evolving-profile.')}", {str(k): str(v) for k, v in env.items()}))
+    except OSError:
+        pass
+    sources.append(("状态服务进程环境", dict(os.environ)))
+    return sources
+
+
+def _dotted_get(obj, path: str):
+    for part in str(path).split("."):
+        if isinstance(obj, dict) and part in obj:
+            obj = obj[part]
+        else:
+            return False, None
+    return True, obj
+
+
+def _config_files(root: Path, rel: str) -> tuple[Path | None, Path | None]:
+    """(部署中的文件, 仓库随附的默认文件)。两者是同一个文件时默认文件为 None。"""
+    deployed = next((p for p in (runtime_root() / rel, ROOT / rel) if p.is_file()), None)
+    shipped = ROOT / rel
+    shipped = shipped if shipped.is_file() and (deployed is None or shipped.resolve() != deployed.resolve()) else None
+    return deployed, shipped
+
+
+def _bool_like(text: str | None) -> bool:
+    return bool(text) and bool(re.search(r"(^|[^a-z])(false|off|0|关)", str(text), re.I))
+
+
+def switches_projection(root: Path | None = None, registry: dict | None = None) -> dict:
+    """每个机制登记的开关：名称、当前值、默认值、所属机制、说明、回退办法。密钥与连接串不出。"""
+    root = root or state_root()
+    if registry is None:
+        try:
+            mr, _ = _registry_mod()
+            registry = mr.load_registry()
+        except Exception as error:
+            return unavailable(f"机制登记模块不可用：{type(error).__name__}: {str(error)[:120]}")
+    sources = _env_sources(root)
+    rows = []
+    for mech in registry.get("mechanisms", []):
+        switch = mech.get("switch") or {}
+        kind = switch.get("type") or "none"
+        row = {"mechanism": mech["id"], "mechanism_name": mech.get("name"), "category": mech.get("category"),
+               "class": "补偿类" if mech.get("kind") == "model_workaround" else "不变类",
+               "type": kind, "name": None, "file": switch.get("file"), "current": None, "default": None, "is_set": False,
+               "source": None, "aliases": [], "how_off": switch.get("off"), "note": switch.get("note") or switch.get("planned"),
+               "does": mech.get("does"), "compensates": mech.get("compensates"), "restart": None, "enable_value": None}
+        names = [switch.get("key")] if switch.get("key") else []
+        if kind == "env":
+            names += [a for a in (switch.get("aliases") or []) if _ENV_NAME.match(str(a))]
+            row["name"], row["aliases"] = names[0] if names else None, names[1:]
+            for name in names:
+                hit = next(((label, values[name]) for label, values in sources if name in values), None)
+                if hit:
+                    row["current"], row["source"], row["is_set"] = _safe_value(name, hit[1]), hit[0], True
+                    row["name_in_use"] = name
+                    break
+            found = _DEFAULT_IN_TEXT.search(str(switch.get("off") or ""))
+            row["default"] = found.group(1) if found else None
+            row["restart"] = "api-shadow" if str(row["name"]).startswith("EVOLVING_PROFILE_API_") else "新会话"
+            row["enable_value"] = "1" if _bool_like(switch.get("off")) else None
+        elif kind == "config":
+            row["name"] = switch.get("key")
+            row["aliases"] = [a for a in (switch.get("aliases") or []) if not _ENV_NAME.match(str(a))]
+            env_aliases = [a for a in (switch.get("aliases") or []) if _ENV_NAME.match(str(a))]
+            row["env_override"] = env_aliases or None
+            rel = str(switch.get("file") or "")
+            deployed, shipped = _config_files(root, rel)
+            if rel.endswith(".json") and deployed is not None and switch.get("key"):
+                found, value = _dotted_get(_read_json(deployed, {}), switch["key"])
+                row["is_set"], row["current"], row["source"] = found, _safe_value(switch["key"], value) if found else None, "部署的配置文件"
+                if shipped is not None:
+                    shipped_found, shipped_value = _dotted_get(_read_json(shipped, {}), switch["key"])
+                    row["default"] = _safe_value(switch["key"], shipped_value) if shipped_found else None
+                for alias in env_aliases:
+                    hit = next(((label, values[alias]) for label, values in sources if alias in values), None)
+                    if hit:
+                        row["current"], row["source"], row["is_set"] = _safe_value(alias, hit[1]), f"环境变量覆盖（{hit[0]}）", True
+                        break
+            elif not rel.endswith(".json"):
+                row["source"] = "内置默认（在代码里）"
+            row["restart"] = "新会话（配置文件按需重读）"
+            row["enable_value"] = None
+        elif kind == "code":
+            row["name"] = switch.get("marker") or switch.get("key")
+            row["source"] = "代码常量"
+            row["restart"] = "改源码并重装运行副本"
+        else:
+            row["name"] = None
+            row["source"] = "尚未接线"
+        rows.append(row)
+    counts = Counter(r["type"] for r in rows)
+    return ok(rows=rows, counts={"total": len(rows), **dict(counts), "set": sum(1 for r in rows if r["is_set"])},
+              sources_checked=[label for label, _ in sources if not label.startswith("状态服务")],
+              note="只读：当前值来自 API 环境文件、检索模型环境文件、LaunchAgent 的环境变量与部署的配置文件；宿主侧自己的环境变量不在这里读取，未设置按默认处理。含 KEY/TOKEN/URL 等字样的项一律不出值。")
 
 
 # --------------------------------------------------------------------------- 总览与路由
@@ -778,8 +978,9 @@ def overview_projection() -> dict:
     """全链路图各节点的角标：只摘各投影的一两个数。"""
     e, t, o, s = (cached(key, fn) for key, fn in (("eval", eval_projection), ("trace", trace_projection),
                                                   ("outcome", outcome_projection), ("supersession", supersession_projection)))
-    p, k, v, b = (cached(key, fn) for key, fn in (("preference", preference_projection), ("kb", kb_projection),
-                                                  ("evolution", evolution_projection), ("budget", budget_projection)))
+    p, k, v, b, u = (cached(key, fn) for key, fn in (("preference", preference_projection), ("kb", kb_projection),
+                                                     ("evolution", evolution_projection), ("budget", budget_projection),
+                                                     ("utility", utility_projection)))
     latest = next((run for run in reversed(e.get("runs") or []) if run.get("comparable")), None) if e.get("available") else None
     return ok(nodes={
         "write": {"available": s["available"], "headline": f"现行 {s['active']} / 总 {s['total']}" if s["available"] else None},
@@ -794,7 +995,7 @@ def overview_projection() -> dict:
         "tiers": {"available": v["available"], "headline": f"{len(v.get('tier_rules') or [])} 条分档规则" if v["available"] else None},
         "preference": {"available": p["available"], "headline": f"现行 {p['units']} 条 · 硬谓词 {p['hard_predicate_count']}" if p["available"] else None},
         "budget": {"available": b["available"], "headline": f"{b['window_days']} 天 {b['tokens']} tokens" if b["available"] else None},
-        "utility": {"available": False, "headline": "暂无数据"},
+        "utility": {"available": u["available"], "headline": (f"重放配对 {u['active']['replayed_pairs']} 对" if u["available"] else "暂无数据")},
     })
 
 
@@ -809,7 +1010,8 @@ ROUTES = {
     "/api/ep7/evolution": lambda: cached("evolution", evolution_projection, 60),
     "/api/ep7/episodes": lambda: cached("episodes", episode_projection, 120),
     "/api/ep7/budget": lambda: cached("budget", budget_projection),
-    "/api/ep7/utility": lambda: cached("utility", utility_projection),
+    "/api/ep7/utility": lambda: cached("utility", utility_projection, 60),
+    "/api/ep7/switches": lambda: cached("switches", switches_projection, 60),
 }
 
 
