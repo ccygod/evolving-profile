@@ -1,0 +1,376 @@
+"""Write side of the memory lifecycle: supersede, conflict, review marks, and batch rollback.
+
+Every write here obeys the same discipline (PRD principles 5 and "irreversible must be
+reversible"):
+
+* the raw layer is append-only — no row is deleted and no ``text`` is rewritten;
+* the only things written are ``superseded_by_id`` / ``supersession_scope`` (when previously
+  NULL), ``proof_count`` on a duplicate keeper, and ``ep_*`` keys in ``metadata``;
+* every write carries a batch id in the row itself, so :func:`rollback_batch` can undo one
+  batch from the database alone — no side journal is needed (a journal file is still written
+  by the backfill tool, for audit);
+* ``updated_at`` is NOT touched: it drives the mental-model delta refresh, and a lifecycle mark
+  is not new content.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import uuid
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from typing import Any
+
+from .lifecycle import (
+    META_CONFLICT_REASON,
+    META_CONFLICT_WITH,
+    META_NEEDS_REVIEW,
+    META_NEEDS_REVIEW_REASON,
+    META_NEEDS_REVIEW_SINCE,
+    META_SUPERSEDED_AT,
+    META_SUPERSEDED_BY,
+    META_SUPERSEDES,
+    META_SUPERSEDES_AT,
+    META_SUPERSESSION_BASIS,
+    META_SUPERSESSION_BATCH,
+    META_SUPERSESSION_DECIDED_BY,
+    META_SUPERSESSION_REASON,
+    META_VALID_TO,
+    iso_or_none,
+)
+
+logger = logging.getLogger(__name__)
+
+META_SUPERSESSION_RECORDED_AT = "ep_supersession_recorded_at"
+META_SUPERSESSION_SCOPE = "ep_supersession_scope"
+META_SUPERSEDES_LOG = "ep_supersedes_log"  # "old_id@batch,..." on the newer row
+META_CONFLICT_LOG = "ep_conflict_log"  # "other_id@batch,..."
+META_NEEDS_REVIEW_BATCH = "ep_needs_review_batch"
+META_PROOF_MERGE_LOG = "ep_proof_merge_log"  # "batch:before_count,..." on a duplicate keeper
+META_SUPERSESSION_CHECKED_AT = "ep_supersession_checked_at"
+
+SCOPE_VALUE = "value"
+SCOPE_DUPLICATE = "duplicate"
+
+_SUPERSESSION_KEYS = (
+    META_VALID_TO,
+    META_SUPERSEDED_AT,
+    META_SUPERSEDED_BY,
+    META_SUPERSESSION_REASON,
+    META_SUPERSESSION_BASIS,
+    META_SUPERSESSION_DECIDED_BY,
+    META_SUPERSESSION_BATCH,
+    META_SUPERSESSION_RECORDED_AT,
+    META_SUPERSESSION_SCOPE,
+)
+
+
+def new_batch_id(prefix: str) -> str:
+    return f"{prefix}:{datetime.now(UTC).strftime('%Y%m%dT%H%M%SZ')}:{uuid.uuid4().hex[:8]}"
+
+
+def _meta(value: Any) -> dict[str, Any]:
+    if isinstance(value, dict):
+        return dict(value)
+    if isinstance(value, str) and value:
+        try:
+            parsed = json.loads(value)
+        except ValueError:
+            return {}
+        return parsed if isinstance(parsed, dict) else {}
+    return {}
+
+
+def _split(value: Any) -> list[str]:
+    return [p for p in str(value or "").split(",") if p]
+
+
+def _log_ids(log: list[str]) -> str:
+    seen: list[str] = []
+    for entry in log:
+        ident = entry.split("@", 1)[0]
+        if ident and ident not in seen:
+            seen.append(ident)
+    return ",".join(seen)
+
+
+@dataclass
+class WriteResult:
+    applied: bool
+    reason: str = ""
+    touched_ids: list[str] = field(default_factory=list)
+
+
+async def _lock_rows(conn, fq_table, bank_id: str, ids: list[str]) -> dict[str, Any]:
+    rows = await conn.fetch(
+        f"SELECT id, superseded_by_id, supersession_scope, proof_count, metadata, fact_type "
+        f"FROM {fq_table('memory_units')} WHERE bank_id = $1 AND id = ANY($2::uuid[]) ORDER BY id FOR UPDATE",
+        bank_id,
+        [uuid.UUID(str(i)) for i in ids],
+    )
+    return {str(r["id"]): r for r in rows}
+
+
+async def _merge_meta(conn, fq_table, bank_id: str, unit_id: str, patch: dict[str, Any], remove: list[str] | None = None):
+    remove = remove or []
+    await conn.execute(
+        f"UPDATE {fq_table('memory_units')} SET metadata = (COALESCE(metadata, '{{}}'::jsonb) - $3::text[]) || $4::jsonb "
+        f"WHERE bank_id = $1 AND id = $2",
+        bank_id,
+        uuid.UUID(unit_id),
+        remove,
+        json.dumps(patch, ensure_ascii=False),
+    )
+
+
+async def apply_supersession(
+    conn,
+    fq_table,
+    *,
+    bank_id: str,
+    old_id: str,
+    new_id: str,
+    new_known_at: datetime | None,
+    reason: str,
+    basis: str,
+    decided_by: str,
+    batch_id: str,
+    scope: str = SCOPE_VALUE,
+    merge_proof: str | None = None,
+) -> WriteResult:
+    """Mark ``old_id`` superseded by ``new_id``. Run inside the caller's transaction.
+
+    ``merge_proof`` (duplicates only): ``"max"`` keeps the keeper's proof_count at the larger of
+    the two (a re-import is not new evidence), ``"sum"`` adds them (independent mentions).
+    """
+    if str(old_id) == str(new_id):
+        return WriteResult(False, "self")
+    rows = await _lock_rows(conn, fq_table, bank_id, [old_id, new_id])
+    old, new = rows.get(str(old_id)), rows.get(str(new_id))
+    if old is None or new is None:
+        return WriteResult(False, "missing_row")
+    if old["superseded_by_id"] is not None:
+        return WriteResult(False, "already_superseded")
+    if new["superseded_by_id"] is not None and str(new["superseded_by_id"]) == str(old_id):
+        return WriteResult(False, "would_cycle")
+    when = iso_or_none(new_known_at) or datetime.now(UTC).isoformat()
+    now = datetime.now(UTC).isoformat()
+    await conn.execute(
+        f"UPDATE {fq_table('memory_units')} SET superseded_by_id = $3, supersession_scope = $4 "
+        f"WHERE bank_id = $1 AND id = $2 AND superseded_by_id IS NULL",
+        bank_id,
+        uuid.UUID(str(old_id)),
+        uuid.UUID(str(new_id)),
+        scope,
+    )
+    await _merge_meta(
+        conn,
+        fq_table,
+        bank_id,
+        str(old_id),
+        {
+            META_VALID_TO: when,
+            META_SUPERSEDED_AT: when,
+            META_SUPERSEDED_BY: str(new_id),
+            META_SUPERSESSION_REASON: reason[:500],
+            META_SUPERSESSION_BASIS: basis[:500],
+            META_SUPERSESSION_DECIDED_BY: decided_by,
+            META_SUPERSESSION_BATCH: batch_id,
+            META_SUPERSESSION_RECORDED_AT: now,
+            META_SUPERSESSION_SCOPE: scope,
+        },
+    )
+    new_meta = _meta(new["metadata"])
+    log = _split(new_meta.get(META_SUPERSEDES_LOG)) + [f"{old_id}@{batch_id}"]
+    patch = {META_SUPERSEDES_LOG: ",".join(log), META_SUPERSEDES: _log_ids(log), META_SUPERSEDES_AT: when}
+    if merge_proof in ("max", "sum"):
+        before = int(new["proof_count"] or 1)
+        add = int(old["proof_count"] or 1)
+        after = max(before, add) if merge_proof == "max" else before + add
+        if after != before:
+            plog = _split(new_meta.get(META_PROOF_MERGE_LOG)) + [f"{batch_id}:{old_id}:{after - before}"]
+            patch[META_PROOF_MERGE_LOG] = ",".join(plog)
+            await conn.execute(
+                f"UPDATE {fq_table('memory_units')} SET proof_count = $3 WHERE bank_id = $1 AND id = $2",
+                bank_id,
+                uuid.UUID(str(new_id)),
+                after,
+            )
+    await _merge_meta(conn, fq_table, bank_id, str(new_id), patch)
+    return WriteResult(True, "superseded", [str(old_id), str(new_id)])
+
+
+async def apply_conflict(
+    conn, fq_table, *, bank_id: str, a_id: str, b_id: str, reason: str, batch_id: str
+) -> WriteResult:
+    """Annotate two rows as conflicting with each other. Both stay visible."""
+    rows = await _lock_rows(conn, fq_table, bank_id, [a_id, b_id])
+    if str(a_id) not in rows or str(b_id) not in rows:
+        return WriteResult(False, "missing_row")
+    wrote = False
+    for me, other in ((str(a_id), str(b_id)), (str(b_id), str(a_id))):
+        meta = _meta(rows[me]["metadata"])
+        log = _split(meta.get(META_CONFLICT_LOG))
+        if any(e.split("@", 1)[0] == other for e in log):
+            continue
+        wrote = True
+        log.append(f"{other}@{batch_id}")
+        await _merge_meta(
+            conn,
+            fq_table,
+            bank_id,
+            me,
+            {META_CONFLICT_LOG: ",".join(log), META_CONFLICT_WITH: _log_ids(log), META_CONFLICT_REASON: reason[:500]},
+        )
+    if not wrote:
+        return WriteResult(False, "already_conflicting")
+    return WriteResult(True, "conflict", [str(a_id), str(b_id)])
+
+
+async def mark_dependents_for_review(
+    conn, fq_table, *, bank_id: str, superseded_ids: list[str], batch_id: str
+) -> list[str]:
+    """E7: flag observations derived from a superseded source as needing review.
+
+    Only rows without an existing review mark are touched, so rollback (which removes the keys
+    for this batch) restores exactly the previous state.
+    """
+    if not superseded_ids:
+        return []
+    now = datetime.now(UTC).isoformat()
+    reason = "source superseded: " + ",".join(str(i) for i in superseded_ids[:5])
+    rows = await conn.fetch(
+        f"UPDATE {fq_table('memory_units')} SET metadata = COALESCE(metadata, '{{}}'::jsonb) || "
+        f"jsonb_build_object('{META_NEEDS_REVIEW}', 'true', '{META_NEEDS_REVIEW_REASON}', $3::text, "
+        f"'{META_NEEDS_REVIEW_SINCE}', $4::text, '{META_NEEDS_REVIEW_BATCH}', $5::text) "
+        f"WHERE bank_id = $1 AND fact_type = 'observation' AND source_memory_ids && $2::uuid[] "
+        f"AND NOT (COALESCE(metadata, '{{}}'::jsonb) ? '{META_NEEDS_REVIEW}') RETURNING id",
+        bank_id,
+        [uuid.UUID(str(i)) for i in superseded_ids],
+        reason[:500],
+        now,
+        batch_id,
+    )
+    return [str(r["id"]) for r in rows]
+
+
+async def mark_checked(conn, fq_table, *, bank_id: str, unit_ids: list[str]) -> None:
+    """Record that the online pass looked at these rows (so it does not re-adjudicate them)."""
+    if not unit_ids:
+        return
+    await conn.execute(
+        f"UPDATE {fq_table('memory_units')} SET metadata = COALESCE(metadata, '{{}}'::jsonb) || "
+        f"jsonb_build_object('{META_SUPERSESSION_CHECKED_AT}', $3::text) WHERE bank_id = $1 AND id = ANY($2::uuid[])",
+        bank_id,
+        [uuid.UUID(str(i)) for i in unit_ids],
+        datetime.now(UTC).isoformat(),
+    )
+
+
+@dataclass
+class RollbackReport:
+    batch_id: str
+    unsuperseded: int = 0
+    supersedes_cleaned: int = 0
+    proof_restored: int = 0
+    conflicts_cleaned: int = 0
+    reviews_cleared: int = 0
+    skipped: list[str] = field(default_factory=list)
+
+
+async def rollback_batch(conn, fq_table, *, bank_id: str, batch_id: str) -> RollbackReport:
+    """Undo every lifecycle write tagged with ``batch_id``. Run inside a transaction."""
+    rep = RollbackReport(batch_id)
+    mu = fq_table("memory_units")
+    # 1. superseded rows of this batch
+    olds = await conn.fetch(
+        f"SELECT id, superseded_by_id, metadata FROM {mu} WHERE bank_id = $1 "
+        f"AND metadata->>'{META_SUPERSESSION_BATCH}' = $2 FOR UPDATE",
+        bank_id,
+        batch_id,
+    )
+    for row in olds:
+        meta = _meta(row["metadata"])
+        if row["superseded_by_id"] is not None and str(row["superseded_by_id"]) != str(meta.get(META_SUPERSEDED_BY)):
+            rep.skipped.append(f"{row['id']}:superseded_by changed since batch")
+            continue
+        await conn.execute(
+            f"UPDATE {mu} SET superseded_by_id = NULL, supersession_scope = NULL WHERE bank_id = $1 AND id = $2",
+            bank_id,
+            row["id"],
+        )
+        await _merge_meta(conn, fq_table, bank_id, str(row["id"]), {}, remove=list(_SUPERSESSION_KEYS))
+        rep.unsuperseded += 1
+    # 2. newer rows that recorded "supersedes" entries / proof merges in this batch
+    tag = f"@{batch_id}"
+    news = await conn.fetch(
+        f"SELECT id, proof_count, metadata FROM {mu} WHERE bank_id = $1 AND (strpos(metadata->>'{META_SUPERSEDES_LOG}', $2) > 0 "
+        f"OR strpos(metadata->>'{META_PROOF_MERGE_LOG}', $3) > 0) FOR UPDATE",
+        bank_id,
+        tag,
+        f"{batch_id}:",
+    )
+    for row in news:
+        meta = _meta(row["metadata"])
+        log = [e for e in _split(meta.get(META_SUPERSEDES_LOG)) if not e.endswith(tag)]
+        patch: dict[str, Any] = {}
+        remove: list[str] = []
+        if log:
+            patch[META_SUPERSEDES_LOG] = ",".join(log)
+            patch[META_SUPERSEDES] = _log_ids(log)
+        else:
+            remove += [META_SUPERSEDES_LOG, META_SUPERSEDES, META_SUPERSEDES_AT]
+        plog = _split(meta.get(META_PROOF_MERGE_LOG))
+        delta = 0
+        kept = []
+        for entry in plog:
+            if entry.startswith(f"{batch_id}:"):
+                try:
+                    delta += int(entry.rsplit(":", 1)[1])
+                except ValueError:
+                    pass
+            else:
+                kept.append(entry)
+        if delta:
+            await conn.execute(
+                f"UPDATE {mu} SET proof_count = GREATEST(1, COALESCE(proof_count, 1) - $3) WHERE bank_id = $1 AND id = $2",
+                bank_id,
+                row["id"],
+                delta,
+            )
+            rep.proof_restored += 1
+        if kept:
+            patch[META_PROOF_MERGE_LOG] = ",".join(kept)
+        elif plog:
+            remove.append(META_PROOF_MERGE_LOG)
+        await _merge_meta(conn, fq_table, bank_id, str(row["id"]), patch, remove=remove)
+        rep.supersedes_cleaned += 1
+    # 3. conflicts
+    confs = await conn.fetch(
+        f"SELECT id, metadata FROM {mu} WHERE bank_id = $1 AND strpos(metadata->>'{META_CONFLICT_LOG}', $2) > 0 FOR UPDATE",
+        bank_id,
+        tag,
+    )
+    for row in confs:
+        meta = _meta(row["metadata"])
+        log = [e for e in _split(meta.get(META_CONFLICT_LOG)) if not e.endswith(tag)]
+        if log:
+            await _merge_meta(
+                conn, fq_table, bank_id, str(row["id"]), {META_CONFLICT_LOG: ",".join(log), META_CONFLICT_WITH: _log_ids(log)}
+            )
+        else:
+            await _merge_meta(
+                conn, fq_table, bank_id, str(row["id"]), {}, remove=[META_CONFLICT_LOG, META_CONFLICT_WITH, META_CONFLICT_REASON]
+            )
+        rep.conflicts_cleaned += 1
+    # 4. review marks
+    res = await conn.fetch(
+        f"UPDATE {mu} SET metadata = metadata - ARRAY['{META_NEEDS_REVIEW}','{META_NEEDS_REVIEW_REASON}',"
+        f"'{META_NEEDS_REVIEW_SINCE}','{META_NEEDS_REVIEW_BATCH}']::text[] "
+        f"WHERE bank_id = $1 AND metadata->>'{META_NEEDS_REVIEW_BATCH}' = $2 RETURNING id",
+        bank_id,
+        batch_id,
+    )
+    rep.reviews_cleared = len(res)
+    return rep

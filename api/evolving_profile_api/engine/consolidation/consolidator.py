@@ -1405,7 +1405,7 @@ async def run_consolidation_job(
     trace_ctx = trace_context_of(llm_config)
     trace_token = set_trace_context(trace_ctx) if trace_ctx is not None else None
     try:
-        return await _run_consolidation_job(
+        result = await _run_consolidation_job(
             memory_engine,
             bank_id,
             request_context,
@@ -1415,12 +1415,47 @@ async def run_consolidation_job(
             observation_scopes,
             pending_refresh_tags,
         )
+        await _maybe_run_supersession_pass(memory_engine, bank_id, llm_config, result)
+        return result
     finally:
         if trace_token is not None:
             reset_trace_context(trace_token)
             # Fire-and-forget: patched on a background task, off the consolidation
             # critical path.
             memory_engine._llm_recorder.attach_memory_ids(trace_ctx)
+
+
+async def _maybe_run_supersession_pass(
+    memory_engine: "MemoryEngine", bank_id: str, llm_config: Any, result: dict[str, Any]
+) -> None:
+    """EP 7.0 M2 (E1): after a completed consolidation, adjudicate superseded values.
+
+    Gated by ``memory_supersession_enabled`` (off by default). Runs on the consolidation
+    task's LLM wrapper, so it is metered and paused by the daily token guard like the rest of
+    the job. Never fails the consolidation: errors are logged and the facts are retried later.
+    """
+    from ..memories.lifecycle import supersession_enabled
+
+    if not supersession_enabled() or not isinstance(result, dict) or result.get("status") != "completed":
+        return
+    if not get_memories().writes_memory_rows_in_sql_for(bank_id):
+        return
+    try:
+        from ..memories.supersession_pass import run_supersession_pass
+
+        stats = await run_supersession_pass(
+            await memory_engine._get_pool(), fq_table, bank_id=bank_id, llm_config=llm_config
+        )
+        result["supersession"] = {
+            "batch_id": stats.batch_id,
+            "examined": stats.examined,
+            "model_calls": stats.model_calls,
+            "superseded": stats.superseded,
+            "conflicts": stats.conflicts,
+            "reviews_marked": stats.reviews_marked,
+        }
+    except Exception as exc:  # pragma: no cover - defensive
+        logger.warning("[SUPERSESSION] pass skipped for bank %s: %s", bank_id, exc)
 
 
 async def _run_consolidation_job(
