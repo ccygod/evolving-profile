@@ -2645,9 +2645,17 @@
         {
           "file": "host-adapter/lib/inventory_reconcile.py",
           "symbol": "research_with_inventory"
+        },
+        {
+          "file": "host-adapter/evolving_profile_controller_mcp.py",
+          "symbol": "research"
+        },
+        {
+          "file": "host-adapter/lib/tool_facade.py",
+          "symbol": "_continuations"
         }
       ],
-      "does": "盘点类提问在语义检索之外并行跑全量枚举通道，合并去重并返回覆盖情况",
+      "does": "盘点类提问在语义检索之外并行跑全量枚举通道，合并去重并返回覆盖情况；默认页记忆行最多 40 条 80 字、实体名最多 600 个，追加部分不超过 2 万字（max_output_chars 可收紧），其余按 coverage.next_offset / page_with 翻页",
       "compensates": "语义检索按预算只给前几十条，盘点类问题漏项",
       "kind": "model_workaround",
       "judgement": "限制",
@@ -2666,12 +2674,12 @@
       ],
       "tier_note": "与宿主模型无关；检索本身能按意图全量枚举后可下线",
       "origin": "验收补测 D8",
-      "last_verified": "2026-12-18",
-      "verified_basis": "初次盘点",
+      "last_verified": "2026-12-17",
+      "verified_basis": "MCP 适配器统一接线：盘点 20 题直调与 ep_find 各一轮",
       "wiring": {
-        "status": "unwired",
-        "effect_of_flipping": "无（线上 user_research 尚未调用）",
-        "note": "实现与评测运行器已就绪；要对线上生效需 MCP 适配器的 research 改调 inventory_reconcile.research_with_inventory"
+        "status": "wired",
+        "effect_of_flipping": "设 0：user_research 与 ep_find 的事实查全通道回到只走语义检索（盘点 20 题命中 97/129 → 76/129，宿主可见体积 p50 约 2.4 万 → 1.8 万字）",
+        "note": "MCP user_research（非翻页）与 ep_find 走同一实现；评测运行器外层再包时靠 research._inventory_wrapped 跳过第二层。改动只在新适配器进程里生效，宿主需重连 MCP"
       }
     },
     {

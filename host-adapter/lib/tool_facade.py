@@ -239,14 +239,27 @@ def _meta(row: dict) -> dict:
     return row.get("metadata") if isinstance(row.get("metadata"), dict) else {}
 
 
+_COMPACT_ROW_DAY = re.compile(r"^#\d+ (\d{4}-\d{2}-\d{2}) ")
+
+
+def _compact_row_day(text) -> str | None:
+    """盘点对账的紧凑行（"#编号 日期 首句"）不单列时间字段，日期从正文开头取回。"""
+    match = _COMPACT_ROW_DAY.match(str(text or ""))
+    return match.group(1) if match else None
+
+
 def _memory_items(value: dict, via: str, pc: int) -> list[dict]:
     rows = []
     for m in value.get("memories") or []:
         if not isinstance(m, dict) or not m.get("id"):
             continue
+        if m["id"] == "entity-rollup":  # 盘点对账的实体名清单：整段给（已按字符预算截过），不是可回读的单条记忆
+            rows.append(_item("fact", via, m["id"], preview_chars=max(pc, len(str(m.get("text") or ""))),
+                              text=m.get("text"), confidence="low", extra={"role": "navigation_only"}))
+            continue
         rows.append(_item("fact", via, m["id"], preview_chars=pc, text=m.get("text"), confidence=_conf(m),
                           source_tier=m.get("source_authority"), type_=m.get("type") or m.get("fact_type"),
-                          time=m.get("mentioned_at") or m.get("time") or m.get("occurred_start"),
+                          time=m.get("mentioned_at") or m.get("time") or m.get("occurred_start") or _compact_row_day(m.get("text")),
                           lifecycle=_lifecycle_of(m),
                           extra={"document_id": m.get("document_id"), "chunk_id": m.get("chunk_id"),
                                  "source_memory_ids": m.get("source_memory_ids"),
@@ -487,6 +500,11 @@ def _continuations(call: dict, value: dict) -> tuple[list[dict], list[dict]]:
                       "why": "事实候选还有下一页"})
         pages.append({"tool": "read_research", "kind": "fact",
                       "args": {"research_id": value["research_id"], "offset": value["next_offset"], **({"check_id": args["check_id"]} if args.get("check_id") else {})}})
+    page_with = (value.get("coverage") or {}).get("page_with") if value.get("inventory_reconcile") else None
+    if tool == "user_research" and isinstance(page_with, dict) and page_with.get("offset") is not None:
+        # 盘点对账（lib/inventory_reconcile）默认页没放完的枚举行：按它给的关键词与偏移续读全量枚举
+        pages.append({"tool": "ep_exhaustive_search", "kind": "fact",
+                      "args": {k: page_with[k] for k in ("keywords", "sections", "offset", "limit") if page_with.get(k) is not None}})
     if tool == "find_sources" and value.get("next_cursor"):
         pages.append({"tool": tool, "kind": "fact", "args": {**args, "cursor": value["next_cursor"]}})
     if tool in ("agent_recall", "agent_research") and value.get("next_offset") is not None:
@@ -669,6 +687,11 @@ def _assemble(entry: str, runs: list[dict], *, preview_chars: int, check_id, ext
             entry_row["ms"] = run["ms"]
         if isinstance((value or {}).get("signals"), dict):
             entry_row["signals"] = value["signals"]  # API 召回信号（开关关时上游不给，这里也没有）
+        if (value or {}).get("inventory_reconcile") and isinstance(value.get("coverage"), dict):
+            inv = value["coverage"]  # 盘点对账的覆盖：总数、本页放了多少、哪路没查完；同一实现见 lib/inventory_reconcile
+            entry_row["inventory"] = {k: inv[k] for k in ("mode", "total_matched", "returned", "not_returned", "next_offset",
+                                                          "channels_incomplete", "superseded_hidden", "note")
+                                      if inv.get(k) not in (None, [], {})}
         if run.get("fallback"):
             entry_row["fallback"] = True
         if run.get("timed_out"):

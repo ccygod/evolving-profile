@@ -1322,7 +1322,8 @@ RESEARCH_TOOL = {
     'description':'复杂历史知识路线。单次recall不足、多主题时间线或关联闭包时建立可分页证据工作区，由当前Agent继续分面、翻页和原文核对。对象未定时保留竞争假设，不把候选名称、预算拆分或阶段预填成已知事实；找到一版不等于排除其他版本。默认不生成长期模型，也不是简单任务或每轮必经步骤。',
     'inputSchema':{'type':'object','additionalProperties':False,'properties':{'query':{'type':'string','description':'原问题及当前对话确定的背景、范围和未解缺口；不虚构背景，不把预期答案写入查询。'},
         'include_superseded':{'type':'boolean','default':False,'description':'默认隐藏已被新值取代的旧记录；梳理变化过程时设为 true。'},
-        'as_of':{'type':'string','description':'可选：按某个时间点读取当时的状态（ISO 时间）。'}},'required':['query']},
+        'as_of':{'type':'string','description':'可选：按某个时间点读取当时的状态（ISO 时间）。'},
+        'max_output_chars':{'type':'integer','minimum':2000,'maximum':60000,'description':'盘点类提问（全部、哪些、一共多少）会在语义结果后追加全量枚举的紧凑行与实体清单，并在 coverage 里写明总数与 next_offset；本参数收紧这部分追加内容的字符上限（缺省约 2 万）。'}},'required':['query']},
     'annotations':{'readOnlyHint':True,'openWorldHint':False},
 }
 RESEARCH_PAGE_TOOL = {
@@ -2894,6 +2895,20 @@ def _delivery_defaults(mode):
 
 
 def research(args,page=False):
+    """user_research / read_research。盘点类提问（非翻页）在语义检索之外并行跑全量枚举通道并对账（D8，
+    lib/inventory_reconcile；开关 EP_RESEARCH_INVENTORY_RECONCILE），返回里多 coverage 与 inventory_reconcile。
+    ep_find 的事实查全通道经 _facade_backend 调到的也是这里，同一实现。"""
+    if page:
+        return _research_semantic(args,True)
+    from lib import inventory_reconcile
+    return inventory_reconcile.research_with_inventory(args,_research_semantic,bank_id=BANK)
+
+
+research._inventory_wrapped=True  # 评测运行器等外层再包 research_with_inventory 时不重复对账
+
+
+def _research_semantic(args,page=False):
+    args={k:v for k,v in dict(args or {}).items() if k!='max_output_chars'}  # 只给盘点对账用，语义检索不认
     disabled = runtime_disabled('facts', 'retrieve')
     if disabled: return disabled
     root=_research_root()
