@@ -235,6 +235,14 @@ async def adjudicate_backlog(
                             "conflict",
                             f"version step implausible for one subject; model said supersede: {reason}",
                         )
+                    elif verdict == "supersede" and vp.attribute != "version":
+                        # Legacy rows often hold several amounts or counts at once (a total plus line
+                        # items), so the extracted pair may not be the pair the model reasoned about.
+                        # Annotate instead of hiding; day-to-day writes are not affected.
+                        verdict, reason = (
+                            "conflict",
+                            f"non-version value on a legacy row is annotated, not hidden; model said supersede: {reason}",
+                        )
                     gated = decide(pair, verdict, reason)
                     action = await record_decision(
                         conn,
