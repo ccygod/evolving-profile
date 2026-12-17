@@ -558,6 +558,134 @@ if __name__ == "__main__":
     unittest.main()
 
 
+class CorrectionsAndNewStateTests(unittest.TestCase):
+    """第三轮：存量修正记录、交接卡来源、过程记忆日志、按调用方的每日用量。"""
+
+    class _Cur:
+        def __init__(self, answers):
+            self.answers, self.last = answers, None
+
+        def execute(self, sql, params=None):
+            self.last = sql
+
+        def fetchone(self):
+            return ("evolving_profile",)
+
+        def fetchall(self):
+            return self.answers[0] if "ep_supersession_batch" in self.last else self.answers[1]
+
+    class _Conn:
+        def __init__(self, answers):
+            self.answers = answers
+
+        def set_session(self, **kw):
+            pass
+
+        def cursor(self):
+            return CorrectionsAndNewStateTests._Cur(self.answers)
+
+        def close(self):
+            pass
+
+    def _root(self, tmp):
+        root = Path(tmp)
+        write(root / "profiles/evolving-profile-api.env", "EVOLVING_PROFILE_API_DATABASE_URL=postgresql://u:p@h/db\n")
+        write(root / "guidance-v1/guidance-v1.json", json.dumps({"bank_id": "b"}))
+        return root
+
+    def test_corrections_merge_db_dedupe_and_files(self):
+        answers = ([("backfill-dup:1", 200, "2026-12-10T00:00:00", "2026-12-10T01:00:00", 150), ("online", 3, None, None, 3)],
+                   [("hg-1", "compact_summary", 40, 40, "2026-12-12"), ("hg-2", None, 5, 2, "2026-12-13")])
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self._root(tmp)
+            write(root / "process-memory/records.json", json.dumps({"records": [
+                {"dedupe_batch": "dedupe_a", "updated_at": "2026-12-11"}, {"dedupe_batch": "dedupe_a", "updated_at": "2026-12-12"},
+                {"dedupe_rep_batch": "dedupe_a", "updated_at": "2026-12-13"}, {"text": "无标记"}]}))
+            write(root / "corrections/adjudicate-journal.jsonl", json.dumps({"batch_id": "b9", "op": "x"}) + "\n" + json.dumps({"op": "rollback"}) + "\n")
+            write(root / "audit/native-receipt-event-backfill.json", json.dumps({"status": "applied", "backfilled_rows": 30, "generated_at": "2026-11-08"}))
+            write(root / "audit/unrelated.json", "{}")
+            out = ep7.corrections_projection(root, connect=lambda dsn, connect_timeout: self._Conn(answers))
+        self.assertTrue(out["available"])
+        rows = {r["batch"]: r for r in out["batches"]}
+        self.assertEqual(rows["backfill-dup:1"]["kind"], "取代/去重裁决")
+        self.assertEqual(rows["backfill-dup:1"]["count"], 200)
+        self.assertTrue(rows["hg-1"]["rollbackable"])
+        self.assertFalse(rows["hg-2"]["rollbackable"])  # 只有 2/5 带前像
+        self.assertEqual((rows["dedupe_a"]["count"], rows["dedupe_a"]["representatives"], rows["dedupe_a"]["last_at"]), (2, 1, "2026-12-13"))
+        files = {f["file"]: f for f in out["files"]}
+        self.assertEqual(files["corrections/adjudicate-journal.jsonl"]["rollback_rows"], 1)
+        self.assertEqual(files["audit/native-receipt-event-backfill.json"]["rows"], 30)
+        self.assertNotIn("audit/unrelated.json", files)
+
+    def test_corrections_database_down_keeps_other_sources(self):
+        def boom(*a, **k):
+            raise OSError("down")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self._root(tmp)
+            write(root / "process-memory/records.json", json.dumps({"records": [{"dedupe_batch": "d1"}]}))
+            out = ep7.corrections_projection(root, connect=boom)
+        self.assertTrue(out["available"])
+        self.assertFalse(out["sources"]["database"]["available"])
+        self.assertEqual([r["batch"] for r in out["batches"]], ["d1"])
+
+    def test_handoff_reports_no_persisted_card_and_source_counts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write(root / "summaries/session/2026-12/a.md", "---\nlevel: session\nkey: codex:1\ngenerated_at: 2026-12-17T00:00:00+00:00\n---\nx")
+            out = ep7.handoff_projection(root)
+        self.assertTrue(out["available"])
+        self.assertIsNone(out["last_card"])
+        self.assertEqual(out["card_sources"]["session_summaries"], 1)
+        self.assertEqual(out["card_sources"]["newest_generated_at"], "2026-12-17T00:00:00+00:00")
+        self.assertIn("audit/handoff-card-receipts.jsonl", out["suggestion"])
+
+    def test_process_journal_counts_pending_and_host_switch(self):
+        saved = {k: os.environ.get(k) for k in ("EP_STATUS_CLAUDE_SETTINGS", "EP_STATUS_CODEX_CONFIG", "EP_STATUS_LAUNCHAGENTS_DIR")}
+        self.addCleanup(lambda: [os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v) for k, v in saved.items()])
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            os.environ["EP_STATUS_LAUNCHAGENTS_DIR"] = str(root / "agents")
+            write(root / "claude.json", json.dumps({"env": {"EVOLVING_PROFILE_PROCESS_JOURNAL": "1"}}))
+            os.environ["EP_STATUS_CLAUDE_SETTINGS"] = str(root / "claude.json")
+            os.environ["EP_STATUS_CODEX_CONFIG"] = str(root / "missing.toml")
+            write(root / "process-memory/records.journal.jsonl",
+                  json.dumps({"records": [{}, {}]}) + "\n" + json.dumps({"records": [{}]}) + "\n{半行")
+            out = ep7.process_journal_projection(root)
+        self.assertEqual((out["pending_commits"], out["pending_records"]), (2, 3))
+        self.assertTrue(out["hosts"]["claude-code"]["enabled"])
+        self.assertIsNone(out["hosts"]["codex"]["enabled"])
+        self.assertEqual(out["hosts"]["codex"]["state"], "unknown")
+        self.assertTrue(out["enabled_anywhere"])
+
+    def test_process_journal_absent_is_zero_and_default_off(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            os.environ["EP_STATUS_CLAUDE_SETTINGS"] = str(Path(tmp) / "none.json")
+            self.addCleanup(lambda: os.environ.pop("EP_STATUS_CLAUDE_SETTINGS", None))
+            out = ep7.process_journal_projection(Path(tmp))
+        self.assertEqual((out["journal_bytes"], out["pending_records"]), (0, 0))
+        self.assertFalse(out["journal_exists"])
+
+    def test_budget_per_day_by_caller_and_entry_rows(self):
+        import datetime as dt
+        now = dt.datetime.now(dt.timezone.utc).isoformat()
+        rows = [{"at": now, "caller": "kb.review", "priority": "background", "status": "ok", "total_tokens": 100},
+                {"at": now, "caller": "kb.review", "priority": "background", "status": "ok", "total_tokens": 50},
+                {"at": now, "scope": "old_scope", "status": "ok", "total_tokens": 10}]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write(root / "state/offledger-llm-usage.jsonl", "\n".join(json.dumps(r) for r in rows))
+            out = ep7.budget_projection(root)
+        day = out["per_day_by_caller"][0]
+        self.assertEqual(day["callers"]["kb.review"], {"calls": 2, "tokens": 150})
+        self.assertEqual(out["entry_rows"], {"unified_entry": 2, "no_priority_field": 1})
+        self.assertEqual(out["review_callers"], ["kb.review"])
+        self.assertAlmostEqual(out["by_caller"][0]["share"], 150 / 160, places=3)
+
+    def test_routes_registered(self):
+        for path in ("/api/ep7/handoff", "/api/ep7/corrections", "/api/ep7/process-journal"):
+            self.assertIn(path, ep7.ROUTES)
+
+
 class VersionProjectionTests(unittest.TestCase):
     def _run(self, version, manifest):
         with tempfile.TemporaryDirectory() as root:

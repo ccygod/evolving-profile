@@ -17,6 +17,8 @@ import datetime as dt
 import hashlib
 import json
 import os
+import plistlib
+import re
 import sqlite3
 import sys
 import threading
@@ -726,6 +728,9 @@ def _ledger_total(value):
     return value
 
 
+_REVIEW_CALLER = re.compile(r"(review|adjudicat|judge|verdict|audit)", re.I)
+
+
 def budget_projection(root: Path | None = None, days: int = 14) -> dict:
     base = root or state_root()
     path = base / "state/offledger-llm-usage.jsonl"
@@ -734,6 +739,8 @@ def budget_projection(root: Path | None = None, days: int = 14) -> dict:
     cutoff = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=days)).isoformat()
     callers: dict[str, dict] = {}
     per_day: dict[str, int] = {}
+    day_callers: dict[str, dict[str, dict]] = {}
+    entry_rows = {"unified_entry": 0, "no_priority_field": 0}
     models: Counter = Counter()
     rows = bad = 0
     try:
@@ -755,12 +762,30 @@ def budget_projection(root: Path | None = None, days: int = 14) -> dict:
                     slot["failed"] += 1
                     bad += 1
                 per_day[at[:10]] = per_day.get(at[:10], 0) + int(record.get("total_tokens") or 0)
+                cell = day_callers.setdefault(at[:10], {}).setdefault(name, {"calls": 0, "tokens": 0})
+                cell["calls"] += 1
+                cell["tokens"] += int(record.get("total_tokens") or 0)
+                slot["review"] = bool(_REVIEW_CALLER.search(str(name)))
+                # 统一入口（llm_budget_guard.call_model）写的记录带 priority；没有的是更早的记账方式
+                entry_rows["unified_entry" if record.get("priority") else "no_priority_field"] += 1
                 models[record.get("model") or "unknown"] += 1
     except OSError as error:
         return unavailable(f"读取失败：{error}")
     ledger = _read_json(base / "state/llm-token-ledger.json", {}) or {}
-    return ok(window_days=days, calls=rows, failed=bad, tokens=sum(c["tokens"] for c in callers.values()),
-              by_caller=sorted(callers.values(), key=lambda c: -c["tokens"])[:20],
+    total_tokens = sum(c["tokens"] for c in callers.values())
+    top = [c["caller"] for c in sorted(callers.values(), key=lambda c: -c["tokens"])[:12]]
+    per_day_by_caller = []
+    for day, cells in sorted(day_callers.items()):
+        shown = {n: v for n, v in cells.items() if n in top}
+        rest = [v for n, v in cells.items() if n not in top]
+        if rest:
+            shown["（其他调用方）"] = {"calls": sum(v["calls"] for v in rest), "tokens": sum(v["tokens"] for v in rest)}
+        per_day_by_caller.append({"day": day, "tokens": per_day.get(day, 0), "callers": shown})
+    return ok(window_days=days, calls=rows, failed=bad, tokens=total_tokens,
+              by_caller=[{**c, "share": round(c["tokens"] / total_tokens, 4) if total_tokens else None}
+                         for c in sorted(callers.values(), key=lambda c: -c["tokens"])[:20]],
+              per_day_by_caller=per_day_by_caller, entry_rows=entry_rows,
+              review_callers=[n for n, c in callers.items() if c.get("review")],
               per_day=[{"day": d, "tokens": t} for d, t in sorted(per_day.items())], by_model=dict(models.most_common(8)),
               today_ledger={"day": ledger.get("day"), "tokens": _ledger_total(ledger.get("tokens"))})
 
@@ -830,8 +855,6 @@ def utility_projection(root: Path | None = None, modules=None) -> dict:
 
 # --------------------------------------------------------------------------- 7.0 开关与机制（U4，只读）
 
-import plistlib
-import re
 
 # 名字里带这些词的键不出值；值像连接串或过长的也不出
 _SECRET_NAME = re.compile(r"(KEY|TOKEN|SECRET|PASSW|DSN|CREDENTIAL|URL|URI|CONNECTION|AUTH)", re.I)
@@ -1288,6 +1311,230 @@ def tool_usage_projection(root: Path | None = None, hours: int = 24 * 7, limit: 
                             "raw": dict(raw_switch.most_common(20)), "merged": dict(merged_switch.most_common(20))})
 
 
+# --------------------------------------------------------------------------- 7.0 新状态补投影（交接卡、存量修正、过程记忆日志）
+
+def _front_matter(path: Path, limit: int = 1200) -> dict:
+    try:
+        with path.open(encoding="utf-8", errors="replace") as handle:
+            head = handle.read(limit)
+    except OSError:
+        return {}
+    if not head.startswith("---\n"):
+        return {}
+    out = {}
+    for line in head[4:].split("\n---", 1)[0].splitlines():
+        key, _, value = line.partition(":")
+        if value:
+            out[key.strip()] = value.strip()
+    return out
+
+
+def handoff_projection(root: Path | None = None) -> dict:
+    """压缩后交接卡：卡片是现场生成、没有落盘（host-adapter 的 on_post_compact 把回执丢弃了），所以没有"最近一张卡"可投。
+    能投的是它的来源与开关：纪要文件（卡片从这里确定性生成）有多少、最新一份何时生成，开关当前值。"""
+    base = root or state_root()
+    summaries = base / "summaries" / "session"
+    files = sorted(summaries.rglob("*.md"), key=lambda p: p.stat().st_mtime, reverse=True) if summaries.is_dir() else []
+    newest = _front_matter(files[0]) if files else {}
+    switch = _effective(["EVOLVING_PROFILE_POST_COMPACT_HANDOFF"], _env_layers(base, {"EVOLVING_PROFILE_POST_COMPACT_HANDOFF"}),
+                        {"value": "on", "layer": "code_default", "label": "代码默认（on）"})
+    return ok(persisted_card=None, last_card=None,
+              persisted_reason="交接卡在压缩后首轮现场生成并注入，回执（found/source/degraded/chars）生成后即丢弃，没有落盘；状态服务无处可读。",
+              suggestion="最小落盘：在 host-adapter/recall.py 调用 on_post_compact 处，把返回的回执加上 at、session_id 的哈希、host，追加一行到 audit/handoff-card-receipts.jsonl（只存 found、source、degraded、prohibitions、chars，不存卡片正文）。状态服务读到这个文件后即可投影最近一张卡的来源标记。",
+              switch={"name": "EVOLVING_PROFILE_POST_COMPACT_HANDOFF", "effective": switch},
+              card_sources={"session_summaries": len(files), "newest_generated_at": newest.get("generated_at"), "newest_key": newest.get("key"),
+                            "raw_fallback_when_no_summary": str(os.environ.get("EP_HANDOFF_RAW_FALLBACK", "1")).strip().lower() not in {"0", "off", "false", "no"}})
+
+
+_DEDUPE_FILE_HINT = re.compile(r"(journal|manifest)", re.I)
+SUPERSESSION_BATCH_SQL = (
+    "SELECT metadata->>'ep_supersession_batch', COUNT(*), MIN(metadata->>'ep_supersession_recorded_at'), MAX(metadata->>'ep_supersession_recorded_at'), "
+    "COUNT(*) FILTER (WHERE superseded_by_id IS NOT NULL) FROM memory_units WHERE bank_id=%s AND metadata ? 'ep_supersession_batch' GROUP BY 1 ORDER BY 4 DESC NULLS LAST LIMIT 60",
+    "SELECT metadata->>'ep_host_generated_batch', MAX(metadata->>'ep_host_generated_kind'), COUNT(*), COUNT(*) FILTER (WHERE metadata ? 'ep_host_generated_prior'), "
+    "MAX(updated_at)::text FROM memory_units WHERE bank_id=%s AND metadata ? 'ep_host_generated_batch' GROUP BY 1 ORDER BY 5 DESC NULLS LAST LIMIT 60",
+)
+
+
+def _db_batches(root: Path, connect=None) -> dict:
+    dsn, bank = _dsn(root), _bank_id(root)
+    if not dsn or not bank:
+        return {"available": False, "reason": "缺少库连接串或 bank id"}
+    if connect is None:
+        try:
+            import psycopg2  # type: ignore
+        except ImportError:
+            return {"available": False, "reason": "状态服务环境没有 psycopg2"}
+        connect = psycopg2.connect
+    try:
+        conn = connect(dsn, connect_timeout=3)
+    except Exception as error:  # noqa: BLE001
+        return {"available": False, "reason": f"连接失败：{type(error).__name__}"}
+    try:
+        conn.set_session(readonly=True, autocommit=True) if hasattr(conn, "set_session") else None
+        cur = conn.cursor()
+        cur.execute("select current_database()")
+        database = cur.fetchone()[0]
+        expect = os.environ.get("EP_STATUS_EXPECT_DB", "evolving_profile")
+        if expect and database != expect:
+            return {"available": False, "reason": f"库名不符：{database}"}
+        cur.execute(SUPERSESSION_BATCH_SQL[0], (bank,))
+        supersession = cur.fetchall()
+        cur.execute(SUPERSESSION_BATCH_SQL[1], (bank,))
+        marked = cur.fetchall()
+        return {"available": True, "supersession": supersession, "host_generated": marked}
+    except Exception as error:  # noqa: BLE001
+        return {"available": False, "reason": f"查询失败：{type(error).__name__}: {str(error)[:120]}"}
+    finally:
+        conn.close()
+
+
+def _dedupe_batches(root: Path) -> dict:
+    """过程记忆去重批次：记录上的 dedupe_batch（被并入的成员）与 dedupe_rep_batch（代表条目）。revert_batch 按批原样还原。"""
+    path = root / "process-memory" / "records.json"
+    if not path.is_file():
+        return {"available": False, "reason": "过程记忆基线不存在"}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        return {"available": False, "reason": f"读取失败：{type(error).__name__}"}
+    records = data.get("records") if isinstance(data, dict) else data
+    batches: dict[str, dict] = {}
+    for record in records if isinstance(records, list) else []:
+        if not isinstance(record, dict):
+            continue
+        for key, field in (("dedupe_batch", "members"), ("dedupe_rep_batch", "representatives")):
+            batch = record.get(key)
+            if batch:
+                slot = batches.setdefault(str(batch), {"members": 0, "representatives": 0, "latest": ""})
+                slot[field] += 1
+                slot["latest"] = max(slot["latest"], str(record.get("updated_at") or ""))
+    return {"available": True, "batches": batches}
+
+
+def _journal_files(root: Path) -> list[dict]:
+    """状态目录里按约定能认出的修正日志/清单：顶层 corrections 目录，以及 audit 目录第一层名字带 journal/manifest/backfill 的文件。
+    操作员用 --journal/--manifest 指到别处的文件读不到，这里不猜。"""
+    out = []
+    for directory, loose in ((root / "corrections", True), (root / "audit", False)):
+        if not directory.is_dir():
+            continue
+        for path in sorted(directory.iterdir()):
+            if not path.is_file() or path.suffix not in {".json", ".jsonl"}:
+                continue
+            if not loose and not (_DEDUPE_FILE_HINT.search(path.name) or "backfill" in path.name.lower()):
+                continue
+            entry = {"file": f"{directory.name}/{path.name}", "bytes": path.stat().st_size,
+                     "modified_at": dt.datetime.fromtimestamp(path.stat().st_mtime, dt.timezone.utc).isoformat(timespec="seconds")}
+            if path.suffix == ".jsonl":
+                lines = _tail_rows(path, 20000)
+                entry["rows"] = len(lines)
+                header = next((r for r in lines if r.get("type") == "header" or r.get("batch_id")), None)
+                entry["batch_id"] = (header or {}).get("batch_id")
+                entry["rollback_rows"] = sum(1 for r in lines if r.get("op") == "rollback" or r.get("type") == "rolled_back")
+            else:
+                doc = _read_json(path, {}) or {}
+                if isinstance(doc, dict):
+                    entry["status"] = doc.get("status")
+                    entry["generated_at"] = doc.get("generated_at") or doc.get("created_at")
+                    entry["rows"] = next((doc[k] for k in ("backfilled_rows", "created", "total_records") if isinstance(doc.get(k), int)), None)
+            out.append(entry)
+    return out
+
+
+def corrections_projection(root: Path | None = None, connect=None) -> dict:
+    """存量修正记录：每批一行（批次、种类、时间、条数、能否回退）。来源有三处，各自独立可用/不可用：
+    库里的批次标记（取代/去重裁决 ep_supersession_batch、来源打标 ep_host_generated_batch）、过程记忆基线里的去重批次、状态目录里的日志与回填清单。"""
+    base = root or state_root()
+    rows: list[dict] = []
+    db = _db_batches(base, connect)
+    if db["available"]:
+        for batch, count, first, last, superseded in db["supersession"]:
+            kind = "取代/去重裁决" if str(batch).startswith("backfill-") else "取代（在线写入）"
+            rows.append({"batch": batch, "kind": kind, "source": "库：ep_supersession_batch", "count": int(count), "superseded_rows": int(superseded),
+                         "first_at": first, "last_at": last, "rollbackable": True,
+                         "rollback_basis": "supersession_backfill.py --rollback <批次>（按批次标记整批还原）"})
+        for batch, kind, count, with_prior, last in db["host_generated"]:
+            rows.append({"batch": batch, "kind": f"来源打标（{kind or '未标种类'}）", "source": "库：ep_host_generated_batch", "count": int(count),
+                         "first_at": None, "last_at": last, "rollbackable": int(with_prior) >= int(count),
+                         "rollback_basis": f"每条带 ep_host_generated_prior 的 {int(with_prior)}/{int(count)}；回退还需要批次清单（--rollback <manifest>），清单位置不在状态目录约定位置时本服务读不到"})
+    dedupe = _dedupe_batches(base)
+    if dedupe["available"]:
+        for batch, info in sorted(dedupe["batches"].items(), key=lambda kv: kv[1]["latest"], reverse=True):
+            rows.append({"batch": batch, "kind": "过程记忆去重", "source": "过程记忆基线：dedupe_batch", "count": info["members"],
+                         "representatives": info["representatives"], "first_at": None, "last_at": info["latest"] or None, "rollbackable": True,
+                         "rollback_basis": "process-dedupe.py --revert <批次>（按键原样还原）"})
+    files = _journal_files(base)
+    return ok(batches=rows, files=files,
+              sources={"database": {"available": db["available"], "reason": db.get("reason")},
+                       "process_dedupe": {"available": dedupe["available"], "reason": dedupe.get("reason")}},
+              totals={"batches": len(rows), "rollbackable": sum(1 for r in rows if r["rollbackable"]), "rows_touched": sum(r["count"] for r in rows)},
+              note="只读：批次来自库里的批次标记、过程记忆基线与状态目录约定位置（corrections/、audit/ 第一层）的日志文件；"
+                   "事件回填清单取 audit/*backfill*.json。时间为批次内最早/最晚记录时间，去重批次只有最晚更新时间。")
+
+
+def _truthy_text(value) -> bool:
+    return str(value or "").strip().lower() in {"1", "true", "on", "yes"}
+
+
+def _host_env_value(name: str) -> dict:
+    """各宿主自己的环境里这个变量设成什么：Claude Code 看 settings.json 的 env，Codex 看 config.toml 里各 MCP 服务的 env。读不到的宿主标 unknown。"""
+    out = {}
+    claude = Path(os.environ.get("EP_STATUS_CLAUDE_SETTINGS") or (HOME / ".claude" / "settings.json"))
+    try:
+        env = (json.loads(claude.read_text(encoding="utf-8")).get("env") or {})
+        out["claude-code"] = {"state": "set" if name in env else "not_set", "value": _safe_value(name, env.get(name)) if name in env else None}
+    except (OSError, ValueError):
+        out["claude-code"] = {"state": "unknown", "value": None}
+    codex = Path(os.environ.get("EP_STATUS_CODEX_CONFIG") or (HOME / ".codex" / "config.toml"))
+    try:
+        import tomllib
+        cfg = tomllib.loads(codex.read_text(encoding="utf-8"))
+        values = [v.get("env", {}).get(name) for v in (cfg.get("mcp_servers") or {}).values() if isinstance(v, dict) and name in (v.get("env") or {})]
+        out["codex"] = {"state": "set" if values else "not_set", "value": _safe_value(name, values[0]) if values else None}
+    except Exception:  # noqa: BLE001
+        out["codex"] = {"state": "unknown", "value": None}
+    return out
+
+
+def process_journal_projection(root: Path | None = None) -> dict:
+    """过程记忆增量日志：大小、待压实的提交与记录条数、压实阈值，以及各宿主侧开关是否启用（默认关）。"""
+    base = root or state_root()
+    name = "EVOLVING_PROFILE_PROCESS_JOURNAL"
+    journal = base / "process-memory" / "records.journal.jsonl"
+    baseline = base / "process-memory" / "records.json"
+    size = pending = commits = None
+    if journal.is_file():
+        size, pending, commits = journal.stat().st_size, 0, 0
+        try:
+            with journal.open("rb") as handle:
+                for line in handle:
+                    try:
+                        entry = json.loads(line)
+                    except ValueError:
+                        continue
+                    if isinstance(entry, dict):
+                        commits += 1
+                        pending += len(entry.get("records") or [])
+        except OSError:
+            pending = commits = None
+    else:
+        size = pending = commits = 0
+    layers = _env_layers(base, {name})
+    service = _effective([name], layers, {"value": "0", "layer": "code_default", "label": "代码默认（关）"})
+    hosts = {host: {**info, "enabled": _truthy_text(info["value"]) if info["state"] == "set" else (False if info["state"] == "not_set" else None)}
+             for host, info in _host_env_value(name).items()}
+    try:
+        threshold = max(1, int(os.environ.get("EVOLVING_PROFILE_PROCESS_JOURNAL_COMPACT_BYTES", 8 * 1024 * 1024)))
+    except ValueError:
+        threshold = 8 * 1024 * 1024
+    return ok(switch=name, journal_exists=journal.is_file(), journal_bytes=size, pending_commits=commits, pending_records=pending,
+              compact_threshold_bytes=threshold, over_threshold=bool(size and size >= threshold),
+              baseline_bytes=baseline.stat().st_size if baseline.is_file() else None,
+              service_layers=service, hosts=hosts,
+              enabled_anywhere=any(h["enabled"] for h in hosts.values()) or _truthy_text(service.get("value")),
+              note="开关在各宿主进程自己的环境里生效；这里读 Claude Code 的 settings.json env、Codex 的 config.toml MCP 服务 env 与状态服务可读的启动脚本、环境文件、LaunchAgent，读不到的标 unknown。没有日志文件就是 0。")
+
+
 def version_projection() -> dict:
     """对外报告的版本：仓库 VERSION 与 config/release-manifest.json 的 product_version 各读各的；
     一致时给 version，不一致时 version 为 None、两者都返回并标 consistent=false。读不到的一项为 None（不猜）。"""
@@ -1345,6 +1592,9 @@ ROUTES = {
     "/api/ep7/budget": lambda: cached("budget", budget_projection),
     "/api/ep7/utility": lambda: cached("utility", utility_projection, 60),
     "/api/ep7/switches": lambda: cached("switches", switches_projection, 60),
+    "/api/ep7/handoff": lambda: cached("handoff", handoff_projection, 60),
+    "/api/ep7/corrections": lambda: cached("corrections", corrections_projection, 120),
+    "/api/ep7/process-journal": lambda: cached("process_journal", process_journal_projection, 30),
     "/api/ep7/version": lambda: cached("version", version_projection, 30),
     "/api/ep7/tool-usage": lambda: cached("tool_usage", tool_usage_projection, 30),
 }
