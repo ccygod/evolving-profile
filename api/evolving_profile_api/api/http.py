@@ -378,6 +378,14 @@ class RecallRequest(BaseModel):
             "relative temporal expressions and recency scoring."
         ),
     )
+    scoring_now: str | None = Field(
+        default=None,
+        description=(
+            "ISO timestamp used as 'now' for recency scoring only (replaying an old query with the "
+            "scores it had then). Does not affect temporal-expression parsing. Defaults to "
+            "query_timestamp when given, else the current time."
+        ),
+    )
     include: IncludeOptions = FieldWithDefault(
         IncludeOptions,
         description="Options for including additional data (entities are included by default)",
@@ -693,6 +701,14 @@ class RecallResponse(BaseModel):
             "How much the recall looked at: scope size, per-arm candidate counts, cut points, "
             "and whether it was exhaustive (EP 7.0 M3, D8). Present only when the server enables "
             "EVOLVING_PROFILE_API_RECALL_COVERAGE_REPORT."
+        ),
+    )
+    signals: dict[str, Any] | None = Field(
+        None,
+        description=(
+            "Retrieval labels (EP 7.0 M3 round 2): rewrite / alias expansion / embedding-model guard / "
+            "evidence sufficiency / cross-layer agreement. Each key appears only when its server switch "
+            "is on. They annotate results; nothing is removed because of them."
         ),
     )
 
@@ -4952,6 +4968,16 @@ def _register_routes(app: FastAPI):
                         detail=f"Invalid query_timestamp format. Expected ISO format (e.g., '2023-05-30T23:40:00'): {str(e)}",
                     )
 
+            scoring_now = None
+            if request.scoring_now:
+                try:
+                    scoring_now = datetime.fromisoformat(request.scoring_now.replace("Z", "+00:00"))
+                except ValueError as e:
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"Invalid scoring_now format. Expected ISO format (e.g., '2023-05-30T23:40:00'): {str(e)}",
+                    )
+
             # Determine entity inclusion settings
             include_entities = request.include.entities is not None
             max_entity_tokens = request.include.entities.max_tokens if include_entities else 500
@@ -4988,6 +5014,7 @@ def _register_routes(app: FastAPI):
                         fact_type=fact_types,
                         prefer_observations=request.prefer_observations,
                         question_date=question_date,
+                        scoring_now=scoring_now,
                         include_entities=include_entities,
                         max_entity_tokens=max_entity_tokens,
                         include_chunks=include_chunks,
@@ -5070,6 +5097,7 @@ def _register_routes(app: FastAPI):
                 source_facts=source_facts_response,
                 source_facts_truncated=core_result.source_facts_truncated,
                 coverage=getattr(core_result, "coverage", None),
+                signals=getattr(core_result, "signals", None),
             )
 
             handler_duration = time.time() - handler_start
