@@ -97,6 +97,14 @@ SCAN_ROOTS = ("eval/memory-golden", "eval/outcome-signals", "eval/utility", "aud
 SCAN_SKIP_MARKERS = (".pre-", ".bak", ".tmp", ".lock", "-wal", "-shm", ".DS_Store")
 
 
+# ---------------------------------------------------------------- 恢复后要重建的派生物（备份不含，或含了也该重建）
+# 相对状态目录的路径 -> 重建命令（命令在 runtime/host-adapter 下运行）。恢复演练和备份清单的"恢复顺序"都读这里。
+REBUILD_AFTER_RESTORE = {
+    "process-memory/records.search-view.sqlite": "python3 process-search-view.py build  （过程记忆检索视图，派生物；去重批次标记 dedupe_batch 在 records.json 里随原始层恢复）",
+    "knowledge-plane/index.sqlite": "kb 索引重建（既有流程，见知识库治理说明）",
+}
+
+
 def state_root() -> Path:
     return Path(os.environ.get("EVOLVING_PROFILE_STATE_ROOT") or Path.home() / ".evolving-profile")
 
