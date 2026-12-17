@@ -391,29 +391,49 @@ def already_adjudicated(meta_a: dict[str, Any], id_a: str, meta_b: dict[str, Any
     return None
 
 
+#: How deep :func:`mark_dependents_for_review` follows observations built on observations.
+REVIEW_CLOSURE_MAX_DEPTH = 10
+
+
 async def mark_dependents_for_review(
     conn, fq_table, *, bank_id: str, superseded_ids: list[str], batch_id: str
 ) -> list[str]:
     """E7: flag observations derived from a superseded source as needing review.
 
-    Only rows without an existing review mark are touched, so rollback (which removes the keys
-    for this batch) restores exactly the previous state.
+    Transitive (acceptance E7, 2026-12-17): an observation built on a flagged observation is
+    flagged too, down to :data:`REVIEW_CLOSURE_MAX_DEPTH` levels. The walk goes THROUGH
+    observations that already carry a review mark (their dependents still depend on the stale
+    value) but only rows without an existing mark are written, so rollback (which removes the
+    keys for this batch) restores exactly the previous state.
     """
     if not superseded_ids:
         return []
     now = datetime.now(UTC).isoformat()
     reason = "source superseded: " + ",".join(str(i) for i in superseded_ids[:5])
+    mu = fq_table("memory_units")
     rows = await conn.fetch(
-        f"UPDATE {fq_table('memory_units')} SET metadata = COALESCE(metadata, '{{}}'::jsonb) || "
-        f"jsonb_build_object('{META_NEEDS_REVIEW}', 'true', '{META_NEEDS_REVIEW_REASON}', $3::text, "
-        f"'{META_NEEDS_REVIEW_SINCE}', $4::text, '{META_NEEDS_REVIEW_BATCH}', $5::text) "
-        f"WHERE bank_id = $1 AND fact_type = 'observation' AND source_memory_ids && $2::uuid[] "
-        f"AND NOT (COALESCE(metadata, '{{}}'::jsonb) ? '{META_NEEDS_REVIEW}') RETURNING id",
+        f"""
+        WITH RECURSIVE dep(id, depth) AS (
+            SELECT id, 1 FROM {mu}
+            WHERE bank_id = $1 AND fact_type = 'observation' AND source_memory_ids && $2::uuid[]
+            UNION
+            SELECT o.id, dep.depth + 1 FROM {mu} o JOIN dep ON o.source_memory_ids @> ARRAY[dep.id]
+            WHERE o.bank_id = $1 AND o.fact_type = 'observation' AND dep.depth < $6
+        )
+        UPDATE {mu} SET metadata = COALESCE(metadata, '{{}}'::jsonb) ||
+            jsonb_build_object('{META_NEEDS_REVIEW}', 'true', '{META_NEEDS_REVIEW_REASON}', $3::text,
+                               '{META_NEEDS_REVIEW_SINCE}', $4::text, '{META_NEEDS_REVIEW_BATCH}', $5::text)
+        WHERE bank_id = $1 AND id IN (SELECT id FROM dep)
+          AND NOT (id = ANY($2::uuid[]))
+          AND NOT (COALESCE(metadata, '{{}}'::jsonb) ? '{META_NEEDS_REVIEW}')
+        RETURNING id
+        """,
         bank_id,
         [uuid.UUID(str(i)) for i in superseded_ids],
         reason[:500],
         now,
         batch_id,
+        REVIEW_CLOSURE_MAX_DEPTH,
     )
     return [str(r["id"]) for r in rows]
 
