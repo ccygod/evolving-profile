@@ -903,6 +903,50 @@ def _bool_like(text: str | None) -> bool:
     return bool(text) and bool(re.search(r"(^|[^a-z])(false|off|0|关)", str(text), re.I))
 
 
+def _count_lines(path: Path) -> int | None:
+    try:
+        with open(path, "rb") as handle:
+            return sum(1 for line in handle if line.strip())
+    except OSError:
+        return None
+
+
+def _count_pairs(db: Path) -> int | None:
+    try:
+        with sqlite3.connect(f"file:{db}?mode=ro", uri=True) as conn:
+            return int(conn.execute("select count(*) from pair_results").fetchone()[0])
+    except Exception:
+        return None
+
+
+def data_gates_projection(root: Path) -> list[dict]:
+    """数据门进度：需要攒够样本才启用的机制，当前样本数 / 门槛。读不到时 current 为 None（页面写“无数据文件”）。"""
+    try:
+        C, *_ = _utility_modules()
+        cfg = C.load_config()
+    except Exception:
+        return []
+    paths = {key: Path(C.resolve_path(cfg, key)) for key in ("credits_db", "shadow_log", "arbiter_export")}
+    router = cfg.get("policy_router") or {}
+    arbiter = cfg.get("arbiter") or {}
+    thompson = cfg.get("thompson_ranking") or {}
+    gates = [
+        {"id": "utility_replay_pairs", "name": "效用重放配对（每宿主）", "current": _count_pairs(paths["credits_db"]) if paths["credits_db"].exists() else None,
+         "threshold": int((cfg.get("report") or {}).get("min_samples_per_host") or 0), "unit": "对", "enables": "效用看板净胜率可下结论"},
+        {"id": "router_shadow", "name": "策略路由影子决策", "current": _count_lines(paths["shadow_log"]) if paths["shadow_log"].exists() else None,
+         "threshold": int(router.get("min_shadow_decisions_to_enable") or 0), "unit": "条", "enables": "K7 策略路由（现为影子，开关 policy_router.enabled=" + str(bool(router.get("enabled"))).lower() + "）"},
+        {"id": "arbiter_labels", "name": "仲裁标注", "current": _count_lines(paths["arbiter_export"]) if paths["arbiter_export"].exists() else None,
+         "threshold": int(arbiter.get("min_labels_to_train") or 0), "unit": "条", "enables": "K8 仲裁器训练（开关 arbiter.enabled=" + str(bool(arbiter.get("enabled"))).lower() + "）"},
+    ]
+    gates.append({"id": "thompson_gate", "name": "汤普森排序净胜门", "current": 1 if thompson.get("gate_open") else 0, "threshold": 1, "unit": "（门是否打开）",
+                  "enables": "K5 逐条效用排序（开关 thompson_ranking.enabled=" + str(bool(thompson.get("enabled"))).lower() + "，requires_net_gate=" + str(bool(thompson.get("requires_net_gate"))).lower() + "）"})
+    for gate in gates:
+        cur, thr = gate["current"], gate["threshold"]
+        gate["progress"] = None if cur is None or not thr else round(min(1.0, cur / thr), 3)
+        gate["reached"] = bool(cur is not None and thr and cur >= thr)
+    return gates
+
+
 def switches_projection(root: Path | None = None, registry: dict | None = None) -> dict:
     """每个机制登记的开关：名称、当前值、默认值、所属机制、说明、回退办法。密钥与连接串不出。"""
     root = root or state_root()
@@ -967,7 +1011,7 @@ def switches_projection(root: Path | None = None, registry: dict | None = None) 
             row["source"] = "尚未接线"
         rows.append(row)
     counts = Counter(r["type"] for r in rows)
-    return ok(rows=rows, counts={"total": len(rows), **dict(counts), "set": sum(1 for r in rows if r["is_set"])},
+    return ok(rows=rows, data_gates=data_gates_projection(root), counts={"total": len(rows), **dict(counts), "set": sum(1 for r in rows if r["is_set"])},
               sources_checked=[label for label, _ in sources if not label.startswith("状态服务")],
               note="只读：当前值来自 API 环境文件、检索模型环境文件、LaunchAgent 的环境变量与部署的配置文件；宿主侧自己的环境变量不在这里读取，未设置按默认处理。含 KEY/TOKEN/URL 等字样的项一律不出值。")
 

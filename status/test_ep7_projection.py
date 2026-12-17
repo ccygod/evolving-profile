@@ -444,6 +444,22 @@ class SwitchesProjectionTest(unittest.TestCase):
     def test_route_is_registered(self):
         self.assertIn("/api/ep7/switches", ep7.ROUTES)
 
+    def test_data_gates_count_samples_against_thresholds(self):
+        saved = os.environ.get("EVOLVING_PROFILE_STATE_ROOT")
+        os.environ["EVOLVING_PROFILE_STATE_ROOT"] = str(self.root)
+        try:
+            write(self.root / "eval/utility/router-shadow.jsonl", "{}\n{}\n\n{}\n")
+            gates = {g["id"]: g for g in ep7.data_gates_projection(self.root)}
+        finally:
+            if saved is None:
+                os.environ.pop("EVOLVING_PROFILE_STATE_ROOT", None)
+            else:
+                os.environ["EVOLVING_PROFILE_STATE_ROOT"] = saved
+        self.assertEqual(gates["router_shadow"]["current"], 3)
+        self.assertFalse(gates["router_shadow"]["reached"])
+        self.assertIsNone(gates["arbiter_labels"]["current"])
+        self.assertIsNone(gates["arbiter_labels"]["progress"])
+
 
 class UtilityProjectionTest(unittest.TestCase):
     def fake_modules(self, pairs):
