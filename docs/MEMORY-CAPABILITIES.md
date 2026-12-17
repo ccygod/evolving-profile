@@ -85,6 +85,18 @@ Implementation: [preference extraction](../guidance/extract_raw_preference_candi
 [preference UI](../console/src/components/preference-view.tsx) and
 [dimension/model graph](../console/src/lib/preference-graph.ts).
 
+## Additions from 7.0: supersession, annotation and preference tiers
+
+- **Facts have a life cycle.** The 7.0 supersession chain lets a new value supersede an old one: the old record points to the new one, default retrieval hides the old value, and history questions open it with `include_superseded` or `as_of`.
+  Every memory carries a source level (stated by the user, confirmed by the user, system-inferred, assistant statement not confirmed by the user, external-text paraphrase, legacy data); a paraphrase never gains rank and a newer statement of lower authority cannot supersede an older one of higher authority.
+  Raw records are append-only and never physically deleted. The capability is behind a switch and off by default in code; see the [configuration reference](CONFIG-REFERENCE.md).
+- **Recall annotates instead of rejecting wholesale.** When enabled, low-relevance candidates are kept and ranked after the rest, each with confidence, source level, time, downgrade reason and a supersession or conflict note;
+  confidence is an annotation combining literal relevance and source, **not a correctness score**, and the choice is left to the model that uses it.
+- **Preferences have three scope tiers.** Stable (across projects), situational (per project or task), transient (one session, never stored); an inferred preference needs two or more independent signals to enter the stable tier,
+  and goes to the situational tier when in doubt. Beyond the original five dimensions the governance view also labels "autonomy and delegation", "epistemics and anti-sycophancy" and "mode switching and hard red lines" (the original category field is unchanged and the labels are absent from read results by default).
+  "Forget X" and explicit user prohibitions can be returned separately as "hard predicates". A compensation rule written to correct one assistant's past failure names its target assistant.
+- For measurements and the evidence boundary see [CHANGELOG-7.0.md](../CHANGELOG-7.0.md#证据边界).
+
 ## Agent memory: from execution evidence to reusable experience
 
 | Record or workflow | What it preserves | Reuse boundary |

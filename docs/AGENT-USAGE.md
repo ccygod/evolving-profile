@@ -111,6 +111,28 @@ is mandatory, and missing feedback must not break the existing memory pipeline. 
 an exposed write tool, genuine identity, scope and user authorization; otherwise keep it as a local
 task artifact, not a silently inserted fact or installed Skill.
 
+## From 7.0: how to read recall and preference results
+
+This describes 7.0 behaviour; whether your deployment has it enabled is shown by the actual response (see the [configuration reference](CONFIG-REFERENCE.md)).
+
+- **Candidates are annotated, not rejected wholesale.** With the `annotate` mode on, each candidate from `user_recall` and `user_research` carries a confidence (high / medium / low),
+  a source level, a time, a downgrade reason and a supersession or conflict note; the header gives the confidence distribution and says so when everything is low. **Low confidence is not "wrong"**:
+  it only means the literal relevance is low, so the candidate may be a synonym or semantically related, or unrelated. Check subject, scope, time and version before using it,
+  and read the original with `read_source` when a specific value or wording is needed. Source levels such as "assistant statement, not confirmed by the user", "external-text paraphrase"
+  and "legacy data, source not labelled" are clues only, never something the user said.
+- **Superseded old values are hidden by default.** For "what was it before" or "when did it change" pass `include_superseded: true`, and the result states what superseded what.
+  For "the state at a given moment" pass `as_of` (ISO time such as `2026-11-01` or `2026-11-01T12:00:00+08:00`; a bare date means 23:59:59+08:00 that day); only records known then and not yet superseded come back.
+  `as_of` relies on the memory's own time fields, so a memory without one is not guaranteed to be placed correctly. Both parameters work on `user_recall` and `user_research`.
+- **A page can hold dozens of items.** The first page holds up to 60 (`max_results` is capped at 60), clearly larger than in 6.2. Do not treat them all as conclusions: start with high confidence, then page on demand (`read_research`) or read the original.
+  **An empty result now means there really were no candidates**; the "found but rejected by the gate" case no longer exists. Absence from the bank still must not be written up as "the user has no such thing"; state the scope searched.
+- **Preferences have tiers and scopes.** A preference is stable (across projects), situational (per project or task) or transient (one session, never stored); each carries conditions and exceptions, so apply it by its conditions and never across domains;
+  life-related preferences should not be carried into coding tasks. Candidate preferences are expanded in full by relevance to this turn and the rest are listed only by id and conditions; read one by id with `read_preference_unit` when needed.
+  When governance fields are on in a deployment, each preference also carries `governance` (short statement, conditions, exceptions, scope, tier, dimension, evidence strength, confirmation time, ...),
+  and the top level may carry `hard_predicates` ("forget X" and explicit user prohibitions): these must be obeyed regardless of relevance.
+  A compensation rule written to correct one assistant's past failure names its target assistant and need not hold for another. Preferences remain advisory and authorise no action.
+- **The tool set is unchanged.** The exposed tools keep their names and parameters; only the recall tools gained `include_superseded` and `as_of`.
+  `[[TBD-AT-RELEASE: tool convergence final state]]`
+
 ## Copyable operating request
 
 ```text

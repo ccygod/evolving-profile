@@ -10,7 +10,7 @@ Source-linked memory about you, how you work, and how your agent gets things don
 
 **Multi-dimensional evidence distillation · Five-dimensional preferences · Reusable agent experience · Observable execution**
 
-[Quick start](#ep-quick-start) · [How it works](#ep-how-it-works) · [Agent installation](#ep-agent-setup) · [Release status](docs/RELEASE-LEDGER.md)
+[Quick start](#ep-quick-start) · [How it works](#ep-how-it-works) · [Agent installation](#ep-agent-setup) · [Release status](RELEASE-LEDGER.md)
 
 </div>
 
@@ -221,7 +221,13 @@ guarantee that every old memory is correct or every future task will improve.
 
 ## Maturity at a glance
 
-**6.2.2 is the current release; platform-specific validation boundaries remain explicit.**
+**This is EP [[TBD-AT-RELEASE: version]]; platform-specific validation boundaries remain explicit.**
+
+7.0 concentrates on "does the memory we deliver help, and can we measure whether a change is good". The read path moves from "relevance gate rejects" to "annotate, do not reject"; the write path gains a supersession chain and source authority;
+a self-built memory-side evaluation and statistical admission are added; and every mechanism that "decides for the model" is listed in a mechanism registry behind a switch. **Everything new sits behind a switch, so updating the code alone does not change existing runtime behaviour;
+mechanisms the data cannot yet show to help are off by default.** For the full content and the evidence boundary see [CHANGELOG-7.0.md](../CHANGELOG-7.0.md), the [7.0 architecture](ARCHITECTURE-v7.md),
+the [configuration reference](CONFIG-REFERENCE.md) and the [evaluation guide](EVALUATION.md). Every measured number comes from the author's single-user machine and a self-built bank and cannot be extrapolated.
+
 
 6.2 adds **storage governance**: memory that retrieval never uses stops taking vector-index space, raw logs stop growing without bound, and every saving is reversible (see [Storage that stays small](#ep-storage)).
 - **Hot/warm tiering** of low-value and duplicate memories (`v6/memory_tiering.py`), **half-precision embeddings** (`halfvec`, migration `f3a4b5c6d7e8`), a temporal-link cap matched to what retrieval reads, and **compressed, verified archiving** of old tool-call events (`v6/events_retention.py`).
@@ -240,9 +246,8 @@ It builds on 6.1, the unified v6 architecture with cross-platform adaptive runti
 EP is developed on top of [Hindsight](https://github.com/vectorize-io/hindsight); see [NOTICE.md](NOTICE.md). Full notes: [CHANGELOG-6.2.md](CHANGELOG-6.2.md) · [CHANGELOG-6.1.md](CHANGELOG-6.1.md) · [CHANGELOG-6.0.md](CHANGELOG-6.0.md) · Architecture: [docs/ARCHITECTURE-v6.md](docs/ARCHITECTURE-v6.md) · Earlier 5.1 notes: [CHANGELOG-5.1.md](CHANGELOG-5.1.md).
 
 Product version comes from [VERSION](VERSION); channel/build metadata comes from
-the checked [release manifest](config/release-manifest.json). The current 6.2.2
-documentation and code are on `main` and the [`release/6.2.0` branch](https://github.com/gtkj/evolving-profile/tree/release/6.2.0)
-(tag [`v6.2.2`](https://github.com/gtkj/evolving-profile/releases/tag/v6.2.2), mirrored on [`ccygod/evolving-profile`](https://github.com/ccygod/evolving-profile)).
+the checked [release manifest](config/release-manifest.json). The branch and tag that hold
+the current documentation and code are recorded in the [release ledger](RELEASE-LEDGER.md): `[[TBD-AT-RELEASE: release branch and tag]]`; mirrored on [`ccygod/evolving-profile`](https://github.com/ccygod/evolving-profile).
 
 | Area | Current evidence | Still needs validation |
 | --- | --- | --- |
@@ -428,15 +433,14 @@ and `... diff before.json after.json` measure your own bank on frozen questions.
 **Installing this candidate?** Start with [candidate setup](docs/CANDIDATE-SETUP.md).
 **Agent reading this repository:** installation alone is not usage; read
 [the Agent operating guide](docs/AGENT-USAGE.md) before choosing memory tools.
-This checkout is the **6.2.2** release line. The product version is read from
-[VERSION](VERSION), and the current documentation branch is `release/6.2.0`
-(mirrored on `main`); older `v5.1.x` tags are historical archives only.
+The product version is read from [VERSION](VERSION);
+older `v5.1.x` tags are historical archives only.
 
 ### First-run acceptance path
 
 For a complete local run, treat these as separate gates:
 
-1. **Build:** run the installer and confirm it reports `EP 6.2.2` from `VERSION`.
+1. **Build:** run the installer and confirm the version it reports from `VERSION` is the one you meant to install.
 2. **API:** start port `8888` and require `curl --fail http://127.0.0.1:8888/health`.
 3. **Controller:** start port `12079` and require `curl --fail http://127.0.0.1:12079/v1/status`.
 4. **Console:** start port `9999`, open the selected language route, create or select your own Bank, and click through the health/configuration pages.
@@ -538,7 +542,7 @@ your own credentials are still required.
 | **Doubao Work** | Review the actual plugin setup, select it for this task and follow the operating guide; do not claim a Skill guarantees every-turn execution. |
 
 Repository provenance: `https://github.com/gtkj/evolving-profile` (mirror: `https://github.com/ccygod/evolving-profile`).
-Use `main` or the current `release/6.2.0` branch (or a named verified archive); do not silently
+Use `main` or the current release branch or tag (or a named verified archive); do not silently
 substitute older `v5.1.x` tags without comparing their commit and manifest.
 **[Copy the full per-host prompts, including Hermes](docs/AGENT-SETUP.md).**
 They specify backup/merge, absolute paths, real health/UI/tool/capture acceptance,
@@ -604,7 +608,7 @@ the same configuration.** Verify the effective profile before claiming changes a
 
 Product version: [`VERSION`](VERSION). Current release status, actual checks,
 dependency risks and known limits belong in the [candidate notes](docs/RELEASE-NOTES-5.1.4.md)
-and [release ledger](docs/RELEASE-LEDGER.md), not in a permanently duplicated badge.
+and [release ledger](RELEASE-LEDGER.md), not in a permanently duplicated badge.
 See the [dependency risk disposition](docs/DEPENDENCY-RISKS.md) for the distinct
 production-classified and full-workspace audit results and retained RC risks.
 
@@ -621,6 +625,7 @@ ownership, Git commit identity and upstream acknowledgment remain distinct.
 - [Local setup and rollback](docs/LOCAL-SETUP.md) · [API configuration](api/README.md)
 - [Deployment](docs/DEPLOYMENT.md) · [Host setup](docs/HOST-SETUP.md) · [Agent requests](docs/AGENT-SETUP.md)
 - [Agent operating guide](docs/AGENT-USAGE.md) · [Candidate setup](docs/CANDIDATE-SETUP.md)
+- [Changelog (7.0)](../CHANGELOG-7.0.md) · [Architecture (v7)](ARCHITECTURE-v7.md) · [Configuration reference](CONFIG-REFERENCE.md) · [Evaluation guide](EVALUATION.md)
 - [Changelog (6.2)](CHANGELOG-6.2.md) · [Changelog (6.1)](CHANGELOG-6.1.md) · [Changelog (6.0)](CHANGELOG-6.0.md) · [Architecture (v6)](docs/ARCHITECTURE-v6.md) · [Earlier 5.1 notes](CHANGELOG-5.1.md)
 - [Source-of-truth map](config/source-of-truth.json) · [Security policy](SECURITY.md)
 

@@ -361,6 +361,29 @@ PostgreSQL 单独用数据库客户端/DBA 或匹配版本的 `pg_dump` 备份�
 已安装的旧 5.1.x 与暂存的 5.1.4 候选版存在差异可以正常；本机状态审计为显式选择的集成检查
 （`EP_TEST_LIVE_STATE_AUDIT=1`），不能为了过测试擅改运行状态。
 
+## 升级到 7.0
+
+7.0 的所有新行为都挂开关，**只更新代码不会改变你现有的运行行为**。建议按下面的顺序，一次只开一类，每开一类就跑一次[自建评测](EVALUATION-中文.md)。
+
+1. **先备份**：按上面第 8 节备份状态目录与数据库。7.0 新增的状态都在状态目录下（评测结果、回执轨迹、信号表、效用信用库、知识库 bundle 等），不改现有表结构。
+2. **同步代码**：把新代码放到你的安装目录。如果你的运行目录与源码目录分开，先用 `python3 scripts/release-parity.py` 核对差异，再同步；
+   运行中的 MCP 与 API 进程要重启才会加载新代码。
+3. **数据库迁移**：只有一个迁移文件 `a7c1d2e3f4b5`，它把 6.2.3 用独立 SQL 加的取代列纳入迁移链，**幂等**（`IF NOT EXISTS`），已有这些列的库执行它不改变任何东西，降级是空操作。
+   已有生产库记录的迁移版本号可能本来就落后于代码，执行前先核对当前版本；如果你确认库里已经有 `superseded_by_id` 与 `supersession_scope` 两列，也可以暂不执行。
+   新装的库会自动带上这些列。前瞻意图与主动决策的两份 DDL（`events/ddl/002_*.sql`、`003_*.sql`）只在启用对应功能时才需要。
+4. **配置**：新装直接用随附的 `config/recall-policy.json`（`delivery.mode` 为 `annotate`，召回返回更多带标注的候选，体积约为 6.2 的 6 倍）。
+   **已有安装的配置如果没有 `delivery` 段，仍是旧行为**；想用新读路径就把随附配置里的 `delivery` 段并进你的配置，想回到旧行为就删掉这一段。
+5. **逐项启用写路径与检索开关**（API 环境文件，改后重启 API 与 worker）：先 `EVOLVING_PROFILE_API_MEMORY_SUPERSESSION_ENABLED=true`，
+   再按需 `EVOLVING_PROFILE_API_RECALL_CJK_BM25`、`..._RECALL_VALUE_CHANNEL`、`..._RECALL_SEMANTIC_EXACT`、`..._RECALL_FUSION_WEIGHTS`、`..._MENTAL_MODEL_ENTRIES`。
+   每个开关的作用与关掉的后果见 [CONFIG-REFERENCE-中文.md](CONFIG-REFERENCE-中文.md)。检索类开关的收益是**离线估算**，上线后请用你自己的题库复测。
+6. **存量回填是单独的、手动的步骤**：重复记忆的取代标记、冲突对的模型裁决、偏好存量清理、失败旧账清理都有命令行工具，**默认 dry-run，不加 `--apply` 不写库**，
+   分批、可断点续跑、可按批回退。先看 dry-run 报告和预估 token，再决定要不要执行；它们会消耗后台模型预算（见统一入口与预算护栏）。
+7. **后台模型调用**：进程外的脚本现在一律走统一入口，预算触线时后台调用会被拒绝（退出码 75，重跑即续）。
+   自己写的、直连模型接口的脚本会被守门测试发现；请改用 `guidance/llm_budget_guard.py` 的 `call_model`。
+8. **备份知识库**：`scripts/backup-kb-bundles.py` 把知识平面挂载的各个 git 仓库打成 bundle 放进日常备份；`ep-health-watch.py` 会检查它的状态文件。
+9. **回退**：关掉对应开关并重启；批量写入用各工具的 `--rollback <批号>`；`delivery` 段删掉即回 `legacy`。数据库迁移不需要回退（降级是空操作）。
+10. 记忆侧评测的门禁钩子**不会自动安装**，需要时参考 [EVALUATION-中文.md](EVALUATION-中文.md) 第 7 节。
+
 ## 计日时区
 
 EP 统一按 Asia/Shanghai 计日（"今天/本周"、预算日切、注入模型的当前时间）；存储仍用带时区时间戳。可用环境变量 `EVOLVING_PROFILE_TZ` 覆盖。不依赖系统时区；launchd 的 `StartCalendarInterval` 仍按系统时区触发，需按系统时区换算。

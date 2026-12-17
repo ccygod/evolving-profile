@@ -427,3 +427,31 @@ uploader. Leave cloud disabled when not chosen; do not start cloud jobs from
 that prefilled state. An installed prior 5.1.x runtime may legitimately differ
 from a staged 5.1.4 candidate checkout: the live source-of-truth integration audit is opt-in
 (`EP_TEST_LIVE_STATE_AUDIT=1`), not permission to mutate live state to pass tests.
+
+## Upgrading to 7.0
+
+Everything new in 7.0 sits behind a switch, so **updating the code alone does not change how your installation behaves**. Enable one group at a time, in the order below, and run the [self-built evaluation](EVALUATION.md) after each.
+
+1. **Back up first**: back up the state directory and the database as in section 8 above. Everything new in 7.0 lives under the state directory (evaluation results, turn traces, the signal table, the utility credit store, knowledge-base bundles) and no existing table structure changes.
+2. **Sync the code** into your installation directory. If your runtime directory is separate from the source directory, compare with `python3 scripts/release-parity.py` before syncing;
+   running MCP and API processes must be restarted to load the new code.
+3. **Database migration**: there is exactly one migration file, `a7c1d2e3f4b5`. It brings the supersession columns that 6.2.3 added with a stand-alone SQL script into the migration chain; it is **idempotent** (`IF NOT EXISTS`),
+   changes nothing on a database that already has the columns, and its downgrade is a no-op. The migration version recorded in an existing production database may already lag the code, so check the current version first;
+   if you have confirmed that `superseded_by_id` and `supersession_scope` already exist you may postpone it. A fresh database gets the columns automatically.
+   The two DDL files for forward intents and proactive decisions (`events/ddl/002_*.sql`, `003_*.sql`) are needed only when that feature is enabled.
+4. **Configuration**: a fresh install can use the shipped `config/recall-policy.json` (`delivery.mode` is `annotate`; recall returns more annotated candidates, about 6 times the payload of 6.2).
+   **An existing installation whose config has no `delivery` section keeps the old behaviour**; merge the shipped `delivery` section into your config to use the new read path, or delete it to go back.
+5. **Enable write-path and retrieval switches one by one** (API environment file; restart the API and workers afterwards): first `EVOLVING_PROFILE_API_MEMORY_SUPERSESSION_ENABLED=true`,
+   then as needed `EVOLVING_PROFILE_API_RECALL_CJK_BM25`, `..._RECALL_VALUE_CHANNEL`, `..._RECALL_SEMANTIC_EXACT`, `..._RECALL_FUSION_WEIGHTS`, `..._MENTAL_MODEL_ENTRIES`.
+   What each does and what turning it off means is in [CONFIG-REFERENCE.md](CONFIG-REFERENCE.md). The gain from the retrieval switches is an **offline estimate**; re-measure with your own question bank after enabling.
+6. **Back-filling existing data is a separate manual step**: supersession marks for duplicate memories, model verdicts on conflicting pairs, preference clean-up and failed-ledger clean-up each have a command-line tool.
+   **They are dry-run by default and write nothing without `--apply`**, work in batches, resume from a checkpoint and roll back per batch. Read the dry-run report and the token estimate first; they spend background model budget (see the unified entry and the budget guard).
+7. **Background model calls**: scripts outside the API process now go through one entry, and a background call is refused when the budget is exhausted (exit code 75, rerun to resume).
+   A script of your own that calls a model endpoint directly is caught by the guard test; switch it to `call_model` in `guidance/llm_budget_guard.py`.
+8. **Knowledge-base backup**: `scripts/backup-kb-bundles.py` packs each git repository mounted in the knowledge plane into a bundle for the daily backup; `ep-health-watch.py` checks its status file.
+9. **Rollback**: turn the switch off and restart; use `--rollback <batch>` on the batch tools; delete the `delivery` section to return to `legacy`. The migration needs no rollback (its downgrade is a no-op).
+10. The commit-gate hook for the memory-side evaluation is **never installed automatically**; see section 7 of [EVALUATION.md](EVALUATION.md) if you want it.
+
+## Day-boundary time zone
+
+EP counts days in Asia/Shanghai throughout ("today" and "this week", the budget day cut, and the current time injected into the model); stored timestamps still carry their zone. The environment variable `EVOLVING_PROFILE_TZ` overrides it. The system time zone is not consulted; launchd's `StartCalendarInterval` still fires in the system zone, so convert accordingly.
