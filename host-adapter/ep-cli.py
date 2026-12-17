@@ -1,0 +1,219 @@
+#!/usr/bin/env python3
+"""ep：EP 本机命令行（EP 7.0 T4）。低频管理操作从 MCP 挪到这里，内部转调现有脚本或函数。
+
+  ep find <问题> [--kinds fact,kb] [--exhaustive] [--json]   与 MCP ep_find 相同的统一检索（调试/人工核对用）
+  ep read <id> [--section S] [--cursor N] [--json]           与 MCP ep_read 相同
+  ep status [topic] [--json]                                 与 MCP ep_status 相同（overview/kb/catalog/receipt…）
+  ep route <问题>                                            只看路由器判定（不检索、不联网）
+  ep guide [--contract]                                      记忆使用说明书（read_memory_instructions）/ 四入口契约
+  ep ledger [--action read|stale_refs] [--days N]            知识库规则台账（kb_ledger）
+  ep reflect [--days N]                                      知识库反思报告（kb_reflect）
+  ep kb-status                                               知识库状态（kb_status）
+  ep surface                                                 当前宿主的工具暴露方式（legacy/both/facade）与来源
+  ep tools [--mode legacy|both|facade] [--governed]          列出该暴露方式下的工具与占用估算
+  ep kb …          -> kb-governance.py          ep mechanisms … -> mechanism-registry.py
+  ep tiers …       -> model-tiers.py            ep eval …       -> memory-eval.py
+  ep utility …     -> utility-report.py         ep flywheel …   -> flywheel-report.py
+  ep signals …     -> outcome-signals.py        ep kb-quality … -> kb-method-quality.py
+  ep friction …    -> mine-friction.py          ep replay …     -> meta-replay.py
+转调的子命令参数原样透传（例如 ep mechanisms check、ep eval run --label x --group dev）。
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+PASSTHROUGH = {
+    "kb": ("kb-governance.py", "知识库治理报告（report/deps/drift/zero/signals/cadence/ledger/contradictions/ack/undo）"),
+    "mechanisms": ("mechanism-registry.py", "机制登记（list/check/sunset/renew/export-delivery）"),
+    "tiers": ("model-tiers.py", "模型分档（tier/normalize/section/calibrate/review/monthly…）"),
+    "eval": ("memory-eval.py", "记忆侧评测（validate/run/noise/compare）"),
+    "utility": ("utility-report.py", "效用报告"),
+    "flywheel": ("flywheel-report.py", "飞轮体检"),
+    "signals": ("outcome-signals.py", "结果信号表（extract/query/stats/root-cause）"),
+    "kb-quality": ("kb-method-quality.py", "方法论质量五项度量"),
+    "friction": ("mine-friction.py", "从历史对话挖摩擦信号（默认 dry-run）"),
+    "replay": ("meta-replay.py", "知识库规则回放（会调用模型的选项由该脚本自己的开关控制）"),
+}
+# 被从 MCP 挪走（或在 facade 模式下不再列出）的工具 -> 命令行
+MOVED_TOOLS = {"kb_ledger": "ep ledger", "kb_reflect": "ep reflect", "read_memory_instructions": "ep guide",
+               "kb_status": "ep kb-status", "memory_check": "ep route", "catalog_list": "ep status catalog"}
+
+
+def _setup_path():
+    for p in (str(HERE), os.environ.get("EVOLVING_PROFILE_GUIDANCE_SRC") or str(HERE.parent / "guidance")):
+        if p not in sys.path:
+            sys.path.insert(0, p)
+
+
+def _print(value, as_json: bool):
+    if as_json or not isinstance(value, dict):
+        print(json.dumps(value, ensure_ascii=False, indent=2, default=str))
+        return
+    print(f"outcome: {value.get('outcome')}")
+    for item in value.get("items") or []:
+        head = " ".join(str(item.get(k)) for k in ("n", "kind", "id") if item.get(k) is not None)
+        tail = " ".join(f"{k}={item[k]}" for k in ("confidence", "time", "status") if item.get(k))
+        print(f"  [{head}] {tail}")
+        text = item.get("preview") or item.get("text")
+        if text:
+            print("     " + str(text).replace("\n", " ")[:160])
+    if value.get("coverage"):
+        print("coverage: " + json.dumps(value["coverage"], ensure_ascii=False, default=str)[:600])
+    for hint in value.get("next") or []:
+        print("next: " + json.dumps(hint, ensure_ascii=False)[:200])
+    for key in ("contract", "sections"):
+        if value.get(key):
+            print(f"{key}: " + (value[key] if isinstance(value[key], str) else json.dumps(value[key], ensure_ascii=False, default=str)[:2000]))
+
+
+def _mcp():
+    _setup_path()
+    import evolving_profile_controller_mcp as mcp  # noqa: E402 — 与 MCP 同一份实现
+    return mcp
+
+
+def _facade(entry: str, args: dict, verbose=False):
+    mcp = _mcp()
+    from lib import tool_facade
+    from lib.tool_facade_surface import contract_text
+    return tool_facade.dispatch(entry, args, mcp._facade_backend(), verbose=verbose, surface=mcp._tool_surface(),
+                                contract_text=contract_text(), research_exists=mcp._research_exists)
+
+
+def cmd_find(ns):
+    args = {"query": " ".join(ns.query)}
+    if ns.kinds:
+        args["kinds"] = ns.kinds.split(",")
+    if ns.exhaustive:
+        args["exhaustive"] = True
+    if ns.limit:
+        args["limit"] = ns.limit
+    _print(_facade("ep_find", args, ns.verbose), ns.json)
+
+
+def cmd_read(ns):
+    args = {"id": ns.id}
+    if ns.section:
+        args["section"] = ns.section
+    if ns.cursor is not None:
+        args["cursor"] = ns.cursor
+    _print(_facade("ep_read", args, ns.verbose), ns.json)
+
+
+def cmd_status(ns):
+    args = {"topic": ns.topic or "overview"}
+    if ns.check_id:
+        args["check_id"] = ns.check_id
+    _print(_facade("ep_status", args, ns.verbose), ns.json)
+
+
+def cmd_route(ns):
+    _setup_path()
+    from lib.tool_router import route
+    print(json.dumps(route(" ".join(ns.query)), ensure_ascii=False, indent=2))
+
+
+def cmd_guide(ns):
+    _setup_path()
+    if ns.contract:
+        from lib.tool_facade_surface import contract_text
+        print(contract_text())
+        return
+    from mcp_runtime import read_memory_instructions
+    value = read_memory_instructions()
+    print(value.get("detail") or value.get("core") if not ns.json else json.dumps(value, ensure_ascii=False, indent=2))
+
+
+def _kb(name, args):
+    mcp = _mcp()
+    return mcp._kb_call(name, args)
+
+
+def cmd_ledger(ns):
+    print(json.dumps(_kb("kb_ledger", {"action": ns.action, "days": ns.days}), ensure_ascii=False, indent=2, default=str))
+
+
+def cmd_reflect(ns):
+    print(json.dumps(_kb("kb_reflect", {"days": ns.days}), ensure_ascii=False, indent=2, default=str))
+
+
+def cmd_kb_status(ns):
+    print(json.dumps(_kb("kb_status", {}), ensure_ascii=False, indent=2, default=str))
+
+
+def cmd_surface(ns):
+    _setup_path()
+    from lib.tool_facade_surface import resolve_surface
+    print(json.dumps(resolve_surface(), ensure_ascii=False, indent=2))
+
+
+def cmd_tools(ns):
+    mcp = _mcp()
+    from lib.tool_facade_surface import apply_surface, instructions_for, surface_footprint
+    from lib.host_integration.policy import READ_TOOLS, INBOX_WRITE_TOOLS
+    mode = ns.mode or mcp._tool_surface()["mode"]
+    tools = apply_surface(mcp._advertised_tool_list(), mode)
+    if ns.governed:
+        tools = [t for t in tools if t["name"] in READ_TOOLS | INBOX_WRITE_TOOLS]
+    tools = mcp._with_verbose_option(tools)
+    text = instructions_for(mode, mcp.GUIDANCE_INSTRUCTIONS)
+    print(json.dumps({"mode": mode, "governed": ns.governed, "names": [t["name"] for t in tools],
+                      "footprint": surface_footprint(tools, text)}, ensure_ascii=False, indent=2))
+
+
+def build_parser():
+    parser = argparse.ArgumentParser(prog="ep", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = parser.add_subparsers(dest="cmd", metavar="子命令")
+    p = sub.add_parser("find", help="统一检索（同 ep_find）")
+    p.add_argument("query", nargs="+"); p.add_argument("--kinds"); p.add_argument("--exhaustive", action="store_true")
+    p.add_argument("--limit", type=int); p.add_argument("--json", action="store_true"); p.add_argument("--verbose", action="store_true")
+    p.set_defaults(fn=cmd_find)
+    p = sub.add_parser("read", help="按 id 读原文（同 ep_read）")
+    p.add_argument("id"); p.add_argument("--section"); p.add_argument("--cursor")
+    p.add_argument("--json", action="store_true"); p.add_argument("--verbose", action="store_true")
+    p.set_defaults(fn=cmd_read)
+    p = sub.add_parser("status", help="看现状（同 ep_status）")
+    p.add_argument("topic", nargs="?"); p.add_argument("--check-id"); p.add_argument("--json", action="store_true")
+    p.add_argument("--verbose", action="store_true"); p.set_defaults(fn=cmd_status)
+    p = sub.add_parser("route", help="只看路由器判定"); p.add_argument("query", nargs="+"); p.set_defaults(fn=cmd_route)
+    p = sub.add_parser("guide", help="记忆使用说明书 / 四入口契约（原 read_memory_instructions）")
+    p.add_argument("--contract", action="store_true"); p.add_argument("--json", action="store_true"); p.set_defaults(fn=cmd_guide)
+    p = sub.add_parser("ledger", help="知识库规则台账（原 kb_ledger 读）")
+    p.add_argument("--action", default="read", choices=["read", "stale_refs"]); p.add_argument("--days", type=int, default=180)
+    p.set_defaults(fn=cmd_ledger)
+    p = sub.add_parser("reflect", help="知识库反思报告（原 kb_reflect）"); p.add_argument("--days", type=int, default=30)
+    p.set_defaults(fn=cmd_reflect)
+    p = sub.add_parser("kb-status", help="知识库状态（原 kb_status）"); p.set_defaults(fn=cmd_kb_status)
+    p = sub.add_parser("surface", help="当前宿主的工具暴露方式"); p.set_defaults(fn=cmd_surface)
+    p = sub.add_parser("tools", help="列出工具与占用估算")
+    p.add_argument("--mode", choices=["legacy", "both", "facade"]); p.add_argument("--governed", action="store_true")
+    p.set_defaults(fn=cmd_tools)
+    for name, (script, desc) in PASSTHROUGH.items():
+        p = sub.add_parser(name, help=f"{desc}（转调 {script}）", add_help=False)
+        p.add_argument("rest", nargs=argparse.REMAINDER)
+        p.set_defaults(fn=None, script=script)
+    return parser
+
+
+def main(argv=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if argv and argv[0] in PASSTHROUGH:
+        script = HERE / PASSTHROUGH[argv[0]][0]
+        return subprocess.call([sys.executable, str(script), *argv[1:]], cwd=str(HERE))
+    parser = build_parser()
+    ns = parser.parse_args(argv)
+    if not getattr(ns, "fn", None):
+        parser.print_help()
+        return 0
+    ns.fn(ns)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
