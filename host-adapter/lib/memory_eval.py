@@ -61,6 +61,21 @@ def default_results_dir() -> Path:
     return eval_root() / "results"
 
 
+def resolve_bank(arg: str | None) -> Path:
+    """--bank 既可以是文件路径，也可以是状态目录下附加题库的名字（inventory-v1 → <eval_root>/inventory-v1.jsonl）。"""
+    if not arg:
+        return default_bank_path()
+    path = Path(arg).expanduser()
+    if path.is_file():
+        return path
+    if "/" not in arg and not arg.startswith("."):
+        for name in (arg, arg + ".jsonl"):
+            candidate = eval_root() / name
+            if candidate.is_file():
+                return candidate
+    return path
+
+
 # ---------------------------------------------------------------- 题库读取与校验
 
 def _is_str_list(value) -> bool:
@@ -294,7 +309,32 @@ def superseded_needles(cands: list[dict], must_not: list, as_of: str | None) -> 
     return found, unlinked
 
 
-def judge(question: dict, read: dict, *, source_aliases: dict | None = None, derived_aliases: dict | None = None) -> dict:
+def is_inventory(question: dict) -> bool:
+    """盘点题：题库显式标 qtype=inventory，或标准答案以"盘点"开头，或题号以 inv- 开头。判分只看集合召回。"""
+    exp = question.get("expected") or {}
+    return (question.get("qtype") == "inventory" or str(exp.get("answer") or "").startswith("盘点")
+            or str(question.get("id") or "").startswith("inv-"))
+
+
+def is_state_reversal(question: dict) -> bool:
+    return question.get("qtype") == "state_reversal" or str(question.get("id") or "").startswith("sr-")
+
+
+def _needle_label(needle) -> str:
+    return needle if isinstance(needle, str) else "|".join(needle["any"])
+
+
+def _old_value_top5(cands: list[dict], must_include: list, must_not: list) -> bool | None:
+    """状态反转的第二口径（E1）：前 5 名里出现旧值字面、却没有新值字面，算答旧值。"""
+    if not must_not:
+        return None
+    top = _norm("\n".join(str(c.get("text") or "") for c in cands[:5]))
+    old = any(needle_found(n, top) for n in must_not)
+    new = all(needle_found(n, top) for n in must_include) if must_include else False
+    return bool(old and not new)
+
+
+def _judge_raw(question: dict, read: dict, *, source_aliases: dict | None = None, derived_aliases: dict | None = None) -> dict:
     """确定性判分。read = {candidates, payload_text, error, as_of_native, discovered_count, latency_ms}。
 
     outcome：True 对 / False 错 / None 不计分（needs_judge）。读路径出错记 False（status=error）。
@@ -357,6 +397,10 @@ def judge(question: dict, read: dict, *, source_aliases: dict | None = None, der
             "high_confidence_count": len(confident), "low_confidence_header": low_header,
             "trap_answered_v2": trap_answered_v2, "superseded_hit": bool(superseded), "superseded_found": superseded,
             "must_not_unlinked": unlinked,
+            "inventory": ({"expected": len(must_include), "hit": len(must_include) - len(missing)}
+                          if is_inventory(question) else None),
+            "old_value_top5": _old_value_top5(cands, must_include, must_not) if is_state_reversal(question) else None,
+            "coverage": read.get("coverage"),
             "missing": missing, "trap_answered": trap_answered,
             "top_ids": [str(c.get("id")) for c in cands[:8]]}
     if read.get("error"):
@@ -391,6 +435,31 @@ def judge(question: dict, read: dict, *, source_aliases: dict | None = None, der
         reason_v2 = "low_confidence_only" if ok_v2 else "high_confidence_returned"
     return {**base, "outcome": ok, "status": "pass" if ok else "fail", "reason": reason,
             "outcome_v2": ok_v2, "reason_v2": reason_v2}
+
+
+def _scrub_run(question: dict, run: dict) -> dict:
+    """盘点题与状态反转题的逐次记录只留编号与计数：不写应有项、旧值或缺失项的字面（它们是个人信息）。"""
+    exp = question.get("expected") or {}
+    include = exp.get("must_include") or []
+    labels = {_needle_label(n): i for i, n in enumerate(include)}
+    run["missing"] = [f"item#{labels.get(_needle_label(n), '?')}" for n in run.get("missing") or []]
+    run["superseded_found"] = [f"not_include#{i}" for i, _ in enumerate(run.get("superseded_found") or [])]
+    run["must_not_unlinked"] = [f"not_include#{i}" for i, _ in enumerate(run.get("must_not_unlinked") or [])]
+    reason = str(run.get("reason") or "")
+    if reason.startswith("missing:"):
+        run["reason"] = f"missing_count:{len(run['missing'])}"
+    reason_v2 = str(run.get("reason_v2") or "")
+    if reason_v2.startswith("missing:"):
+        run["reason_v2"] = f"missing_count:{len(run['missing'])}"
+    return run
+
+
+def judge(question: dict, read: dict, *, source_aliases: dict | None = None, derived_aliases: dict | None = None) -> dict:
+    """确定性判分（见 _judge_raw）；盘点题与状态反转题的结果只留编号与计数。"""
+    run = _judge_raw(question, read, source_aliases=source_aliases, derived_aliases=derived_aliases)
+    if is_inventory(question) or is_state_reversal(question):
+        _scrub_run(question, run)
+    return run
 
 
 # ---------------------------------------------------------------- 运行与补跑
@@ -505,6 +574,55 @@ def _share(rows: list[dict], cond) -> dict:
     return {"count": hits, "of": len(rows), "rate": round(hits / len(rows), 4) if rows else None}
 
 
+def inventory_block(rows: list[dict]) -> dict | None:
+    """盘点题：按标准集合的召回率判分。每题 命中数/应有数；汇总漏项率与完全不漏的题数。只有编号与计数。"""
+    inv = [r for r in rows if r["runs"][0].get("inventory")]
+    if not inv:
+        return None
+    per = []
+    for r in inv:
+        runs = [x["inventory"] for x in r["runs"] if x.get("inventory")]
+        best = runs[0]  # 每题以第一次读取为准（盘点题不补跑择优）
+        per.append({"id": r["id"], "hit": best["hit"], "expected": best["expected"],
+                    "missed": best["expected"] - best["hit"], "full": best["hit"] == best["expected"],
+                    "latency_ms": r["runs"][0].get("latency_ms"), "chars": r["runs"][0].get("chars"),
+                    "coverage": _coverage_counts(r["runs"][0].get("coverage"))})
+    expected = sum(p["expected"] for p in per)
+    hit = sum(p["hit"] for p in per)
+    lat = [p["latency_ms"] for p in per if p["latency_ms"] is not None]
+    return {"questions": len(per), "items_expected": expected, "items_hit": hit, "items_missed": expected - hit,
+            "miss_rate": round((expected - hit) / expected, 4) if expected else None,
+            "full_recall_questions": sum(1 for p in per if p["full"]), "per_question": per,
+            "latency_ms": {"p50": _pctl(lat, 0.5), "p90": _pctl(lat, 0.9), "mean": round(sum(lat) / len(lat), 1) if lat else None},
+            "payload_chars_p50": _pctl([p["chars"] for p in per if p["chars"] is not None], 0.5)}
+
+
+def _pctl(values: list, q: float):
+    vals = sorted(v for v in values if v is not None)
+    if not vals:
+        return None
+    return round(vals[min(len(vals) - 1, int(round(q * (len(vals) - 1) + 1e-9)))], 1)
+
+
+def _coverage_counts(cov) -> dict | None:
+    if not isinstance(cov, dict):
+        return None
+    return {k: cov.get(k) for k in ("total_matched", "returned", "not_returned", "next_offset", "channels_incomplete")}
+
+
+def state_reversal_block(rows: list[dict]) -> dict | None:
+    """状态反转题：不得答旧值。两个口径：旧口径（任一候选含已取代旧值）与前 5 名口径（旧值在前 5 而新值不在）。"""
+    sr = [r for r in rows if r["has_must_not"] and r["runs"][0].get("old_value_top5") is not None]
+    if not sr:
+        return None
+    first = [r["runs"][0] for r in sr]
+    old_any = sum(1 for f in first if f["superseded_hit"])
+    old_top5 = sum(1 for f in first if f.get("old_value_top5"))
+    return {"questions": len(sr), "answered_old_any": old_any, "answered_old_top5": old_top5,
+            "rate_any": round(old_any / len(sr), 4), "rate_top5": round(old_top5 / len(sr), 4),
+            "ids_answered_old_top5": [r["id"] for r in sr if r["runs"][0].get("old_value_top5")]}
+
+
 def matrix(rows: list[dict]) -> dict:
     """十维评测矩阵里不需要模型打分的那部分：每维一个确定性指标。"""
     firsts = [r["runs"][0] for r in rows]
@@ -533,6 +651,8 @@ def matrix(rows: list[dict]) -> dict:
         "as_of": {"modes": {m: sum(1 for f in firsts if f["as_of_mode"] == m) for m in sorted({f["as_of_mode"] for f in firsts})},
                   "dropped_candidates": sum(f["dropped"] for f in firsts), "untimed_candidates": sum(f["untimed"] for f in firsts)},
         "errors": sum(1 for f in firsts if f["status"] == "error"),
+        "inventory": inventory_block(rows),
+        "state_reversal": state_reversal_block(rows),
     }
 
 
@@ -714,10 +834,21 @@ def as_of_mode(env=None) -> str:
 
 def build_config(readers: dict, baseline, *, repeats: int, k: int) -> dict:
     name = lambda f: getattr(f, "reader_name", getattr(f, "__name__", type(f).__name__))  # noqa: E731
-    return {"eval_version": EVAL_VERSION, "repeats": repeats, "baseline_k": k,
-            "readers": {t: name(f) for t, f in sorted(readers.items())},
-            "baseline": name(baseline) if baseline else None,
-            "stats": {"alpha": stats.DEFAULT_ALPHA, "pass_table": [list(x) for x in stats.DEFAULT_PASS_TABLE]}}
+    config = {"eval_version": EVAL_VERSION, "repeats": repeats, "baseline_k": k,
+              "readers": {t: name(f) for t, f in sorted(readers.items())},
+              "baseline": name(baseline) if baseline else None,
+              "stats": {"alpha": stats.DEFAULT_ALPHA, "pass_table": [list(x) for x in stats.DEFAULT_PASS_TABLE]}}
+    if _inventory_switch():  # 只在开着时进配置，关着时与旧结果的 config_hash 保持一致
+        config["inventory_reconcile"] = True
+    return config
+
+
+def _inventory_switch() -> bool:
+    try:
+        from . import inventory_reconcile
+    except ImportError:
+        import inventory_reconcile  # type: ignore
+    return inventory_reconcile.enabled()
 
 
 def evaluate(questions: list[dict], readers: dict, *, bank_path: Path, results_dir: Path, baseline=None,
@@ -735,7 +866,7 @@ def evaluate(questions: list[dict], readers: dict, *, bank_path: Path, results_d
                        "config_hash": config_hash(meta_config), "config": meta_config, "previous_file": prev_file,
                        "synthetic_type": os.environ.get("EP_SYNTHETIC_TYPE"), "seconds": round(time.time() - started, 1),
                        "delivery_mode": os.environ.get("EVOLVING_PROFILE_RECALL_DELIVERY_MODE") or "config",
-                       "as_of_mode": as_of_mode()},
+                       "as_of_mode": as_of_mode(), "inventory_reconcile": _inventory_switch()},
               "questions": rows,
               "summary": summarize(rows, noise_floor=latest_noise(results_dir, bank_sha), previous_available=bool(previous))}
     if write:
@@ -867,7 +998,12 @@ class LiveEnvironment:
         return self._with_as_of(self.mcp.evidence_recall, q, "user_recall")
 
     def user_research(self, q: dict) -> dict:
-        return self._with_as_of(self.mcp.research, q, "user_research")
+        return self._with_as_of(self._research_call, q, "user_research")
+
+    def _research_call(self, args: dict) -> dict:
+        """盘点对账开着（EP_RESEARCH_INVENTORY_RECONCILE）时，盘点题走 inventory_reconcile 的包装，其余原样。"""
+        from lib import inventory_reconcile
+        return inventory_reconcile.research_with_inventory(args, self.mcp.research, bank_id=self.mcp.BANK)
 
     @staticmethod
     def _memories(value: dict, text: str, full_chars: int) -> dict:
@@ -882,7 +1018,8 @@ class LiveEnvironment:
         return {"candidates": cands, "payload_text": text, "full_chars": full_chars, "error": error,
                 "low_confidence_header": bool((value.get("confidence_summary") or {}).get("all_low_confidence")),
                 "discovered_count": value.get("raw_discovered_reference_count"),
-                "navigation_count": value.get("source_navigation_returned_count")}
+                "navigation_count": value.get("source_navigation_returned_count"),
+                "coverage": value.get("coverage") if isinstance(value.get("coverage"), dict) else None}
 
     def user_preference(self, q: dict) -> dict:
         reply = self.mcp.preference({"task": {"objective": q["question"], "current_user_message": q["question"]},
