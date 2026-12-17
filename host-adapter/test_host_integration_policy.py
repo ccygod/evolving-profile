@@ -17,3 +17,18 @@ def test_unknown_tool_and_alias_denied():
     from lib.host_integration.policy import authorize_tool_call
     for tool in ('retain','get_task_guidance','new_future_tool'):
         with pytest.raises(PermissionError):authorize_tool_call(tool,{}, {})
+
+
+def test_governed_mode_does_not_default_to_codex(monkeypatch):
+    from lib.host_integration.policy import governed_mode
+    monkeypatch.delenv('EVOLVING_PROFILE_ACCESS_MODE',raising=False)
+    monkeypatch.delenv('EVOLVING_PROFILE_HOST_ID',raising=False)
+    assert governed_mode() is True
+    monkeypatch.setenv('EVOLVING_PROFILE_HOST_ID','')
+    assert governed_mode() is True
+    monkeypatch.setenv('EVOLVING_PROFILE_HOST_ID','claude-desktop')
+    assert governed_mode() is True
+    monkeypatch.setenv('EVOLVING_PROFILE_HOST_ID','codex')
+    assert governed_mode() is False
+    monkeypatch.setenv('EVOLVING_PROFILE_ACCESS_MODE','read-only')
+    assert governed_mode() is True

@@ -14,7 +14,10 @@ INBOX_WRITE_TOOLS=frozenset({'kb_propose','kb_note','kb_ledger'})  # kb_note / k
 
 
 def governed_mode():
-    return os.environ.get('EVOLVING_PROFILE_ACCESS_MODE')=='read-only' or os.environ.get('EVOLVING_PROFILE_HOST_ID','codex')!='codex'
+    """只有显式声明为 codex 的宿主不受治理；没有宿主标识的进程按最小权限处理（不再把"没拿到标识"当成 codex）。
+    线上 MCP 一律经启动脚本绑定宿主，所以这只影响绕过启动脚本直接起模块的评测与探针进程（它们用的都是读工具）。"""
+    if os.environ.get('EVOLVING_PROFILE_ACCESS_MODE')=='read-only':return True
+    return (os.environ.get('EVOLVING_PROFILE_HOST_ID') or '').strip().lower()!='codex'
 
 
 def allowed_tool_names(profile,authorization):
