@@ -139,3 +139,42 @@ class PacketFullPromptTests(unittest.TestCase):
         self.assertEqual(recall.bounded_packet_full_prompt("你好"), "你好")
         out = recall.bounded_packet_full_prompt(self.REPORT + " 虚构项目的金额是多少？")
         self.assertEqual(out, "虚构项目的金额是多少？")
+
+
+class FoldSameTextTests(unittest.TestCase):
+    def rows(self):
+        return [
+            {"id": "a", "text": "同一句话 内容", "confidence": "low", "_rank": 0},
+            {"id": "b", "text": "同一句话  内容", "confidence": "high", "_rank": 3},
+            {"id": "c", "text": "不同", "confidence": "low", "_rank": 1},
+            {"id": "d", "text": "同一句话内容", "confidence": "low", "_rank": 2},
+        ]
+
+    def test_keeps_highest_confidence_and_lists_copies(self):
+        from lib.recall_delivery import fold_same_text
+        kept, folded = fold_same_text(self.rows())
+        self.assertEqual([r["id"] for r in kept], ["b", "c"])
+        self.assertEqual(kept[0]["same_text_count"], 2)
+        self.assertEqual(sorted(kept[0]["same_text_ids"]), ["a", "d"])
+        self.assertEqual(sorted(folded), ["a", "d"])
+
+    def test_id_list_capped_but_count_total(self):
+        from lib.recall_delivery import fold_same_text
+        rows = [{"id": str(i), "text": "x", "confidence": "low", "_rank": i} for i in range(9)]
+        kept, _ = fold_same_text(rows)
+        self.assertEqual(kept[0]["same_text_count"], 8)
+        self.assertEqual(len(kept[0]["same_text_ids"]), 5)
+
+    def test_switch_off_keeps_first_only(self):
+        from lib.recall_delivery import dedupe_verbatim
+        with patch.dict(os.environ, {"EVOLVING_PROFILE_FOLD_SAME_TEXT": "0"}):
+            kept, _ = dedupe_verbatim(self.rows())
+        self.assertEqual([r["id"] for r in kept], ["a", "c"])
+        self.assertNotIn("same_text_count", kept[0])
+
+    def test_no_text_never_folded_and_input_unmodified(self):
+        from lib.recall_delivery import fold_same_text
+        rows = [{"id": "1", "text": ""}, {"id": "2", "text": ""}]
+        self.assertEqual(len(fold_same_text(rows)[0]), 2)
+        src = self.rows(); fold_same_text(src)
+        self.assertNotIn("same_text_count", src[0])

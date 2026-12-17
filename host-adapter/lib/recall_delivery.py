@@ -254,8 +254,55 @@ def _norm_text(text: str) -> str:
     return re.sub(r"\s+", "", str(text or "")).casefold()
 
 
+ENV_FOLD_SAME_TEXT = "EVOLVING_PROFILE_FOLD_SAME_TEXT"
+SAME_TEXT_LIST_MAX = 5
+
+
+def fold_same_text_enabled(env=None) -> bool:
+    return str((os.environ if env is None else env).get(ENV_FOLD_SAME_TEXT, "1")).strip().casefold() not in {"0", "off", "false", "no"}
+
+
+def _row_confidence(row: dict) -> str:
+    meta = row.get("metadata") if isinstance(row.get("metadata"), dict) else {}
+    return str(row.get("confidence") or (meta.get("_ccy_relevance") or {}).get("confidence") or "low")
+
+
+def _row_id(row: dict) -> str:
+    return str(row.get("id") or row.get("chunk_id") or "")
+
+
+def fold_same_text(rows: list[dict]) -> tuple[list[dict], list[str]]:
+    """同文折叠：一次返回里正文相同（规范化空白后）的候选只留一条（置信最高、名次最靠前者，保留它的全部字段与标注），
+    其余折叠成这条上的 same_text_count 与 same_text_ids（最多列 SAME_TEXT_LIST_MAX 个），被折叠的副本仍可按编号回读。
+    只在投递前做，不改库、不改检索。保持被保留条目的原有相对顺序。返回 (保留的行, 被折叠的编号)。"""
+    groups: dict[str, list[int]] = {}
+    for index, row in enumerate(rows):
+        key = _norm_text(row.get("_full_text") or row.get("text") or row.get("content"))
+        if key:
+            groups.setdefault(key, []).append(index)
+    drop: set[int] = set()
+    folded_ids: list[str] = []
+    out = [dict(r) if isinstance(r, dict) else r for r in rows]
+    for indexes in groups.values():
+        if len(indexes) < 2:
+            continue
+        def rank(i):
+            row = rows[i]
+            return (CONFIDENCE_RANK.get(_row_confidence(row), 2), row.get("_rank") if row.get("_rank") is not None else i, i)
+        best = min(indexes, key=rank)
+        others = [i for i in indexes if i != best]
+        ids = [_row_id(rows[i]) for i in others if _row_id(rows[i])]
+        out[best]["same_text_count"] = len(others)
+        out[best]["same_text_ids"] = ids[:SAME_TEXT_LIST_MAX]
+        drop.update(others)
+        folded_ids.extend(ids)
+    return [row for i, row in enumerate(out) if i not in drop], folded_ids
+
+
 def dedupe_verbatim(rows: list[dict]) -> tuple[list[dict], list[str]]:
-    """逐字重复只留第一条（硬过滤三类之一）。"""
+    """逐字重复只留一条（硬过滤三类之一）。默认走同文折叠（留置信最高的并记副本编号）；开关关掉回到只留第一条。"""
+    if fold_same_text_enabled():
+        return fold_same_text(rows)
     seen, kept, dropped = set(), [], []
     for row in rows:
         key = _norm_text(row.get("_full_text") or row.get("text"))

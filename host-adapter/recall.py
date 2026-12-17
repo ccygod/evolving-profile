@@ -4538,6 +4538,14 @@ def main():
     # single identity boundary shared by rendered bundle, transport list and
     # post-Hook delivery receipt.
     results, evidence_results, hook_relevance_summary = annotate_hook_relevance(semantic_query, results, evidence_results)
+    try:
+        from lib.recall_delivery import fold_same_text, fold_same_text_enabled
+        if fold_same_text_enabled():
+            results, _folded_a = fold_same_text(results)
+            evidence_results, _folded_b = fold_same_text(evidence_results)
+            hook_relevance_summary["same_text_folded"] = len(_folded_a) + len(_folded_b)
+    except Exception:  # noqa: BLE001
+        pass
     results = [canonical_pipeline_item(item) for item in results]
     evidence_results = [canonical_pipeline_item(item) for item in evidence_results]
     mental_section_items = [canonical_pipeline_item(item) for item in mental_section_items]
