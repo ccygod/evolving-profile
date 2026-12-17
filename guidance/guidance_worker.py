@@ -38,6 +38,13 @@ def changed_observation_ids(current: dict[str, str], state: dict) -> list[str]:
     return sorted(identifier for identifier in current if identifier not in seen)
 
 
+EX_PARTIAL = 79  # observation_rebuild stopped at its time budget; progress is cached, the next run continues
+
+
+class PartialProgress(RuntimeError):
+    pass
+
+
 class PausedForBudget(RuntimeError):
     """A step stopped because the daily token budget is spent; the next run resumes it."""
 
@@ -46,6 +53,8 @@ def _run(script: str, *args: str, env: dict[str, str]) -> None:
     done = subprocess.run([sys.executable, str(SOURCE_ROOT / script), *args], env=env)
     if done.returncode == EX_TEMPFAIL:
         raise PausedForBudget(script)
+    if done.returncode == EX_PARTIAL:
+        raise PartialProgress(script)
     if done.returncode:
         raise subprocess.CalledProcessError(done.returncode, done.args)
 
@@ -136,3 +145,6 @@ if __name__ == "__main__":
     except PausedForBudget as paused:
         previous = json.loads(STATE.read_text()) if STATE.exists() else {}
         atomic(STATE, {**previous, "status": "paused_budget", "paused_step": str(paused), "at": dt.datetime.now(dt.timezone.utc).isoformat()})
+    except PartialProgress as partial:
+        previous = json.loads(STATE.read_text()) if STATE.exists() else {}
+        atomic(STATE, {**previous, "status": "partial_progress", "paused_step": str(partial), "at": dt.datetime.now(dt.timezone.utc).isoformat()})

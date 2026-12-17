@@ -1,5 +1,13 @@
 """Shared test isolation for the host adapter."""
+import sys
+from pathlib import Path
+
 import pytest
+
+# runtime_settings 在相邻的 guidance/ 目录：干净 shell 里直接跑 pytest 也要能找到它
+_GUIDANCE = Path(__file__).resolve().parent.parent / 'guidance'
+if _GUIDANCE.is_dir() and str(_GUIDANCE) not in sys.path:
+    sys.path.insert(0, str(_GUIDANCE))
 
 
 @pytest.fixture(autouse=True)

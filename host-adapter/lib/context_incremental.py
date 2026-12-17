@@ -25,7 +25,7 @@ from .context_pipeline import write_progress
 from .context_summary import read_context_index, update_context_index, context_index_lock
 from .scenario_source import read_session_source, normalize_scenario_user
 from .content import is_synthetic_codex_user_message
-from .context_retry import summary_failure_class, SOURCE_WAIT_ERRORS
+from .context_retry import summary_failure_class, SOURCE_WAIT_ERRORS, SOURCE_NOT_APPLICABLE_CODES
 from .session_paths import session_roots
 from .context_reassessment_journal import (pending_reassessment, prepare_reassessment,
     recover_reassessment, sync_reassessment_index, validate_reassessment_paths)
@@ -108,6 +108,158 @@ def _input_revision(source,project,bank_id):
     return hashlib.sha256(json.dumps(payload,sort_keys=True,ensure_ascii=False).encode()).hexdigest()
 
 
+# Recall-quality evals answer in ep-recall-eval-* and grade the answers in ep-recall-grade-*.
+DIAGNOSTIC_CWD_PREFIXES = ('ep-recall-eval-', 'ep-recall-grade-')
+# Codex marks scripted runs in session_meta: `codex exec` is source=exec / originator=codex_exec.
+NON_INTERACTIVE_CODEX = {'source': {'exec'}, 'originator': {'codex_exec'}}
+CLAUDE_SCAN_LIMIT_BYTES = 64 * 1024 * 1024
+
+
+def _head_lines(path, count=8):
+    """The first lines of a host transcript, plain or zstd-packed; [] when unreadable."""
+    import subprocess
+    from .session_paths import is_compressed, zstd_decoder
+    try:
+        if is_compressed(path):
+            decoder = zstd_decoder()
+            if not decoder:
+                return []
+            proc = subprocess.Popen([decoder, '-dcq', str(path)], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+            try:
+                lines = [proc.stdout.readline() for _ in range(count)]
+            finally:
+                proc.kill(); proc.wait()
+        else:
+            with open(path, 'rb') as handle:
+                lines = [handle.readline() for _ in range(count)]
+    except (OSError, ValueError):
+        return []
+    return [line.decode('utf-8', 'replace') for line in lines if line]
+
+
+def _source_cwds(source):
+    """The working folders the host recorded for this thread (session_meta/turn_context)."""
+    cwds = set()
+    for path in source.get('source_files') or []:
+        for line in _head_lines(path):
+            try:
+                record = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(record, dict) and record.get('type') in {'session_meta', 'turn_context'}:
+                cwd = (record.get('payload') or {}).get('cwd')
+                if cwd:
+                    cwds.add(os.path.normpath(str(cwd)))
+    return cwds
+
+
+def _session_meta(source):
+    """The host's own session_meta payload for this thread (first one found), or {}."""
+    for path in source.get('source_files') or []:
+        for line in _head_lines(path, 2):
+            try:
+                record = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(record, dict) and record.get('type') == 'session_meta':
+                return record.get('payload') or {}
+    return {}
+
+
+def _claude_scripted_one_shot(thread_id, root=None):
+    """Whether a Claude Code session was a script's one-shot call rather than anyone's work.
+
+    Claude writes origin.kind == "human" on every prompt a person sends (desktop and
+    terminal alike) and no origin on prompts a script passes to `claude -p` / the SDK.
+    The desktop app tags human prompts promptSource "sdk" too, so promptSource alone
+    proves nothing. Sessions another session starts to carry out a work package have
+    no human prompt either but do real work, so only a session with no human prompt,
+    at most one prompt and no tool call counts. Returns True / False, or None when the
+    original transcript is missing, unreadable, too large or predates these fields.
+    """
+    import glob
+    root = root or os.path.join(os.environ.get('CLAUDE_CONFIG_DIR') or os.path.join(os.path.expanduser('~'), '.claude'), 'projects')
+    try:
+        identity = str(uuid.UUID(str(thread_id)))
+    except ValueError:
+        return None
+    paths = glob.glob(os.path.join(glob.escape(root), '*', identity + '.jsonl'))
+    if len(paths) != 1:
+        return None
+    tagged, prompts, tools = False, 0, 0
+    try:
+        if os.path.getsize(paths[0]) > CLAUDE_SCAN_LIMIT_BYTES:
+            return None
+        with open(paths[0], 'rb') as handle:
+            for raw in handle:
+                if b'"user"' not in raw and b'"assistant"' not in raw:
+                    continue
+                try:
+                    record = json.loads(raw)
+                except ValueError:
+                    continue
+                if not isinstance(record, dict):
+                    continue
+                content = (record.get('message') or {}).get('content') if isinstance(record.get('message'), dict) else None
+                if record.get('type') == 'user':
+                    origin = record.get('origin')
+                    if isinstance(origin, dict) and origin.get('kind') == 'human':
+                        return False
+                    if 'promptSource' in record or 'origin' in record:
+                        tagged = True
+                    has_text = isinstance(content, str) or (isinstance(content, list) and any(
+                        isinstance(part, dict) and part.get('type') == 'text' for part in content))
+                    if has_text and not record.get('isMeta'):
+                        prompts += 1
+                elif record.get('type') == 'assistant' and isinstance(content, list):
+                    tools += sum(1 for part in content if isinstance(part, dict) and part.get('type') == 'tool_use')
+                if prompts > 1 or tools:
+                    return False
+    except OSError:
+        return None
+    return True if tagged else None
+
+
+def diagnostic_source_reason(source, config=None):
+    """Why this thread is a diagnostic run rather than the user's own work, or None.
+
+    Recall-quality evals answer in throw-away ep-recall-eval-* folders; hook
+    probes can be listed in diagnosticSessionIds / diagnosticCwds, the same
+    lists the prompt hook already uses to mark them test_probe.
+    """
+    if config is None:
+        try:
+            from .config import load_config
+            config = load_config()
+        except Exception:
+            config = {}
+    if str(source.get('thread_id') or '') in {str(v) for v in config.get('diagnosticSessionIds') or []}:
+        return 'configured_diagnostic_session'
+    thread_id = str(source.get('thread_id') or '')
+    if thread_id and thread_id in synthetic_session_ids():
+        return 'synthetic_env_marked'
+    listed = {os.path.normpath(os.path.expanduser(str(v))) for v in config.get('diagnosticCwds') or [] if v}
+    for cwd in _source_cwds(source):
+        if os.path.basename(cwd).startswith(DIAGNOSTIC_CWD_PREFIXES):
+            return 'recall_eval_workspace'
+        if cwd in listed:
+            return 'configured_diagnostic_cwd'
+    meta = _session_meta(source)
+    if (str(meta.get('source') or '') in NON_INTERACTIVE_CODEX['source']
+            or str(meta.get('originator') or '') in NON_INTERACTIVE_CODEX['originator']):
+        return 'non_interactive_exec'
+    if str(meta.get('originator') or '').startswith('claude') and thread_id:
+        if _claude_scripted_one_shot(thread_id):
+            return 'non_interactive_claude'
+    return None
+
+
+def synthetic_session_ids(path=None):
+    """Sessions a launcher marked synthetic (EP_SYNTHETIC_TYPE), as the prompt hook recorded them."""
+    from .synthetic_traffic import session_ids
+    return session_ids(path)
+
+
 def qualify_summary_input(source):
     """Eligibility is source-bound; an assistant answer is never a user request."""
     status = source.get('status')
@@ -123,6 +275,10 @@ def qualify_summary_input(source):
         target, reason = 'waiting_source', 'scenario_' + str(status or 'source_incomplete')
     elif not any(m.get('role') == 'user' for m in messages):
         target, reason = 'source_not_applicable', 'scenario_source_no_user_messages'
+    elif diagnostic_source_reason(source):
+        # An eval answerer or probe is not the user's own work: summarising it
+        # would publish test answers as history (and later evals would recall them).
+        target, reason = 'source_not_applicable', 'scenario_source_diagnostic'
     else:
         target, reason = 'eligible', None
     return {'status': target, 'reason': reason, 'source_status': status,
@@ -1044,7 +1200,7 @@ class ContextIncremental:
              fallback_refund=False):
         now = time.time() if now is None else now
         status = 'protected' if protected else 'failed' if terminal or job['attempts'] >= 3 else 'retrying'
-        if not protected and code == 'scenario_source_no_user_messages': status = 'source_not_applicable'
+        if not protected and code in SOURCE_NOT_APPLICABLE_CODES: status = 'source_not_applicable'
         elif not protected and code in SOURCE_WAIT_ERRORS: status = 'waiting_source'
         with self.db() as db:
             current = db.execute('SELECT * FROM jobs WHERE session_id=? AND revision=? AND token=?',

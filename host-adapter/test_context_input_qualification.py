@@ -431,3 +431,113 @@ def test_legacy_ai_report_with_compressed_source_is_parked_but_ordinary_jobs_are
     assert [(c['session_id'], c['to_status']) for c in plan['changes']] == [(sid, 'waiting_source')]
     reassess(p, session_ids=[sid], apply=True, expected_plan_sha256=plan['plan_sha256'])
     assert inspect(p)['status'] == 'waiting_source'
+
+
+def test_recall_eval_answerer_is_not_applicable_and_hidden_from_search(tmp_path):
+    from lib.context_incremental import diagnostic_source_reason
+    from lib.scope_hypotheses import search_contexts
+    sid = str(uuid.uuid4())
+    root = tmp_path / 'sessions'
+    rollout(root, sid, text='你在做一个记忆检索测试的作答者 朱老师单坐席电话需求',
+            cwd='/private/var/folders/xx/T/ep-recall-eval-abc123')
+    p = ContextIncremental(tmp_path / 'state', root)
+    write_runtime_settings(p.root.parent)
+    p.discover(now=100)
+    result = p.run_once({}, now=200, processor=lambda *_: pytest.fail('Diagnostic input reached provider'))
+    assert result['status'] == 'source_not_applicable'
+    assert result['error_code'] == 'scenario_source_diagnostic'
+    assert p.progress()['failed'] == 0 and p.progress()['not_applicable'] == 1
+    index = read_context_index(p.index)
+    assert index['sessions'][0]['error_code'] == 'scenario_source_diagnostic'
+    assert search_contexts(index, '朱老师单坐席电话需求')['items'] == []
+    # An ordinary working folder is the user's own work.
+    assert diagnostic_source_reason({'thread_id': sid, 'source_files': []}, {}) is None
+
+
+def test_configured_diagnostic_cwd_and_session_are_recognised(tmp_path):
+    from lib.context_incremental import diagnostic_source_reason
+    sid = str(uuid.uuid4())
+    path = rollout(tmp_path / 'sessions', sid, cwd='/tmp/probe-room')
+    source = {'thread_id': sid, 'source_files': [str(path)]}
+    assert diagnostic_source_reason(source, {}) is None
+    assert diagnostic_source_reason(source, {'diagnosticCwds': ['/tmp/probe-room/']}) == 'configured_diagnostic_cwd'
+    assert diagnostic_source_reason(source, {'diagnosticSessionIds': [sid]}) == 'configured_diagnostic_session'
+
+
+def test_unreadable_or_binary_source_never_breaks_qualification(tmp_path):
+    from lib.context_incremental import diagnostic_source_reason
+    packed = tmp_path / 'rollout-x.jsonl.zst'
+    packed.write_bytes(b'\x28\xb5\x2f\xfd' + b'\xb5' * 40)
+    garbage = tmp_path / 'rollout-y.jsonl'
+    garbage.write_bytes(b'\xb5\xff\x00' * 20)
+    source = {'thread_id': str(uuid.uuid4()), 'source_files': [str(packed), str(garbage), str(tmp_path / 'missing.jsonl')]}
+    assert diagnostic_source_reason(source, {}) is None
+
+
+def _claude_transcript(root, sid, records):
+    folder = root / 'projects' / '-Users-someone-work'
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / f'{sid}.jsonl').write_text(''.join(json.dumps(r) + '\n' for r in records))
+
+
+def _mirrored(tmp_path, sid, cwd='/Users/someone/work'):
+    path = rollout(tmp_path / 'mirror', sid, cwd=cwd)
+    rows = [json.loads(line) for line in path.read_text().splitlines()]
+    rows[0]['payload'].update(originator='claude-desktop', source='claude-desktop')
+    path.write_text(''.join(json.dumps(r) + '\n' for r in rows))
+    return {'thread_id': sid, 'source_files': [str(path)]}
+
+
+def test_recall_eval_grader_workspace_is_diagnostic(tmp_path):
+    from lib.context_incremental import diagnostic_source_reason
+    sid = str(uuid.uuid4())
+    path = rollout(tmp_path / 'sessions', sid, cwd='/private/var/folders/xx/T/ep-recall-grade-q1w2e3')
+    assert diagnostic_source_reason({'thread_id': sid, 'source_files': [str(path)]}, {}) == 'recall_eval_workspace'
+
+
+def test_codex_exec_session_is_non_interactive(tmp_path):
+    from lib.context_incremental import diagnostic_source_reason
+    sid = str(uuid.uuid4())
+    path = rollout(tmp_path / 'sessions', sid, text='pong', cwd='/')
+    rows = [json.loads(line) for line in path.read_text().splitlines()]
+    source = {'thread_id': sid, 'source_files': [str(path)]}
+    assert diagnostic_source_reason(source, {}) is None
+    rows[0]['payload'].update(source='exec', originator='codex_exec')
+    path.write_text(''.join(json.dumps(r) + '\n' for r in rows))
+    assert diagnostic_source_reason(source, {}) == 'non_interactive_exec'
+
+
+def test_claude_scripted_one_shot_versus_human_and_work_package(tmp_path, monkeypatch):
+    from lib.context_incremental import diagnostic_source_reason
+    monkeypatch.setenv('CLAUDE_CONFIG_DIR', str(tmp_path))
+    script, human, package, legacy = (str(uuid.uuid4()) for _ in range(4))
+    _claude_transcript(tmp_path, script, [
+        {'type': 'user', 'promptSource': 'sdk', 'message': {'role': 'user', 'content': '只回复 OK'}},
+        {'type': 'assistant', 'message': {'content': [{'type': 'text', 'text': 'OK'}]}}])
+    # The desktop app tags a person's prompt promptSource "sdk" too; origin.kind is what tells them apart.
+    _claude_transcript(tmp_path, human, [
+        {'type': 'user', 'promptSource': 'sdk', 'origin': {'kind': 'human'}, 'message': {'role': 'user', 'content': '只回复 OK'}}])
+    # A session another session starts for a work package has no human prompt but does real work.
+    _claude_transcript(tmp_path, package, [
+        {'type': 'user', 'promptSource': 'sdk', 'message': {'role': 'user', 'content': 'Background: implement wp-101'}},
+        {'type': 'assistant', 'message': {'content': [{'type': 'tool_use', 'name': 'Edit', 'input': {}}]}}])
+    # Transcripts from before these fields existed are never inferred to be scripts.
+    _claude_transcript(tmp_path, legacy, [{'type': 'user', 'message': {'role': 'user', 'content': 'hi'}}])
+    assert diagnostic_source_reason(_mirrored(tmp_path, script), {}) == 'non_interactive_claude'
+    for sid in (human, package, legacy):
+        assert diagnostic_source_reason(_mirrored(tmp_path, sid), {}) is None
+    # No original transcript at all: nothing is inferred.
+    assert diagnostic_source_reason(_mirrored(tmp_path, str(uuid.uuid4())), {}) is None
+
+
+def test_synthetic_env_registry_marks_session(tmp_path, monkeypatch):
+    from lib.context_incremental import diagnostic_source_reason
+    monkeypatch.setenv('EVOLVING_PROFILE_STATE_ROOT', str(tmp_path / 'state'))
+    sid = str(uuid.uuid4())
+    path = rollout(tmp_path / 'sessions', sid)
+    source = {'thread_id': sid, 'source_files': [str(path)]}
+    assert diagnostic_source_reason(source, {}) is None
+    registry = tmp_path / 'state' / 'audit' / 'synthetic-sessions.jsonl'
+    registry.parent.mkdir(parents=True)
+    registry.write_text('not json\n' + json.dumps({'session_id': sid, 'synthetic_type': 'eval'}) + '\n')
+    assert diagnostic_source_reason(source, {}) == 'synthetic_env_marked'

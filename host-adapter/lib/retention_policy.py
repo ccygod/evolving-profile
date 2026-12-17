@@ -316,6 +316,10 @@ def retention_exclusion(project, session_ids, config):
     }
     if any(str(v).strip() in excluded_sessions for v in ids):
         return "configured_session_exclusion"
+    from .synthetic_traffic import session_ids as synthetic_session_ids
+    marked = synthetic_session_ids()
+    if marked and any(str(v).strip() in marked for v in ids):
+        return "synthetic_session_exclusion"
     return ""
 
 

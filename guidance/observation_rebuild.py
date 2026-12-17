@@ -21,6 +21,23 @@ urllib.request.install_opener(_ep_opener)
 
 from rebuild import validate_observation_classification
 from llm_budget_guard import BudgetPaused, EX_TEMPFAIL, guarded_urlopen
+import ep_platform_lock as fcntl
+
+# A run stops taking new batches after this many seconds and exits with EX_PARTIAL, so it finishes
+# well inside the scheduler's 600 s kill. A killed parent used to leave this process orphaned: its
+# progress print hit a closed pipe, the result loop died, and the pool still ran every queued batch
+# against the provider with nothing recorded (2026-12-15: ~1250 calls for ~450 kept results).
+RUN_SECONDS = float(os.environ.get("EVOLVING_PROFILE_OBSERVATION_RUN_SECONDS", "360"))
+EX_PARTIAL = 79
+_TOUCHED: set[str] = set()
+
+
+def _emit(value: dict) -> None:
+    """Progress output is advisory: a closed pipe must never stop result recording."""
+    try:
+        print(json.dumps(value, ensure_ascii=False), flush=True)
+    except (BrokenPipeError, OSError, ValueError):
+        pass
 
 
 STATE_ROOT = Path(os.environ.get("EVOLVING_PROFILE_STATE_ROOT", str(Path.home() / ".evolving-profile")))
@@ -158,9 +175,19 @@ def load_result_cache(path: Path | None = None) -> dict:
 
 def save_result_cache(cache: dict, universe: set[str] | None = None, path: Path | None = None) -> None:
     target = path or RESULT_CACHE
-    if universe is not None:
-        cache["entries"] = {key: value for key, value in cache["entries"].items() if key in universe}
     target.parent.mkdir(parents=True, exist_ok=True)
+    with open(str(target) + ".lock", "a+") as lock:
+        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        # Merge with what other runs saved meanwhile: write only what this process reviewed.
+        on_disk = load_result_cache(target)["entries"]
+        on_disk.update({key: cache["entries"][key] for key in _TOUCHED if key in cache["entries"]})
+        cache["entries"] = on_disk
+        if universe is not None:
+            cache["entries"] = {key: value for key, value in cache["entries"].items() if key in universe}
+        _write_cache(cache, target)
+
+
+def _write_cache(cache: dict, target: Path) -> None:
     fd, tmp = tempfile.mkstemp(dir=target.parent, prefix=target.name + ".", suffix=".tmp")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
@@ -198,6 +225,7 @@ def remember_result(cache: dict, row: dict, key: str | None) -> None:
     previous = cache["entries"].get(row["id"]) or {}
     attempts = int(previous.get("attempts") or 0) + 1 if is_unrecoverable(row) and previous.get("key") == key else 1
     cache["entries"][row["id"]] = {"key": key, "row": row, "attempts": attempts}
+    _TOUCHED.add(row["id"])
 
 
 def review_prompt(items: list[dict]) -> str:
@@ -292,7 +320,7 @@ def main(output_dir: str, observation_ids: set[str] | None = None):
     if reused:
         state.update(completed=len(state["results"]), failed=len(state["errors"]), total=len(items), updated_at=dt.datetime.now(dt.timezone.utc).isoformat())
         atomic(state_path, state)
-    print(json.dumps({"reused_from_cache": reused, "to_review": len(items) - len(state["results"])}), flush=True)
+    _emit({"reused_from_cache": reused, "to_review": len(items) - len(state["results"])})
     pending = [item for item in items if item["id"] not in state["results"]]
     llm_pending = []
     prefiltered = 0
@@ -341,15 +369,26 @@ def main(output_dir: str, observation_ids: set[str] | None = None):
                     return batch,recovered,None
                 time.sleep(2 ** attempt)
     paused = None
+    out_of_time = False
     last_flush = time.monotonic()
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        futures = [pool.submit(process, batch) for batch in batches]
-        for future in as_completed(futures):
+    deadline = time.monotonic() + RUN_SECONDS
+    parent = os.getppid()
+    queue = list(batches)
+    pool = ThreadPoolExecutor(max_workers=2)
+    running = set()
+    try:
+        while queue or running:
+            # Only ever two batches in flight: nothing is queued that a stop would still have to pay for.
+            while queue and len(running) < 2 and paused is None and not out_of_time:
+                if time.monotonic() > deadline or os.getppid() != parent:
+                    out_of_time = True; break
+                running.add(pool.submit(process, queue.pop(0)))
+            if not running:
+                break
+            future = next(as_completed(running)); running.discard(future)
             try: batch, rows, error = future.result()
             except BudgetPaused as exc:
-                paused = exc
-                for waiting in futures: waiting.cancel()
-                break
+                paused = exc; queue.clear(); continue
             if error:
                 for item in batch: state["errors"][item["id"]] = error
             else:
@@ -361,15 +400,22 @@ def main(output_dir: str, observation_ids: set[str] | None = None):
                     remember_result(cache, row, keys.get(row["id"]))
             state.update(completed=len(state["results"]), failed=len(state["errors"]), total=len(items), updated_at=dt.datetime.now(dt.timezone.utc).isoformat())
             atomic(state_path, state)
-            print(json.dumps({"completed": state["completed"], "failed": state["failed"], "total": state["total"]}), flush=True)
+            _emit({"completed": state["completed"], "failed": state["failed"], "total": state["total"]})
             if time.monotonic() - last_flush > 30:
                 save_result_cache(cache, universe); last_flush = time.monotonic()
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
     save_result_cache(cache, universe)
     if paused is not None:
         state.update(status="paused_budget", paused_tier=paused.tier, updated_at=dt.datetime.now(dt.timezone.utc).isoformat())
         atomic(state_path, state)
-        print(json.dumps({"status": "paused_budget", "tier": paused.tier, "completed": len(state["results"]), "total": len(items)}), flush=True)
+        _emit({"status": "paused_budget", "tier": paused.tier, "completed": len(state["results"]), "total": len(items)})
         raise SystemExit(EX_TEMPFAIL)
+    if out_of_time and queue:
+        state.update(status="partial_time_budget", updated_at=dt.datetime.now(dt.timezone.utc).isoformat())
+        atomic(state_path, state)
+        _emit({"status": "partial_time_budget", "completed": len(state["results"]), "total": len(items)})
+        raise SystemExit(EX_PARTIAL)
     current_ids={item['id'] for item in items};current_results=[state['results'][item['id']] for item in items if item['id'] in state['results']];current_errors={key:value for key,value in state['errors'].items() if key in current_ids}
     counts = {}
     for row in current_results: counts[row["disposition"]] = counts.get(row["disposition"], 0) + 1
@@ -380,7 +426,7 @@ def main(output_dir: str, observation_ids: set[str] | None = None):
     report = {"schema": state["schema"], "status": state["status"], "total": len(items), "completed": len(current_results), "failed": len(current_errors),
               "historical_processed_total":len(state['results']),"disposition_counts": counts, "results": current_results, "errors": current_errors}
     atomic(root / "observation-dispositions.json", report)
-    print(json.dumps({key: report[key] for key in ("status", "total", "completed", "failed", "disposition_counts")}, ensure_ascii=False))
+    _emit({key: report[key] for key in ("status", "total", "completed", "failed", "disposition_counts")})
 
 
 if __name__ == "__main__":

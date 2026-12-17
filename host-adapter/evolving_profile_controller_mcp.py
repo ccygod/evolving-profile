@@ -684,6 +684,162 @@ EXTERNAL_RAG_TOOL = {
     'inputSchema': {'type':'object','additionalProperties':False,'properties': {'query': {'type':'string','minLength':1}, 'limit': {'type':'integer','minimum':1,'maximum':50,'default':8}}, 'required':['query']},
     'annotations': {'readOnlyHint':True,'destructiveHint':False,'idempotentHint':True,'openWorldHint':False},
 }
+# ---- Knowledge plane (知识平面): human-curated Markdown mounts, never part of the memory plane.
+KB_SEARCH_TOOL = {
+    'name': 'kb_search',
+    'description': '知识平面检索：搜索人工维护的本地知识库（默认挂载 个人知识库 + AI培训资料 + comfyui 经验库），中文整句可直接查询（二字词+向量混合）。结果带 plane=knowledge、kb_id、path、commit；不是EP记忆，不读取Bank、偏好或Recall。方法论、领域长文、原子规则类问题优先用它。每篇文档默认只返回最相关的一块；每条结果带 tier：active 正式、draft 草稿（不能当现行规则）、archive 原始材料或历史快照（只作出处，默认降权）、unknown 外部库未标状态；已过期或被取代的默认不返回，要查历史原始材料时传 include_archived=true。',
+    'inputSchema': {'type': 'object', 'additionalProperties': False, 'properties': {
+        'query': {'type': 'string', 'minLength': 1},
+        'mounts': {'type': 'array', 'items': {'type': 'string'}, 'description': '可选：限定挂载点ID，如 personal-kb / ai-training / comfyui-kb'},
+        'type': {'type': 'string', 'description': '可选：按 frontmatter type 过滤（concept/method/domain/rule/source/index）'},
+        'limit': {'type': 'integer', 'minimum': 1, 'maximum': 30, 'default': 8},
+        'include_archived': {'type': 'boolean', 'default': False, 'description': '可选：要查原始材料、历史快照或已过期文档时设为 true（不降权、不隐藏）'},
+        'check_id': {'type': 'string'}}, 'required': ['query']},
+    'annotations': {'readOnlyHint': True, 'destructiveHint': False, 'idempotentHint': True, 'openWorldHint': False},
+}
+KB_READ_TOOL = {
+    'name': 'kb_read',
+    'description': '知识平面读取：按不可变 kb_id（优先）或路径读取知识库文档全文或某一节，返回 frontmatter、当前 commit 和 Obsidian 链接。',
+    'inputSchema': {'type': 'object', 'additionalProperties': False, 'properties': {
+        'kb_id': {'type': 'string'}, 'path': {'type': 'string', 'description': '绝对路径，或主库内相对路径'},
+        'mount': {'type': 'string'}, 'section': {'type': 'string', 'description': '可选：只读取标题包含该文字的小节'},
+        'check_id': {'type': 'string'}}},
+    'annotations': {'readOnlyHint': True, 'destructiveHint': False, 'idempotentHint': True, 'openWorldHint': False},
+}
+KB_PROPOSE_TOOL = {
+    'name': 'kb_propose',
+    'description': '向 EP 知识库提交沉淀或提炼提案。只在用户明确要求沉淀、提炼或整理进知识库时使用；调用前先用 kb_read 读《沉淀与提炼说明书》（kb_id=kb-meta-003），按其中的四问判断值不值得沉淀，并先用 kb_search 查现状决定融合还是新建。融合已有文档时填 target_kb_id，body 写修订后的完整正文；但目标若是带编号条目的元认知文档（如 [g-01]、[r-01]），只能用 ops 按条修订（ADD 新增 / NARROW 收窄 / MERGE 合并 / DEPRECATE 停用，每批最多 3 条；核心区的条目也按条改，理由要写得更足），此时 body 写修订理由与依据信号；整篇重写会被拒绝。改控制面文档或提交配置类提案（config_changes：钩子请求类型、触发词、黄金题）时必须附 explain（采纳前讲解），这类提案同样自动生效（不设人工闸门），生效后系统自动跑一次黄金题回归并把结果随提案返回。写入个人知识库（主库）后自动生效：新建进 wiki/，或融合时整篇替换目标正文并保留其 kb_id（修订稿必须是完整正文）；过密钥检测与提交前体检，被拦下的留在 inbox 并返回原因；用户可在控制台 24 小时内撤销。返回里的 applied / target / apply_commit 说明生效位置。ComfyUI 经验、培训内容不要用它：按 kb_status.ownership 写回各自的库（ComfyUI 走 comfyui-vision-skill 流程）。',
+    'inputSchema': {'type': 'object', 'additionalProperties': False, 'properties': {
+        'title': {'type': 'string', 'minLength': 2, 'maxLength': 120}, 'body': {'type': 'string', 'minLength': 10},
+        'target_kb_id': {'type': 'string', 'description': '融合修订时填目标文档的 kb_id（没有 kb_id 的文件，如宪章，写成 path:相对路径）；此时 body 为目标文档修订后的完整正文，采纳后替换其正文并保留 kb_id'},
+        'sources': {'type': 'array', 'items': {'type': 'string'}, 'description': '可选：出处（文件路径、URL、会话说明）'},
+        'explain': {'type': 'string', 'description': '采纳前讲解（给用户看）。改控制面文档（说明书、RSI 通则等）或配置类提案时必填，≥80 字；其他提案也建议写。按《高吸收讲解协议》写：一句话直观结论（这是什么）→ 为什么改（依据的信号）→ 采纳前 vs 采纳后同一个具体场景会有什么不同 → 若用比喻须写明它在哪里失效 → 风险、代价与怎么撤销。单轮新概念 ≤3 个，不要术语墙。'},
+        'config_changes': {'type': 'array', 'maxItems': 20, 'description': '配置类提案（与 target_kb_id/ops 互斥）：钩子请求类型、触发词、黄金题的改动，自动生效、可撤销。每项：{"op":"intent_upsert","intent":{id,name,patterns,exclude,read:[{mount,path,section}],note}}｜{"op":"intent_remove","id":…}｜{"op":"triggers","mount":…,"add":[…],"remove":[…]}｜{"op":"golden_upsert","case":{query,expect:[{mount,path}],split:dev|holdout,stratum,note}}｜{"op":"golden_remove","id":…}|{"op":"alias_set","mount":…,"path":…,"aliases":[口语叫法，每篇≤8 条、每条≤40 字，空列表=清空]}|{"op":"override_set","mount":…,"path":路径或通配,"status":draft|active|stale|superseded,"volatility":high|medium|low|timeless,"note":…}（给外部库文档标状态，不改原文件）。库外题把 golden_upsert 的 case 写成 {query,no_answer:true}。body 写理由与依据。',
+                           'items': {'type': 'object'}},
+        'ops': {'type': 'array', 'maxItems': 3, 'description': '按条修订编号文档时用（与 target_kb_id 一起）。每项：'
+                '{"op":"ADD","after":"g-07","text":"…"} 或 {"op":"ADD","section":"七、飞轮","text":"…"}；'
+                '{"op":"NARROW","id":"g-07","text":"收窄后的完整条目"}；{"op":"MERGE","ids":["g-03","g-05"],"text":"合并后的条目"}；'
+                '{"op":"DEPRECATE","id":"g-09","reason":"停用原因"}。条目正文写成“When 触发条件 → Do 动作”，不要自带编号。'
+                '新增（ADD）要过证据闸门：sources 里用 note:<id> 引用依据的信号，独立证据（同一宿主同一天只算一次）合计 ≥3 分且跨 ≥2 天，或跨 2 个宿主 ≥2 分；'
+                '数据破坏、编造这类硬底线可给该项加 "severity":"hard"，凭一条用户纠正或“元认知：”标记即可。引用的信号多数是“规则对但没照做”时新增会被拒绝。'
+                '文档条目到上限后，新增必须同批 MERGE 或 DEPRECATE 一条。收窄、合并、停用不设闸门。',
+                'items': {'type': 'object', 'additionalProperties': False, 'properties': {
+                    'op': {'type': 'string', 'enum': ['ADD', 'NARROW', 'MERGE', 'DEPRECATE']},
+                    'id': {'type': 'string'}, 'ids': {'type': 'array', 'items': {'type': 'string'}},
+                    'after': {'type': 'string'}, 'section': {'type': 'string'}, 'severity': {'type': 'string', 'enum': ['hard']},
+                    'text': {'type': 'string'}, 'reason': {'type': 'string'}}, 'required': ['op']}},
+        'check_id': {'type': 'string'}}, 'required': ['title', 'body']},
+    'annotations': {'readOnlyHint': False, 'destructiveHint': False, 'idempotentHint': False, 'openWorldHint': False},
+}
+KB_STATUS_TOOL = {
+    'name': 'kb_status',
+    'description': '知识平面状态：挂载点、索引新鲜度、向量覆盖、inbox 待审数量，以及沉淀说明书的位置（guide）。',
+    'inputSchema': {'type': 'object', 'additionalProperties': False, 'properties': {'check_id': {'type': 'string'}}},
+    'annotations': {'readOnlyHint': True, 'destructiveHint': False, 'idempotentHint': True, 'openWorldHint': False},
+}
+KB_REFLECT_TOOL = {
+    'name': 'kb_reflect',
+    'description': 'EP 知识库元认知复盘（只读）：汇总近 N 天的使用信号——提案采纳与拒绝原因、提案前是否先读说明书、零结果查询、钩子漏点名或点名过宽、黄金题集趋势、冷门文档——并列出元认知文档（沉淀与提炼说明书 kb-meta-003、RSI 防退化通则 kb-20261213-004、ComfyUI 16 号规范）与修订建议。用户要求复盘或优化知识库的沉淀、读取方法时使用；修订按返回的 how_to_revise 走 kb_propose 融合修订。',
+    'inputSchema': {'type': 'object', 'additionalProperties': False, 'properties': {
+        'days': {'type': 'integer', 'minimum': 1, 'maximum': 365, 'default': 30},
+        'check_id': {'type': 'string'}}},
+    'annotations': {'readOnlyHint': True, 'destructiveHint': False, 'idempotentHint': True, 'openWorldHint': False},
+}
+KB_NOTE_TOOL = {
+    'name': 'kb_note',
+    'description': '把一条元认知信号记进 EP 知识库（进 Git，复盘时归并）：用户纠正了你（correction）、说明书或方法论没覆盖到这次情况（gap）、规则与实际冲突（conflict）、用户明确认可某种做法（praise）。'
+                   '只记证据，不改规则；kb_reflect 会按涉及条目累计，攒够再用 kb_propose 的 ops 按条修订。用户纠正你、或你写下“元认知待改进：……”时调用。',
+    'inputSchema': {'type': 'object', 'additionalProperties': False, 'properties': {
+        'text': {'type': 'string', 'minLength': 10, 'maxLength': 600, 'description': '发生了什么、哪条规则没管到或被忽略（一两句话）'},
+        'kind': {'type': 'string', 'enum': ['correction', 'gap', 'conflict', 'praise']},
+        'rules': {'type': 'array', 'items': {'type': 'string'}, 'description': '涉及的条目编号（如 g-38、r-11）或文档 kb_id；不确定可留空'},
+        'evidence': {'type': 'string', 'maxLength': 600, 'description': '可选：用户原话要点、会话或文件出处'},
+        'diagnosis': {'type': 'string', 'enum': ['not_followed', 'rule_wrong', 'rule_missing', 'not_rule'],
+                      'description': '这次摩擦的根因：not_followed 规则是对的但没照做（下一步不是加规则，而是把它挪到动作发生的地方）；rule_wrong 规则本身有错、过宽或过时（优先收窄或停用）；'
+                                     'rule_missing 没有规则管这件事（进候选，攒够独立证据再新增）；not_rule 不是规则的问题：知识盲区、提问不清或一次性需求（不计分）。判断时先不看用户后来怎么纠正，只看当时的请求和你的回答违反了哪条。'},
+        'check_id': {'type': 'string'}}, 'required': ['text', 'kind']},
+    'annotations': {'readOnlyHint': False, 'destructiveHint': False, 'idempotentHint': False, 'openWorldHint': False},
+}
+KB_LEDGER_TOOL = {
+    'name': 'kb_ledger',
+    'description': 'EP 知识库元认知的规则台账与起源案例。action=read（只读）：每条现行元认知条目（g-xx / r-xx）的类别、出生模型、起源案例、近期有害 / 有用信号与回放案例数；'
+                   'action=label：给一条条目打类别标签（domain_invariant 你的私有约定 / model_workaround 弥补模型短板的补丁），只写标签文件、不改条目正文；'
+                   'action=add_case：把一次失败存成起源案例（用户当时的原话 + 一条能机器判定的检查），以后修订相关条目时用 meta-replay.py 做“无补丁 / 有补丁”对照回放。'
+                   'action=verify_sources：核对一篇文档（kb_id）引用的 arXiv 编号和 DOI 是否真实存在，只发送公开编号；只回答“文献存在吗”，不回答“它支持文中的说法吗”。二手调研入库后、据它改规则前先跑；'
+                   'action=stale_refs：检查规则文件里写到的本库路径和 kb_id 还在不在。'
+                   'read 的结果里：evidence 是把未处理信号折成的独立证据（同一宿主同一天只算一次）；replay_verified 是“去掉就复发”的回放案例数，是唯一能说明这条规则在起作用的计数；retire_candidates 是去掉也不再出错的条目。'
+                   'kb_reflect 提示“没标类别”或“纠正还没有起源案例”时使用。',
+    'inputSchema': {'type': 'object', 'additionalProperties': False, 'properties': {
+        'action': {'type': 'string', 'enum': ['read', 'label', 'add_case', 'verify_sources', 'stale_refs']},
+        'kb_id': {'type': 'string', 'description': 'verify_sources 用：要核对出处的文档'},
+        'rule': {'type': 'string', 'description': 'label 用：条目编号，如 g-38'},
+        'kind': {'type': 'string', 'enum': ['domain_invariant', 'model_workaround', 'unlabeled']},
+        'origin_model': {'type': 'string', 'maxLength': 60, 'description': 'label 用：写下这条时的主力模型（不确定留空）'},
+        'origin_case': {'type': 'string', 'maxLength': 120, 'description': 'label 用：起源案例 id（c-xxxx）或 note:n-xxxx'},
+        'note': {'type': 'string', 'maxLength': 200},
+        'prompt': {'type': 'string', 'minLength': 4, 'maxLength': 4000, 'description': 'add_case 用：当时用户的原话'},
+        'check': {'type': 'object', 'description': 'add_case 用：{type: contains|not_contains|read|judge, value}。能机器判定的优先：read 的 value 写文件路径里的一段（读过即通过）；judge 只留给必须看语义的是非题'},
+        'rules': {'type': 'array', 'items': {'type': 'string'}},
+        'note_id': {'type': 'string', 'description': 'add_case 用：对应的 kb_note 信号 id（n-xxxx）'},
+        'context': {'type': 'array', 'maxItems': 12, 'items': {'type': 'object', 'properties': {'role': {'type': 'string', 'enum': ['user', 'assistant']}, 'text': {'type': 'string', 'maxLength': 12000}}, 'required': ['role', 'text']},
+                    'description': 'add_case 用：出事前的对话（压缩摘要、最近几轮），回放时排在原话前面；长对话里凭记忆作答这类失败需要它才能复现'},
+        'mode': {'type': 'string', 'enum': ['cold', 'guided'], 'description': 'add_case 用：回放时只发原话（cold，默认，还原出事现场）还是提醒先读规则（guided）'},
+        'base_commit': {'type': 'string', 'description': 'add_case 用：出事时的知识库提交；留空取当前'},
+        'case_kind': {'type': 'string', 'enum': ['origin', 'task'], 'description': 'add_case 用：origin（默认，引出某条修订的失败，做无补丁 / 有补丁对照）或 task（一个历史任务，供 meta-replay.py --paired 做不带 / 带知识库的配对回放；检查要按回答判对错，不要用 read）'},
+        'task_at': {'type': 'string', 'description': 'add_case 用：任务发生的时间（ISO）。没给 base_commit 时取这之前的最后一个提交，防止事后写的笔记泄题'},
+        'days': {'type': 'integer', 'minimum': 1, 'maximum': 365, 'default': 180},
+        'check_id': {'type': 'string'}}, 'required': ['action']},
+    'annotations': {'readOnlyHint': False, 'destructiveHint': False, 'idempotentHint': False, 'openWorldHint': False},
+}
+KB_TOOLS = [KB_SEARCH_TOOL, KB_READ_TOOL, KB_PROPOSE_TOOL, KB_STATUS_TOOL, KB_REFLECT_TOOL, KB_NOTE_TOOL, KB_LEDGER_TOOL]
+
+
+_KB_HOST_MAP = (('claude', 'claude'), ('antigravity', 'antigravity'), ('agy', 'antigravity'), ('gemini', 'antigravity'),
+                ('codex', 'codex'), ('workbuddy', 'workbuddy'), ('trae', 'trae'), ('doubao', 'doubao'), ('hermes', 'hermes'))
+
+
+def _kb_host():
+    """宿主规范化：认得的映射成固定名；认不得的记成 unknown-<原名>，不再冒充 ep（写入时会因不在 allowed_hosts 被拒）。"""
+    raw = str(os.environ.get('EVOLVING_PROFILE_HOST_ID') or os.environ.get('HINDSIGHT_AGENT_NAME') or '').strip().lower()
+    if not raw: return 'unknown'
+    for key, name in _KB_HOST_MAP:
+        if key in raw: return name
+    return 'unknown-' + re.sub(r'[^a-z0-9]+', '-', raw).strip('-')[:24]
+
+
+def _kb_call(name, args):
+    from lib import knowledge_plane as _kp
+    args = dict(args or {}); check_id = str(args.pop('check_id', '') or '').strip() or None
+    host = _kb_host()
+    if name == 'kb_search':
+        return _kp.search(str(args.get('query') or ''), mounts=args.get('mounts'), type=args.get('type'), limit=int(args.get('limit') or 8), host=host, check_id=check_id, include_archived=bool(args.get('include_archived')))
+    if name == 'kb_read':
+        return _kp.read(kb_id=args.get('kb_id'), path=args.get('path'), mount=args.get('mount'), section=args.get('section'), host=host, check_id=check_id)
+    if name == 'kb_propose':
+        return _kp.dispatch('propose', {'title': args.get('title'), 'body': args.get('body'), 'host': host,
+                                        'target_kb_id': args.get('target_kb_id'), 'sources': args.get('sources'),
+                                        'check_id': check_id, 'ops': args.get('ops'), 'explain': args.get('explain'), 'config_changes': args.get('config_changes')})
+    if name == 'kb_reflect':
+        return _kp.meta_review(days=int(args.get('days') or 30))
+    if name == 'kb_note':
+        return _kp.dispatch('meta_note', {'text': args.get('text'), 'kind': args.get('kind') or 'gap', 'rules': args.get('rules'), 'evidence': args.get('evidence') or '', 'host': host, 'check_id': check_id, 'diagnosis': args.get('diagnosis') or ''})
+    if name == 'kb_ledger':
+        action = args.get('action') or 'read'
+        if action == 'label':
+            return _kp.dispatch('ledger_label', {'rule': args.get('rule'), 'kind': args.get('kind'), 'origin_model': args.get('origin_model') or '',
+                                                 'origin_case': args.get('origin_case') or '', 'note': args.get('note') or '', 'host': host})
+        if action == 'add_case':
+            return _kp.dispatch('replay_case_add', {'prompt': args.get('prompt'), 'check': args.get('check'), 'rules': args.get('rules'),
+                                                    'note_id': args.get('note_id') or '', 'base_commit': args.get('base_commit') or '', 'host': host,
+                                                    'mode': args.get('mode') or 'cold', 'context': args.get('context') or None,
+                                                    'kind': args.get('case_kind') or 'origin', 'task_at': args.get('task_at') or ''})
+        if action == 'verify_sources':
+            return _kp.dispatch('verify_sources', {'kb_id': args.get('kb_id'), 'host': host})
+        if action == 'stale_refs':
+            return _kp.stale_refs()
+        return _kp.rule_ledger(days=int(args.get('days') or 180))
+    return _kp.status(host=host)
+
 PERSONAL_RECORD_TOOL = {
     'name':'personal_record_search',
     'description':'按人名、电话、固定电话、邮箱、证件号、车牌或账号引用查询本地结构化个人记录索引。返回字段的source session/turn/transcript定位和relation_confidence；只有原文明确标签或结构化人物块才建立人物—字段绑定，多人共现但关系不明的记录保持unbound。只返回用户通过宿主提交并由EP本地索引的记录，不是全盘扫描，也不把候选当作外部核验事实。',
@@ -1040,6 +1196,7 @@ def _bounded_relevance_audit(audit):
 
 def _tool_plane(tool, args):
     if tool == 'rag_search': return 'external_rag'
+    if tool in {'kb_search', 'kb_read', 'kb_propose', 'kb_status', 'kb_reflect', 'kb_note', 'kb_ledger'}: return 'knowledge'
     if tool in {'agent_recall', 'agent_research'} or tool.startswith(('read_agent_', 'search_agent_', 'prepare_agent_', 'write_agent_', 'record_agent_', 'promote_agent_', 'revalidate_agent_', 'evaluate_agent_', 'manage_agent_')):
         return 'agent_process'
     if tool in {'read_scenario_summary', 'read_context_summary', 'search_scenario_summary', 'search_scenario_contexts', 'scenario_gate'}:
@@ -1380,7 +1537,7 @@ _VERBOSE_OPTION = {'type': 'boolean', 'default': False,
 
 
 def _advertised_schemas():
-    tools=[TOOL, RESEARCH_TOOL, RESEARCH_PAGE_TOOL, SOURCE_TOOL, FIND_SOURCES_TOOL, EXHAUSTIVE_SEARCH_TOOL, THREAD_AUDIT_TOOL, GUIDANCE_TOOL, CHECK_TOOL, GUIDANCE_UNIT_TOOL, MEMORY_INSTRUCTIONS_TOOL,CATALOG_LIST_TOOL,CATALOG_SEARCH_TOOL,CATALOG_READ_TOOL,EVIDENCE_DECISION_TOOL,TASK_STATE_TOOL,SCENARIO_SUMMARY_TOOL,SCENARIO_GATE_TOOL,SCENARIO_CONTEXT_SEARCH_TOOL,EXTERNAL_RAG_TOOL,PERSONAL_RECORD_TOOL,JEV_RISK_TOOL,AGENT_TRAJECTORY_TOOL,AGENT_DRAFT_TOOL,AGENT_PROMOTION_TOOL,AGENT_RECALL_TOOL,AGENT_RESEARCH_TOOL,AGENT_READ_TOOL,AGENT_CONTEXT_TOOL,AGENT_WORKSPACE_TOOL,AGENT_REVALIDATION_TOOL,AGENT_EVALUATION_TOOL,AGENT_ROLLOUT_TOOL,AGENT_CAPABILITY_TOOL] + ([PREFERENCE_TOOL, RUNTIME_GUIDANCE_TOOL] if PREFERENCE_TOOL and RUNTIME_GUIDANCE_TOOL else [])
+    tools=[TOOL, RESEARCH_TOOL, RESEARCH_PAGE_TOOL, SOURCE_TOOL, FIND_SOURCES_TOOL, EXHAUSTIVE_SEARCH_TOOL, THREAD_AUDIT_TOOL, GUIDANCE_TOOL, CHECK_TOOL, GUIDANCE_UNIT_TOOL, MEMORY_INSTRUCTIONS_TOOL,CATALOG_LIST_TOOL,CATALOG_SEARCH_TOOL,CATALOG_READ_TOOL,EVIDENCE_DECISION_TOOL,TASK_STATE_TOOL,SCENARIO_SUMMARY_TOOL,SCENARIO_GATE_TOOL,SCENARIO_CONTEXT_SEARCH_TOOL,EXTERNAL_RAG_TOOL,PERSONAL_RECORD_TOOL,JEV_RISK_TOOL,AGENT_TRAJECTORY_TOOL,AGENT_DRAFT_TOOL,AGENT_PROMOTION_TOOL,AGENT_RECALL_TOOL,AGENT_RESEARCH_TOOL,AGENT_READ_TOOL,AGENT_CONTEXT_TOOL,AGENT_WORKSPACE_TOOL,AGENT_REVALIDATION_TOOL,AGENT_EVALUATION_TOOL,AGENT_ROLLOUT_TOOL,AGENT_CAPABILITY_TOOL] + KB_TOOLS + ([PREFERENCE_TOOL, RUNTIME_GUIDANCE_TOOL] if PREFERENCE_TOOL and RUNTIME_GUIDANCE_TOOL else [])
     return {t['name']: t.get('inputSchema') for t in tools if isinstance(t, dict) and t.get('name')}
 
 
@@ -2719,7 +2876,7 @@ for line in (_stdin_lines() if __name__ == "__main__" else ()):
         elif method == "notifications/initialized":
             continue
         elif method == "tools/list":
-            tools=[TOOL, RESEARCH_TOOL, RESEARCH_PAGE_TOOL, SOURCE_TOOL, FIND_SOURCES_TOOL, EXHAUSTIVE_SEARCH_TOOL, THREAD_AUDIT_TOOL, GUIDANCE_TOOL, CHECK_TOOL, GUIDANCE_UNIT_TOOL, MEMORY_INSTRUCTIONS_TOOL,CATALOG_LIST_TOOL,CATALOG_SEARCH_TOOL,CATALOG_READ_TOOL,EVIDENCE_DECISION_TOOL,TASK_STATE_TOOL,SCENARIO_SUMMARY_TOOL,SCENARIO_GATE_TOOL,SCENARIO_CONTEXT_SEARCH_TOOL,EXTERNAL_RAG_TOOL,PERSONAL_RECORD_TOOL,JEV_RISK_TOOL,AGENT_TRAJECTORY_TOOL,AGENT_DRAFT_TOOL,AGENT_PROMOTION_TOOL,AGENT_RECALL_TOOL,AGENT_RESEARCH_TOOL,AGENT_READ_TOOL,AGENT_CONTEXT_TOOL,AGENT_WORKSPACE_TOOL,AGENT_REVALIDATION_TOOL,AGENT_EVALUATION_TOOL,AGENT_ROLLOUT_TOOL,AGENT_CAPABILITY_TOOL] + ([PREFERENCE_TOOL, RUNTIME_GUIDANCE_TOOL] if PREFERENCE_TOOL and RUNTIME_GUIDANCE_TOOL else [])
+            tools=[TOOL, RESEARCH_TOOL, RESEARCH_PAGE_TOOL, SOURCE_TOOL, FIND_SOURCES_TOOL, EXHAUSTIVE_SEARCH_TOOL, THREAD_AUDIT_TOOL, GUIDANCE_TOOL, CHECK_TOOL, GUIDANCE_UNIT_TOOL, MEMORY_INSTRUCTIONS_TOOL,CATALOG_LIST_TOOL,CATALOG_SEARCH_TOOL,CATALOG_READ_TOOL,EVIDENCE_DECISION_TOOL,TASK_STATE_TOOL,SCENARIO_SUMMARY_TOOL,SCENARIO_GATE_TOOL,SCENARIO_CONTEXT_SEARCH_TOOL,EXTERNAL_RAG_TOOL,PERSONAL_RECORD_TOOL,JEV_RISK_TOOL,AGENT_TRAJECTORY_TOOL,AGENT_DRAFT_TOOL,AGENT_PROMOTION_TOOL,AGENT_RECALL_TOOL,AGENT_RESEARCH_TOOL,AGENT_READ_TOOL,AGENT_CONTEXT_TOOL,AGENT_WORKSPACE_TOOL,AGENT_REVALIDATION_TOOL,AGENT_EVALUATION_TOOL,AGENT_ROLLOUT_TOOL,AGENT_CAPABILITY_TOOL] + KB_TOOLS + ([PREFERENCE_TOOL, RUNTIME_GUIDANCE_TOOL] if PREFERENCE_TOOL and RUNTIME_GUIDANCE_TOOL else [])
             from lib.host_integration.policy import governed_mode,filter_tools
             reply(message_id, {'tools':_with_verbose_option(filter_tools(tools) if governed_mode() else tools)})
         elif method == "tools/call":
@@ -2824,6 +2981,9 @@ for line in (_stdin_lines() if __name__ == "__main__" else ()):
                     max_output_chars=int(args.get('max_output_chars') or 24000),
                 )
                 reply(message_id, {'content':[{'type':'text','text':json.dumps(value,ensure_ascii=False)}], 'isError':False})
+            elif params.get('name') in {'kb_search', 'kb_read', 'kb_propose', 'kb_status', 'kb_reflect', 'kb_note', 'kb_ledger'}:
+                _kb_value = _kb_call(params.get('name'), params.get('arguments') or {})
+                reply(message_id, {'content':[{'type':'text','text':json.dumps(_kb_value,ensure_ascii=False,default=str)}],'isError':bool(isinstance(_kb_value,dict) and _kb_value.get('ok') is False)})
             elif params.get('name') == 'rag_search':
                 reply(message_id, {'content':[{'type':'text','text':json.dumps(search_external_rag(str((params.get('arguments') or {}).get('query') or ''), limit=int((params.get('arguments') or {}).get('limit') or 8),min_relevance=(params.get('arguments') or {}).get('minimum_relevance')),ensure_ascii=False)}],'isError':False})
             elif params.get('name') == 'review_operation_risk':

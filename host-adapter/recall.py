@@ -2726,6 +2726,17 @@ def main():
     hook_input['hook_invocation_id'] = hook_invocation_id
     if hook_input.get('session_id') in config.get('diagnosticSessionIds',[]) or hook_input.get('cwd') in config.get('diagnosticCwds',[]):
         hook_input=dict(hook_input,memory_prompt_origin='test_probe')
+    # A launcher that exported EP_SYNTHETIC_TYPE declared this whole process tree a test;
+    # the mark survives the agent changing folders. Retention and scenario summaries read
+    # the registry written here.
+    try:
+        from lib.synthetic_traffic import declared_type, register
+        _synthetic = declared_type()
+        if _synthetic:
+            hook_input=dict(hook_input,memory_prompt_origin='test_probe')
+            register(hook_input.get('session_id'), _synthetic, cwd=hook_input.get('cwd') or '', host=str(config.get('host') or ''))
+    except Exception as exc:
+        print(f'[Evolving Profile] synthetic mark skipped: {exc}', file=sys.stderr)
     if not is_shadow_replay():
         capture_result = ham_emit("UserPromptSubmit", hook_input, "user_request", "turn", raw_prompt, occurrence_id=hook_invocation_id)
         if capture_result.get('capture_durable') is False:
@@ -2809,6 +2820,27 @@ def main():
                               transcript_path=hook_input.get('transcript_path'), model=hook_input.get('model'),model_provider=hook_input.get('model_provider'),task_id=hook_input.get('task_id'))
         route_probe=record_memory_route_probe(hook_input, prompt, config, hook_invocation_id)
         ENTRY_GUIDANCE_CONTEXT += '\n'+format_memory_route_context(route_probe)
+        # EP 知识库（知识平面）：确定性预查——固定导航 + 领域触发词点名库 + 沉淀意图提示。
+        # 不加载向量模型；任何异常都不影响记忆注入。
+        try:
+            from lib.knowledge_plane import hook_probe as _kb_hook_probe
+            _kb = _kb_hook_probe(prompt, check_id=hook_invocation_id,
+                                 host=os.environ.get("EVOLVING_PROFILE_HOST_ID") or os.environ.get("HINDSIGHT_AGENT_NAME") or "codex")
+            if _kb.get("text"):
+                ENTRY_GUIDANCE_CONTEXT += '\n' + _kb["text"]
+        except Exception as _kb_error:
+            sys.stderr.write('knowledge-plane hook probe skipped: ' + type(_kb_error).__name__ + '\n')
+        # 用户以“元认知：……”开头：原话记为最高权重的飞轮信号（显式标记，零误报）。测试流量不记。
+        if prompt_origin == 'user_direct':
+            try:
+                from lib.knowledge_plane import capture_user_marker as _kb_marker
+                _mark = _kb_marker(prompt, host=os.environ.get("EVOLVING_PROFILE_HOST_ID") or os.environ.get("HINDSIGHT_AGENT_NAME") or "codex",
+                                   check_id=hook_invocation_id)
+                if _mark and _mark.get('ok'):
+                    ENTRY_GUIDANCE_CONTEXT += ('\n- 用户这句以“元认知：”开头，系统已原样记为元认知信号（' + str(_mark.get('id')) + '）。'
+                                               '照常回应内容即可，不要当场改说明书；复盘时按条修订。')
+            except Exception as _mark_error:
+                sys.stderr.write('knowledge-plane marker skipped: ' + type(_mark_error).__name__ + '\n')
         reconcile_native_context_async(hook_input)
     # Exact opt-in scope while independent host acceptance remains pending.
     # Capture the original occurrence above, but do not run the legacy query

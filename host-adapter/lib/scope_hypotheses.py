@@ -129,11 +129,16 @@ def search_contexts(index: dict, query: str, *, context_type: str = 'both', limi
     rows = []
     background_rows = []
     excluded = 0
+    diagnostic_excluded = 0
     for kind in ('sessions', 'projects'):
         if context_type != 'both' and kind[:-1] != context_type:
             continue
         for row in index.get(kind) or []:
             if not isinstance(row, dict):
+                continue
+            if row.get('error_code') == 'scenario_source_diagnostic':
+                # Eval answers and probes are not the user's history.
+                diagnostic_excluded += 1
                 continue
             if kind == 'projects' and row.get('identity_status') != 'verified_project':
                 excluded += 1
@@ -218,6 +223,7 @@ def search_contexts(index: dict, query: str, *, context_type: str = 'both', limi
             'bank_absence': 'unknown',
             'query_terms': terms[:20], 'content_terms': content_terms[:20],
             'excluded_unverified_projects': excluded,
+            'excluded_diagnostic_sessions': diagnostic_excluded,
             'background_candidates': len(background_items),
             'ambiguous_top_candidates': ambiguous,
             'decisive_top_candidate': decisive_gap,

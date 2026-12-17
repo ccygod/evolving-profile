@@ -8,6 +8,12 @@ from datetime import datetime, timezone
 
 RETRYABLE_ERRORS = (TimeoutError, ConnectionError)
 
+# Codes whose source holds nothing to summarise: an unused thread, or a
+# diagnostic run (recall evals, hook probes) that is not the user's own work.
+SOURCE_NOT_APPLICABLE_CODES = frozenset({
+    'scenario_source_no_user_messages', 'scenario_source_diagnostic',
+})
+
 SOURCE_WAIT_ERRORS = frozenset({
     'scenario_source_missing', 'scenario_source_empty', 'scenario_source_incomplete',
     'scenario_over_budget', 'scenario_too_many_source_files',
@@ -30,7 +36,7 @@ def summary_failure_class(status, code=None):
         return 'protected'
     if status == 'complete':
         return 'complete'
-    if status == 'source_not_applicable' or code == 'scenario_source_no_user_messages':
+    if status == 'source_not_applicable' or code in SOURCE_NOT_APPLICABLE_CODES:
         return 'not_applicable'
     if status == 'waiting_source' or code in SOURCE_WAIT_ERRORS:
         return 'waiting_source'
