@@ -553,6 +553,13 @@ class DbStore:
                     ", ".join("%s = EXCLUDED.%s" % (c, c) for c in cols), [level, key] + [f[c] for c in cols])
         self.conn.commit()
 
+    def rows(self, level):
+        """某层全部纪要行（读 summaries 表；汇总层按路径取下层文档，不扫目录）。"""
+        cur = self.conn.cursor()
+        cur.execute("SELECT key, path, status, period_start, period_end, project_keys FROM ep_events.summaries WHERE level = %s "
+                    "AND status IN ('ok', 'rebuilt', 'schema_incomplete')", (level,))
+        return [dict(zip(("key", "path", "status", "period_start", "period_end", "project_keys"), r)) for r in cur.fetchall()]
+
     def mark_rejected(self, level, key, ratio, path, h, source_ids):
         cur = self.conn.cursor()
         cur.execute("INSERT INTO ep_events.summaries (level, key, path, version, input_hash, source_ids, valid_ratio, status) "
@@ -575,11 +582,12 @@ def run_session(conn, cfg, store, host, session_id, now):
     paths = {}
     for seq, p in cur.fetchall():
         paths.setdefault(seq, []).append(p)
-    items, projects = [], set()
+    items, projects, turn_times = [], set(), {}
     for seq, req, ans, status, na, ne, started, pk, src in turns:
         mk, text = turn_block(host, session_id, {"turn_seq": seq, "user_request": req, "final_answer": ans, "status": status,
                                                  "action_count": na, "error_count": ne, "paths": paths.get(seq, []), "source": src})
         items.append((mk, text))
+        turn_times[mk] = started
         if pk:
             projects.add(pk)
     if not items:
@@ -594,7 +602,7 @@ def run_session(conn, cfg, store, host, session_id, now):
         return episode_six.generate_six(
             key="%s:%s" % (host, session_id), items=items, llm=lambda s, u: call_llm(cfg, s, u), store=store,
             root=SUMMARY_ROOT, rel_path=rel, model=cfg["model"], header=header, period=(d0, d1),
-            project_keys=sorted(projects), now=now, ref=turns[-1][6])
+            project_keys=sorted(projects), now=now, ref=__import__("episode_schema").turn_ref(turn_times, turns[-1][6]))
     return generate("session", "%s:%s" % (host, session_id), items,
                     llm=lambda s, u: call_llm(cfg, s, u), store=store, root=SUMMARY_ROOT, rel_path=rel,
                     prompt=_read_prompt("session"), prompt_version=PROMPT_VERSION, model=cfg["model"], header=header,
@@ -626,6 +634,48 @@ def run_sessions(keys, work, workers=SESSION_WORKERS):
     return [(k, results[k]) for k in keys]
 
 
+def _week_days(key):
+    y, w = key.split("-W")
+    start = datetime.fromisocalendar(int(y), int(w), 1)
+    return [(start + timedelta(days=i)).date().isoformat() for i in range(7)]
+
+
+def run_rollup(conn, store, level, key, now):
+    """H：day/week/project 的六栏确定性汇总。day 汇总 session，week 汇总 day，project 汇总 session。"""
+    import episode_rollup as er
+    safe = re.sub(r"[^\w.\-]+", "_", key)
+    if level == "day":
+        rows = [r for r in store.rows("session") if str(r["period_start"])[:10] <= key <= str(r["period_end"])[:10]]
+        period, projects = (key, key), sorted({p for r in rows for p in (r.get("project_keys") or [])})
+    elif level == "week":
+        days = set(_week_days(key))
+        rows = [r for r in store.rows("day") if r["key"] in days]
+        period, projects = (min(days), max(days)), sorted({p for r in rows for p in (r.get("project_keys") or [])})
+    else:
+        rows = [r for r in store.rows("session") if key in (r.get("project_keys") or [])]
+        starts = [str(r["period_start"])[:10] for r in rows] or [""]
+        ends = [str(r["period_end"])[:10] for r in rows] or [""]
+        period, projects = (min(starts), max(ends)), [key]
+    children = er.load_child_docs(rows, SUMMARY_ROOT)
+    return er.write_level(level=level, key=key, children=children, store=store, root=SUMMARY_ROOT,
+                          rel_path="%s/%s.md" % (level, safe), period=period, project_keys=projects, now=now,
+                          project=key if level == "project" else "")
+
+
+def run_rollup_cli(a, now):
+    import envelope
+    git_init(SUMMARY_ROOT)
+    keys = [r["key"] for r in dry_run_candidates(a.level, a.since, a.until, a.key, now)]
+    conn = envelope.connect()
+    try:
+        store = DbStore(conn)
+        for key in keys:
+            print(a.level, key, run_rollup(conn, store, a.level, key, now))
+    finally:
+        conn.close()
+    return 0
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description="WP-211 layered summaries")
     ap.add_argument("--level", required=True, choices=LEVELS)
@@ -642,10 +692,13 @@ def main(argv=None):
             rows = dry_run_candidates(a.level, a.since, a.until, a.key, now)
             print(format_dry_run(a.level, rows, cfg, a.since, a.until))
             return 0
-        require_config(cfg)
+        if not (a.level != "session" and os.environ.get("EP_EPISODE_ROLLUP", "0").strip().lower() in ("1", "true", "on", "yes")):
+            require_config(cfg)
     except Blocked as e:
         print("BLOCKED: %s" % e)
         return 2
+    if a.level != "session" and os.environ.get("EP_EPISODE_ROLLUP", "0").strip().lower() in ("1", "true", "on", "yes"):
+        return run_rollup_cli(a, now)  # H 纪要分层：确定性汇总，默认关
     if a.level != "session":
         print("BLOCKED: 非干跑只实现并保留了 session 层入口；day/week/project 的真实生成待评审确认后再接")
         return 2
