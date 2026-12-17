@@ -25,7 +25,7 @@ from __future__ import annotations
 import os
 import re
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
 from .source_authority import AUTHORITY_RANK, may_supersede
@@ -268,6 +268,33 @@ def values_differ(kind: str, a: str, b: str) -> bool:
         if a.startswith("--") or b.startswith("--"):
             return a[-5:] != b[-5:]
     return a != b
+
+
+# --------------------------------------------------------------------------- when known
+
+META_LAST_AFFIRMED_AT = "ep_last_affirmed_at"
+
+
+def _parse_ts(value: Any) -> datetime | None:
+    if isinstance(value, datetime):
+        return value if value.tzinfo else value.replace(tzinfo=UTC)
+    if not value:
+        return None
+    try:
+        dt = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return dt if dt.tzinfo else dt.replace(tzinfo=UTC)
+
+
+def effective_known_at(mentioned_at: Any, created_at: Any, metadata: dict[str, Any] | None) -> datetime | None:
+    """When a value was last stated: ``COALESCE(mentioned_at, created_at)``, moved forward to the
+    keeper's ``ep_last_affirmed_at`` when a later copy from another session restated it (A2)."""
+    base = _parse_ts(mentioned_at) or _parse_ts(created_at)
+    affirmed = _parse_ts((metadata or {}).get(META_LAST_AFFIRMED_AT))
+    if affirmed is not None and (base is None or affirmed > base):
+        return affirmed
+    return base
 
 
 # --------------------------------------------------------------------------- candidate pairs

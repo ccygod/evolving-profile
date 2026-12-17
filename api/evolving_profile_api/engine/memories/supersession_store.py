@@ -181,6 +181,7 @@ async def apply_supersession(
     batch_id: str,
     scope: str = SCOPE_VALUE,
     merge_proof: str | None = None,
+    affirmed_at: datetime | None = None,
 ) -> WriteResult:
     """Mark ``old_id`` superseded by ``new_id``. Run inside the caller's transaction.
 
@@ -255,6 +256,12 @@ async def apply_supersession(
         META_SUPERSEDES_AT: when,
         META_SUPERSEDES_TIMES: _dump_map(times),
     }
+    if affirmed_at is not None:
+        stamp = iso_or_none(affirmed_at)
+        alog = [e for e in str(new_meta.get(META_AFFIRMED_LOG) or "").split(",") if e]
+        alog.append(f"{batch_id}|{old_id}|{stamp}")
+        patch[META_AFFIRMED_LOG] = ",".join(alog)
+        patch[META_LAST_AFFIRMED_AT] = _latest_affirmed(alog)
     if merge_proof in ("max", "sum"):
         before = int(new["proof_count"] or 1)
         add = int(old["proof_count"] or 1)
@@ -609,6 +616,14 @@ async def rollback_batch(conn, fq_table, *, bank_id: str, batch_id: str) -> Roll
             patch[META_SUPERSEDES_TIMES] = _dump_map(times)
         elif META_SUPERSEDES_TIMES in meta:
             remove.append(META_SUPERSEDES_TIMES)
+        alog_all = [e for e in str(meta.get(META_AFFIRMED_LOG) or "").split(",") if e]
+        alog = [e for e in alog_all if not e.startswith(f"{batch_id}|")]
+        if alog != alog_all:
+            if alog:
+                patch[META_AFFIRMED_LOG] = ",".join(alog)
+                patch[META_LAST_AFFIRMED_AT] = _latest_affirmed(alog)
+            else:
+                remove += [META_AFFIRMED_LOG, META_LAST_AFFIRMED_AT]
         plog = _split(meta.get(META_PROOF_MERGE_LOG))
         delta = 0
         kept = []

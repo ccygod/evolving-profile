@@ -35,6 +35,7 @@ from .supersession_rules import (
     attribute_keyword_regex,
     candidate_pair,
     decide,
+    effective_known_at,
     extract_claims,
 )
 from .supersession_store import (
@@ -119,7 +120,7 @@ def _meta(value: Any) -> dict[str, Any]:
 def row_to_memory(row: Any) -> MemoryRow:
     meta = _meta(row["metadata"])
     level, _basis = classify_source_authority(row["text"], meta, row["fact_type"])
-    known = row["mentioned_at"] or row["created_at"]
+    known = effective_known_at(row["mentioned_at"], row["created_at"], meta)
     return MemoryRow(
         id=str(row["id"]),
         text=row["text"] or "",
@@ -318,7 +319,7 @@ async def _follow_chain(conn, fq_table, *, bank_id: str, pair, reason: str, deci
     seen = {cur}
     for _ in range(25):
         row = await conn.fetchrow(
-            f"SELECT id, superseded_by_id, COALESCE(mentioned_at, created_at) AS known FROM {mu} WHERE bank_id = $1 AND id = $2",
+            f"SELECT id, superseded_by_id, mentioned_at, created_at, metadata FROM {mu} WHERE bank_id = $1 AND id = $2",
             bank_id,
             uuid.UUID(cur),
         )
@@ -326,7 +327,7 @@ async def _follow_chain(conn, fq_table, *, bank_id: str, pair, reason: str, deci
             return WriteResult(False, "chain_broken"), None
         nxt = row["superseded_by_id"]
         if nxt is None:
-            tail, tail_known = cur, row["known"]
+            tail, tail_known = cur, effective_known_at(row["mentioned_at"], row["created_at"], _meta(row["metadata"]))
             break
         nxt = str(nxt)
         if nxt in seen:  # self reference = retracted, or a cycle: nothing to extend
