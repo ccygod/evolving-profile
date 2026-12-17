@@ -12,6 +12,9 @@ SUMMARY = ("This session is being continued from a previous conversation that ra
            "1. 虚构的回顾内容")
 
 
+BOUNDARY = {"type": "system", "subtype": "compact_boundary"}
+
+
 def user(text, **extra):
     return {"type": "user", "message": {"role": "user", "content": text}, **extra}
 
@@ -39,12 +42,18 @@ class FallbackPath(unittest.TestCase):
             return recs, events
 
     def test_summary_by_prefix_is_skipped(self):
-        recs, _ = self.run_bridge([user("第一个问题"), user(SUMMARY), user("第二个问题")])
+        recs, _ = self.run_bridge([user("第一个问题"), BOUNDARY, user(SUMMARY), user("第二个问题")])
         self.assertEqual([r["content"] for r in recs], ["第一个问题", "第二个问题"])
 
     def test_summary_by_host_flag_is_skipped(self):
         recs, _ = self.run_bridge([user("没有固定开头的摘要", isCompactSummary=True), user("真实问题")])
         self.assertEqual([r["content"] for r in recs], ["真实问题"])
+
+    def test_prefix_without_flag_or_boundary_is_kept_and_logged(self):
+        text = SUMMARY + "\n\n再加一个新要求"
+        recs, events = self.run_bridge([user(text)])
+        self.assertEqual([r["content"] for r in recs], [text])
+        self.assertIn("desktop_compact_prefix_without_flag_kept", [e["event"] for e in events])
 
     def test_user_text_mentioning_the_phrase_is_kept(self):
         text = "请检查：This session is being continued from a previous conversation 是什么"
@@ -57,7 +66,7 @@ class FallbackPath(unittest.TestCase):
         self.assertEqual(len(recs), 1)
 
     def test_fallback_leaves_a_searchable_warning_without_text(self):
-        _, events = self.run_bridge([user(SUMMARY), user("问题")])
+        _, events = self.run_bridge([BOUNDARY, user(SUMMARY), user("问题")])
         names = [e["event"] for e in events]
         self.assertIn("desktop_converter_fallback", names)
         self.assertIn("desktop_fallback_compact_summary_skipped", names)
@@ -67,7 +76,7 @@ class FallbackPath(unittest.TestCase):
         self.assertEqual(next(e for e in events if e["event"] == "desktop_converter_fallback")["error"], "RuntimeError")
 
     def test_normal_path_logs_no_fallback_warning(self):
-        recs, events = self.run_bridge([user("问题"), user(SUMMARY)], break_converter=False)
+        recs, events = self.run_bridge([user("问题"), BOUNDARY, user(SUMMARY)], break_converter=False)
         self.assertEqual([r["content"] for r in recs], ["问题"])
         self.assertEqual([e for e in events if "fallback" in e["event"]], [])
 

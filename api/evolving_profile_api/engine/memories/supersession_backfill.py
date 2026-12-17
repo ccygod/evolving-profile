@@ -24,6 +24,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import uuid
 from collections import defaultdict
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -34,6 +35,7 @@ from .source_authority import AUTHORITY_RANK, classify_source_authority
 from .supersession_rules import (
     ATTRIBUTE_SLOTS,
     attribute_keyword_regex,
+    effective_known_at,
     extract_claims,
     is_generic_subject,
     roles_incompatible,
@@ -84,56 +86,102 @@ class DuplicateGroup:
     others: list[str]
     merge_modes: dict[str, str]
     brief: str
+    #: A2: copy id -> when it restated the keeper (later, another session, same authority). The
+    #: keeper records the latest as ``ep_last_affirmed_at``; value ordering uses it.
+    affirmed: dict[str, Any] = field(default_factory=dict)
+    tags: list[str] = field(default_factory=list)
 
 
-def plan_duplicate_group(rows: list[dict[str, Any]]) -> DuplicateGroup:
-    """Choose a keeper and the proof-merge mode for each copy (pure)."""
+def _known(row: dict[str, Any]):
+    return row["mentioned_at"] or row["created_at"]
+
+
+def plan_duplicate_group(rows: list[dict[str, Any]], key: str | None = None) -> DuplicateGroup:
+    """Choose a keeper and the proof-merge mode for each copy (pure).
+
+    The keeper stays the most authoritative, then earliest copy (first mention). Review A2
+    (2026-12-17): hiding the later copies used to make the value look as old as its FIRST
+    mention, so "45 -> 50 -> back to 45" was adjudicated as 45 superseded by 50. A later copy
+    from another session with the keeper's authority is a re-affirmation: it is recorded on the
+    keeper (``affirmed``), and value ordering reads the latest affirmation.
+
+    Proof merge: copies are clustered by overlapping provenance; the first copy of a cluster the
+    keeper does not already cover adds (``sum``), the others keep the max (``max``).
+    ``key`` is the group key from the database query (see :func:`load_duplicate_groups`).
+    """
+
+    def level(row: dict[str, Any]) -> str:
+        return classify_source_authority(row["text"], _meta(row["metadata"]), row["fact_type"])[0]
 
     def rank(row: dict[str, Any]):
-        level, _ = classify_source_authority(row["text"], _meta(row["metadata"]), row["fact_type"])
-        known = row["mentioned_at"] or row["created_at"]
-        return (-AUTHORITY_RANK.get(level, 0), known, str(row["id"]))
+        return (-AUTHORITY_RANK.get(level(row), 0), _known(row), str(row["id"]))
 
     ordered = sorted(rows, key=rank)
     keeper = ordered[0]
-    keeper_prov = provenance(keeper["metadata"], keeper.get("document_id"))
-    modes = {}
+    keeper_level = level(keeper)
+    covered = [provenance(keeper["metadata"], keeper.get("document_id"))]
+    modes: dict[str, str] = {}
+    affirmed: dict[str, Any] = {}
     for row in ordered[1:]:
-        same = keeper_prov.overlaps(provenance(row["metadata"], row.get("document_id")))
+        prov = provenance(row["metadata"], row.get("document_id"))
+        same = any(prov.overlaps(p) for p in covered)
         modes[str(row["id"])] = "max" if same else "sum"
+        covered.append(prov)
+        if not same and level(row) == keeper_level:
+            known, kept = _known(row), _known(keeper)
+            if known is not None and (kept is None or known > kept):
+                affirmed[str(row["id"])] = known
     text = str(keeper["text"] or "").strip()
+    tags = sorted(str(t) for t in (keeper.get("tags") or []))
+    if key is None:  # pure callers: the same digest the database computes for untagged rows
+        key = hashlib.md5(str(keeper["text"] or "").strip(" ").encode("utf-8")).hexdigest() + ":" + keeper["fact_type"]
     return DuplicateGroup(
-        key=hashlib.md5(text.encode("utf-8")).hexdigest() + ":" + keeper["fact_type"],
+        key=key,
         fact_type=keeper["fact_type"],
         keeper=str(keeper["id"]),
         others=[str(r["id"]) for r in ordered[1:]],
         merge_modes=modes,
         brief=_brief(text),
+        affirmed=affirmed,
+        tags=tags,
     )
+
+
+#: Sorted tag set of a row, as SQL (A2: copies in different tag scopes are not one memory).
+_TAG_KEY_SQL = "COALESCE(ARRAY(SELECT unnest({a}tags) ORDER BY 1), '{{}}'::varchar[])"
 
 
 async def load_duplicate_groups(conn, fq_table, bank_id: str) -> list[DuplicateGroup]:
+    """Live raw facts with identical (trimmed) text, fact type AND tag set.
+
+    The group key is computed in the database (C5): ``md5(btrim(text))`` plus the fact type, plus
+    a tag digest when the row has tags. Resume (``Checkpoint.last_key``) compares these keys, so
+    they must not be recomputed with Python's ``strip()``, which trims more than ``btrim``.
+    """
+    tk_mu = _TAG_KEY_SQL.format(a="mu.")
+    tk = _TAG_KEY_SQL.format(a="")
     rows = await conn.fetch(
         f"""
         WITH d AS (
-            SELECT bank_id, fact_type, btrim(text) AS t
+            SELECT bank_id, fact_type, btrim(text) AS t, {tk} AS tk
             FROM {fq_table("memory_units")}
             WHERE bank_id = $1 AND fact_type IN ('world', 'experience') AND superseded_by_id IS NULL
-            GROUP BY 1, 2, 3 HAVING count(*) > 1
+            GROUP BY 1, 2, 3, 4 HAVING count(*) > 1
         )
         SELECT mu.id, mu.text, mu.fact_type, mu.metadata, mu.document_id, mu.mentioned_at, mu.created_at,
-               mu.proof_count, md5(d.t) AS h
+               mu.proof_count, mu.tags,
+               md5(d.t) || ':' || mu.fact_type
+                 || CASE WHEN cardinality(d.tk) > 0 THEN ':' || left(md5(array_to_string(d.tk, chr(31))), 12) ELSE '' END AS gkey
         FROM d JOIN {fq_table("memory_units")} mu
-          ON mu.bank_id = d.bank_id AND mu.fact_type = d.fact_type AND btrim(mu.text) = d.t
+          ON mu.bank_id = d.bank_id AND mu.fact_type = d.fact_type AND btrim(mu.text) = d.t AND {tk_mu} = d.tk
         WHERE mu.superseded_by_id IS NULL
-        ORDER BY h, mu.fact_type
         """,
         bank_id,
     )
-    groups: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
+    groups: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for r in rows:
-        groups[(r["h"], r["fact_type"])].append(dict(r))
-    return [plan_duplicate_group(g) for _k, g in sorted(groups.items())]
+        groups[r["gkey"]].append(dict(r))
+    return [plan_duplicate_group(g, key=k) for k, g in sorted(groups.items())]
 
 
 # --------------------------------------------------------------------------- (b) value pairs
@@ -198,7 +246,9 @@ async def load_value_candidates(
         for attribute, claim in claims_cache[uid].items():
             if attribute not in wanted:
                 continue
-            groups[(str(r["entity_id"]), attribute)].append((r["mentioned_at"] or r["created_at"], dict(r), claim))
+            # A2: a duplicate keeper counts as stated when it was last re-affirmed.
+            when = effective_known_at(r["mentioned_at"], r["created_at"], _meta(r["metadata"]))
+            groups[(str(r["entity_id"]), attribute)].append((when, dict(r), claim))
     seen: set[tuple[str, str]] = set()
     pairs: list[ValuePair] = []
     for (entity_id, attribute), items in sorted(groups.items()):
@@ -332,6 +382,7 @@ async def apply_duplicate_groups(
                             batch_id=batch_id,
                             scope=SCOPE_DUPLICATE,
                             merge_proof=g.merge_modes.get(other, "max"),
+                            affirmed_at=g.affirmed.get(other),
                         )
                         if res.applied:
                             applied += 1
@@ -361,11 +412,14 @@ async def apply_decisions(
 ) -> dict[str, int]:
     """Write (b) verdicts produced elsewhere (``{"old","new","verdict","reason"}`` per line).
 
-    Every verdict still goes through :func:`.supersession_rules.decide` (authority + recency
-    gate). Pairs not present in the current candidate list are refused.
+    Every verdict goes through the backlog protections
+    (:func:`.supersession_adjudicate.backlog_guard`, B6) and then
+    :func:`.supersession_rules.decide` (authority + recency + coverage gate), with the full row
+    texts. Pairs not present in the current candidate list are refused.
     """
-    from .supersession_pass import PassStats, record_decision
-    from .supersession_rules import CandidatePair, MemoryRow
+    from .supersession_adjudicate import backlog_guard
+    from .supersession_pass import PassStats, record_decision, row_to_memory
+    from .supersession_rules import CandidatePair
 
     stats = PassStats(batch_id=new_batch_id("backfill-value"))
     refused = 0
@@ -377,26 +431,33 @@ async def apply_decisions(
                     refused += 1
                     continue
                 rows = await conn.fetch(
-                    f"SELECT id, mentioned_at, created_at FROM {fq_table('memory_units')} WHERE bank_id = $1 AND id = ANY($2::uuid[])",
+                    f"SELECT id, text, fact_type, metadata, mentioned_at, created_at, occurred_start "
+                    f"FROM {fq_table('memory_units')} WHERE bank_id = $1 AND id = ANY($2::uuid[])",
                     bank_id,
-                    [vp.old_id, vp.new_id],
+                    [uuid.UUID(vp.old_id), uuid.UUID(vp.new_id)],
                 )
-                known = {str(r["id"]): r["mentioned_at"] or r["created_at"] for r in rows}
+                found = {str(r["id"]): row_to_memory(r) for r in rows}
+                if vp.old_id not in found or vp.new_id not in found:
+                    refused += 1
+                    continue
                 pair = CandidatePair(
-                    old=MemoryRow(vp.old_id, vp.old_brief, "world", known.get(vp.old_id), vp.old_authority),
-                    new=MemoryRow(vp.new_id, vp.new_brief, "world", known.get(vp.new_id), vp.new_authority),
+                    old=found[vp.old_id],
+                    new=found[vp.new_id],
                     attribute=vp.attribute,
                     old_value=vp.old_value,
                     new_value=vp.new_value,
                     shared_subjects=[vp.subject],
+                )
+                verdict, reason = backlog_guard(
+                    pair, vp.attribute, vp.old_value, vp.new_value, str(d.get("verdict") or ""), str(d.get("reason") or "")
                 )
                 action = await record_decision(
                     conn,
                     fq_table,
                     bank_id=bank_id,
                     pair=pair,
-                    verdict=d.get("verdict"),
-                    model_reason=str(d.get("reason") or ""),
+                    verdict=verdict,
+                    model_reason=reason,
                     decided_by=str(d.get("decided_by") or "external_adjudication"),
                     batch_id=stats.batch_id,
                     stats=stats,

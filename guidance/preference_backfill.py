@@ -310,7 +310,9 @@ def apply_classify(repo, units_by_id: dict, plan: list[dict], work: "Workdir", *
             receipt = repo.write_derived_revision(row["id"], row["revision"], payload, reason="f8_dimension_classify")
             records.append({"kind": "revision", "old_dimension": row["old"], "new_dimension": row["new"], **receipt})
             done.add(row["id"])
-        work.log_batch(batch_id, records)
+            work.append_record(batch_id, records[-1])  # 先落一行再继续下一条
+            state["done"] = sorted(done)
+            work.save(state)
         state["done"] = sorted(done)
         work.save(state)
         applied.append({"batch_id": batch_id, "count": len(records)})
@@ -467,6 +469,16 @@ class Workdir:
         tmp.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
         tmp.replace(self.checkpoint)
 
+    def append_record(self, batch_id: str, record: dict) -> Path:
+        """批日志每写一条就追加一行并落盘：批内中途失败或进程被杀时，已生效的写入仍有回退清单。"""
+        self.batches.mkdir(parents=True, exist_ok=True)
+        path = self.batches / f"{batch_id}.jsonl"
+        with path.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(record, ensure_ascii=False, default=str) + "\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        return path
+
     def log_batch(self, batch_id: str, records: list[dict]) -> Path:
         self.batches.mkdir(parents=True, exist_ok=True)
         path = self.batches / f"{batch_id}.jsonl"
@@ -492,7 +504,9 @@ def apply_scope(repo, units_by_id: dict, plan: list[dict], work: Workdir, *, bat
             receipt = repo.write_derived_revision(row["id"], row["revision"], payload, reason="m3_scope_backfill")
             records.append({"kind": "revision", **receipt})
             done.add(row["id"])
-        work.log_batch(batch_id, records)
+            work.append_record(batch_id, records[-1])  # 先落一行再继续下一条
+            state["done"] = sorted(done)
+            work.save(state)
         state["done"] = sorted(done)
         work.save(state)
         applied.append({"batch_id": batch_id, "count": len(records)})
@@ -524,7 +538,9 @@ def apply_adjudication(repo, plan: list[dict], work: Workdir, *, batch_size: int
             records.append({"kind": "audit", "unit_id": row["id"], "revision": row["revision"], "decision": row["decision"],
                             "previous_audit": (previous or {}).get("audit")})
             done.add(row["id"])
-        work.log_batch(batch_id, records)
+            work.append_record(batch_id, records[-1])  # 先落一行再继续下一条
+            state["done"] = sorted(done)
+            work.save(state)
         state["done"] = sorted(done)
         work.save(state)
         applied.append({"batch_id": batch_id, "count": len(records)})
@@ -538,8 +554,7 @@ def rollback(repo, work: Workdir, batch_id: str) -> dict:
     for record in reversed(records):
         if record["kind"] == "revision":
             restored.append(repo.restore_revision(record["unit_id"], from_revision=record["revision"],
-                                                  to_revision=record["previous_revision"],
-                                                  active_revision=record.get("previous_active_revision") or None))
+                                                  to_revision=record["previous_revision"]))
         else:
             audit = record.get("previous_audit") or {"state": "needs_review", "reason": "m3_rollback_without_prior_audit"}
             repo.set_unit_audit(record["unit_id"], record["revision"], audit)

@@ -1376,6 +1376,30 @@ async def _fetch_unconsolidated_rows(
     ]
 
 
+async def _skip_superseded_candidates(conn, bank_id: str) -> int:
+    """With the supersession chain on: mark superseded, unconsolidated raw facts as consolidated
+    (``ep_consolidation_skipped_superseded`` = the supersession batch). Never fails the job."""
+    from ..memories.lifecycle import supersession_enabled
+
+    if not supersession_enabled():
+        return 0
+    try:
+        if not get_memories().writes_memory_rows_in_sql_for(bank_id):
+            return 0
+    except Exception:  # noqa: BLE001 - no store configured: SQL-backed
+        pass
+    try:
+        from ..memories.supersession_store import stamp_superseded_unconsolidated
+
+        n = await stamp_superseded_unconsolidated(conn, fq_table, bank_id=bank_id)
+    except Exception as exc:  # noqa: BLE001 - bookkeeping only
+        logger.warning("[CONSOLIDATION] skipping superseded candidates failed for bank %s: %s", bank_id, exc)
+        return 0
+    if n:
+        logger.info("[CONSOLIDATION] bank=%s skipped %d superseded candidate fact(s)", bank_id, n)
+    return n
+
+
 #: Cap on the store-side count of unconsolidated facts. Used only for the "is there work?"
 #: gate and progress reporting, so a floor at this size is harmless on a huge backlog.
 _COUNT_LIMIT = 100_000
@@ -1587,6 +1611,11 @@ async def _run_consolidation_job(
 
         perf.record_timing("fetch_bank", time.time() - t0)
 
+        # B4 (review 2026-12-17): a superseded raw fact is not folded into an observation (it
+        # would come back as "current" inside the synthesis and inflate proof_count). Stamp the
+        # superseded, never-consolidated ones as done so the pending count drains; a rollback of
+        # the supersession batch re-opens them (see supersession_store.rollback_batch).
+        await _skip_superseded_candidates(conn, bank_id)
         # Count total unconsolidated memories for progress logging — through the store.
         total_count = await _count_unconsolidated_rows(conn, bank_id, ["experience", "world"], observation_scopes)
 

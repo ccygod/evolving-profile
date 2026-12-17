@@ -368,7 +368,7 @@ PostgreSQL 单独用数据库客户端/DBA 或匹配版本的 `pg_dump` 备份�
 1. **先备份**：按上面第 8 节备份状态目录与数据库。7.0 新增的状态都在状态目录下（评测结果、回执轨迹、信号表、效用信用库、知识库 bundle 等），不改现有表结构。
 2. **同步代码**：把新代码放到你的安装目录。如果你的运行目录与源码目录分开，先用 `python3 scripts/release-parity.py` 核对差异，再同步；
    运行中的 MCP 与 API 进程要重启才会加载新代码。
-3. **数据库迁移**：只有一个迁移文件 `a7c1d2e3f4b5`，它把 6.2.3 用独立 SQL 加的取代列纳入迁移链，**幂等**（`IF NOT EXISTS`），已有这些列的库执行它不改变任何东西，降级是空操作。
+3. **数据库迁移**：有两个迁移文件，按顺序执行。`a7c1d2e3f4b5` 把 6.2.3 用独立 SQL 加的取代列纳入迁移链，**幂等**（`IF NOT EXISTS`），已有这些列的库执行它不改变任何东西，降级是空操作。`b8d2e4f6a1c3` 把暖层表 `memory_unit_warm` 纳入迁移链（缺表才创建），并给它加指向 `memory_units` 的外键（`NOT VALID`）：之后的删除会级联，已经孤立的暖层行在你用 `api/tools/clean_warm_tier.py --apply` 标记之前不受检查；降级只删约束、不删表。
    已有生产库记录的迁移版本号可能本来就落后于代码，执行前先核对当前版本；如果你确认库里已经有 `superseded_by_id` 与 `supersession_scope` 两列，也可以暂不执行。
    新装的库会自动带上这些列。前瞻意图与主动决策的两份 DDL（`events/ddl/002_*.sql`、`003_*.sql`）只在启用对应功能时才需要。
 4. **配置**：新装直接用随附的 `config/recall-policy.json`（`delivery.mode` 为 `annotate`，召回返回更多带标注的候选，体积约为 6.2 的 6 倍）。
@@ -376,14 +376,65 @@ PostgreSQL 单独用数据库客户端/DBA 或匹配版本的 `pg_dump` 备份�
 5. **逐项启用写路径与检索开关**（API 环境文件，改后重启 API 与 worker）：先 `EVOLVING_PROFILE_API_MEMORY_SUPERSESSION_ENABLED=true`，
    再按需 `EVOLVING_PROFILE_API_RECALL_CJK_BM25`、`..._RECALL_VALUE_CHANNEL`、`..._RECALL_SEMANTIC_EXACT`、`..._RECALL_FUSION_WEIGHTS`、`..._MENTAL_MODEL_ENTRIES`。
    每个开关的作用与关掉的后果见 [CONFIG-REFERENCE-中文.md](CONFIG-REFERENCE-中文.md)。检索类开关的收益是**离线估算**，上线后请用你自己的题库复测。
+   有几个开关需要先做准备才有意义：嵌入模型校验（先给 bank 盖戳）、`MENTAL_MODEL_ENTRIES`（先做一次分页）、`DERIVED_LIFECYCLE_FILTER`（与取代链开关一起开，并先让你自己的控制台或脚本在需要看历史的地方带上 `include_superseded=true`）、过程记忆日志写（安排每晚压实）。见[运维 7.0 新增的部分](#运维-70-新增的部分)。
 6. **存量回填是单独的、手动的步骤**：重复记忆的取代标记、冲突对的模型裁决、偏好存量清理、失败旧账清理都有命令行工具，**默认 dry-run，不加 `--apply` 不写库**，
    分批、可断点续跑、可按批回退。先看 dry-run 报告和预估 token，再决定要不要执行；它们会消耗后台模型预算（见统一入口与预算护栏）。
 7. **后台模型调用**：进程外的脚本现在一律走统一入口，预算触线时后台调用会被拒绝（退出码 75，重跑即续）。
    自己写的、直连模型接口的脚本会被守门测试发现；请改用 `guidance/llm_budget_guard.py` 的 `call_model`。
 8. **备份知识库**：`scripts/backup-kb-bundles.py` 把知识平面挂载的各个 git 仓库打成 bundle 放进日常备份；`ep-health-watch.py` 会检查它的状态文件。
-9. **回退**：关掉对应开关并重启；批量写入用各工具的 `--rollback <批号>`；`delivery` 段删掉即回 `legacy`。数据库迁移不需要回退（降级是空操作）。
+9. **回退**：关掉对应开关并重启；批量写入用各工具的 `--rollback <批号>`；`delivery` 段删掉即回 `legacy`。数据库迁移不需要回退（降级都不会删数据）。如果用过日志写或取代链，**退回 7.0 之前的代码**前还要在数据层做两步：用 `host-adapter/process-journal.py compact` 把过程记忆日志并回基线；把被撤回或被合并的观察（`supersession_scope IN ('retracted','merged')`）移走，因为旧代码没有生命周期过滤，会把它们当现行返回。`scripts/release-rollback-plan.py` 打印的回滚计划除文件部分外，还有一段数据层预处理，默认只打印（设 `ROLLBACK_DATA_PREP=1` 才会执行日志压实；导出并删除被撤回观察的 SQL 只打印给你自己执行，删除语句脚本从不执行）；它会先检查目标目录，并要求把上线记录的根目录作为明确输入给出（`EP_DEPLOY_MANIFESTS_ROOT` 或 `--manifests`）。
 10. 记忆侧评测的门禁钩子**不会自动安装**，需要时参考 [EVALUATION-中文.md](EVALUATION-中文.md) 第 7 节。
 
 ## 计日时区
 
 EP 统一按 Asia/Shanghai 计日（"今天/本周"、预算日切、注入模型的当前时间）；存储仍用带时区时间戳。可用环境变量 `EVOLVING_PROFILE_TZ` 覆盖。不依赖系统时区；launchd 的 `StartCalendarInterval` 仍按系统时区触发，需按系统时区换算。
+
+## 运维 7.0 新增的部分
+
+本节的内容除特别说明外都是可选的，默认关或默认 dry-run。路径相对仓库根；状态目录默认是 `~/.evolving-profile`，搬过的以你的为准。
+
+### 定时任务
+
+- **纪要调度器**（`events/summarize_pending.py`，LaunchAgent 样例 `events/summarize-pending.plist.example`）。选取最后事件距今超过 `--quiet-hours`（2）、至少 `--min-events`（6）个事件且有非自动回合、没有纪要或纪要已过期的会话；登记在 `audit/synthetic-sessions.jsonl` 的合成会话与此前被拒的会话跳过。每次运行的限额：`--budget-tokens`（15 万）、`--max-sessions`（40）、`--max-session-tokens`（4 万；更长的会话推迟，需要手动用 `summarize.py --level session --key …` 单独跑）。模型调用走统一入口、后台优先级：每日预算暂停时以退出码 **75** 退出（重跑即续，断点就是纪要表与 `seen.json`）；持续的不可重试错误（例如网关因客户端被拒而返回 HTTP 403；纪要生成器会带 `User-Agent`）以 **3** 退出；同一时间只跑一个（`run.lock`）。先用 `--dry-run --backlog-table`：它读库、不建任何文件，并打印各种每晚规模下清完积压要几个晚上。样例 plist 在**系统**时区每晚 00:25 运行，用 `__HOME__` 占位（`sed "s#__HOME__#$HOME#g"`），三个功能变量（`EP_EPISODE_SIX_COLUMN`、`EP_EPISODE_ROLLUP`、`EP_FORWARD_INTENTS`）都写成 0：`launchctl bootstrap` 之前按需改。卸载用 `launchctl bootout` 并删掉 plist；已生成的纪要在纪要仓库里 `git revert`，并删掉本次新增的对应行。默认的夜间预算只够不继续积压，清旧积压要临时调大。
+- **注入断链探针**（`scripts/ep-injection-probe.py`，样例 `scripts/com.evolving-profile.injection-probe.plist.example`）。以子进程方式对你的运行副本跑真实的钩子入口（钩子运行、契约、回执、合成标记、一次 MCP 读取），链路任何一环断了就报失败（15 种断链有单元测试）；装好后健康巡检 `ep-health-watch.py` 会读它的状态文件。它不往记忆库写，但每次探测会在审计目录留下回执（按回执轨迹生命周期的 TTL 过期），所以周期请选 900 到 1800 秒而不是样例的 300 秒，并同时改 plist 的 `StartInterval` 与 `--interval-seconds`；样例里有要替换的占位路径。另外：本版多数钩子入口把审计文件写在真实状态目录下，即使 `EVOLVING_PROFILE_STATE_ROOT` 指向别处，所以"在隔离状态目录里干跑"并不完全隔离。
+- **回执轨迹生命周期**（`scripts/ep-trace-lifecycle.py`）：回执轨迹 180 天后压缩（不删除）；评测结果保留；超过 90 天的 worker 运行归档只列出候选，除非加 `--enable-delete`。
+- **过程记忆的日常维护**（`host-adapter/process-journal.py status | sweep | compact`；开了日志写就每晚执行 `compact`；恢复备份后执行 `process-search-view.py build`；`process-dedupe.py` 默认 dry-run，并记批号供回退；`process-pairs.py` 是只读的"失败到成功配对"报告）。
+- **健康与抽查**：`scripts/ep-spot-check.py`（需 `EVOLVING_PROFILE_SPOT_CHECK=1`）与 `scripts/ep-random-audit.py`（要写入需 `EVOLVING_PROFILE_RANDOM_AUDIT=1`）是手动工具；`scripts/dead-config-scan.py` 只读，列出契约文件里没有任何代码读取的键。结果要谨慎看：整块转发读取的键会显示成无人读取。
+
+### 批处理工具
+
+下列工具**不加 `--apply` 一律 dry-run**，分批、可断点续跑，并记下改了什么，所以整批能撤回。只有表里标明的才花后台模型预算。会写库的请始终带 `--expect-db <库名>`（其中三个允许省略，不要依赖这一点）。
+
+| 工具 | 做什么 | 要模型 | 回退 |
+| --- | --- | --- | --- |
+| `api/tools/supersession_backfill.py` | 给重复记忆标取代（`--apply duplicates`）；让模型裁决数值互斥的配对（`--apply adjudicate`，有调用次数上限，并先筛掉不是同一属性的配对；非版本类的数值只标冲突不隐藏，对同一主体不合理的版本跨度也保留为冲突）。先看 dry-run 的配对数与词元估算 | 仅 `adjudicate` | `--rollback <批号>` |
+| `api/tools/failure_ledger.py` | 把旧的失败异步操作分类并标为已取消；加 `--deployed --api-url` 时还会让 API 把归并失败的单条记忆重新排队 | 否 | `--undo` |
+| `api/tools/mental_model_paginate.py` | 把心智模型重写成条目与分页（见 `MENTAL_MODEL_ENTRIES`） | 否 | `--restore <备份文件>` |
+| `api/tools/stamp_embedding_model.py` | 给 bank 盖嵌入模型戳记（嵌入模型校验需要）；不加 `--apply` 只报告 `match` / `mismatch` / `unstamped` | 否 | 从 bank 配置里移除 `ep_embedding_model` |
+| `api/tools/clean_warm_tier.py`、`api/tools/mine_entity_aliases.py` | 标记孤立的暖层行；挖掘实体别名（只作为资产写入，查询时的别名展开仍然关着） | 否 | 别名用 `--rollback <批号>` |
+| `api/tools/mark_host_generated_sources.py` | 找出从宿主**压缩摘要**抽出来的记忆（那是模型写的回顾，却被当成用户说的话入库）并打标：`ep_host_generated_source=true`、批号，以及在原等级排位更高时写入 `assistant_unconfirmed`（这些行不再能靠取代去替换用户的陈述；工具本身不删除、不取代任何东西）。候选来自清单文件和/或对原始会话的重新转换（`--selection list\|trace\|union`；`--drop-contradicted` 去掉证据在真实对话里逐字找得到的清单项）。写入要 `--apply --expect-db … --manifest <文件>`，清单先落盘，所以整批可撤回 | 否 | `--rollback <清单> --apply`，只还原仍带本批号的行 |
+| `guidance/preference_backfill.py` | 偏好的 `scope`、`adjudicate`、`classify`、`promote`、`rereview` 各步（见配置参考） | `--with-model` | `--rollback <批号>` |
+| `scripts/backfill-missing-user-turns.py` | 补录旧版桌面端转换器丢掉的用户消息：找到原始会话，用清单核对长度与哈希，每个会话一份文档（消息加同一轮最多 3 条助手回复），文档号是确定的，重跑只覆盖同一份 | 走常规 retain 抽取 | `--revert <回执文件> --apply` 删除这些文档 |
+| `scripts/retain_failed_queue.py` | 写入失败的可重放队列（见 `EVOLVING_PROFILE_RETAIN_FAILED_QUEUE`） | 否 | `abandon` 把条目移开 |
+| `host-adapter/kb-governance.py undo <编号>` | 按合并账本用 `git revert` 撤销一次知识库合并 | 否 | — |
+| `host-adapter/utility-replay.py plan \| run \| ingest \| demote` | 效用闭环；`plan` 是 dry-run，打印选中的轮次与预计词元 | `run --execute`、裁判 | 撤销一批信用 |
+
+### 备份与恢复
+
+- **一份状态清单。** `scripts/ep7_state_paths.py` 是 7.0 状态文件的唯一清单（评测题库与结果、信号库、回执轨迹、效用库、模型分档状态、机制状态、知识平面账本、偏好队列与回填前像、契约配置）。`scripts/backup-data-sidecars.py` 与覆盖检查都读它；备份里的 `DATA_MANIFEST.json` 带恢复顺序。它也列入了过程记忆日志、非可信分区、提炼留痕、前瞻意图文件、偏好冲突回执、合成会话登记与主动提醒日志，覆盖检查会扫这些目录；放在状态目录之外的内容由你自己备份（见 [KNOWN-LIMITATIONS-中文.md](KNOWN-LIMITATIONS-中文.md)）。
+- **数据库备份里有什么。** 日常备份用整库 `pg_dump`，里面带取代列、暖层与取代墓碑。命令行的逻辑备份（`admin backup` / `restore`）从 7.0 起也把暖层与墓碑列入清单；7.0 **之前**做的命令行备份恢复后没有这两张表，而且因为恢复会先清空清单里的每张表，所以这两张表会被清空。
+- **恢复演练。** `api/tools/backup_drill.py` 在**测试**库里建一个临时 schema，经与管理命令同一份代码备份、恢复，再逐字段比对。它要求 `--expect-db` 等于所连的库，并拒绝看起来像生产库的名字。改了表清单之后用 `--tables covered` 跑一次。
+- **恢复之后重建派生物**：过程记忆检索视图（`process-search-view.py build`）与知识库索引；它们不在备份里。
+
+## 导出、导入与备份
+
+`export-bank` / `import-bank`（以及共用代码的文档子集导出 / 导入接口）从归档格式 **v2** 起带上 7.0 的生命周期状态：
+
+- 每条事实与观察带源 id、后继（`superseded_by_id`；指向自己表示被撤回）、作用域，暖层单元还带暖层记录（原因、合并去向、时间；向量不导出，导入时用目标环境的嵌入模型重算）。观察另带完整 metadata（权威等级、重导入防护、回填批号等）。整库归档另有 `lifecycle/invalidated_memory_units.json` 与 `lifecycle/superseded_claim_tombstones.json`，`manifest.json` 记 `lifecycle_format`、各项计数与源嵌入戳记。
+- 导入时在所有事实与观察落库之后，才把指针从源 id 改写成新 id，所以 A→B→C 的链每一环都保持；metadata 里的 id（`ep_superseded_by`、`ep_supersedes`、`ep_supersedes_log`、`ep_conflict_with`、`supporting_source_authority`）也一并改写；不认识的 id 原样保留。后继**不在**导入集合里的记忆（文档子集导出、没有文档的事实、插入时被丢弃的后继）不会变回现行：它指向自己（凡按"只看现行"过滤的地方都看不到它），保留原作用域，并打 `ep_supersession_successor_missing`。计数在结果的 `lifecycle` 块里。
+- 嵌入戳记随 bank 行一起走。导入后报告 `match`、`mismatch` 或 `unstamped`；`mismatch` 时该 bank 的稠密检索保持关闭（校验开着的话），直到你确认所有向量都来自新模型，并用 `stamp_embedding_model.py` 重新盖戳。
+- 兼容性：**v1 归档仍能导入**（一律现行，与以前相同）；**v2 归档旧代码会拒绝导入**，这是有意的，因为旧代码会悄悄丢掉链。`EVOLVING_PROFILE_API_TRANSFER_LIFECYCLE=0` 让导出写回 v1 布局、导入忽略生命周期字段。记忆存在 SQL 之外的 bank 只带存储对象上读得到的字段，导入跳过只适用于 SQL 的改写并写明原因。
+- 不带的：没有文档的事实（本来就不导出）；对应单元不在归档里的暖层记录。两者在导出日志里记数。
+- 遗留缺口：导入中途被打断时，已导入文档的取代指针可能没有恢复；请重新完整导入到一个新 bank。
+
+OpenAPI 规范由 `evolving-client/scripts/export-openapi.py` 导出，守门测试会在已提交的规范落后于代码时失败；TypeScript 客户端（`evolving-client`）由它重新生成（`getLlmRequestsByHost`、`listMemories({ includeSuperseded })`、心智模型分页读取、`as_of`、`coverage`）。拉取更新后请重建客户端的 `dist`（`npm run build -w @evolving-profile/client`）与控制台。

@@ -1,6 +1,6 @@
-# Attribution — Evolving Profile 6.2
+# Attribution — Evolving Profile 7.0
 
-Evolving Profile 6.2 is developed on top of Hindsight:
+Evolving Profile 7.0 is developed on top of Hindsight:
 https://github.com/vectorize-io/hindsight
 
 Hindsight (MIT License) provides the upstream memory foundation. Credit for

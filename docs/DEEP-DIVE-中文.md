@@ -1,6 +1,6 @@
 # Evolving Profile
 
-[English](README.md)
+[English](../README.md)
 
 <div align="center">
 
@@ -43,7 +43,7 @@ Codex 和 Claude 本身已经在部分入口提供长期记忆。这里不是把
 实际差异是把请求 → 相关上下文 → 原文核对 → 执行 → 验证这条链缩短。EP
 不会重训底层模型，也不会把未核验候选直接当成事实。
 
-![真实入口风格的 Codex、Claude Desktop 界面模拟：只用原生记忆与接入 EP](docs/assets/ep-before-after-ui-zh.svg)
+![真实入口风格的 Codex、Claude Desktop 界面模拟：只用原生记忆与接入 EP](assets/ep-before-after-ui-zh.svg)
 
 上图是按真实入口风格制作的产品 walkthrough，不是实际生产截图。它参考 Codex 桌面端、
 Claude Desktop 和 EP 网页控制台的界面边界，重点是把真实宿主的差异画出来，而不是假设有一个空白聊天窗口。
@@ -165,11 +165,11 @@ README 应该表达的就是这个差异：EP 难以被一个记忆后端替代�
 这不是说 Hindsight、AgentMemory 或宿主原生记忆没有价值，而是 EP 给它们补上了范围
 和运行证据。
 
-![EP 6.1.0 统一架构总览：多宿主接入、语义写入门控、统一 Model Router (:12095)、跨平台零 Shell 调度器 (:12096)、双时态实体状态与可审计检索](docs/assets/ep6-architecture-zh.svg)
+![EP 6.1.0 统一架构总览：多宿主接入、语义写入门控、统一 Model Router (:12095)、跨平台零 Shell 调度器 (:12096)、双时态实体状态与可审计检索](assets/ep6-architecture-zh.svg)
 
 ## 先看实际工作流
 
-![EP 6.1.0 全链路工作流：串行主干、并行用户记忆（含红线偏好与双时态实体状态）、智能体过程记忆、外部 RAG（含双时态与信任重排）及写回治理](docs/assets/ep61-workflow-zh.svg)
+![EP 6.1.0 全链路工作流：串行主干、并行用户记忆（含红线偏好与双时态实体状态）、智能体过程记忆、外部 RAG（含双时态与信任重排）及写回治理](assets/ep61-workflow-zh.svg)
 
 截图来自实际控制台中的既有历史审计记录，裁去了左侧私人 Prompt 列表；
 历史来源归属不作为自然用户样本基准。图中的分支代表可选路线，
@@ -179,7 +179,7 @@ README 应该表达的就是这个差异：EP 难以被一个记忆后端替代�
 <details>
 <summary>不只看图，还可以检查每个节点的回执</summary>
 
-![真实中文回执详情：展示当前节点可观察到的调用证据](docs/assets/ep51-receipt-detail-20261017-zh.png)
+![真实中文回执详情：展示当前节点可观察到的调用证据](assets/ep51-receipt-detail-20261017-zh.png)
 
 没有回执、已调用但返回空、候选被排除、宿主送达未知，是不同的状态。
 点击节点检查对应证据，比笼统地说“AI 忘了”更容易找到原因。
@@ -203,7 +203,7 @@ README 应该表达的就是这个差异：EP 难以被一个记忆后端替代�
 
 ## 哪些较成熟，哪些还需验证
 
-**本版为 EP [[待发版补：版本号]]；不同平台的验证边界仍单独标注。**
+**本版为 EP 7.0.0；不同平台的验证边界仍单独标注。**
 
 7.0 把重点放在"送出去的记忆有没有用、改动的好坏量不量得出来"。读路径从"相关度闸门拒绝"改为"标注不拒绝"，写路径加了取代链与来源权威，
 新增自建记忆侧评测与统计准入，所有"替模型做判断"的机制登记在机制登记表里并带开关。**所有新行为都挂开关，只更新代码不会改变现有运行行为；
@@ -225,9 +225,9 @@ README 应该表达的就是这个差异：EP 难以被一个记忆后端替代�
 - **双时态可变状态与数据本体治理**：新增通用双时态 **Entity State** 状态账本（`v6/entity_state.py`，`ep_events.entity_state`，带 `valid_from`/`valid_to`/`superseded_by`）、IDF 加权 **实体图谱**（`v6/entity_graph.py`）、**双时态与信任重排器**（`v6/reranker.py`）、自动化 **本体与偏好治理引擎**（`v6/ontology_hygiene.py`：活跃认知模型去重、偏好 `enforcement` 红线分级与 `scope_level` 作用域隔离、未确认助手经历软降权、测试 Bank 与孤儿 HNSW 索引及单次实体自动清理）、**SQLite 与旧构建治理**（`v6/sqlite_hygiene.py`）以及 **黄金质量门禁**（`v6/eval_harness.py`）。
 - **Web 控制台可视化匹配**：多维度偏好星座图与详情面板同步展示红线禁令 / 作用域分级，记忆星座图自动淡化软降权历史噪声同时保留可追溯性，全链路拓扑图补齐「实体状态」与「双时态与信任重排」节点。
 
-EP 是原创系统；早期存储原型参考了 MIT 协议的上游开源实现，完整版权声明与第三方致谢见 [NOTICE.md](NOTICE.md)。完整变更见 [CHANGELOG-6.2.md](CHANGELOG-6.2.md) · [CHANGELOG-6.1.md](CHANGELOG-6.1.md) · [CHANGELOG-6.0.md](CHANGELOG-6.0.md)，架构说明见 [docs/ARCHITECTURE-v6.md](docs/ARCHITECTURE-v6.md)（历史 5.1 变更见 [CHANGELOG-5.1.md](CHANGELOG-5.1.md)）。
+EP 是原创系统；早期存储原型参考了 MIT 协议的上游开源实现，完整版权声明与第三方致谢见 [NOTICE.md](../NOTICE.md)。完整变更见 [CHANGELOG-6.2.md](../CHANGELOG-6.2.md) · [CHANGELOG-6.1.md](../CHANGELOG-6.1.md) · [CHANGELOG-6.0.md](../CHANGELOG-6.0.md)，架构说明见 [docs/ARCHITECTURE-v6.md](ARCHITECTURE-v6.md)（历史 5.1 变更见 [CHANGELOG-5.1.md](../CHANGELOG-5.1.md)）。
 
-产品版本以 [VERSION](VERSION) 为唯一权威，构建信息见 [发行清单](config/release-manifest.json)。当前文档与代码所在的分支和标签见[发布记录](RELEASE-LEDGER.md)：`[[待发版补：发布分支与标签]]`；个人镜像见 [`ccygod/evolving-profile`](https://github.com/ccygod/evolving-profile)。
+产品版本以 [VERSION](../VERSION) 为唯一权威，构建信息见 [发行清单](../config/release-manifest.json)。当前文档与代码所在的分支和标签见[发布记录](RELEASE-LEDGER.md)：`[[待发版补：发布分支与标签]]`；个人镜像见 [`ccygod/evolving-profile`](https://github.com/ccygod/evolving-profile)。
 
 | 能力 | 当前成熟度与证据 | 仍需验证 |
 | --- | --- | --- |
@@ -240,7 +240,7 @@ EP 是原创系统；早期存储原型参考了 MIT 协议的上游开源实现
 | 外部 RAG、JEV、本地模型 | 已有可选模块与配置 | 你自己的文件、密钥、模型、索引兼容和实际收益 |
 
 “发现安装”“配置存在”“EP 协议通过”“宿主接收”“回答采用”不是一回事。
-没有证据就保留未知，不补成零或成功。详见[本候选版边界与验收](docs/RELEASE-NOTES-5.1.4.md)。
+没有证据就保留未知，不补成零或成功。详见[本候选版边界与验收](RELEASE-NOTES-5.1.4.md)。
 
 ## 个性化，不止于记住“喜欢什么”
 
@@ -259,11 +259,11 @@ EP 围绕**五个维度**提炼偏好，让个人上下文能够影响任务的�
 **融合心智模型**把多个维度的已审阅偏好联系起来，为理解一个人的工作方式提供
 更完整的参考；它仍是可回溯、有条件的解释，不是固定的人格判断。
 
-完整记忆分类、生命周期与实现依据见[EP 能记住什么](docs/MEMORY-CAPABILITIES-中文.md)。
+完整记忆分类、生命周期与实现依据见[EP 能记住什么](MEMORY-CAPABILITIES-中文.md)。
 
 ## 三类记忆，各司其职
 
-![用户记忆、智能体过程经验与外部 RAG 分开管理，再汇入当前任务的上下文包](docs/assets/ep-memory-planes-zh.svg)
+![用户记忆、智能体过程经验与外部 RAG 分开管理，再汇入当前任务的上下文包](assets/ep-memory-planes-zh.svg)
 
 **用户记忆**包含事实、经历、实体与关系、观察、条件化多维度偏好、心智模型参考和
 情景导航。偏好应保留条件与例外；项目局部要求不能悄悄变成永久全局规则。
@@ -383,13 +383,13 @@ Session、后续纠正和原话，再单独参考最终文档的呈现偏好。�
 6. **恢复：**分别核对回执、队列终态、本地备份校验，以及（若启用）云端回读。
 
 网页变绿不代表后面几道验收都通过。完整命令、macOS 自动任务、云备份边界、
-升级和回退步骤见[部署说明](docs/DEPLOYMENT-中文.md)。
+升级和回退步骤见[部署说明](DEPLOYMENT-中文.md)。
 
-**第一次安装看这里：**[后端与网页完整部署](docs/DEPLOYMENT-中文.md) →
-[选择具体宿主](docs/HOST-SETUP-中文.md) → [复制对应 Agent 提示词](docs/AGENT-SETUP-中文.md)。
-**安装本候选包：**先看[候选版安装入口](docs/CANDIDATE-SETUP.md)。
-**给 Agent 读：**接入不等于会使用，继续阅读[Agent 日常操作协议](docs/AGENT-USAGE-中文.md)。
-产品版本始终读 [VERSION](VERSION)；
+**第一次安装看这里：**[后端与网页完整部署](DEPLOYMENT-中文.md) →
+[选择具体宿主](HOST-SETUP-中文.md) → [复制对应 Agent 提示词](AGENT-SETUP-中文.md)。
+**安装本候选包：**先看[候选版安装入口](CANDIDATE-SETUP.md)。
+**给 Agent 读：**接入不等于会使用，继续阅读[Agent 日常操作协议](AGENT-USAGE-中文.md)。
+产品版本始终读 [VERSION](../VERSION)；
 旧的 `v5.1.x` 标签仅作历史归档，不能根据旧 Tag 判断最新版。
 
 ### 环境要求
@@ -426,7 +426,7 @@ uv run --python 3.11 scripts/install.py --mode local
 
 ### 2. 配置自己的服务
 
-按 [API 配置说明](api/README.md) 填写本地 `.env`，准备数据库与向量服务。
+按 [API 配置说明](../api/README.md) 填写本地 `.env`，准备数据库与向量服务。
 基础安装不包含内嵌 PostgreSQL 或本地 ML，按选定路线安装相应 extra。
 API、Controller 和宿主配置应使用同一个 Bank ID；只切换网页下拉菜单，
 不等于已配置宿主的记忆命名空间。
@@ -447,10 +447,10 @@ node --env-file=.env console/bin/cli.js --hostname 127.0.0.1 --port 9999 --api-u
 ```
 
 打开[本地控制台](http://127.0.0.1:9999)，创建自己的 Bank，验证健康接口、实际页面点击
-及所选模型路线。详见[完整安装、升级与回退](docs/LOCAL-SETUP.md)。
+及所选模型路线。详见[完整安装、升级与回退](LOCAL-SETUP.md)。
 
 接宿主工具还要启动 **QueryController**，最小合约、访问策略和完整命令见
-[部署第4步](docs/DEPLOYMENT-中文.md#4-拉起后端和网页)。复制路线使用 `personal-memory`；
+[部署第4步](DEPLOYMENT-中文.md#4-拉起后端和网页)。复制路线使用 `personal-memory`；
 当前 stdio 适配器不会仅因 `EP_BANK_ID` 或网页选择器变化就改用其他 Bank。
 
 **API/Console 能启动，不等于宿主已完整接入。** Controller、Hook、Guidance 和后台
@@ -476,12 +476,12 @@ Worker 有独立配置与就绪要求。API 的 HTTP MCP 握手不能证明宿�
 
 源码来源为 `https://github.com/gtkj/evolving-profile`（个人镜像 `https://github.com/ccygod/evolving-profile`）；使用
 `main` 或当前发布分支、标签（或对应命名核验归档），不能用旧远端分支替代。
-**[完整分宿主提示词（含 Hermes）直接复制](docs/AGENT-SETUP-中文.md)。**
+**[完整分宿主提示词（含 Hermes）直接复制](AGENT-SETUP-中文.md)。**
 长版包括备份合并、绝对路径、健康检查、网页点击、工具/捕获验收、配置生效、可选项和停止回退。
 
-接入后，把[日常操作协议](docs/AGENT-USAGE-中文.md)交给智能体，明确不同任务怎么选工具、
+接入后，把[日常操作协议](AGENT-USAGE-中文.md)交给智能体，明确不同任务怎么选工具、
 本轮绑定如何处理、何时回读原文、故障怎么降级，以及不同宿主没有Hook时的边界。
-[机器可读辅助协议](config/agent-usage.v1.json)只是参考，不授予操作权限。
+[机器可读辅助协议](../config/agent-usage.v1.json)只是参考，不授予操作权限。
 
 ## 宿主兼容性
 
@@ -499,7 +499,7 @@ Worker 有独立配置与就绪要求。API 的 HTTP MCP 握手不能证明宿�
 ### Claude Desktop 与 Claude CLI（5.1.3 新增）
 
 同一个 EP Bank 现在可以被 **Codex、Claude Desktop、Claude CLI 同时写入和读取**，接入层会自己判断是谁在调用。
-完整说明：**[docs/host-integrations/CLAUDE-DESKTOP-CLI-中文.md](docs/host-integrations/CLAUDE-DESKTOP-CLI-中文.md)**（[English](docs/host-integrations/CLAUDE-DESKTOP-CLI.md)）。
+完整说明：**[host-integrations/CLAUDE-DESKTOP-CLI-中文.md](host-integrations/CLAUDE-DESKTOP-CLI-中文.md)**（[English](host-integrations/CLAUDE-DESKTOP-CLI.md)）。
 
 - **按宿主自适应的桥接脚本**（`claude-code/hook_bridge_desktop.py`）：SessionStart、UserPromptSubmit、PreToolUse、PostToolUse、PreCompact、Stop 共用一个入口。
   自动识别 Claude Desktop／Claude CLI／通用 Claude Code（也可用环境变量 `EP_HOST` 指定），给每条捕获记录打上 `origin_agent`，并且绝不阻塞 Claude（始终退出 0）。
@@ -510,15 +510,15 @@ Worker 有独立配置与就绪要求。API 的 HTTP MCP 握手不能证明宿�
 - 不动 Codex：`~/.codex/*` 与 `codex.json` 既不读也不写，已有 Codex 数据仍是 `origin_agent=codex`。
 
 **证据与边界，直说：** 在一台 macOS、Claude Desktop 3P 上开发并运行。CLI 这一路是用模拟宿主标记经真实桥接脚本验证的，没有在真实 CLI 会话里跑过。
-钩子有活动只证明上下文送达，不证明回答用到了它。Desktop 需要一次 `sudo` 写系统插件目录。细节和全部已知边界见该指南和 [RELEASE-NOTES-5.1.3](docs/RELEASE-NOTES-5.1.3.md)。
+钩子有活动只证明上下文送达，不证明回答用到了它。Desktop 需要一次 `sudo` 写系统插件目录。细节和全部已知边界见该指南和 [RELEASE-NOTES-5.1.3](RELEASE-NOTES-5.1.3.md)。
 
-新增[宿主准备档案与管理工具](docs/host-integrations/README-中文.md)，包含WorkBuddy、
+新增[宿主准备档案与管理工具](host-integrations/README-中文.md)，包含WorkBuddy、
 豆包工作和通用MCP。档案和管理能力已经实现，不只是未来计划；目标客户端真实生命周期
-仍待验收。见[自动生成的能力矩阵](docs/host-integrations/MATRIX-中文.md)，其文档支持项
+仍待验收。见[自动生成的能力矩阵](host-integrations/MATRIX-中文.md)，其文档支持项
 不是原生实测得分，不宣称与Codex同等验证。
 
 网页的模块、相关度、Provider/fallback、模型与索引、RAG/JEV 和备份建议见
-[配置怎么调](docs/DEPLOYMENT-中文.md#5-网页配置怎么调)。
+[配置怎么调](DEPLOYMENT-中文.md#5-网页配置怎么调)。
 **网页保存的 Provider profile 和手动 API 的 `.env` 不自动相等，必须核对后端实际读取的配置。**
 
 ## 可靠性、隐私与边界
@@ -532,29 +532,29 @@ Worker 有独立配置与就绪要求。API 的 HTTP MCP 握手不能证明宿�
 - 启动时使用文档中的`--hostname 127.0.0.1`；遗留裸CLI仍默认全接口，
   本候选不静默改变该行为，也不授权公开服务。
 
-产品版本读取 [`VERSION`](VERSION)。实际发布状态、测试、依赖风险和已知限制
-见 [v6 架构说明](docs/ARCHITECTURE-v6.md)、[v6 更新日志](CHANGELOG-6.0.md) 与 [发布记录](RELEASE-LEDGER.md)，
+产品版本读取 [`VERSION`](../VERSION)。实际发布状态、测试、依赖风险和已知限制
+见 [v6 架构说明](ARCHITECTURE-v6.md)、[v6 更新日志](../CHANGELOG-6.0.md) 与 [发布记录](RELEASE-LEDGER.md)，
 不在多个固定徽章中重复维护“最新版”。
-依赖的生产分类审计、完整工作区审计和保留的 RC 风险分别见[依赖风险说明](docs/DEPENDENCY-RISKS.md)。
+依赖的生产分类审计、完整工作区审计和保留的 RC 风险分别见[依赖风险说明](DEPENDENCY-RISKS.md)。
 
 ## 作者、来源与文档
 
 EP 发行作者/维护者：**CCY**。[主仓库](https://github.com/gtkj/evolving-profile)
 与[个人镜像仓库](https://github.com/ccygod/evolving-profile)是同一条发行来源线，
-不是两套不相干的实现。保留 [NOTICE](NOTICE.md) 与相应上游许可；
+不是两套不相干的实现。保留 [NOTICE](../NOTICE.md) 与相应上游许可；
 仓库拥有者、Git 提交身份和上游致谢分别记录。
 
-- [English README](README.md)
-- [本地安装与回退](docs/LOCAL-SETUP.md) · [API 配置](api/README.md)
-- [完整部署](docs/DEPLOYMENT-中文.md) · [分宿主接入](docs/HOST-SETUP-中文.md) · [Agent 安装话](docs/AGENT-SETUP-中文.md)
-- [Agent 日常操作](docs/AGENT-USAGE-中文.md) · [候选包安装](docs/CANDIDATE-SETUP.md)
+- [English README](../README.md)
+- [本地安装与回退](LOCAL-SETUP.md) · [API 配置](../api/README.md)
+- [完整部署](DEPLOYMENT-中文.md) · [分宿主接入](HOST-SETUP-中文.md) · [Agent 安装话](AGENT-SETUP-中文.md)
+- [Agent 日常操作](AGENT-USAGE-中文.md) · [候选包安装](CANDIDATE-SETUP.md)
 - [7.0 更新日志](../CHANGELOG-7.0.md) · [7.0 架构](ARCHITECTURE-v7-中文.md) · [配置参考](CONFIG-REFERENCE-中文.md) · [评测说明](EVALUATION-中文.md)
-- [6.2 更新日志](CHANGELOG-6.2.md) · [6.1 更新日志](CHANGELOG-6.1.md) · [6.0 更新日志](CHANGELOG-6.0.md) · [v6 架构说明](docs/ARCHITECTURE-v6.md) · [历史 5.1 更新日志](CHANGELOG-5.1.md)
-- [唯一真相源](config/source-of-truth.json) · [安全策略](SECURITY.md)
+- [6.2 更新日志](../CHANGELOG-6.2.md) · [6.1 更新日志](../CHANGELOG-6.1.md) · [6.0 更新日志](../CHANGELOG-6.0.md) · [v6 架构说明](ARCHITECTURE-v6.md) · [历史 5.1 更新日志](../CHANGELOG-5.1.md)
+- [唯一真相源](../config/source-of-truth.json) · [安全策略](../SECURITY.md)
 
 ## 来历与致谢
 
 **Evolving Profile 是原创系统。** 早期存储原型参考了 MIT 协议的上游开源实现；
 用户与智能体记忆组织、条件化偏好、宿主集成和可观察控制层是 EP 自己的工作。
-感谢上游项目及其贡献者，具体名称见 [NOTICE](NOTICE.md)。
+感谢上游项目及其贡献者，具体名称见 [NOTICE](../NOTICE.md)。
 使用和再分发相关代码时，请保留 NOTICE 以及适用的上游许可证与版权声明。

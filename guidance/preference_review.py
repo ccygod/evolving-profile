@@ -143,6 +143,17 @@ def best_user_window(chunk_text: str, memory_text: str, context: int = CONTEXT_C
     return rendered[max(0, at - context):at + min(len(body), USER_SEGMENT_CAP) + context]
 
 
+def locator_memory(source: dict | None) -> dict | None:
+    """把 ``source_payload`` 的一条来源还原成 ``source_locator`` 要的记忆视图：正文用记忆自己的正文，
+    状态用真实状态（来源 chunk 全文另作 ``chunk_text`` 传入，不能当记忆正文）。"""
+    if not source:
+        return None
+    return {"state": source.get("memory_state", "valid"), "document_id": source.get("document_id"),
+            "chunk_id": source.get("chunk_id"), "metadata": source.get("memory_metadata"),
+            "text": source.get("memory_text") or "", "tags": source.get("memory_tags") or [],
+            "mentioned_at": source.get("event_at")}
+
+
 def source_locator(memory_id: str, memory: dict | None, chunk_text: str | None = None) -> dict:
     """一条证据的确定性预检：能否定位、谁说的、来自哪个宿主/项目/哪天。``memory`` 为 None 表示读不到。"""
     if not memory:
@@ -299,8 +310,9 @@ def verdict(row: dict | None, check: dict, config: dict | None = None) -> dict:
         vetoed = True
         reasons.append("临时要求（这次/暂时），不记成永久偏好")
         missing.append("用户说明长期有效，或之后再次提出")
+    min_authored = float(review.get("min_user_authored", 0.5))  # 地板：另两项满分时 0.25 也能过线，这里单独设门槛
     total = round(sum(scores[key] * float(review["weights"][key]) for key in SCORED_ITEMS), 3)
-    passed = (total >= float(review["pass_line"]) and row.get("evidence_ok") is not False and scores["user_authored"] > 0
+    passed = (total >= float(review["pass_line"]) and row.get("evidence_ok") is not False and scores["user_authored"] >= min_authored
               and not vetoed and not check.get("assistant_only"))
     conflicts = row.get("conflicts") if isinstance(row.get("conflicts"), list) else []
     if not passed:

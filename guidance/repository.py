@@ -309,7 +309,11 @@ class GuidanceRepository:
                 "previous_active_revision": previous_active}
 
     def restore_revision(self, unit_id: str, *, from_revision: str, to_revision: str, active_revision: str | None = None) -> dict:
-        """回退一次派生修订：停用 ``from_revision``，重新启用 ``to_revision``（两条都保留）。"""
+        """回退一次派生修订：停用 ``from_revision``，重新启用 ``to_revision``（两条都保留）。
+
+        只切换该条目的生效修订；全局 ``active_revision`` 生成一个**新值**，不写回旧值——旧值可能早于之后的发布，
+        写回会让此前按它准备的发布提交通过期望值校验（A-B-A），也会让旧分页游标重新生效。
+        ``active_revision`` 参数只为兼容旧调用，已忽略。"""
         with self.transaction() as db:
             row = db.execute("SELECT revision FROM unit_revisions WHERE unit_id=? AND active=1", (unit_id,)).fetchone()
             if not row or row["revision"] != from_revision:
@@ -318,9 +322,10 @@ class GuidanceRepository:
                 raise KeyError("revision_not_found")
             db.execute("UPDATE unit_revisions SET active=0 WHERE unit_id=?", (unit_id,))
             db.execute("UPDATE unit_revisions SET active=1 WHERE unit_id=? AND revision=?", (unit_id, to_revision))
-            if active_revision:
-                self._set_meta("active_revision", active_revision, db)
-        return {"unit_id": unit_id, "revision": to_revision, "rolled_back_from": from_revision}
+            current = self._meta("active_revision") or ""
+            fresh = "sha256:" + sha256(json.dumps(["restore", current, unit_id, from_revision, to_revision, time.time_ns()]).encode()).hexdigest()
+            self._set_meta("active_revision", fresh, db)
+        return {"unit_id": unit_id, "revision": to_revision, "rolled_back_from": from_revision, "active_revision": fresh}
 
     def unit_history(self, unit_id: str) -> list[dict]:
         with self._conn() as db:

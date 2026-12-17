@@ -61,3 +61,45 @@ def test_workbuddy_session_of_only_recaps_has_no_real_user_message(tmp_path):
     stats = {}
     assert list(workbuddy.parse(str(p), stats=stats)) == []
     assert stats["ignored"]["workbuddy/no_user_message"] == 1
+
+
+def _claude_rows(tmp_path, rows):
+    p = tmp_path / "cc.jsonl"
+    p.write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in rows) + "\n", encoding="utf-8")
+    stats = {}
+    return list(claude_native.parse(str(p), stats=stats)), stats
+
+
+def _u(text, **extra):
+    return {"type": "user", "sessionId": "s1", "uuid": "u%d" % abs(hash(text) % 10**6), "message": {"role": "user", "content": text}, **extra}
+
+
+SUMMARY = "This session is being continued from a previous conversation that ran out of context.\n\n1. 虚构的回顾"
+
+
+def test_claude_native_host_text_is_not_a_user_message(tmp_path):
+    """A7：用户角色不等于用户写的——续接摘要、任务通知信封、子智能体报告、EP 注入块不能记成 user_message。"""
+    notice = "<task-notification><task-id>t1</task-id><status>completed</status>虚构结果</task-notification>"
+    handback = "Another Claude session sent a message:\n<agent-message from=\"x\">[Subagent hand-back]\n虚构报告</agent-message>"
+    rows = [_u("<system-reminder>\n虚构提醒\n</system-reminder>\n<ep_prompt_binding check_id=\"0123456789abcdef0123456789abcdef\">x</ep_prompt_binding>\n第一个问题"),
+            {"type": "system", "subtype": "compact_boundary"},
+            _u(SUMMARY), _u(notice), _u(handback), _u("第二个问题")]
+    events, stats = _claude_rows(tmp_path, rows)
+    assert [(e["event_type"], e["body"][:6]) for e in events] == [
+        ("user_message", "第一个问题"), ("assistant_message", "Anothe"), ("user_message", "第二个问题")]
+    assert stats["ignored"]["claude/compact_summary"] == 1
+    assert stats["ignored"]["claude/host_envelope/task_notification"] == 1
+    assert stats["ignored"]["claude/host_blocks/leading_blocks"] == 2
+
+
+def test_claude_native_summary_flag_is_authoritative_and_prefix_needs_boundary(tmp_path):
+    pasted = SUMMARY + "\n\n另外请检查第三节"
+    events, _ = _claude_rows(tmp_path, [_u(pasted), _u("某个没有固定开头的摘要", isCompactSummary=True)])
+    assert [e["body"] for e in events] == [pasted]      # 没有标志位、不在压缩边界后：用户自己粘贴的，保留
+
+
+def test_claude_native_user_pasted_sample_survives_but_delivered_copy_is_stripped(tmp_path):
+    bind = '<ep_prompt_binding check_id="0123456789abcdef0123456789abcdef">x</ep_prompt_binding>'
+    foreign = '<ep_prompt_binding check_id="ffffffffffffffffffffffffffffffff">别的会话</ep_prompt_binding>'
+    events, _ = _claude_rows(tmp_path, [_u(bind + "\n第一轮"), _u("第二轮\n" + bind), _u("看这个样例：\n" + foreign)])
+    assert [e["body"] for e in events] == ["第一轮", "第二轮", "看这个样例：\n" + foreign]

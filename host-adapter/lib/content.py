@@ -27,6 +27,7 @@ import hashlib
 import os
 import re
 import xml.etree.ElementTree as ET
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import PureWindowsPath
 
@@ -46,20 +47,51 @@ _MAX_TOOL_OUTPUT_CHARS = 2000
 _TASK_METADATA_TAGS = ("evolving_profile_midtask_journal", "evolving_profile_checkpoint")
 
 
-def strip_memory_tags(content: str) -> str:
+def strip_memory_tags(content: str, *, delivered=None) -> str:
     """Remove EP-injected blocks so recall output is never re-stored.
 
-    Prevents the retain feedback loop. Besides the legacy <evolving_profile_memories> and
-    <relevant_memories> pairs, every EP 7.0 block (ep_* / evolving_profile*: paired, self-closing
-    dedup markers, with attributes, nested, at any line start) is removed with the same
-    recognition the desktop rollout converter uses (lib/host_block_strip.py). A tag that is only
-    mentioned inline, or quoted inside a fenced code block, is user text and stays.
+    Prevents the retain feedback loop. Every EP block (legacy <evolving_profile_memories> and
+    <relevant_memories>, EP 7.0 ep_* / evolving_profile*: paired, self-closing dedup markers, with
+    attributes, nested) goes through the shared rule in lib/host_block_strip.py, the same one the desktop
+    converter and the WorkBuddy adapter use: a block at the head of the message is stripped; a block in
+    the middle or at the end is stripped only when it matches this session's delivery record
+    (check_id attribute or whole-block hash), otherwise it is the user's own pasted sample and stays.
+    Without a delivery record (delivered=None and no ambient one) the conservative default is to keep.
+    A tag that is only mentioned inline, or quoted inside a fenced code block, is user text and stays.
     """
-    content = re.sub(r"<evolving_profile_memories>[\s\S]*?</evolving_profile_memories>", "", content)
-    content = re.sub(r"<relevant_memories>[\s\S]*?</relevant_memories>", "", content)
-    if "<ep_" in content or "<evolving_profile" in content:
-        content = _host_block_strip.strip_ep_blocks(content, skip=_TASK_METADATA_TAGS)
+    if "<evolving_profile" in content or "<ep_" in content or "<relevant_memories" in content:
+        content = _host_block_strip.strip_ep_blocks(content, skip=_TASK_METADATA_TAGS, delivered=delivered)
     return content
+
+
+def delivered_from_messages(messages) -> "_host_block_strip.Delivered":
+    """本会话送达记录：这批消息里所有用户消息开头位置的注入块（注入总在最前面）。
+
+    Codex 一侧没有单独的送达归档，转录本身就是"本会话真实收到过哪些注入块"的记录；
+    中段、结尾的块只有对上这份记录才会被剥（用户自己粘贴的样例对不上，保留）。
+    """
+    record = _host_block_strip.Delivered()
+    for msg in messages or ():
+        try:
+            if not isinstance(msg, dict) or msg.get("role") != "user":
+                continue
+            body = msg.get("content", "")
+            if isinstance(body, list):
+                body = "\n".join(str(b.get("text", "")) for b in body if isinstance(b, dict) and b.get("type") in (None, "text", "input_text"))
+            record.observe_leading(str(body or ""))
+        except Exception:
+            continue
+    return record
+
+
+@contextmanager
+def delivery_scope(messages):
+    """在 with 块内把 messages 的送达记录设为共享剥离的默认记录；退出时还原。"""
+    token = _host_block_strip.set_ambient_delivered(delivered_from_messages(messages))
+    try:
+        yield
+    finally:
+        _host_block_strip.reset_ambient_delivered(token)
 
 
 def strip_ambient_context(content: str) -> str:
@@ -92,8 +124,8 @@ def _guard_user_drop(raw: str, cleaned: str) -> None:
     """
     if str(cleaned or "").strip():
         return
-    residue = strip_ambient_context(_host_block_strip.strip_ep_blocks(skip=_TASK_METADATA_TAGS, text=
-        re.sub(r"<relevant_memories>[\s\S]*?</relevant_memories>", "", str(raw or ""))))
+    residue = strip_ambient_context(_host_block_strip.strip_ep_blocks(
+        str(raw or ""), skip=_TASK_METADATA_TAGS))
     _host_block_strip.note_drop("codex_content", raw, cleaned, residue)
 
 
@@ -715,7 +747,11 @@ def compose_recall_query(
     latest = extract_user_request(latest_query)
     if recall_context_turns <= 1 or not isinstance(messages, list) or not messages:
         return latest
+    with delivery_scope(messages):
+        return _compose_recall_query_body(latest, messages, recall_context_turns, recall_roles)
 
+
+def _compose_recall_query_body(latest, messages, recall_context_turns, recall_roles):
     allowed_roles = set(recall_roles or ["user", "assistant"])
     contextual_messages = slice_last_turns_by_user_boundary(messages, recall_context_turns)
 
@@ -887,7 +923,12 @@ def prepare_retention_transcript(
     """
     if not messages:
         return None, 0
+    with delivery_scope(messages):
+        return _prepare_retention_transcript(messages, retain_roles, retain_full_window, include_tool_calls,
+                                             max_assistant_chars)
 
+
+def _prepare_retention_transcript(messages, retain_roles, retain_full_window, include_tool_calls, max_assistant_chars):
     if retain_full_window:
         target_messages = messages
     else:

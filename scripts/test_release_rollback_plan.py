@@ -154,3 +154,44 @@ def test_main_without_emit_writes_nothing(world, tmp_path, capsys):
     before = sorted(p.name for p in tmp_path.rglob("*"))
     rb.main(["--manifests", str(world["root"]), "--all", "--docs", str(world["docs"]), "--config-dir", str(world["config"])])
     assert sorted(p.name for p in tmp_path.rglob("*")) == before
+
+
+def test_preflight_stops_before_touching_anything_when_a_target_directory_is_missing(world, tmp_path):
+    p = plan(world, to="deploy-20261217-010000")
+    out = rb.emit(p, tmp_path / "out")
+    live_b = world["live"]["b"]
+    before = live_b.read_text()
+    import shutil
+    moved = tmp_path / "moved-away"
+    shutil.move(str(live_b.parent), str(moved))
+    save = tmp_path / "save"
+    done = subprocess.run(["zsh", out["script"]], capture_output=True, text=True, env={**os.environ, "ROLLBACK_SAVE_DIR": str(save)})
+    assert done.returncode == 1 and "目标目录不存在" in done.stderr
+    assert (moved / live_b.name).read_text() == before            # 一个文件都没改
+    assert not list(save.joinpath("quarantine").rglob("*.py")) if save.exists() else True
+
+
+def test_data_prep_prints_by_default_and_runs_only_when_asked(world, tmp_path):
+    p = plan(world, to="deploy-20261217-010000")
+    out = rb.emit(p, tmp_path / "out")
+    script = Path(out["script"]).read_text()
+    assert "process-journal.py" in script and "retracted" in script and "ROLLBACK_DATA_PREP" in script
+    assert script.index("0b. 数据层预处理") < script.index("--- 1. 逐文件恢复")      # 在恢复旧代码之前
+    assert "downgrade" in script and "回退口径" in script
+    adapter = tmp_path / "adapter"
+    adapter.mkdir()
+    (adapter / "process-journal.py").write_text("import pathlib, sys\npathlib.Path(sys.argv[0]).with_name('ran-' + sys.argv[1]).write_text('x')\n")
+    base_env = {**os.environ, "ROLLBACK_HOST_ADAPTER": str(adapter), "ROLLBACK_PYTHON": "python3"}
+    done = subprocess.run(["zsh", out["script"]], capture_output=True, text=True, env={**base_env, "ROLLBACK_SAVE_DIR": str(tmp_path / "s1")})
+    assert done.returncode == 0 and "[只打印，未执行]" in done.stdout and not (adapter / "ran-compact").exists()
+    (world["live"]["b"].parent / "x").mkdir(exist_ok=True)
+    done = subprocess.run(["zsh", out["script"]], capture_output=True, text=True,
+                          env={**base_env, "ROLLBACK_SAVE_DIR": str(tmp_path / "s2"), "ROLLBACK_DATA_PREP": "1"})
+    assert done.returncode == 0, done.stderr
+    assert (adapter / "ran-compact").exists() and "[未导出]" in done.stdout   # 没给数据库连接串时不碰数据库
+
+
+def test_manifest_root_has_no_default_path(world, monkeypatch, capsys):
+    monkeypatch.delenv("EP_DEPLOY_MANIFESTS_ROOT", raising=False)
+    assert rb.main(["--list"]) == 2 and "EP_DEPLOY_MANIFESTS_ROOT" in capsys.readouterr().err
+    assert not hasattr(rb, "DEFAULT_MANIFESTS")

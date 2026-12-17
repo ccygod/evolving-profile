@@ -94,9 +94,13 @@ def card_block(session_id: str, *, env=None, loader=None) -> tuple[str, dict]:
     receipt.update(found=True, source=card.get("source"), degraded=bool(card.get("degraded")),
                    prohibitions=len(card.get("prohibitions") or []), chars=len(text))
     body = str(text).replace("</" + TAG + ">", "")
+    if card.get("source") == "raw_events":
+        # 没有纪要时的卡是从用户原话里规则匹配出来的，不是经过整理的结论：不能说"仍然有效"
+        header = "上下文刚被压缩。下面是从最近的用户原话里规则匹配出的线索，可能有误：以下可能是用户提过的约束，请以用户原话为准（当前用户要求优先）："
+    else:
+        header = "上下文刚被压缩，以下是压缩前的交接卡（不许做的事仍然有效；当前用户要求优先）："
     return (f'<{TAG} source="{card.get("source") or "unknown"}" reason="post_compact">\n'
-            "上下文刚被压缩，以下是压缩前的交接卡（不许做的事仍然有效；当前用户要求优先）：\n"
-            + body + f"\n</{TAG}>"), receipt
+            + header + "\n" + body + f"\n</{TAG}>"), receipt
 
 
 def on_post_compact(session_id: str, hook_input: dict | None = None, *, env=None, reset=None, loader=None) -> tuple[str, dict]:

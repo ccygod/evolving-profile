@@ -98,12 +98,23 @@ def _fsync_dir(directory: Path) -> None:
         os.close(fd)
 
 
+def base_mtime_ns(base: str | os.PathLike[str]) -> int:
+    """基线 records.json 当前的 mtime_ns；不存在为 0。日志提交带着它，合并时用来判断基线是否在提交之后被别人重写过。"""
+    try:
+        return os.stat(base).st_mtime_ns
+    except OSError:
+        return 0
+
+
 def append_commit(base: str | os.PathLike[str], records: list[dict[str, Any]], profiles: dict[str, Any] | None = None, *, at: str = "") -> None:
-    """往日志追加一次提交（一行）并 fsync。调用方须持有存储锁。"""
+    """往日志追加一次提交（一行）并 fsync。调用方须持有存储锁。
+    带画像的提交同时记下基线当时的 mtime_ns（base_mtime_ns），见 merge_into。"""
     path = journal_path(base)
     path.parent.mkdir(parents=True, exist_ok=True)
-    line = json.dumps({"v": JOURNAL_VERSION, "at": at, "records": records, "profiles": profiles or {}},
-                      ensure_ascii=False, separators=(",", ":")) + "\n"
+    entry: dict[str, Any] = {"v": JOURNAL_VERSION, "at": at, "records": records, "profiles": profiles or {}}
+    if profiles:
+        entry["base_mtime_ns"] = base_mtime_ns(base)
+    line = json.dumps(entry, ensure_ascii=False, separators=(",", ":")) + "\n"
     data = line.encode("utf-8")
     created = not path.exists()
     fd = os.open(str(path), os.O_RDWR | os.O_APPEND | os.O_CREAT, 0o600)
@@ -141,13 +152,25 @@ def read_commits(base: str | os.PathLike[str]) -> list[dict[str, Any]]:
     return commits
 
 
-def merge_into(value: dict[str, Any], commits: list[dict[str, Any]]) -> dict[str, Any]:
-    """把日志提交并进基线读出的字典：记录按 id 去重（基线里已有的跳过），画像按提交顺序整条覆盖。"""
+def _profile_stamp(profile: Any) -> str:
+    """画像的最近观察时间（ISO 字符串，可直接比较）；取不到为空串。"""
+    if not isinstance(profile, dict):
+        return ""
+    window = profile.get("time_window") if isinstance(profile.get("time_window"), dict) else {}
+    return str(profile.get("last_observed_at") or window.get("end") or "")
+
+
+def merge_into(value: dict[str, Any], commits: list[dict[str, Any]], base_mtime: int | None = None) -> dict[str, Any]:
+    """把日志提交并进基线读出的字典：记录按 id 去重（基线里已有的跳过），画像按提交顺序整条覆盖。
+    例外（旧代码整文件重写基线的场景）：提交带的 base_mtime_ns 早于基线现在的 mtime_ns，说明提交之后基线被重写过；
+    此时若基线里这个键的画像观察时间不早于提交里的快照，以基线为准，不让更早的快照把新值盖回去。
+    没有 base_mtime_ns 的旧格式提交、或调用方没给基线 mtime 时，行为与此前一致。"""
     if not commits:
         return value
     records = list(value.get("records") or [])
     known = {row.get("process_memory_id") for row in records if isinstance(row, dict) and row.get("process_memory_id")}
-    profiles = dict(value.get("profiles") or {})
+    original_profiles = dict(value.get("profiles") or {})
+    profiles = dict(original_profiles)
     updated = value.get("updated_at")
     for commit in commits:
         for row in commit.get("records") or []:
@@ -157,7 +180,11 @@ def merge_into(value: dict[str, Any], commits: list[dict[str, Any]]) -> dict[str
             records.append(row)
             if identity:
                 known.add(identity)
+        committed_base = commit.get("base_mtime_ns")
+        base_rewritten = bool(base_mtime) and isinstance(committed_base, int) and base_mtime > committed_base
         for key, profile in (commit.get("profiles") or {}).items():
+            if base_rewritten and key in original_profiles and _profile_stamp(original_profiles[key]) >= _profile_stamp(profile):
+                continue
             profiles[key] = profile
         updated = commit.get("at") or updated
     merged = dict(value)

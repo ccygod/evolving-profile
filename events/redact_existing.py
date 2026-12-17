@@ -11,8 +11,9 @@ import envelope  # noqa: E402
 PRE = r"sk-|ghp_|AKIA|Bearer|postgres(ql)?://"
 SELECT = ("SELECT event_id, body FROM ep_events.events WHERE event_type IN "
           "('user_message','assistant_message','assistant_final') AND body ~ %s ORDER BY event_id")
-REPORT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "Projects", "EP Memory",
-                      "log", "WP-218-report.md")
+# 报告写在状态目录下（跟随 EVOLVING_PROFILE_STATE_ROOT），不指向仓库外的私有项目目录
+REPORT = os.path.join(
+    os.environ.get("EVOLVING_PROFILE_STATE_ROOT") or os.path.expanduser("~/.evolving-profile"), "state", "redact-existing-report.md")
 
 
 def main():
@@ -40,6 +41,7 @@ def main():
             cur.execute("UPDATE ep_events.events SET body=%s, body_sha256=%s, body_chars=%s WHERE event_id=%s",
                         (new, hashlib.sha256(new.encode("utf-8")).hexdigest(), len(new), eid))
         conn.commit()
+    os.makedirs(os.path.dirname(REPORT), exist_ok=True)
     with open(REPORT, "a") as fh:
         fh.write("\n## --apply 被改行的 event_id（只有 ID）\n" + "\n".join(eid for eid, _ in changes) + "\n")
     print(json.dumps({"changed": len(changes), "by_rule": by_rule}))

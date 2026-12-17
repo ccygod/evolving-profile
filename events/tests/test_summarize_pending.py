@@ -223,3 +223,51 @@ def test_plan_defers_oversized_sessions():
     r = run_classify([cand(1, hours_ago=5, chars=900000), cand(2, hours_ago=6)])
     chosen, rest = sp.plan(r["pending"], 10 ** 9, 10, max_session_tokens=40000)
     assert [c["key"] for c in chosen] == ["codex:sess0002"] and rest[0]["key"] == "codex:sess0001"
+
+
+# ---- C2 / C3 ----
+def test_failure_count_resets_when_the_session_has_new_events():
+    """C2：失败次数按"同一批事件"累计；换了新事件就从 1 开始（旧实现先覆盖 last_at 再比较，永远不清零）。"""
+    st = {}
+    old, new = cand(1, hours_ago=8), cand(1, hours_ago=4)
+    for _ in range(2):
+        sp._record(st, old, None, NOW, err="timeout")
+    assert st[old["key"]]["fails"] == 2
+    sp._record(st, new, None, NOW, err="timeout")        # 新事件：重新计数
+    assert st[old["key"]]["fails"] == 1
+    sp._record(st, new, None, NOW, err="timeout")
+    sp._record(st, new, None, NOW, err="timeout")
+    assert st[old["key"]]["fails"] == 3
+
+
+def test_three_failures_on_the_same_events_cool_down_24h_and_new_events_lift_it():
+    st = {}
+    c = cand(1, hours_ago=8)
+    for _ in range(3):
+        sp._record(st, c, None, NOW, err="timeout")
+    assert run_classify([c], state=st)["skipped"]["cooling_down"] == 1
+    newer = cand(1, hours_ago=4)                           # 会话又有了新事件：立即可选
+    assert [x["key"] for x in run_classify([newer], state=st)["pending"]] == [newer["key"]]
+
+
+def test_non_model_exceptions_count_toward_consecutive_failures():
+    """C3：输出校验类异常也要停下，不能每个会话都白调一次模型。"""
+    calls = []
+
+    def runner(c):
+        calls.append(c["key"])
+        raise ValueError("bad output")
+    res = sp.run_pending(mk(8), runner=runner, now=NOW, workers=1, state={})
+    assert res["stopped"] == "blocked:error_ValueError" and len(calls) == 3 and res["errors"] == 3
+
+
+def test_a_success_resets_the_non_model_failure_streak():
+    n = {"i": 0}
+
+    def runner(c):
+        n["i"] += 1
+        if n["i"] % 3 == 0:
+            return {"action": "written", "calls": 1}
+        raise ValueError("bad output")
+    res = sp.run_pending(mk(9), runner=runner, now=NOW, workers=1, state={})
+    assert res["stopped"] is None and res["errors"] == 6 and res["written"] == 3

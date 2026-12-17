@@ -38,7 +38,8 @@ def get(path: str, timeout: int = 30) -> dict:
         return json.loads(response.read())
 
 
-def source_payload(candidate: dict, source_map: dict, bank_id: str) -> dict:
+def source_payload(candidate: dict, source_map: dict, bank_id: str, with_memory: bool = False) -> dict:
+    """``with_memory`` adds the source memory's own text/state/tags (scored review only; the legacy prompt keeps its old shape)."""
     sources = []
     for memory_id in candidate.get("evidence_ids") or []:
         cached = source_map.get(memory_id) or {}
@@ -91,6 +92,8 @@ def source_payload(candidate: dict, source_map: dict, bank_id: str) -> dict:
                 "source_text": text[:30000],
                 "original_source_snapshot_sha256": sha256(text.encode()).hexdigest(),
                 "memory_metadata": memory.get("metadata") or {},
+                **({"memory_text": memory.get("text") or "", "memory_state": memory.get("state"),
+                    "memory_tags": memory.get("tags") or []} if with_memory else {}),
             }
         )
     return {
@@ -107,6 +110,16 @@ def source_payload(candidate: dict, source_map: dict, bank_id: str) -> dict:
         },
         "sources": sources,
     }
+
+
+#: Metadata the online supersession pass (and similar bookkeeping) rewrites without changing the source itself.
+#: Comparing these would shelve a reviewed candidate as "source_changed_since_independent_review" for nothing.
+#: Text, source role/quote, authority level and the supersession state keys are still compared.
+_BOOKKEEPING_METADATA_KEYS = frozenset({"ep_supersession_checked_at", "ep_supersession_recorded_at", "ep_coexist_log"})
+
+
+def _review_relevant_metadata(item: dict) -> dict:
+    return {key: value for key, value in _source_metadata(item).items() if key not in _BOOKKEEPING_METADATA_KEYS}
 
 
 def revalidate_sources(sources: list[dict], bank_id: str) -> list[dict]:
@@ -126,7 +139,7 @@ def revalidate_sources(sources: list[dict], bank_id: str) -> list[dict]:
             or memory.get("bank_id", bank_id) != bank_id
             or (memory.get("updated_at") or memory.get("mentioned_at"))
             != source.get("memory_revision")
-            or _source_metadata(memory) != _source_metadata(source)
+            or _review_relevant_metadata(memory) != _review_relevant_metadata(source)
         ):
             raise ValueError("source_changed_since_independent_review")
         if memory.get("chunk_id"):
@@ -393,12 +406,10 @@ def main(
 
     def scored_payload(candidate: dict) -> dict:
         """分项评审的输入：旧的原文回读＋逐条来源定位预检＋给评审看的定位与片段。"""
-        payload = source_payload(candidate, source_map, config["bank_id"])
+        payload = source_payload(candidate, source_map, config["bank_id"], with_memory=True)
         by_memory = {item["memory_id"]: item for item in payload["sources"]}
-        locators = [scored.source_locator(memory_id, ({**by_memory[memory_id], "state": "valid",
-                                                       "metadata": by_memory[memory_id].get("memory_metadata"),
-                                                       "text": by_memory[memory_id].get("source_text")}
-                                                      if memory_id in by_memory else None))
+        locators = [scored.source_locator(memory_id, scored.locator_memory(by_memory.get(memory_id)),
+                                          (by_memory.get(memory_id) or {}).get("source_text"))
                     for memory_id in [str(v) for v in candidate.get("evidence_ids") or []]]
         check = scored.precheck(candidate, locators)
         return {**payload, "locators": locators, "precheck": check,

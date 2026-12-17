@@ -22,10 +22,28 @@ STABLE, SITUATIONAL = "stable", "situational"
 REJECT_ONE_OFF, HOLD_TEMPORARY = "reject_one_off", "hold_temporary"
 
 
+_CLAUSE_BREAK = re.compile(r"[，。,;；!！?？\n]")
+
+
+def _enduring_hit(text: str, patterns: dict) -> bool:
+    """持久词命中且不在否定里：“不是以后都这样”“并非一直如此”“not always”里的持久词不算持久信号。"""
+    value = str(text or "").casefold()
+    negations = [str(n).casefold() for n in patterns.get("negation_prefixes") or []]
+    window = int(patterns.get("negation_window_chars", 4))
+    for word in patterns["enduring"]:
+        word = str(word)
+        is_regex = any(ch in word for ch in "[]+*?")
+        for match in re.finditer(word if is_regex else re.escape(word.casefold()), value, re.I):
+            before = _CLAUSE_BREAK.split(value[max(0, match.start() - window):match.start()])[-1]
+            if not (negations and any(n in before for n in negations)):
+                return True
+    return False
+
+
 def assess_statement(text: str, config: dict | None = None) -> dict:
     config = config or load_config()
     patterns = config["statement_patterns"]
-    return {"temporary": bool(_hits(text, patterns["temporary"])), "enduring": bool(_hits(text, patterns["enduring"])),
+    return {"temporary": bool(_hits(text, patterns["temporary"])), "enduring": _enduring_hit(text, patterns),
             "one_off": bool(_hits(text, patterns["one_off"]))}
 
 

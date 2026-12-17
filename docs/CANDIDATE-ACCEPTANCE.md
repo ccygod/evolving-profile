@@ -1,5 +1,7 @@
 # Candidate acceptance / 候选包验收
 
+> **Status note (7.0 documentation round) / 状态说明：** this page records the **5.1.4 candidate** and is kept as history; its version numbers, branch names and commands are not the current ones. For the current installation and upgrade path read [DEPLOYMENT.md](DEPLOYMENT.md) and its ["Upgrading to 7.0"](DEPLOYMENT.md#upgrading-to-70) section; for the current release state read [RELEASE-LEDGER.md](RELEASE-LEDGER.md). 本页记录的是 5.1.4 候选版，作为历史保留；其中的版本号、分支名与命令不是当前的。当前安装与升级请看 [DEPLOYMENT-中文.md](DEPLOYMENT-中文.md) 的"升级到 7.0"一节，发布状态看 [RELEASE-LEDGER.md](RELEASE-LEDGER.md)。
+
 Preparation snapshot: fresh local candidate checks passed on macOS, 2026-10-18. These checks
 are not publication or full native-host certification. Current publication status is tracked separately
 in the release ledger and GitHub. This source snapshot is the input to source-only ZIP/tar packaging;

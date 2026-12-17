@@ -35,7 +35,7 @@ Actions:
                         …/consolidation/recover`` for the bank after the E8 change is live.
 
 ``--apply`` needs ``--api-url`` for the HTTP actions; the abandon marks are written directly
-(``--expect-db`` guards the target database).
+(``--expect-db`` guards the target database and is required with ``--apply`` / ``--undo``).
 """
 
 from __future__ import annotations
@@ -226,6 +226,8 @@ def parse_args(argv=None):
 async def run(args) -> dict:
     if not args.dsn:
         raise SystemExit("database URL missing (--dsn or EVOLVING_PROFILE_API_DATABASE_URL)")
+    if (args.apply or args.undo) and not args.expect_db:
+        raise SystemExit("--expect-db is required with --apply / --undo (name the database you mean to write)")
     conn = await asyncpg.connect(args.dsn)
     try:
         db = await conn.fetchval("select current_database()")

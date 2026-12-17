@@ -22,9 +22,10 @@ conservative and explainable:
 
 from __future__ import annotations
 
+import os
 import re
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
 from .source_authority import AUTHORITY_RANK, may_supersede
@@ -269,6 +270,33 @@ def values_differ(kind: str, a: str, b: str) -> bool:
     return a != b
 
 
+# --------------------------------------------------------------------------- when known
+
+META_LAST_AFFIRMED_AT = "ep_last_affirmed_at"
+
+
+def _parse_ts(value: Any) -> datetime | None:
+    if isinstance(value, datetime):
+        return value if value.tzinfo else value.replace(tzinfo=UTC)
+    if not value:
+        return None
+    try:
+        dt = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return dt if dt.tzinfo else dt.replace(tzinfo=UTC)
+
+
+def effective_known_at(mentioned_at: Any, created_at: Any, metadata: dict[str, Any] | None) -> datetime | None:
+    """When a value was last stated: ``COALESCE(mentioned_at, created_at)``, moved forward to the
+    keeper's ``ep_last_affirmed_at`` when a later copy from another session restated it (A2)."""
+    base = _parse_ts(mentioned_at) or _parse_ts(created_at)
+    affirmed = _parse_ts((metadata or {}).get(META_LAST_AFFIRMED_AT))
+    if affirmed is not None and (base is None or affirmed > base):
+        return affirmed
+    return base
+
+
 # --------------------------------------------------------------------------- candidate pairs
 
 
@@ -361,8 +389,38 @@ class Decision:
     reason: str
 
 
+ENV_PARTIAL_COVER = "EVOLVING_PROFILE_API_SUPERSESSION_PARTIAL_COVER_CONFLICT"
+#: The older text counts as "clearly longer" when its body is at least this many times the
+#: newer one's AND at least ``_LONGER_MIN_EXTRA`` characters longer.
+_LONGER_RATIO = 1.6
+_LONGER_MIN_EXTRA = 12
+
+
+def partial_cover_guard_enabled() -> bool:
+    return os.environ.get(ENV_PARTIAL_COVER, "1").strip().lower() not in ("0", "false", "no", "off")
+
+
+def uncovered_content(old_text: str | None, new_text: str | None, attribute: str | None = None) -> str | None:
+    """Why superseding ``old_text`` with ``new_text`` would hide something still valid, or None.
+
+    A3 (review 2026-12-17): a supersede hides the WHOLE older row. When that row also states an
+    attribute the newer one does not mention ("total 450k, delivery March 1" vs. "total now
+    500k"), or is clearly longer (other content the extractor did not type), hiding it would take
+    the still-valid part out of default recall. Such a pair is kept as a conflict instead.
+    """
+    old_claims = {c.attribute for c in extract_claims(old_text)}
+    new_claims = {c.attribute for c in extract_claims(new_text)}
+    extra = sorted(a for a in old_claims - new_claims if a != attribute)
+    if extra:
+        return f"older row also states {','.join(extra)} not covered by the newer one"
+    old_body, new_body = claim_body(old_text), claim_body(new_text)
+    if len(old_body) >= _LONGER_RATIO * len(new_body) and len(old_body) - len(new_body) >= _LONGER_MIN_EXTRA:
+        return f"older row is much longer ({len(old_body)} vs {len(new_body)} chars)"
+    return None
+
+
 def decide(pair: CandidatePair, verdict: str | None, model_reason: str = "") -> Decision:
-    """Combine the model's verdict with the authority and recency gates."""
+    """Combine the model's verdict with the authority, recency and coverage gates."""
     verdict = (verdict or "").strip().lower()
     if verdict == COEXIST:
         return Decision("none", f"coexist: {model_reason}".strip())
@@ -379,4 +437,8 @@ def decide(pair: CandidatePair, verdict: str | None, model_reason: str = "") -> 
         )
     if pair.old.known_at is not None and pair.new.known_at is not None and pair.new.known_at <= pair.old.known_at:
         return Decision(CONFLICT, "recency: superseding statement is not newer")
+    if partial_cover_guard_enabled():
+        why = uncovered_content(pair.old.text, pair.new.text, pair.attribute)
+        if why is not None:
+            return Decision(CONFLICT, f"partial cover: {why}; model said supersede: {model_reason}".strip())
     return Decision(SUPERSEDE, model_reason or "model: same subject and attribute, newer value")

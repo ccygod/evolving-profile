@@ -24,6 +24,7 @@ supersession rule: a lower-authority statement can never supersede a higher-auth
 from __future__ import annotations
 
 import json
+import re
 from typing import Any, Mapping
 
 USER_STATED = "user_stated"
@@ -49,6 +50,38 @@ AUTHORITY_LEVELS = tuple(AUTHORITY_RANK)
 
 ASSISTANT_PREFIXES = ("Assistant statement (not user-confirmed)", "【助手·未确认")
 REPETITION_PREFIXES = ("Source repetition",)
+
+#: Acceptance E2 (2026-12-17): rows without role metadata were all ``unknown_legacy`` (rank 3,
+#: above an assistant's claim), including fresh rows that say who spoke. The signals below are
+#: read case-insensitively, after normalising ASCII brackets to the full-width ones.
+#: Narrated assistant self-reports ("助手报告已发布…", "The assistant committed…").
+#: Product names ("Claude", "Codex") and "agent"/"智能体" are left out: they start world facts too.
+_ASSISTANT_SUBJECT_RE = re.compile(r"^(?:助手|ai\s*助手|assistant\b|the assistant\b)", re.IGNORECASE)
+#: Third-party / quoted / web content markers.
+_EXTERNAL_MARKERS = ("【第三方", "【转述", "【引用", "【网页", "【外部", "third-party:", "quoted:")
+#: Ledger bridges relay a host's own session ledger as plain text: an agent's narration of what
+#: happened, never the user's first-hand words.
+_RELAY_SOURCE_SUFFIXES = ("-ledger-bridge",)
+
+
+ENV_TEXT_SIGNALS = "EVOLVING_PROFILE_API_SOURCE_AUTHORITY_TEXT_SIGNALS"
+
+
+def text_signals_enabled() -> bool:
+    """The E2 signals above (default on; ``0`` restores the prefix-only rule)."""
+    import os
+
+    return os.environ.get(ENV_TEXT_SIGNALS, "1").strip().lower() not in ("0", "false", "no", "off")
+
+
+def _norm_head(body: str) -> str:
+    head = body[:80].replace("[", "【").replace("]", "】")
+    return head.lower()
+
+
+def _relay_source(meta: Mapping[str, Any]) -> bool:
+    src = str(meta.get("source") or "").strip().lower()
+    return any(src.endswith(sfx) for sfx in _RELAY_SOURCE_SUFFIXES)
 
 META_SOURCE_AUTHORITY = "ep_source_authority"
 META_SOURCE_AUTHORITY_BASIS = "ep_source_authority_basis"
@@ -120,6 +153,10 @@ def classify_source_authority(text: str | None, metadata: Any, fact_type: str | 
         inherited = weakest(levels)
         if inherited is None:
             return SYSTEM_INFERRED, "derived:no_source_witness"
+        if inherited == UNKNOWN_LEGACY and text_signals_enabled():
+            # A synthesis over sources nobody attributed is the system's inference, not legacy
+            # testimony (E2: derived rows used to outrank assistant claims this way).
+            return SYSTEM_INFERRED, "derived:unattributed_source"
         # A synthesis is never more authoritative than its weakest source.
         return inherited, "derived:weakest_source"
 
@@ -135,8 +172,21 @@ def classify_source_authority(text: str | None, metadata: Any, fact_type: str | 
         return ASSISTANT_UNCONFIRMED, f"metadata:{kind or 'source_role_assistant'}"
     if meta.get("trust_level") == "assistant_unconfirmed":
         return ASSISTANT_UNCONFIRMED, "metadata:trust_level"
-    if body.startswith(ASSISTANT_PREFIXES):
+    if not text_signals_enabled():
+        if body.startswith(ASSISTANT_PREFIXES):
+            return ASSISTANT_UNCONFIRMED, "prefix:assistant_statement"
+        return UNKNOWN_LEGACY, "no_signal"
+    head = _norm_head(body)
+    if head.startswith(tuple(p.lower() for p in ASSISTANT_PREFIXES)) or head.startswith("【助手"):
         return ASSISTANT_UNCONFIRMED, "prefix:assistant_statement"
+    if head.startswith(tuple(p.lower() for p in REPETITION_PREFIXES)):
+        return EXTERNAL_TEXT, "prefix:source_repetition"
+    if head.startswith(_EXTERNAL_MARKERS):
+        return EXTERNAL_TEXT, "prefix:third_party"
+    if _ASSISTANT_SUBJECT_RE.match(body):
+        return ASSISTANT_UNCONFIRMED, "text:assistant_subject"
+    if _relay_source(meta):
+        return ASSISTANT_UNCONFIRMED, "source:relay_unattributed"
     return UNKNOWN_LEGACY, "no_signal"
 
 

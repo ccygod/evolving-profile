@@ -40,6 +40,16 @@ class HandoffTests(unittest.TestCase):
         self.assertTrue(receipt['found'])
         self.assertEqual(receipt['prohibitions'], 1)
 
+    def test_raw_events_card_header_does_not_claim_the_rules_still_hold(self):
+        m = fake_module()
+        card = {'found': True, 'source': 'raw_events', 'degraded': True, 'prohibitions': [RULE], 'goal': ['完成接线']}
+        m.handoff_card = lambda sid: card
+        block, _ = he.card_block('s1', env={}, loader=lambda env: m)
+        self.assertIn('以下可能是用户提过的约束，请以用户原话为准', block)
+        self.assertNotIn('仍然有效', block)
+        episode, _ = he.card_block('s1', env={}, loader=lambda env: fake_module())
+        self.assertIn('不许做的事仍然有效', episode)
+
     def test_not_found_or_broken_falls_back_silently(self):
         self.assertEqual(he.card_block('s1', env={}, loader=lambda env: fake_module(found=False))[0], '')
         self.assertEqual(he.card_block('s1', env={}, loader=lambda env: None)[0], '')

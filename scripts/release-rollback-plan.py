@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """回滚演练：只生成"回到某次上线之前"的计划，不执行任何恢复（EP 7.0 L4 / 通用约定的回退办法）。
 
-输入：调度者每次上线（tools/deploy_diff.py --apply）留下的备份清单
+输入：每次上线时记录的备份清单（上线怎么做见 RELEASE-CHECKLIST-7.0.md 的"上线记录"一节）
   <备份根>/deploy-<时间戳>/manifest.json，字段 base、head、files[{live, backup, kind}]。
+  备份根由 --manifests 或环境变量 EP_DEPLOY_MANIFESTS_ROOT 给出，没有默认值。
   kind=new 的文件上线前不存在（备份为空）；kind=patched / patched_fuzz / whole_file 的文件有上线前的副本。
 
 输出：
@@ -18,7 +19,7 @@
   release-rollback-plan.py --last 3                        撤销最近 3 次上线
   release-rollback-plan.py --all                           回到第一次 7.0 上线之前
   加 --emit 目录 写出 rollback.sh、plan.json、PLAN.md；不加则只打印摘要（--dry-run 是默认且唯一行为，写在这里只为明确）
-  --json 打印机器可读计划；--manifests 指定备份根；--live-flags/--no-live-flags 是否读运行侧配置里为开的开关
+  --json 打印机器可读计划；--manifests（或 EP_DEPLOY_MANIFESTS_ROOT）指定备份根，必填；--live-flags/--no-live-flags 是否读运行侧配置里为开的开关
 退出码：0 计划可执行；1 计划有阻塞问题（备份缺失等），仍会输出；2 用法错误。
 """
 from __future__ import annotations
@@ -33,7 +34,7 @@ import sys
 import time
 from pathlib import Path
 
-DEFAULT_MANIFESTS = Path.home() / "Projects" / "EP Memory" / "backups"
+MANIFESTS_ENV = "EP_DEPLOY_MANIFESTS_ROOT"   # 备份根没有默认路径：由使用者通过环境变量或 --manifests 给出
 STATE = Path(os.environ.get("EVOLVING_PROFILE_STATE_ROOT") or Path.home() / ".evolving-profile")
 
 # 被改动文件所在位置 -> (需要的动作, launchd 标签)。配置/代码被哪个常驻进程加载就要重启哪个。
@@ -188,6 +189,45 @@ def build_plan(manifests_root: Path, *, to=None, last=None, all_=False, docs: Pa
             "services": services_for(items), "switches": switches_for(docs, config_dir, include_live), "problems": problems}
 
 
+DATA_PREP_LINES = (
+    '',
+    '# --- 0b. 数据层预处理（默认只打印、不执行；确认后用 ROLLBACK_DATA_PREP=1 运行。必须在第 1 步恢复旧代码之前做完，',
+    '#         因为这两件事都要用 7.0 的代码或 7.0 的数据列才做得干净）',
+    'run_or_print() {',
+    '  if [[ "${ROLLBACK_DATA_PREP:-0}" == "1" ]]; then echo "+ $*"; "$@"; else echo "[只打印，未执行] $*"; fi',
+    '}',
+    '# A. 过程记忆的增量日志：开过 EVOLVING_PROFILE_PROCESS_JOURNAL 的话，最近的记录只在 records.journal.jsonl 里，',
+    '#    旧代码只读 records.json，看不见它们；旧代码改过画像后重新升级，日志里更早的画像快照还会盖回来。',
+    '#    先压实（日志并回 records.json 后删除），再把各宿主环境里的 EVOLVING_PROFILE_PROCESS_JOURNAL 设为 0。',
+    'EPH="${ROLLBACK_HOST_ADAPTER:-$HOME/.evolving-profile/runtime/host-adapter}"',
+    'PMPY="${ROLLBACK_PYTHON:-python3}"',
+    'run_or_print "$PMPY" "$EPH/process-journal.py" status',
+    'run_or_print "$PMPY" "$EPH/process-journal.py" compact',
+    '# B. 撤回或合并的观察：7.0 把被推翻的观察保留并加标记（supersession_scope 为 retracted 或 merged），不删除。',
+    '#    旧代码的召回没有这层过滤，这些观察会重新出现在召回里。办法：先按下面导出整行（可原样导回），确认后再把它们',
+    '#    从 memory_units 移走；重新升级到 7.0 时把导出文件导回即可。移走的 DELETE 语句只打印，从不自动执行。',
+    '#    需要 ROLLBACK_DSN（数据库连接串）与 ROLLBACK_BANK_ID（主库 bank id）；没给就只打印语句。',
+    'RETIRED_SQL="select * from memory_units where bank_id = \'${ROLLBACK_BANK_ID:-<bank_id>}\' and fact_type = \'observation\' and supersession_scope in (\'retracted\', \'merged\')"',
+    'echo "[撤回/合并观察的查询] $RETIRED_SQL"',
+    'if [[ "${ROLLBACK_DATA_PREP:-0}" == "1" && -n "${ROLLBACK_DSN:-}" && -n "${ROLLBACK_BANK_ID:-}" ]]; then',
+    '  psql "$ROLLBACK_DSN" -At -c "select count(*) from ($RETIRED_SQL) t"',
+    '  psql "$ROLLBACK_DSN" -c "\\copy ($RETIRED_SQL) to \'$SAVE/retired-observations.csv\' csv header"',
+    '  echo "已导出到 $SAVE/retired-observations.csv。确认后再手动执行下面这条（本脚本不会执行）："',
+    'else',
+    '  echo "[未导出] 设置 ROLLBACK_DATA_PREP=1、ROLLBACK_DSN、ROLLBACK_BANK_ID 后才会导出"',
+    'fi',
+    'echo "# 移走（手动）：delete from memory_units where bank_id = \'<bank_id>\' and fact_type = \'observation\' and supersession_scope in (\'retracted\', \'merged\');"',
+    '# C. 数据库迁移的回退口径：7.0 带来的列（superseded_by_id、supersession_scope）、superseded_claim_tombstones 表、',
+    '#    温层表都是只增不改的加法迁移，旧代码不读也不会被它们影响；回滚时不要删列、不要删表（里面是数据），',
+    '#    alembic 的 downgrade 也被刻意做成空操作。需要回到迁移之前的库，只能从上线前的整库 pg_dump 恢复，',
+    '#    且会丢掉上线之后写入的全部记忆，不是常规回滚手段。',
+)
+
+
+def render_data_prep() -> list[str]:
+    return list(DATA_PREP_LINES)
+
+
 def render_script(plan: dict) -> str:
     stamp = plan["generated_at"]
     q = shlex.quote
@@ -196,10 +236,16 @@ def render_script(plan: dict) -> str:
              "set -euo pipefail", f'STAMP="{stamp}"',
              'SAVE="${ROLLBACK_SAVE_DIR:-$HOME/.evolving-profile/state/rollback-$STAMP}"',
              'mkdir -p "$SAVE/before" "$SAVE/quarantine"', 'echo "回滚前现状另存到 $SAVE/before；上线前不存在的文件移到 $SAVE/quarantine（不删除）"', ""]
-    lines.append("# --- 0. 预检：所有备份文件必须在")
+    lines.append("# --- 0. 预检：所有备份文件必须在，所有要写入的目标目录必须已经存在且可写（set -e 下半途失败会留下新旧混合的版本）")
+    checked_dirs: set[str] = set()
     for item in plan["files"]:
         if item["action"] == "restore":
             lines.append(f'[[ -f {q(item["backup"])} ]] || {{ echo "备份缺失：{item["backup"]}" >&2; exit 1; }}')
+            parent = os.path.dirname(item["live"])
+            if parent and parent not in checked_dirs:
+                checked_dirs.add(parent)
+                lines.append(f'[[ -d {q(parent)} && -w {q(parent)} ]] || {{ echo "目标目录不存在或不可写：{parent}" >&2; exit 1; }}')
+    lines += render_data_prep()
     lines += ["", "# --- 1. 逐文件恢复（先另存现状，再用临时文件原子替换）"]
     for i, item in enumerate(plan["files"], 1):
         live = q(item["live"])
@@ -259,6 +305,11 @@ def render_markdown(plan: dict) -> str:
         lines.append(f"- `{row['name']}`（{row['section'][:50]}）默认：{row['default'][:40]}；关闭后：{row['off_effect'][:100]}")
     for flag in plan["switches"]["live_flags_on"]:
         lines.append(f"- 运行侧 `{flag['file']}`：`{flag['key']}` = true")
+    lines += ["", "## 数据层预处理（rollback.sh 的 0b 段，默认只打印）", "",
+              "- 过程记忆增量日志：先 `process-journal.py compact` 压实，并把各宿主环境里的 `EVOLVING_PROFILE_PROCESS_JOURNAL` 设为 0；否则旧代码看不到日志里的最近记录，重新升级时日志里更早的画像快照还会盖回新值。",
+              "- 撤回或合并的观察（`supersession_scope` 为 `retracted`/`merged`）：旧代码的召回没有生命周期过滤，会让它们重新出现。先导出整行（可导回），再手动移走；重新升级时导回。脚本只打印 DELETE，从不执行。",
+              "- 数据库迁移的回退口径：7.0 的迁移都是只增不改（两列、取代墓碑表、温层表），旧代码不受影响；不要删列删表，alembic downgrade 是空操作。要回到迁移之前的库只能整库恢复上线前的 pg_dump，会丢掉上线后写入的全部记忆。",
+              "- 上线记录里没有\"删除\"这一种动作：上线时被删掉的文件不会被本计划恢复，需要的话从上线前的代码副本手工放回。"]
     if plan["problems"]:
         lines += ["", "## 阻塞问题", ""] + [f"- {p}" for p in plan["problems"]]
     return "\n".join(lines) + "\n"
@@ -277,7 +328,7 @@ def emit(plan: dict, directory: Path) -> dict:
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0], formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--manifests", default=str(DEFAULT_MANIFESTS))
+    ap.add_argument("--manifests", default=os.environ.get(MANIFESTS_ENV), help=f"上线备份清单所在的根目录；也可用环境变量 {MANIFESTS_ENV}。必填")
     ap.add_argument("--list", action="store_true")
     ap.add_argument("--to")
     ap.add_argument("--last", type=int)
@@ -289,6 +340,9 @@ def main(argv=None) -> int:
     ap.add_argument("--config-dir", default=str(STATE / "runtime" / "config"))
     ap.add_argument("--no-live-flags", action="store_true")
     args = ap.parse_args(argv)
+    if not args.manifests:
+        print(f"需要 --manifests 或环境变量 {MANIFESTS_ENV}（上线备份清单所在的根目录）", file=sys.stderr)
+        return 2
     try:
         if args.list:
             for m in load_manifests(Path(args.manifests)):

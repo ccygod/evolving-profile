@@ -283,3 +283,43 @@ def test_twenty_single_shot_misleading_statements_mostly_stay_out_of_the_stable_
                                      signals=[{"type": "explicit_statement" if explicit else "inferred", "host": "h", "day": f"d{day}"}])
         promoted += decision["action"] == w.STABLE
     assert promoted <= 6   # 污染率 ≤ 30%（实测见报告）
+
+
+# ---------------------------------------------------------------- 评审修复：全局修订号与批日志
+def test_rollback_never_moves_the_global_revision_back_to_an_old_value(tmp_path):
+    repo = _repo(tmp_path, [unit("a", "交付 Word 文档前统一格式", "撰写文档"), unit("b", "写周报时先列结论", "写周报")])
+    seen = [repo.active_revision()]
+    receipt = repo.write_derived_revision("a", "v1", {**unit("a", "交付 Word 文档前统一格式", "撰写文档"), "extra": 1}, reason="t")
+    seen.append(repo.active_revision())
+    repo.write_derived_revision("b", "v1", {**unit("b", "写周报时先列结论", "写周报"), "extra": 1}, reason="t")
+    after_publish = repo.active_revision()
+    out = repo.restore_revision("a", from_revision=receipt["revision"], to_revision="v1",
+                                active_revision=receipt["previous_active_revision"])  # 旧参数被忽略
+    now = repo.active_revision()
+    assert now not in seen and now != after_publish and now == out["active_revision"]
+    assert {u["id"]: u["revision"] for u in repo.active_units()}["a"] == "v1"           # 该条目的生效修订确实切回
+
+
+def test_batch_log_is_written_per_record_so_a_mid_batch_failure_still_has_a_manifest(tmp_path):
+    rows = [unit(f"u{i}", f"交付 Word 文档前统一格式 {i}", "撰写文档") for i in range(4)]
+    repo = _repo(tmp_path, rows)
+    units = bf.read_units(tmp_path / "g.sqlite3", immutable=False)
+    plan = bf.plan_scope(units, {})
+    real, calls = repo.write_derived_revision, {"n": 0}
+
+    def flaky(*args, **kwargs):
+        calls["n"] += 1
+        if calls["n"] == 3:
+            raise RuntimeError("revision_conflict")
+        return real(*args, **kwargs)
+
+    repo.write_derived_revision = flaky
+    work = bf.Workdir(tmp_path / "work", "scope")
+    with pytest.raises(RuntimeError):
+        bf.apply_scope(repo, {u["id"]: u for u in units}, plan, work, batch_size=4)
+    logs = list((tmp_path / "work" / "batches").glob("*.jsonl"))
+    assert len(logs) == 1 and len(logs[0].read_text().splitlines()) == 2          # 前两条已生效且有清单
+    assert len(work.load()["done"]) == 2
+    repo.write_derived_revision = real
+    bf.rollback(repo, work, logs[0].stem)
+    assert {u["id"]: u["revision"] for u in repo.active_units()} == {f"u{i}": "v1" for i in range(4)}

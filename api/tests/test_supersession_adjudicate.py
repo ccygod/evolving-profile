@@ -100,12 +100,12 @@ class _ScriptedLLM:
 
 
 async def _three_pairs(conn, bank):
-    a1 = await _insert(conn, bank, "示例甲项目预算为45万元", when=T0)
-    a2 = await _insert(conn, bank, "示例甲项目预算为50万元", when=T0 + timedelta(days=2))
-    await _entity(conn, bank, "示例甲项目", [a1, a2])
-    b1 = await _insert(conn, bank, "示例乙产品版本 v1.2.0", when=T0)
-    b2 = await _insert(conn, bank, "示例乙产品版本 v1.3.0 冲突", when=T0 + timedelta(days=1))
-    await _entity(conn, bank, "示例乙产品", [b1, b2])
+    a1 = await _insert(conn, bank, "示例甲产品版本 v1.2.0", when=T0)
+    a2 = await _insert(conn, bank, "示例甲产品版本 v1.3.0", when=T0 + timedelta(days=2))
+    await _entity(conn, bank, "示例甲产品", [a1, a2])
+    b1 = await _insert(conn, bank, "示例乙项目预算为45万元", when=T0)
+    b2 = await _insert(conn, bank, "示例乙项目预算为50万元 冲突", when=T0 + timedelta(days=1))
+    await _entity(conn, bank, "示例乙项目", [b1, b2])
     c1 = await _insert(conn, bank, "示例丙行程出发日期为7月29日", when=T0)
     c2 = await _insert(conn, bank, "示例丙行程出发日期为8月3日 无关", when=T0 + timedelta(days=1))
     await _entity(conn, bank, "示例丙行程", [c1, c2])

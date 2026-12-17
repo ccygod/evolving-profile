@@ -2280,6 +2280,35 @@
       "origin": "G 纪要调度与主动记忆",
       "last_verified": "2026-12-18",
       "verified_basis": "初次盘点"
+    },
+    {
+      "id": "strip_reminder_requires_delivery",
+      "name": "系统提醒块也按送达记录才剥",
+      "category": "写路径",
+      "locations": [
+        {
+          "file": "host-adapter/lib/host_block_strip.py",
+          "symbol": "strip_host_blocks"
+        }
+      ],
+      "does": "中段与结尾的系统提醒块只有对上本会话送达记录才剥，默认关（沿用旧剥法）",
+      "compensates": "宿主把提醒块追加进用户消息，会被当成用户原话入库",
+      "kind": "model_workaround",
+      "judgement": "限制",
+      "switch": {
+        "type": "env",
+        "key": "EP_STRIP_REMINDER_REQUIRES_DELIVERY",
+        "off": "0（默认 0）"
+      },
+      "default_on_tiers": [
+        "strong",
+        "medium",
+        "weak"
+      ],
+      "tier_note": "与模型能力无关，随宿主行为变化复验",
+      "origin": "7.0 独立评审 A5",
+      "last_verified": "2026-12-18",
+      "verified_basis": "初次盘点"
     }
   ]
 }

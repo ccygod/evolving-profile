@@ -35,6 +35,7 @@ from .supersession_rules import (
     attribute_keyword_regex,
     candidate_pair,
     decide,
+    effective_known_at,
     extract_claims,
 )
 from .supersession_store import (
@@ -84,6 +85,8 @@ Answer:
 - "coexist" if they are about different subjects, different attributes, if B merely adds
   detail, or if each was true at its own time (separate events, history, plans vs. outcomes).
 - "conflict" if they clash but you cannot tell which one is current.
+If A also contains other information that B does not cover and that is still valid (another
+attribute, another item, more context), answer "coexist": replacing A would hide that part.
 Return JSON with "verdict" and a one-sentence "reason"."""
 
 
@@ -117,7 +120,7 @@ def _meta(value: Any) -> dict[str, Any]:
 def row_to_memory(row: Any) -> MemoryRow:
     meta = _meta(row["metadata"])
     level, _basis = classify_source_authority(row["text"], meta, row["fact_type"])
-    known = row["mentioned_at"] or row["created_at"]
+    known = effective_known_at(row["mentioned_at"], row["created_at"], meta)
     return MemoryRow(
         id=str(row["id"]),
         text=row["text"] or "",
@@ -316,7 +319,7 @@ async def _follow_chain(conn, fq_table, *, bank_id: str, pair, reason: str, deci
     seen = {cur}
     for _ in range(25):
         row = await conn.fetchrow(
-            f"SELECT id, superseded_by_id, COALESCE(mentioned_at, created_at) AS known FROM {mu} WHERE bank_id = $1 AND id = $2",
+            f"SELECT id, superseded_by_id, mentioned_at, created_at, metadata FROM {mu} WHERE bank_id = $1 AND id = $2",
             bank_id,
             uuid.UUID(cur),
         )
@@ -324,7 +327,7 @@ async def _follow_chain(conn, fq_table, *, bank_id: str, pair, reason: str, deci
             return WriteResult(False, "chain_broken"), None
         nxt = row["superseded_by_id"]
         if nxt is None:
-            tail, tail_known = cur, row["known"]
+            tail, tail_known = cur, effective_known_at(row["mentioned_at"], row["created_at"], _meta(row["metadata"]))
             break
         nxt = str(nxt)
         if nxt in seen:  # self reference = retracted, or a cycle: nothing to extend
@@ -393,10 +396,18 @@ async def run_supersession_pass(
         )
     for row in rows:
         fact = row_to_memory(row)
-        stats.examined += 1
         retry_later = False
         try:
             async with pool.acquire() as conn:
+                # A4: the list is a snapshot from the start of the pass; an earlier verdict of this
+                # pass may have superseded this fact since. A hidden fact is not a successor.
+                if await conn.fetchval(
+                    f"SELECT superseded_by_id FROM {fq_table('memory_units')} WHERE bank_id = $1 AND id = $2",
+                    bank_id,
+                    uuid.UUID(fact.id),
+                ) is not None:
+                    continue
+                stats.examined += 1
                 pairs = await find_candidate_pairs(conn, fq_table, bank_id=bank_id, fact=fact, hub_mentions=hub_mentions)
             if pairs:
                 stats.with_claims += 1
