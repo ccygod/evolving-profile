@@ -25,6 +25,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { HostAttributionPanel } from "@/components/host-attribution-panel";
 import { RefreshCw, ChevronLeft, ChevronRight } from "lucide-react";
 import {
   LineChart,
@@ -894,6 +895,9 @@ export function LLMRequestsView() {
 
   return (
     <div className="space-y-6">
+      {/* 宿主归因：按触发调用的宿主与宿主模型汇总 */}
+      <HostAttributionPanel bankId={currentBank} />
+
       {/* Chart */}
       <LLMRequestChart bankId={currentBank} />
 

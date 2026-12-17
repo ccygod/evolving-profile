@@ -33,6 +33,7 @@ import { CompactMarkdown } from "./compact-markdown";
 import { CronSchedulePreview } from "./cron-schedule-preview";
 import { NextRefresh } from "./next-refresh";
 import { MemoryDetailModal } from "./memory-detail-modal";
+import { MentalModelPagesTab } from "./mental-model-pages";
 import { DirectiveDetailModal } from "./directive-detail-modal";
 import { formatAbsoluteDateTime as formatDateTime, formatRelativeTime } from "@/lib/relative-time";
 import { useTheme } from "@/lib/theme-context";
@@ -657,7 +658,7 @@ export function MentalModelDetailModal({
   const [mentalModel, setMentalModel] = useState<MentalModel | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [activeTab, setActiveTab] = useState<"content" | "configuration" | "history">(initialTab);
+  const [activeTab, setActiveTab] = useState<"content" | "configuration" | "history" | "pages">(initialTab);
   const [refreshing, setRefreshing] = useState(false);
   const [reloading, setReloading] = useState(false);
   const [viewMemoryId, setViewMemoryId] = useState<string | null>(null);
@@ -791,11 +792,11 @@ export function MentalModelDetailModal({
           ) : mentalModel ? (
             <Tabs
               value={activeTab}
-              onValueChange={(v) => setActiveTab(v as "content" | "configuration" | "history")}
+              onValueChange={(v) => setActiveTab(v as "content" | "configuration" | "history" | "pages")}
               className="flex-1 flex flex-col overflow-hidden"
             >
               <div className="flex items-center justify-between gap-2">
-                <TabsList className="grid grid-cols-3 w-full max-w-md">
+                <TabsList className="grid grid-cols-4 w-full max-w-lg">
                   <TabsTrigger value="content" className="flex items-center gap-1.5">
                     <FileText className="w-3.5 h-3.5" />
                     {t("tabContent")}
@@ -807,6 +808,10 @@ export function MentalModelDetailModal({
                   <TabsTrigger value="history" className="flex items-center gap-1.5">
                     <HistoryIcon className="w-3.5 h-3.5" />
                     {t("tabHistory")}
+                  </TabsTrigger>
+                  <TabsTrigger value="pages" className="flex items-center gap-1.5" data-testid="mm-pages-tab">
+                    <FileText className="w-3.5 h-3.5" />
+                    分页阅读
                   </TabsTrigger>
                 </TabsList>
                 <div className="flex items-center gap-2">
@@ -914,6 +919,10 @@ export function MentalModelDetailModal({
                       <p className="text-sm text-muted-foreground">{t("noSourceData")}</p>
                     )}
                   </div>
+                </TabsContent>
+
+                <TabsContent value="pages" className="mt-0">
+                  {activeTab === "pages" && currentBank && <MentalModelPagesTab bankId={currentBank} mentalModelId={mentalModel.id} />}
                 </TabsContent>
 
                 <TabsContent value="configuration" className="mt-0">

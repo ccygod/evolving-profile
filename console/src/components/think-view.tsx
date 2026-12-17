@@ -103,7 +103,7 @@ export function ThinkView() {
 
     setLoadingObservation(true);
     try {
-      const observations = await client.listObservations(currentBank);
+      const observations = await client.listObservations(currentBank, undefined, undefined, true);
       const fullObs = observations.items?.find((o: any) => o.id === observation.id);
       setFullObservation(fullObs || observation);
     } catch (error) {

@@ -461,8 +461,11 @@ export class ControlPlaneClient {
     tags_match?: string;
     document_id?: string;
     chunk_id?: string;
+    /** 同时显示已退役/被取代的观察（衍生层过滤打开时默认隐藏） */
+    include_superseded?: boolean;
   }) {
     const queryParams = new URLSearchParams();
+    if (params.include_superseded) queryParams.append("include_superseded", "true");
     queryParams.append("bank_id", params.bank_id);
     if (params.type) queryParams.append("type", params.type);
     if (params.limit) queryParams.append("limit", params.limit.toString());
@@ -761,6 +764,8 @@ export class ControlPlaneClient {
       documentId?: string;
       limit?: number;
       offset?: number;
+      /** 同时列出已退役/被取代的观察（衍生层过滤打开时默认隐藏） */
+      includeSuperseded?: boolean;
     }
   ) {
     const params = new URLSearchParams({ bank_id: bankId });
@@ -768,6 +773,7 @@ export class ControlPlaneClient {
     if (options?.q) params.set("q", options.q);
     if (options?.consolidationState) params.set("consolidation_state", options.consolidationState);
     if (options?.state) params.set("state", options.state);
+    if (options?.includeSuperseded) params.set("include_superseded", "true");
     if (options?.documentId) params.set("document_id", options.documentId);
     if (options?.limit !== undefined) params.set("limit", String(options.limit));
     if (options?.offset !== undefined) params.set("offset", String(options.offset));
@@ -1097,8 +1103,9 @@ export class ControlPlaneClient {
   /**
    * List observations for a bank (auto-consolidated knowledge)
    */
-  async listObservations(bankId: string, tags?: string[], tagsMatch?: string) {
+  async listObservations(bankId: string, tags?: string[], tagsMatch?: string, includeSuperseded = false) {
     const params = new URLSearchParams();
+    if (includeSuperseded) params.append("include_superseded", "true");
     if (tags && tags.length > 0) {
       tags.forEach((t) => params.append("tags", t));
     }
@@ -1688,9 +1695,12 @@ export class ControlPlaneClient {
       end_date?: string;
       limit?: number;
       offset?: number;
+      /** exclude：隐藏评测/探针产生的合成流量；only：只看合成流量；省略：全部 */
+      synthetic?: "exclude" | "only";
     }
   ): Promise<AuditLogsResponse> {
     const params = new URLSearchParams();
+    if (options?.synthetic) params.append("synthetic", options.synthetic);
     if (options?.action) params.append("action", options.action);
     if (options?.transport) params.append("transport", options.transport);
     if (options?.start_date) params.append("start_date", options.start_date);

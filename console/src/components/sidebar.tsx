@@ -18,12 +18,13 @@ import {
   BookOpen,
   FlaskConical,
   Scale,
+  ToggleRight,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import Link from "next/link";
 
 import { inlineUiText } from "@/lib/inline-i18n";
-type NavItem = "recall" | "data" | "documents" | "agent-memory" | "flow" | "quality" | "knowledge" | "profile" | "eval" | "evolution";
+type NavItem = "recall" | "data" | "documents" | "agent-memory" | "flow" | "quality" | "knowledge" | "profile" | "eval" | "evolution" | "switches";
 
 interface SidebarProps {
   currentTab: NavItem;
@@ -76,6 +77,7 @@ export function Sidebar({ currentTab, onTabChange }: SidebarProps) {
         { id: "flow", label: isZh ? inlineUiText("链路") : "Flow", icon: GitBranch },
         { id: "eval", label: isZh ? "评测" : "Evaluation", icon: FlaskConical },
         { id: "evolution", label: isZh ? "进化与约束" : "Evolution & Constraints", icon: Scale },
+        { id: "switches", label: isZh ? "开关与机制" : "Switches & Mechanisms", icon: ToggleRight },
         { id: "profile", label: tBank("bankConfiguration"), icon: Settings },
       ],
     },

@@ -248,6 +248,18 @@ function AuditChart({ bankId }: { bankId: string }) {
 
 // ---- Main Component ----
 
+type SyntheticMode = "exclude" | "all" | "only";
+const SYNTHETIC_OPTIONS: Array<{ value: SyntheticMode; label: string }> = [
+  { value: "exclude", label: "排除合成流量（默认）" },
+  { value: "all", label: "包含合成流量" },
+  { value: "only", label: "只看合成流量" },
+];
+const syntheticParam = (mode: SyntheticMode): "exclude" | "only" | undefined => (mode === "all" ? undefined : mode);
+function syntheticLabel(metadata: Record<string, unknown> | null | undefined): string | null {
+  const mark = metadata?.synthetic;
+  return typeof mark === "string" && mark ? mark : null;
+}
+
 export function AuditLogsView() {
   const t = useTranslations("auditLogsView");
   const actionOptions = getActionOptions(t);
@@ -258,6 +270,8 @@ export function AuditLogsView() {
   const [actionFilter, setActionFilter] = useState<string | null>(null);
   const [transportFilter, setTransportFilter] = useState<string | null>(null);
   const [dateRange, setDateRange] = useState<string>("all");
+  // 评测与探针（X-EP-Synthetic）产生的合成流量默认不显示，免得盖住真实操作。
+  const [syntheticMode, setSyntheticMode] = useState<SyntheticMode>("exclude");
   const [limit] = useState(20);
   const [offset, setOffset] = useState(0);
   const [loading, setLoading] = useState(false);
@@ -281,7 +295,8 @@ export function AuditLogsView() {
       newTransportFilter: string | null = transportFilter,
       newDateRange: string = dateRange,
       newOffset: number = offset,
-      throwOnError = false
+      throwOnError = false,
+      newSynthetic: SyntheticMode = syntheticMode
     ) => {
       if (!currentBank) return;
 
@@ -295,6 +310,7 @@ export function AuditLogsView() {
           end_date: dates.end_date,
           limit,
           offset: newOffset,
+          synthetic: syntheticParam(newSynthetic),
         });
         setLogs(data.items || []);
         setTotal(data.total || 0);
@@ -305,7 +321,7 @@ export function AuditLogsView() {
         setLoading(false);
       }
     },
-    [currentBank, actionFilter, transportFilter, dateRange, offset, limit, getDateRange]
+    [currentBank, actionFilter, transportFilter, dateRange, offset, limit, getDateRange, syntheticMode]
   );
 
   const handleActionFilterChange = (value: string) => {
@@ -326,6 +342,12 @@ export function AuditLogsView() {
     setDateRange(value);
     setOffset(0);
     loadLogs(actionFilter, transportFilter, value, 0);
+  };
+
+  const handleSyntheticChange = (value: SyntheticMode) => {
+    setSyntheticMode(value);
+    setOffset(0);
+    loadLogs(actionFilter, transportFilter, dateRange, 0, false, value);
   };
 
   const handlePageChange = (newOffset: number) => {
@@ -395,6 +417,17 @@ export function AuditLogsView() {
           </SelectContent>
         </Select>
 
+        <Select value={syntheticMode} onValueChange={(value) => handleSyntheticChange(value as SyntheticMode)}>
+          <SelectTrigger className="w-[190px]" data-testid="audit-synthetic-filter">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent position="popper">
+            {SYNTHETIC_OPTIONS.map((opt) => (
+              <SelectItem key={opt.value} value={opt.value}>{opt.label}</SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+
         <ActionButton
           variant="outline"
           size="sm"
@@ -437,7 +470,14 @@ export function AuditLogsView() {
                 <TableCell className="text-sm font-mono">
                   {formatDateTime(log.started_at)}
                 </TableCell>
-                <TableCell className="font-medium">{displayRawOperation(log.action)}</TableCell>
+                <TableCell className="font-medium">
+                  {displayRawOperation(log.action)}
+                  {syntheticLabel(log.metadata) && (
+                    <span className="ml-2 rounded border border-violet-200 bg-violet-50 px-1.5 py-0.5 text-[10px] font-medium text-violet-700" title="评测或探针产生的合成流量">
+                      合成 · {syntheticLabel(log.metadata)}
+                    </span>
+                  )}
+                </TableCell>
                 <TableCell>
                   <TransportBadge transport={log.transport} />
                 </TableCell>

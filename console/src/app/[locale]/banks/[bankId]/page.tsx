@@ -31,6 +31,7 @@ import { MemoryQualityEngineView } from "@/components/memory-quality-engine-view
 import { KnowledgePlaneView } from "@/components/knowledge-plane-view";
 import { EvalView } from "@/components/eval-view";
 import { EvolutionView } from "@/components/evolution-view";
+import { SwitchesView } from "@/components/switches-view";
 import { Ep7ChainMap } from "@/components/ep7-chain-map";
 import { LifecyclePanel, PreferenceGovernancePanel } from "@/components/ep7-governance-panels";
 import { FeatureNotEnabled } from "@/components/feature-not-enabled";
@@ -72,7 +73,7 @@ import { LlmHealthDialog } from "@/components/llm-health-dialog";
 import { ExtractDialog } from "@/components/extract-dialog";
 
 import { inlineUiText, setInlineLocale } from "@/lib/inline-i18n";
-type NavItem = "recall" | "data" | "documents" | "agent-memory" | "flow" | "quality" | "knowledge" | "profile" | "eval" | "evolution";
+type NavItem = "recall" | "data" | "documents" | "agent-memory" | "flow" | "quality" | "knowledge" | "profile" | "eval" | "evolution" | "switches";
 type BankConfigTab =
   | "general"
   | "data"
@@ -720,6 +721,7 @@ export default function BankPage() {
             {view === "knowledge" && <KnowledgePlaneView />}
             {view === "eval" && <EvalView />}
             {view === "evolution" && <EvolutionView />}
+            {view === "switches" && <SwitchesView />}
           </div>
         </main>
       </div>
