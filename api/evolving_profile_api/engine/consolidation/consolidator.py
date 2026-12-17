@@ -3636,7 +3636,17 @@ async def _consolidate_batch_with_llm(
     else:
         ids_label = f"{', '.join(memory_ids[:3])}, ... +{len(memory_ids) - 3} more"
     batch_label = f"{len(memory_ids)} memories [{ids_label}]"
-    for attempt in range(1, max_attempts + 1):
+    # E8: under the daily budget's eco mode the output cap is clamped to 1536 tokens. A single
+    # memory whose answer needs more (an UPDATE rewrites whole observations) used to hit
+    # OutputTooLongError, and bisection cannot split one memory, so it was stamped
+    # consolidation_failed_at for good (24 of 24 single-memory failures on 2026-12-16). One
+    # retry at the configured cap, for a single memory only, removes that failure class at the
+    # price of at most one extra call per memory.
+    eco_unclamp = False
+    extra_attempts = 0
+    for attempt in range(1, max_attempts + 2):
+        if attempt > max_attempts + extra_attempts:
+            break
         attempts_made = attempt
         try:
             call_kwargs: dict[str, Any] = {
@@ -3663,7 +3673,8 @@ async def _consolidate_batch_with_llm(
                 from ..daily_token_budget import is_eco_mode_active
 
                 cap = int(config.consolidation_max_completion_tokens)
-                call_kwargs["max_completion_tokens"] = min(cap, 1536) if is_eco_mode_active() else cap
+                clamped = is_eco_mode_active() and cap > 1536 and not eco_unclamp
+                call_kwargs["max_completion_tokens"] = 1536 if clamped else cap
             if inner_max_retries is not None:
                 call_kwargs["max_retries"] = inner_max_retries
             if cached_prefix_name is not None:
@@ -3722,6 +3733,21 @@ async def _consolidate_batch_with_llm(
                         "Do not invent identifiers or omit actions to conceal a schema error."
                     )
                     continue
+            if (
+                isinstance(exc, OutputTooLongError)
+                and len(memories) == 1
+                and not eco_unclamp
+                and call_kwargs.get("max_completion_tokens") == 1536
+                and config.consolidation_max_completion_tokens is not None
+                and int(config.consolidation_max_completion_tokens) > 1536
+            ):
+                eco_unclamp = True
+                extra_attempts = 1  # does not use up one of the configured attempts
+                logger.info(
+                    f"[CONSOLIDATION] {batch_label}: output hit the eco cap (1536); retrying once at the configured "
+                    f"cap ({int(config.consolidation_max_completion_tokens)})"
+                )
+                continue
             failure_class = _classify_batch_failure(exc)
             if failure_class is _BatchFailureClass.PROPAGATE:
                 logger.warning(
