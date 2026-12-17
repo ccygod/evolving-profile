@@ -16,12 +16,14 @@ import {
   Bot,
   ShieldCheck,
   BookOpen,
+  FlaskConical,
+  Scale,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import Link from "next/link";
 
 import { inlineUiText } from "@/lib/inline-i18n";
-type NavItem = "recall" | "data" | "documents" | "agent-memory" | "flow" | "quality" | "knowledge" | "profile";
+type NavItem = "recall" | "data" | "documents" | "agent-memory" | "flow" | "quality" | "knowledge" | "profile" | "eval" | "evolution";
 
 interface SidebarProps {
   currentTab: NavItem;
@@ -72,6 +74,8 @@ export function Sidebar({ currentTab, onTabChange }: SidebarProps) {
       title: isZh ? inlineUiText("可观测与治理") : "Observability & Ops",
       items: [
         { id: "flow", label: isZh ? inlineUiText("链路") : "Flow", icon: GitBranch },
+        { id: "eval", label: isZh ? "评测" : "Evaluation", icon: FlaskConical },
+        { id: "evolution", label: isZh ? "进化与约束" : "Evolution & Constraints", icon: Scale },
         { id: "profile", label: tBank("bankConfiguration"), icon: Settings },
       ],
     },
@@ -151,7 +155,7 @@ export function Sidebar({ currentTab, onTabChange }: SidebarProps) {
           <div className="flex items-center justify-between rounded-lg bg-card/70 dark:bg-card/40 border border-border/60 px-2.5 py-1.5 text-[11px] text-muted-foreground">
             <span className="inline-flex items-center gap-1.5 font-medium text-foreground/85">
               <ShieldCheck className="w-3.5 h-3.5 text-emerald-500" />
-              EP 6.2
+              EP 7.0
             </span>
             <span className="font-mono text-[10px] opacity-75">local-first</span>
           </div>

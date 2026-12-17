@@ -13,6 +13,7 @@ import {
 import { CartesianGrid, Legend, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { ActionButton } from "@/components/ui/action-button";
 import { KnowledgeGraph } from "@/components/knowledge-graph";
+import { KbGovernancePanel } from "@/components/ep7-governance-panels";
 import { KnowledgeStructure } from "@/components/knowledge-structure";
 
 // ---------------------------------------------------------------- data access
@@ -285,7 +286,7 @@ function copyText(text: string, label = "已复制") {
 
 // ---------------------------------------------------------------- shell
 
-export type KbTab = "overview" | "structure" | "graph" | "flywheel" | "hot" | "browse" | "search" | "review" | "health" | "index" | "quality" | "links" | "logs" | "settings";
+export type KbTab = "overview" | "structure" | "graph" | "flywheel" | "hot" | "browse" | "search" | "review" | "health" | "index" | "quality" | "links" | "logs" | "settings" | "governance";
 const TABS: { key: KbTab; label: string; icon: typeof Activity }[] = [
   { key: "overview", label: "概况", icon: Activity },
   { key: "structure", label: "结构与机制", icon: MapIcon },
@@ -298,6 +299,7 @@ const TABS: { key: KbTab; label: string; icon: typeof Activity }[] = [
   { key: "health", label: "健康", icon: HeartPulse },
   { key: "index", label: "索引", icon: Database },
   { key: "quality", label: "检索质量", icon: ListChecks },
+  { key: "governance", label: "治理", icon: ShieldCheck },
   { key: "links", label: "EP 联动", icon: Link2 },
   { key: "logs", label: "日志", icon: FileText },
   { key: "settings", label: "设置", icon: Settings },
@@ -375,6 +377,7 @@ export function KnowledgePlaneView() {
     {tab === "health" && <HealthTab />}
     {tab === "index" && <IndexTab />}
     {tab === "quality" && <QualityTab goSearch={goSearch} />}
+    {tab === "governance" && <KbGovernancePanel />}
     {tab === "links" && <LinksTab openDoc={openDoc} />}
     {tab === "logs" && <LogsTab key={logsSeed?.nonce} seed={logsSeed} />}
     {tab === "settings" && <SettingsTab onSaved={status.reload} />}

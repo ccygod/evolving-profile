@@ -29,6 +29,10 @@ import { AuditLogsView } from "@/components/audit-logs-view";
 import { LLMRequestsView } from "@/components/llm-requests-view";
 import { MemoryQualityEngineView } from "@/components/memory-quality-engine-view";
 import { KnowledgePlaneView } from "@/components/knowledge-plane-view";
+import { EvalView } from "@/components/eval-view";
+import { EvolutionView } from "@/components/evolution-view";
+import { Ep7ChainMap } from "@/components/ep7-chain-map";
+import { LifecyclePanel, PreferenceGovernancePanel } from "@/components/ep7-governance-panels";
 import { FeatureNotEnabled } from "@/components/feature-not-enabled";
 import { useFeatures } from "@/lib/features-context";
 import { useBank } from "@/lib/bank-context";
@@ -68,7 +72,7 @@ import { LlmHealthDialog } from "@/components/llm-health-dialog";
 import { ExtractDialog } from "@/components/extract-dialog";
 
 import { inlineUiText, setInlineLocale } from "@/lib/inline-i18n";
-type NavItem = "recall" | "data" | "documents" | "agent-memory" | "flow" | "quality" | "knowledge" | "profile";
+type NavItem = "recall" | "data" | "documents" | "agent-memory" | "flow" | "quality" | "knowledge" | "profile" | "eval" | "evolution";
 type BankConfigTab =
   | "general"
   | "data"
@@ -631,6 +635,17 @@ export default function BankPage() {
                         : "Multi-dimensional Preferences"}
                     </button>
                     <button
+                      onClick={() => handleDataSubTabChange("lifecycle")}
+                      data-testid="data-subtab-lifecycle"
+                      className={`whitespace-nowrap rounded-lg px-3.5 py-1.5 text-sm font-medium transition-all ${
+                        subTab === "lifecycle"
+                          ? "bg-card text-foreground shadow-xs ring-1 ring-border/70"
+                          : "text-muted-foreground hover:text-foreground"
+                      }`}
+                    >
+                      {locale.startsWith("zh") ? "取代链与信号" : "Supersession & signals"}
+                    </button>
+                    <button
                       onClick={() => handleDataSubTabChange("context")}
                       className={`whitespace-nowrap rounded-lg px-3.5 py-1.5 text-sm font-medium transition-all ${
                         subTab === "context"
@@ -661,7 +676,13 @@ export default function BankPage() {
                     </div>
                   )}
                   {subTab === "entities" && <EntitiesView />}
-                  {subTab === "preferences" && <PreferenceView />}
+                  {subTab === "preferences" && (
+                    <div className="space-y-5">
+                      <PreferenceGovernancePanel />
+                      <PreferenceView />
+                    </div>
+                  )}
+                  {subTab === "lifecycle" && <LifecyclePanel />}
                   {subTab === "context" && <ContextMemoryView bankId={bankId} />}
                 </div>
               </div>
@@ -693,10 +714,12 @@ export default function BankPage() {
                     </button>
                   ))}
                 </nav>
-                {flowTab === "quality" ? <MemoryQualityEngineView /> : <FlowView />}
+                {flowTab === "quality" ? <MemoryQualityEngineView /> : <><Ep7ChainMap /><FlowView /></>}
               </div>
             )}
             {view === "knowledge" && <KnowledgePlaneView />}
+            {view === "eval" && <EvalView />}
+            {view === "evolution" && <EvolutionView />}
           </div>
         </main>
       </div>

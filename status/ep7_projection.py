@@ -1,0 +1,820 @@
+# -*- coding: utf-8 -*-
+"""EP 7.0 只读投影：把评测、回执轨迹、结果信号、取代链、偏好治理、知识库治理、机制登记、
+模型分档、纪要与预算用量整理成控制台可直接渲染的小 JSON。
+
+约定（PRD 工作流 U3、K9、I11）：
+- 只读。不写状态目录、不调模型、不调 API 写接口。
+- 每个投影都有体积上限 ``MAX_BYTES``；超出时按最长的列表逐步折半并带 ``truncated: true``。
+- 读不到数据时不抛错，返回 ``{"available": false, "reason": ...}``，其余字段尽量保留。
+- 不外带个人内容原文：题目与记忆只给 id、计数、分数。需要文字的地方（偏好陈述、知识库文档标题）
+  只给截断的一句话，环境变量 ``EP_STATUS_PROJECTION_TEXT=off`` 可整体关闭，关闭后只剩 id。
+- 能复用的现成只读函数直接 import（host-adapter ``lib.*``、guidance ``preference_governance``、
+  events ``episode_stats``），不复制逻辑。导入路径沿用状态服务启动脚本设好的并列目录。
+"""
+from __future__ import annotations
+
+import datetime as dt
+import hashlib
+import json
+import os
+import sqlite3
+import sys
+import threading
+import time
+from collections import Counter
+from pathlib import Path
+
+SCHEMA = "ep.status.ep7-projection.v1"
+MAX_BYTES = int(os.environ.get("EP_STATUS_PROJECTION_MAX_BYTES", str(96 * 1024)))
+TEXT_LIMIT = 48
+CACHE_TTL = 30.0
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parent
+HOME = Path.home()
+
+
+def state_root() -> Path:
+    return Path(os.environ.get("EVOLVING_PROFILE_STATE_ROOT", str(HOME / ".evolving-profile")))
+
+
+def runtime_root() -> Path:
+    return Path(os.environ.get("EVOLVING_PROFILE_RUNTIME_ROOT", str(state_root() / "runtime")))
+
+
+def _first_dir(*candidates: Path) -> Path | None:
+    for path in candidates:
+        if path.is_dir():
+            return path
+    return None
+
+
+def host_adapter_root() -> Path | None:
+    return _first_dir(ROOT / "host-adapter", runtime_root() / "host-adapter")
+
+
+def guidance_root() -> Path | None:
+    return _first_dir(ROOT / "guidance", runtime_root() / "guidance")
+
+
+def events_root() -> Path | None:
+    return _first_dir(ROOT / "events", runtime_root() / "events")
+
+
+def _ensure_path(path: Path | None) -> None:
+    if path and str(path) not in sys.path:
+        sys.path.insert(0, str(path))
+
+
+def show_text() -> bool:
+    return os.environ.get("EP_STATUS_PROJECTION_TEXT", "on").strip().lower() not in {"off", "0", "false", "no"}
+
+
+def one_line(value, limit: int = TEXT_LIMIT) -> str | None:
+    """截断的一句话；文字关闭时返回 None。"""
+    if not show_text() or value is None:
+        return None
+    text = " ".join(str(value).split())
+    return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
+
+
+def _now() -> str:
+    return dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+
+
+def unavailable(reason: str, **extra) -> dict:
+    return {"schema": SCHEMA, "available": False, "reason": reason, "at": _now(), **extra}
+
+
+def ok(**fields) -> dict:
+    return {"schema": SCHEMA, "available": True, "at": _now(), **fields}
+
+
+# --------------------------------------------------------------------------- 体积上限
+
+def _size(value) -> int:
+    return len(json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+
+
+def _longest_list(value, path=()):
+    best = (0, None)
+    if isinstance(value, list):
+        best = (len(value), path)
+        for index, item in enumerate(value[:200]):
+            candidate = _longest_list(item, path + (index,))
+            if candidate[0] > best[0]:
+                best = candidate
+    elif isinstance(value, dict):
+        for key, item in value.items():
+            candidate = _longest_list(item, path + (key,))
+            if candidate[0] > best[0]:
+                best = candidate
+    return best
+
+
+def _at(value, path):
+    for key in path:
+        value = value[key]
+    return value
+
+
+def cap(payload: dict, limit: int | None = None) -> dict:
+    """超过体积上限就把最长的列表折半（保留靠前的项），直到放得下。"""
+    limit = limit or MAX_BYTES
+    truncated = False
+    for _ in range(64):
+        if _size(payload) <= limit:
+            break
+        length, path = _longest_list(payload)
+        if not path and length <= 1 or length <= 1:
+            break
+        target = _at(payload, path)
+        del target[max(1, length // 2):]
+        truncated = True
+    if truncated:
+        payload["truncated"] = True
+    return payload
+
+
+# --------------------------------------------------------------------------- 小缓存
+
+_CACHE: dict[str, tuple[float, dict]] = {}
+_LOCK = threading.Lock()
+
+
+def cached(key: str, builder, ttl: float = CACHE_TTL) -> dict:
+    now = time.monotonic()
+    with _LOCK:
+        hit = _CACHE.get(key)
+        if hit and now - hit[0] < ttl:
+            return hit[1]
+    try:
+        value = cap(builder())
+    except Exception as error:  # 投影永远不让状态服务返回 500
+        value = unavailable(f"{type(error).__name__}: {str(error)[:200]}")
+    with _LOCK:
+        _CACHE[key] = (now, value)
+    return value
+
+
+def clear_cache() -> None:
+    with _LOCK:
+        _CACHE.clear()
+
+
+def _read_json(path: Path, default=None):
+    try:
+        return json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return default
+
+
+def _rate(value):
+    return None if value is None else round(float(value), 4)
+
+
+# --------------------------------------------------------------------------- 评测
+
+_EVAL_FILE_CACHE: dict[tuple[str, int, int], dict] = {}
+
+
+def _dist(block: dict | None) -> dict:
+    block = block or {}
+    return {key: block.get(key) for key in ("n", "p50", "p95", "max", "mean")}
+
+
+def compact_eval_run(result: dict, file_name: str) -> dict:
+    summary = result.get("summary") or {}
+    matrix = summary.get("matrix") or {}
+    hit = matrix.get("hit_rate") or {}
+    groups = {}
+    for name, row in (hit.get("by_group") or {}).items():
+        groups[name] = {"cases": row.get("cases"), "pass": row.get("pass"), "rate": _rate(row.get("rate")),
+                        "ci95": row.get("ci95")}
+    overall = hit.get("overall") or {}
+    baseline = summary.get("baseline") or {}
+    meta = result.get("meta") or {}
+    repeats = summary.get("repeats") or {}
+    previous = summary.get("vs_previous") or {}
+    return {
+        "file": file_name,
+        "at": result.get("at"),
+        "label": result.get("label"),
+        "commit": (meta.get("commit") or "")[:10] or None,
+        "code_hash": meta.get("code_hash"),
+        "seconds": result.get("seconds") or meta.get("seconds"),
+        "questions": len(result.get("questions") or []),
+        "conclusion": summary.get("conclusion"),
+        "overall": {"cases": overall.get("cases"), "pass": overall.get("pass"), "rate": _rate(overall.get("rate")),
+                    "ci95": overall.get("ci95")} if overall else None,
+        "groups": groups,
+        "baseline": {"system_rate": _rate(baseline.get("system_rate")), "baseline_rate": _rate(baseline.get("baseline_rate")),
+                     "net": baseline.get("net"), "paired": baseline.get("paired"), "verdict": baseline.get("verdict"),
+                     "system_only": len(baseline.get("system_only") or []),
+                     "baseline_only": len(baseline.get("baseline_only") or [])} if baseline else None,
+        "payload_chars": _dist(matrix.get("payload_chars")),
+        "payload_tokens_est": _dist(matrix.get("payload_tokens_est")),
+        "latency_ms": _dist(matrix.get("latency_ms")),
+        "candidate_count": _dist(matrix.get("candidate_count")),
+        "superseded_rate": matrix.get("superseded_rate"),
+        "anchors_failed": list(summary.get("anchors_failed") or []),
+        "anchors_unverified": list(summary.get("anchors_unverified") or []),
+        "trap_alarms": len(summary.get("trap_alarms") or []),
+        "errors": matrix.get("errors"),
+        "noise_floor": repeats.get("noise_floor"),
+        "stable_regressions": repeats.get("stable_regression"),
+        "vs_previous": {"decision": previous.get("decision"), "b_fixed": previous.get("b_fixed"),
+                        "c_broken": previous.get("c_broken")} if previous else None,
+        "comparable": len(result.get("questions") or []) >= 100,
+    }
+
+
+def eval_projection(root: Path | None = None, limit: int = 30) -> dict:
+    results = (root or state_root()) / "eval/memory-golden/results"
+    if not results.is_dir():
+        return unavailable("评测结果目录不存在", runs=[])
+    runs, skipped = [], 0
+    for path in sorted(results.glob("2*.json"))[-limit:]:
+        try:
+            stat = path.stat()
+            key = (str(path), stat.st_mtime_ns, stat.st_size)
+            row = _EVAL_FILE_CACHE.get(key)
+            if row is None:
+                data = json.loads(path.read_text(encoding="utf-8"))
+                if data.get("kind") != "run":
+                    skipped += 1
+                    continue
+                row = compact_eval_run(data, path.name)
+                if len(_EVAL_FILE_CACHE) > 256:
+                    _EVAL_FILE_CACHE.clear()
+                _EVAL_FILE_CACHE[key] = row
+            runs.append(row)
+        except (OSError, ValueError):
+            skipped += 1
+    if not runs:
+        return unavailable("没有可读的评测运行", runs=[], skipped=skipped)
+    comparable = [run for run in runs if run["comparable"]]
+    latest = (comparable or runs)[-1]
+    previous = comparable[-2] if len(comparable) >= 2 else None
+    anchor_history = Counter()
+    for run in comparable:
+        anchor_history.update(run["anchors_failed"])
+    return ok(runs=runs, latest=latest["file"], previous=previous["file"] if previous else None,
+              anchors_failed=latest["anchors_failed"],
+              anchor_failure_runs=[{"id": key, "runs": count, "of": len(comparable)}
+                                   for key, count in sorted(anchor_history.items())],
+              group_order=["dev", "holdout", "anchor", "out_of_bank", "trap"], skipped=skipped,
+              note="comparable=true 表示题量不少于 100 的全量运行；小样本冒烟运行只在趋势里淡显。")
+
+
+# --------------------------------------------------------------------------- 回执轨迹
+
+def _iter_trace_files(root: Path, days: int):
+    files = sorted(root.glob("*.jsonl"))
+    return files[-days:]
+
+
+def trace_projection(root: Path | None = None, days: int = 7, recent: int = 12) -> dict:
+    base = (root or state_root()) / "audit/turn-traces"
+    if not base.is_dir():
+        return unavailable("回执轨迹目录不存在")
+    kinds, hosts, models, actions, origins, per_day = Counter(), Counter(), Counter(), Counter(), Counter(), {}
+    injected, candidates, rows = [], [], []
+    for path in _iter_trace_files(base, days):
+        day = path.stem
+        try:
+            lines = path.read_text(encoding="utf-8").splitlines()
+        except OSError:
+            continue
+        for line in lines:
+            try:
+                record = json.loads(line)
+            except ValueError:
+                continue
+            kind = record.get("kind") or "unknown"
+            kinds[kind] += 1
+            per_day.setdefault(day, Counter())[kind] += 1
+            state = record.get("retrieval_state") or {}
+            if kind == "injection":
+                hosts[state.get("host_id") or "unknown"] += 1
+                models[state.get("model_id") or "unknown"] += 1
+                actions[state.get("memory_action") or "unknown"] += 1
+                origins[record.get("prompt_origin") or "unknown"] += 1
+                injected.append(len(record.get("injected_ids") or []))
+                total = (state.get("candidates") or {}).get("total")
+                if isinstance(total, int):
+                    candidates.append(total)
+                rows.append({"at": record.get("at"), "check": str(record.get("check_id") or "")[:8],
+                             "host": state.get("host_id"), "model": state.get("model_id"),
+                             "action": state.get("memory_action"), "injected": len(record.get("injected_ids") or []),
+                             "candidates": total, "origin": record.get("prompt_origin")})
+    if not kinds:
+        return unavailable("窗口内没有回执记录", days=days)
+
+    def avg(values):
+        return round(sum(values) / len(values), 2) if values else None
+    rows.sort(key=lambda row: row.get("at") or "", reverse=True)
+    return ok(window_days=days, totals=dict(kinds), by_host=dict(hosts.most_common(12)), by_model=dict(models.most_common(12)),
+              by_action=dict(actions.most_common(12)), by_origin=dict(origins.most_common(8)),
+              per_day=[{"day": day, **dict(counter)} for day, counter in sorted(per_day.items())],
+              injected_avg=avg(injected), candidates_avg=avg(candidates),
+              injected_zero=sum(1 for value in injected if value == 0), recent=rows[:recent])
+
+
+# --------------------------------------------------------------------------- 结果信号
+
+def outcome_projection(root: Path | None = None, days: int = 30) -> dict:
+    db = (root or state_root()) / "eval/outcome-signals/signals.sqlite"
+    if not db.is_file():
+        return unavailable("结果信号库不存在")
+    since = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=days)).isoformat()
+    try:
+        conn = sqlite3.connect(f"file:{db}?mode=ro&immutable=1", uri=True)
+        conn.row_factory = sqlite3.Row
+    except sqlite3.Error as error:
+        return unavailable(f"打开失败：{error}")
+    try:
+        total = conn.execute("SELECT COUNT(*) FROM signals").fetchone()[0]
+        bound = conn.execute("SELECT COUNT(*) FROM signals WHERE check_id IS NOT NULL").fetchone()[0]
+        by_type = [dict(type=r["type"], category=r["category"], n=r["n"]) for r in conn.execute(
+            "SELECT type, category, COUNT(*) n FROM signals WHERE at >= ? GROUP BY type, category ORDER BY n DESC", (since,))]
+        by_host = {r["host"] or "unknown": r["n"] for r in conn.execute(
+            "SELECT host, COUNT(*) n FROM signals WHERE at >= ? GROUP BY host ORDER BY n DESC", (since,))}
+        per_day = [dict(day=r["day"], n=r["n"]) for r in conn.execute(
+            "SELECT substr(at,1,10) day, COUNT(*) n FROM signals WHERE at >= ? GROUP BY day ORDER BY day", (since,))]
+        causes = {(r["root_cause"] or "未标注"): r["n"] for r in conn.execute(
+            "SELECT root_cause, COUNT(*) n FROM signals WHERE at >= ? GROUP BY root_cause", (since,))}
+        last = conn.execute("SELECT MAX(at) FROM signals").fetchone()[0]
+    except sqlite3.Error as error:
+        return unavailable(f"查询失败：{error}")
+    finally:
+        conn.close()
+    recent_total = sum(row["n"] for row in by_type)
+    return ok(window_days=days, total_all_time=total, with_check_id=bound, last_signal_at=last,
+              window_total=recent_total, by_type=by_type, by_host=by_host, per_day=per_day, root_causes=causes)
+
+
+# --------------------------------------------------------------------------- 取代链（Postgres 只读）
+
+def _dsn(root: Path) -> str | None:
+    env = os.environ.get("EVOLVING_PROFILE_API_DATABASE_URL")
+    if env:
+        return env
+    try:
+        for line in (root / "profiles/evolving-profile-api.env").read_text(encoding="utf-8").splitlines():
+            if line.startswith("EVOLVING_PROFILE_API_DATABASE_URL="):
+                return line.split("=", 1)[1].strip().strip('"').strip("'")
+    except OSError:
+        pass
+    return None
+
+
+def _bank_id(root: Path) -> str | None:
+    data = _read_json(root / "guidance-v1/guidance-v1.json", {}) or {}
+    return data.get("bank_id")
+
+
+SUPERSESSION_SQL = {
+    "scopes": "SELECT COALESCE(supersession_scope,'(现行)') s, COUNT(*) FROM memory_units WHERE bank_id=%s GROUP BY 1 ORDER BY 2 DESC",
+    "flags": "SELECT COUNT(*) FILTER (WHERE metadata ? 'ep_conflict_with'), COUNT(*) FILTER (WHERE metadata ? 'ep_needs_review'), "
+             "COUNT(*) FILTER (WHERE superseded_by_id IS NULL) FROM memory_units WHERE bank_id=%s",
+    "roles": "SELECT COALESCE(metadata->>'source_role','(无)') r, COUNT(*) FROM memory_units WHERE bank_id=%s AND superseded_by_id IS NULL GROUP BY 1 ORDER BY 2 DESC",
+    "obs_authority": "SELECT COALESCE(metadata->'supporting_source_authority'->>'independent_user_origin_count','0')::int > 0, COUNT(*) "
+                     "FROM memory_units WHERE bank_id=%s AND metadata ? 'supporting_source_authority' AND superseded_by_id IS NULL GROUP BY 1",
+    "recent": "SELECT left(id::text,8), supersession_scope, metadata->>'ep_supersession_recorded_at', "
+              "left(COALESCE(metadata->>'ep_supersession_batch',''),24) FROM memory_units WHERE bank_id=%s AND supersession_scope IS NOT NULL "
+              "ORDER BY metadata->>'ep_supersession_recorded_at' DESC NULLS LAST LIMIT 10",
+    "recent_conflicts": "SELECT left(id::text,8), left(COALESCE(metadata->>'ep_conflict_with',''),8), left(COALESCE(metadata->>'ep_conflict_reason',''),48) "
+                        "FROM memory_units WHERE bank_id=%s AND metadata ? 'ep_conflict_with' ORDER BY updated_at DESC LIMIT 10",
+    "review_reasons": "SELECT left(COALESCE(metadata->>'ep_needs_review_reason','(未写原因)'),48), COUNT(*) FROM memory_units "
+                      "WHERE bank_id=%s AND metadata ? 'ep_needs_review' GROUP BY 1 ORDER BY 2 DESC LIMIT 8",
+}
+
+SCOPE_LABELS = {"value": "数值取代", "duplicate": "重复", "merged": "观察合并", "retracted": "撤回"}
+
+
+def run_supersession_queries(root: Path, connect=None) -> dict:
+    dsn = _dsn(root)
+    bank = _bank_id(root)
+    if not dsn or not bank:
+        return unavailable("缺少库连接串或 bank id")
+    if connect is None:
+        try:
+            import psycopg2  # type: ignore
+        except ImportError:
+            return unavailable("状态服务环境没有 psycopg2")
+        connect = psycopg2.connect
+    conn = connect(dsn, connect_timeout=3)
+    try:
+        conn.set_session(readonly=True, autocommit=True) if hasattr(conn, "set_session") else None
+        cur = conn.cursor()
+        cur.execute("select current_database()")
+        database = cur.fetchone()[0]
+        if os.environ.get("EP_STATUS_EXPECT_DB", "evolving_profile") and database != os.environ.get("EP_STATUS_EXPECT_DB", "evolving_profile"):
+            return unavailable(f"库名不符：{database}")
+        out = {}
+        for key, sql in SUPERSESSION_SQL.items():
+            cur.execute(sql, (bank,))
+            out[key] = cur.fetchall()
+        return {"database": database, **out}
+    finally:
+        conn.close()
+
+
+def supersession_projection(root: Path | None = None, connect=None) -> dict:
+    root = root or state_root()
+    try:
+        raw = run_supersession_queries(root, connect)
+    except Exception as error:
+        return unavailable(f"查询失败：{type(error).__name__}: {str(error)[:160]}")
+    if raw.get("available") is False:
+        return raw
+    scopes = {row[0]: int(row[1]) for row in raw["scopes"]}
+    conflicts, needs_review, active = (int(v) for v in raw["flags"][0])
+    total = sum(scopes.values())
+    superseded = sum(count for name, count in scopes.items() if name != "(现行)")
+    authority = {("独立用户来源" if row[0] else "仅助手/转述来源"): int(row[1]) for row in raw["obs_authority"]}
+    return ok(total=total, active=active, superseded=superseded,
+              by_scope=[{"scope": name, "label": SCOPE_LABELS.get(name, name), "count": count} for name, count in scopes.items()],
+              conflicts=conflicts, needs_review=needs_review,
+              source_roles={row[0]: int(row[1]) for row in raw["roles"]}, observation_authority=authority,
+              recent_supersessions=[{"id": r[0], "scope": r[1], "recorded_at": r[2], "batch": r[3]} for r in raw["recent"]],
+              recent_conflicts=[{"id": r[0], "with": r[1], "reason": one_line(r[2], 48)} for r in raw["recent_conflicts"]],
+              review_reasons=[{"reason": one_line(r[0], 48), "count": int(r[1])} for r in raw["review_reasons"]])
+
+
+# --------------------------------------------------------------------------- 偏好治理
+
+def _import_guidance():
+    _ensure_path(guidance_root())
+    import preference_governance as pg  # type: ignore
+    return pg
+
+
+def preference_projection(root: Path | None = None, units: list | None = None, hard_limit: int = 20) -> dict:
+    root = root or state_root()
+    try:
+        pg = _import_guidance()
+    except Exception as error:
+        return unavailable(f"偏好治理模块不可用：{type(error).__name__}")
+    if units is None:
+        try:
+            from mcp_runtime import load_repository  # type: ignore
+            units = load_repository(root / "guidance-v1/guidance-v1.json").active_units()
+        except Exception as error:
+            return unavailable(f"读不到现行偏好：{type(error).__name__}: {str(error)[:120]}")
+    config = pg.load_config()
+    views = [(unit, pg.governance_view(unit, config)) for unit in units]
+    n = len(views)
+
+    def share(count):
+        return {"count": count, "of": n, "rate": round(count / n, 4) if n else None}
+    tiers, kinds, dims, strengths, derived = Counter(), Counter(), Counter(), Counter(), Counter()
+    with_domain = with_media = with_project = with_applies = with_exceptions = 0
+    hard = []
+    for unit, view in views:
+        tiers[view.get("tier") or "unknown"] += 1
+        kinds[view.get("kind") or "unknown"] += 1
+        dims[view.get("dimension") or "unknown"] += 1
+        strengths[view.get("evidence_strength") or "unknown"] += 1
+        derived[view.get("derived_by") or "unknown"] += 1
+        scope = view.get("scope") or {}
+        with_domain += bool(scope.get("domains"))
+        with_media += bool(scope.get("media"))
+        with_project += bool(scope.get("project_ids"))
+        with_applies += bool(view.get("applies_when"))
+        with_exceptions += bool(view.get("exceptions"))
+        if view.get("hard_predicate") or view.get("kind") == "hard_predicate":
+            predicate = view.get("hard_predicate") or {}
+            hard.append({"id": str(unit.get("id") or "")[:40], "type": predicate.get("type"), "basis": predicate.get("basis"),
+                         "tier": view.get("tier"), "domains": (scope.get("domains") or [])[:3],
+                         "statement": one_line(view.get("statement"))})
+    queue = _read_json(root / "guidance-v1/preference-review-queue.json", None)
+    review = {"published": n, "queue_available": isinstance(queue, dict)}
+    if isinstance(queue, dict):
+        statuses = Counter((item.get("status") or "unknown") for item in (queue.get("items") or {}).values()
+                           if isinstance(item, dict))
+        retry = sum(1 for item in (queue.get("items") or {}).values() if isinstance(item, dict) and item.get("retryable"))
+        review.update(queue_status=dict(statuses), retryable=retry, queue_total=sum(statuses.values()),
+                      queue_updated_at=queue.get("updated_at"))
+    backlog = _read_json(root / "guidance-v1/codex-consolidation.json", None)
+    if isinstance(backlog, dict):
+        review["unreviewed_candidates"] = (backlog.get("state_counts") or {}).get("needs_semantic_review")
+        review["candidate_states"] = backlog.get("state_counts")
+        review["candidates_at"] = backlog.get("at")
+    review["pass_line"] = (config.get("review") or {}).get("pass_line")
+    return ok(units=n, tiers=dict(tiers), kinds=dict(kinds), dimensions=dict(dims.most_common(12)),
+              evidence_strength=dict(strengths), derived_by=dict(derived),
+              coverage={"domains": share(with_domain), "media": share(with_media), "projects": share(with_project),
+                        "applies_when": share(with_applies), "exceptions": share(with_exceptions)},
+              hard_predicates=hard[:hard_limit], hard_predicate_count=len(hard), review=review,
+              switches=dict(config.get("switches") or {}))
+
+
+# --------------------------------------------------------------------------- 知识库治理
+
+def _kb_modules():
+    _ensure_path(host_adapter_root())
+    from lib import knowledge_plane as kp  # type: ignore
+    from lib import kb_governance as gov  # type: ignore
+    return kp, gov
+
+
+def _doc_ref(path) -> str:
+    """文档引用：文字开启时给挂载点加路径（截断），关闭时只给挂载点加短哈希。"""
+    text = str(path or "")
+    if show_text():
+        return text[:96]
+    mount, _, rest = text.partition(":")
+    digest = hashlib.sha1(rest.encode("utf-8")).hexdigest()[:8] if rest else ""
+    return f"{mount}:{digest}" if rest else (hashlib.sha1(text.encode("utf-8")).hexdigest()[:8] if text else "")
+
+
+def kb_projection(days: int = 30, modules=None) -> dict:
+    try:
+        kp, gov = modules or _kb_modules()
+    except Exception as error:
+        return unavailable(f"知识库治理模块不可用：{type(error).__name__}: {str(error)[:120]}")
+    out: dict = {}
+    errors = []
+
+    def part(name, fn):
+        try:
+            return fn()
+        except Exception as error:
+            errors.append(f"{name}:{type(error).__name__}")
+            return None
+    drift = part("drift", lambda: gov.drift_check(kp))
+    deps = part("dependencies", lambda: gov.dependency_review(kp, False))
+    zero = part("zero_triage", lambda: gov.zero_triage(kp, days))
+    ledger = part("merge_ledger", lambda: gov.merge_ledger(kp, 20))
+    cadence = part("cadence", lambda: gov.review_cadence(kp))
+    method = part("method_quality", lambda: gov.method_quality(kp, 90))
+    rules = part("rule_ledger", lambda: kp.rule_ledger(180))
+    if drift is not None:
+        out["drift"] = {"docs": drift.get("docs"), "retired": drift.get("retired"), "count": len(drift.get("items") or []),
+                        "items": [{"path": _doc_ref(i.get("path")), "line_no": i.get("line_no"), "token": i.get("token"),
+                                   "kind": i.get("kind"), "superseded_by": _doc_ref(i.get("superseded_by")) or None}
+                                  for i in (drift.get("items") or [])[:30]]}
+    if deps is not None:
+        pending = deps.get("pending") or []
+        out["pending_review"] = {"docs": deps.get("docs"), "edges": deps.get("edges"), "count": len(pending),
+                                 "items": [{k: (_doc_ref(v) if isinstance(v, str) else v) for k, v in dict(p).items()
+                                            if k in ("path", "doc", "upstream", "upstream_changed_at", "reason", "since")}
+                                           for p in pending[:30] if isinstance(p, dict)]}
+    if zero is not None:
+        def zero_rows(key):
+            return [{"at": r.get("at"), "host": r.get("host"), "type": r.get("type"), "how": r.get("how"),
+                     "query": one_line(r.get("query"), 40),
+                     "target": _doc_ref((r.get("suggest_alias") or {}).get("path")) or None}
+                    for r in (zero.get(key) or [])[:15]]
+        out["zero_triage"] = {"counts": zero.get("counts"), "missing_alias": zero_rows("missing_alias"),
+                              "missing_content": zero_rows("missing_content"), "soft_zero": zero_rows("soft_zero")}
+    if ledger is not None:
+        out["merge_ledger"] = {"counts": ledger.get("counts"), "undone": ledger.get("undone"),
+                               "pending_routes": ledger.get("pending_routes"),
+                               "items": [{k: (_doc_ref(v) if isinstance(v, str) else v) for k, v in dict(i).items()
+                                          if k in ("id", "at", "route", "branch", "host", "target", "target_kb_id", "supersedes", "undone", "status")}
+                                         for i in (ledger.get("items") or [])[:20] if isinstance(i, dict)],
+                               "undo_note": "撤销入口：kb_ledger 工具的 merge_undo（按账本 id 一步还原）；控制台只读，不提供按钮。"}
+    if cadence is not None:
+        out["cadence"] = {"mode": cadence.get("mode"), "levels": cadence.get("levels"), "unlabeled": cadence.get("unlabeled"),
+                          "overdue": cadence.get("overdue"),
+                          "top": [{"path": _doc_ref(t.get("path")), "title": one_line(t.get("title"), 40), "level": t.get("level"),
+                                   "age_days": t.get("age_days"), "overdue_ratio": t.get("overdue_ratio"), "reads": t.get("reads")}
+                                  for t in (cadence.get("top") or [])[:5]]}
+    if method is not None:
+        out["method_quality"] = {key: value for key, value in method.items() if isinstance(value, (dict, int, float, str))}
+    if rules is not None:
+        out["rule_ledger"] = {"window_days": rules.get("window_days"), "counts": rules.get("counts"),
+                              "workarounds": (rules.get("workarounds") or [])[:30],
+                              "retire_candidates": (rules.get("retire_candidates") or [])[:20], "budget": rules.get("budget"),
+                              "top_harmful": [{k: r.get(k) for k in ("rule", "doc", "kind", "harmful", "helpful", "replay_cases", "replay_verified")}
+                                              for r in (rules.get("items") or []) if r.get("harmful")][:8],
+                              "rules": len(rules.get("items") or [])}
+    if not out:
+        return unavailable("知识库治理全部取数失败", errors=errors)
+    return ok(errors=errors, **out)
+
+
+# --------------------------------------------------------------------------- 进化与约束
+
+def _registry_mod():
+    _ensure_path(host_adapter_root())
+    from lib import mechanism_registry as mr  # type: ignore
+    from lib import model_tiers as mt  # type: ignore
+    return mr, mt
+
+
+def evolution_projection(root: Path | None = None, modules=None, rules: dict | None = None) -> dict:
+    root = root or state_root()
+    try:
+        mr, mt = modules or _registry_mod()
+    except Exception as error:
+        return unavailable(f"机制登记模块不可用：{type(error).__name__}: {str(error)[:120]}")
+    registry = mr.load_registry()
+    rows = {row["id"]: row for row in mr.list_rows(registry, root=root)}
+    sunset = {}
+    try:
+        sunset = {item["id"]: item for item in mr.sunset_report(registry, root=root, write=False).get("items", [])}
+    except Exception:
+        pass
+    mechanisms = []
+    for mech in registry.get("mechanisms", []):
+        row = rows.get(mech["id"], {})
+        advice = sunset.get(mech["id"])
+        mechanisms.append({
+            "id": mech["id"], "name": mech.get("name"), "category": mech.get("category"), "kind": mech.get("kind"),
+            "class": "补偿类" if mech.get("kind") == "model_workaround" else "不变类",
+            "judgement": mech.get("judgement"), "compensates": mech.get("compensates"), "does": mech.get("does"),
+            "switch": {"type": (mech.get("switch") or {}).get("type"),
+                       "key": (mech.get("switch") or {}).get("key") or (mech.get("switch") or {}).get("marker"),
+                       "off": (mech.get("switch") or {}).get("off")},
+            "default_on_tiers": mech.get("default_on_tiers") or [], "last_verified": row.get("last_verified"),
+            "verified_basis": mech.get("verified_basis"), "expires": row.get("expires"), "expired": bool(row.get("expired")),
+            "dormant": bool(row.get("dormant")),
+            "sunset_advice": {"action": advice["suggested_action"], "reason": advice["reason"]} if advice else None,
+        })
+    kinds = Counter(m["kind"] for m in mechanisms)
+    tiers = []
+    try:
+        tiers = [{"match": row.get("match"), "mode": row.get("mode"), "tier": row.get("tier"), "layer": row.get("layer"),
+                  "decided_at": row.get("decided_at"), "basis": str(row.get("basis") or "")[:120] or row.get("layer")}
+                 for row in mt.model_tiers_section()]
+    except Exception:
+        pass
+    config = {}
+    try:
+        config = mt.load_config()
+    except Exception:
+        pass
+    passive = None
+    try:
+        passive = mt.passive_stats(root)
+    except Exception:
+        pass
+    observed = []
+    if passive:
+        for model, info in sorted((passive.get("models") or {}).items(), key=lambda kv: -kv[1].get("turns", 0))[:12]:
+            try:
+                resolved = mt.tier_for(model, root=root)
+            except Exception:
+                resolved = {}
+            observed.append({"model": model, "turns": info.get("turns"), "tier": resolved.get("tier"), "layer": resolved.get("layer"),
+                             "basis": str(resolved.get("basis") or "")[:120] or None,
+                             "arms": {arm: {"turns": cell.get("turns"), "bad_rate": cell.get("bad_rate")}
+                                      for arm, cell in (info.get("arms") or {}).items()}})
+    return ok(mechanisms=mechanisms, counts={"total": len(mechanisms), **dict(kinds),
+                                              "compensating": kinds.get("model_workaround", 0),
+                                              "expired": sum(1 for m in mechanisms if m["expired"]),
+                                              "dormant": sum(1 for m in mechanisms if m["dormant"]),
+                                              "sunset_advice": len(sunset)},
+              sunset={"review_days": (registry.get("sunset") or {}).get("review_days"),
+                      "auto_dormant": (registry.get("sunset") or {}).get("auto_dormant")},
+              tier_rules=tiers, observed_models=observed,
+              tier_sample={"turn_traces": (passive or {}).get("turn_traces"), "signals_total": (passive or {}).get("signals_total")},
+              tier_review=(config.get("review") or {}), calibration_min=(config.get("calibration") or {}).get("min_turns"),
+              rule_ledger=rules)
+
+
+# --------------------------------------------------------------------------- 纪要与交接卡
+
+def episode_projection(root: Path | None = None) -> dict:
+    base = (root or state_root()) / "summaries"
+    if not base.is_dir():
+        return unavailable("纪要目录不存在")
+    by: dict[str, list[int]] = {}
+    mapped: Counter = Counter()
+    source = "builtin"
+    try:
+        _ensure_path(events_root())
+        if events_root() is None:
+            raise ImportError("events 目录不在状态服务可见路径内")
+        import episode_stats  # type: ignore
+        by_lists, mapped_counter = episode_stats.collect(str(base))
+        by = {level: list(values) for level, values in by_lists.items()}
+        mapped = Counter(mapped_counter)
+        source = "events.episode_stats"
+    except Exception:
+        for path in base.rglob("*.md"):
+            if ".git" in path.parts:
+                continue
+            level = path.relative_to(base).parts[0]
+            try:
+                by.setdefault(level, []).append(path.stat().st_size)
+            except OSError:
+                pass
+    levels = {}
+    for level, sizes in sorted(by.items()):
+        ordered = sorted(sizes)
+        levels[level] = {"docs": len(ordered), "chars_p50": ordered[len(ordered) // 2], "chars_max": ordered[-1]}
+    handoff_cap = None
+    try:
+        import handoff  # type: ignore
+        handoff_cap = handoff.max_chars_default()
+    except Exception:
+        pass
+    return ok(source=source, levels=levels, session_mapping=dict(mapped) or None, handoff_card_max_chars=handoff_cap,
+              note="交接卡由 events/handoff.py 按会话现场生成，这里只给纪要篇数与长度分布。")
+
+
+# --------------------------------------------------------------------------- 预算与离账用量
+
+def _ledger_total(value):
+    if isinstance(value, dict):
+        return sum(v for v in value.values() if isinstance(v, (int, float)))
+    return value
+
+
+def budget_projection(root: Path | None = None, days: int = 14) -> dict:
+    base = root or state_root()
+    path = base / "state/offledger-llm-usage.jsonl"
+    if not path.is_file():
+        return unavailable("离账用量文件不存在")
+    cutoff = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=days)).isoformat()
+    callers: dict[str, dict] = {}
+    per_day: dict[str, int] = {}
+    models: Counter = Counter()
+    rows = bad = 0
+    try:
+        with path.open(encoding="utf-8", errors="ignore") as stream:
+            for line in stream:
+                try:
+                    record = json.loads(line)
+                except ValueError:
+                    continue
+                at = str(record.get("at") or "")
+                if at < cutoff:
+                    continue
+                rows += 1
+                name = record.get("caller") or record.get("scope") or "unknown"
+                slot = callers.setdefault(name, {"caller": name, "calls": 0, "tokens": 0, "failed": 0})
+                slot["calls"] += 1
+                slot["tokens"] += int(record.get("total_tokens") or 0)
+                if record.get("status") not in (None, "ok"):
+                    slot["failed"] += 1
+                    bad += 1
+                per_day[at[:10]] = per_day.get(at[:10], 0) + int(record.get("total_tokens") or 0)
+                models[record.get("model") or "unknown"] += 1
+    except OSError as error:
+        return unavailable(f"读取失败：{error}")
+    ledger = _read_json(base / "state/llm-token-ledger.json", {}) or {}
+    return ok(window_days=days, calls=rows, failed=bad, tokens=sum(c["tokens"] for c in callers.values()),
+              by_caller=sorted(callers.values(), key=lambda c: -c["tokens"])[:20],
+              per_day=[{"day": d, "tokens": t} for d, t in sorted(per_day.items())], by_model=dict(models.most_common(8)),
+              today_ledger={"day": ledger.get("day"), "tokens": _ledger_total(ledger.get("tokens"))})
+
+
+# --------------------------------------------------------------------------- 效用（预留）
+
+def utility_projection(root: Path | None = None) -> dict:
+    """K9 效用看板的接口尚未定：先返回“暂无数据”，页面位已留好。"""
+    return unavailable("效用闭环尚未接入（K9 接口未定）", panels=["各宿主相对无记忆的净胜率", "有益/无效/有害占比", "最有害的 10 条"])
+
+
+# --------------------------------------------------------------------------- 总览与路由
+
+def overview_projection() -> dict:
+    """全链路图各节点的角标：只摘各投影的一两个数。"""
+    e, t, o, s = (cached(key, fn) for key, fn in (("eval", eval_projection), ("trace", trace_projection),
+                                                  ("outcome", outcome_projection), ("supersession", supersession_projection)))
+    p, k, v, b = (cached(key, fn) for key, fn in (("preference", preference_projection), ("kb", kb_projection),
+                                                  ("evolution", evolution_projection), ("budget", budget_projection)))
+    latest = next((run for run in reversed(e.get("runs") or []) if run.get("comparable")), None) if e.get("available") else None
+    return ok(nodes={
+        "write": {"available": s["available"], "headline": f"现行 {s['active']} / 总 {s['total']}" if s["available"] else None},
+        "supersession": {"available": s["available"], "headline": f"已取代 {s['superseded']} · 冲突 {s['conflicts']} · 待复核 {s['needs_review']}" if s["available"] else None},
+        "retrieval": {"available": e["available"], "headline": f"命中率 {latest['overall']['rate'] * 100:.1f}%" if latest and latest.get("overall") else None},
+        "delivery": {"available": t["available"], "headline": f"近 {t['window_days']} 天 {t['totals'].get('injection', 0)} 次投递" if t["available"] else None},
+        "receipt": {"available": t["available"], "headline": f"平均投递 {t['injected_avg']} 条" if t["available"] else None},
+        "outcome": {"available": o["available"], "headline": f"30 天 {o['window_total']} 条信号" if o["available"] else None},
+        "eval": {"available": e["available"], "headline": f"{len(e.get('runs') or [])} 次运行 · 锚点未过 {len(e.get('anchors_failed') or [])}" if e["available"] else None},
+        "rules": {"available": k["available"], "headline": f"规则 {k.get('rule_ledger', {}).get('rules', 0)} 条" if k["available"] else None},
+        "registry": {"available": v["available"], "headline": f"机制 {v['counts']['total']} · 补偿类 {v['counts']['compensating']}" if v["available"] else None},
+        "tiers": {"available": v["available"], "headline": f"{len(v.get('tier_rules') or [])} 条分档规则" if v["available"] else None},
+        "preference": {"available": p["available"], "headline": f"现行 {p['units']} 条 · 硬谓词 {p['hard_predicate_count']}" if p["available"] else None},
+        "budget": {"available": b["available"], "headline": f"{b['window_days']} 天 {b['tokens']} tokens" if b["available"] else None},
+        "utility": {"available": False, "headline": "暂无数据"},
+    })
+
+
+ROUTES = {
+    "/api/ep7/overview": lambda: cached("overview", overview_projection),
+    "/api/ep7/eval": lambda: cached("eval", eval_projection),
+    "/api/ep7/turn-traces": lambda: cached("trace", trace_projection),
+    "/api/ep7/outcome-signals": lambda: cached("outcome", outcome_projection),
+    "/api/ep7/supersession": lambda: cached("supersession", supersession_projection, 60),
+    "/api/ep7/preference-governance": lambda: cached("preference", preference_projection),
+    "/api/ep7/kb-governance": lambda: cached("kb", kb_projection),
+    "/api/ep7/evolution": lambda: cached("evolution", evolution_projection, 60),
+    "/api/ep7/episodes": lambda: cached("episodes", episode_projection, 120),
+    "/api/ep7/budget": lambda: cached("budget", budget_projection),
+    "/api/ep7/utility": lambda: cached("utility", utility_projection),
+}
+
+
+def route(path: str) -> dict | None:
+    handler = ROUTES.get(path)
+    if handler is None:
+        return None
+    return handler()

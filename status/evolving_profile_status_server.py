@@ -17,6 +17,8 @@ STATE_ROOT=Path(os.environ.get('EVOLVING_PROFILE_STATE_ROOT', str(HOME/'.evolvin
 RUNTIME_ROOT=Path(os.environ.get('EVOLVING_PROFILE_RUNTIME_ROOT', str(STATE_ROOT/'runtime')))
 HOST_ADAPTER_ROOT=(ROOT/'host-adapter') if (ROOT/'host-adapter').is_dir() else (RUNTIME_ROOT/'host-adapter')
 if str(HOST_ADAPTER_ROOT) not in sys.path:sys.path.insert(0,str(HOST_ADAPTER_ROOT))
+if str(Path(__file__).resolve().parent) not in sys.path:sys.path.insert(0,str(Path(__file__).resolve().parent))
+import ep7_projection
 from topic_catalog import TopicCatalog,knowledge_review,redact_unreviewed_page
 from lib.memory_policy import classify_memory_policy
 API=os.environ.get('EVOLVING_PROFILE_API_URL','http://127.0.0.1:12088')
@@ -2507,6 +2509,7 @@ class H(BaseHTTPRequestHandler):
     body,etag=api_payload(path+':'+str(group)+':'+str(offset)+':'+str(limit),guidance_prompt_detail(prompt_id,group,offset,limit));ctype='application/json; charset=utf-8'
    elif re.fullmatch(r'/api/guidance/audit/[^/]+',path):
     prompt_id=urllib.parse.unquote(path.rsplit('/',1)[-1]);body,etag=api_payload(path,guidance_prompt_audit(prompt_id));ctype='application/json; charset=utf-8'
+   elif path in ep7_projection.ROUTES:body,etag=api_payload(path,ep7_projection.route(path));ctype='application/json; charset=utf-8'
    elif path=='/api/traces':body,etag=api_payload(path,{'items':request_snapshot().get('traces',[])});ctype='application/json; charset=utf-8'
    elif path=='/api/research':body,etag=api_payload(path,request_audit_snapshot()['research']);ctype='application/json; charset=utf-8'
    elif path=='/api/reference-views':body,etag=api_payload(path,request_audit_snapshot()['reference']);ctype='application/json; charset=utf-8'
