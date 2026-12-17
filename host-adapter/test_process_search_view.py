@@ -127,7 +127,7 @@ def test_capability_profile_served_from_view(tmp_path, monkeypatch):
     monkeypatch.setenv("EVOLVING_PROFILE_PROCESS_SEARCH_VIEW", "1")
     store = _store(tmp_path, 2)
     store.record_capability_observation({"model_family": "fam", "task_archetype": "other", "phase": "observe", "outcome": "success",
-                                         "verifier_kind": "test_runner", "status": "passed"})
+                                         "verifier_kind": "automated_test", "status": "passed"})
     _dump(store, "分页")
     monkeypatch.setattr(ProcessMemoryStore, "_read", lambda self: (_ for _ in ()).throw(AssertionError("不该读原始大文件")))
     assert store.capability_profile("fam", "other", "observe")["sample_count"] == 1
