@@ -16,6 +16,7 @@ import hashlib
 import json
 import math
 import re
+import sys
 import time
 from pathlib import Path
 from typing import Any, Callable
@@ -30,7 +31,7 @@ GOV_DEFAULTS: dict[str, Any] = {
     "parallel_similarity": 0.2,      # 达到它记为并列（互相关联）
     "signals_enabled": True,         # I3 使用信号回写到复盘 / 台账（只读汇总）
     "reports_enabled": True,         # I4 I5 I6 报告随复盘返回（只读）
-    "cadence_enabled": False,        # I8 复核节奏影子清单（只出清单）
+    "cadence_enabled": False,        # I8 复核节奏影子清单（只出清单）。未接线：清单总是照出，改它无效（见 _notice_unwired）
     "cadence_top": 5,
     "cadence_days": {"high": 30, "medium": 90, "low": 180, "timeless": 365},
     "contradiction_enabled": False,  # I7 矛盾扫描（需模型）
@@ -47,11 +48,24 @@ SHINGLE = 4
 
 # --------------------------------------------------------------------------- 基础
 
+_NOTICED: set = set()
+
+
+def _notice_unwired(user_cfg: dict, stream=None) -> None:
+    """cadence_enabled 没有读取方：review_cadence 不判它，复核节奏清单总是照出。写了就提示一次。"""
+    if "cadence_enabled" in user_cfg and "cadence_enabled" not in _NOTICED:
+        _NOTICED.add("cadence_enabled")
+        print("[EP] governance.cadence_enabled 没有读取方：复核节奏影子清单（review_cadence）不看它，开或关都照出；"
+              "翻了不会改变行为。", file=stream or sys.stderr)
+
+
 def gcfg(kp, cfg: dict | None = None) -> dict:
     cfg = cfg or kp.load_config()
     out = json.loads(json.dumps(GOV_DEFAULTS))
-    for k, v in (cfg.get("governance") or {}).items():
+    user = cfg.get("governance") or {}
+    for k, v in user.items():
         out[k] = v
+    _notice_unwired(user)
     return out
 
 

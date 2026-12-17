@@ -4,6 +4,7 @@ from __future__ import annotations
 import copy
 import json
 import os
+import sys
 from pathlib import Path
 
 _LIB = Path(__file__).resolve().parent
@@ -51,6 +52,27 @@ def state_root() -> Path:
     return Path(os.environ.get("EVOLVING_PROFILE_STATE_ROOT") or (Path.home() / ".evolving-profile"))
 
 
+# 开关已在配置里，但读路径（recall_delivery 等）还没有调用对应模块：翻了没有效果。启动时提示一次，免得无声无息。
+UNWIRED_SWITCHES = {
+    ("thompson_ranking", "enabled"): "K5 后验采样排序只在 utility_policies 里实现，召回排序没有调用它",
+    ("policy_router", "enabled"): "K7 策略路由只在 utility_policies 里实现，注入路径没有调用它",
+    ("arbiter", "enabled"): "K8 本地仲裁器没有训练实现（只有标签导出）",
+}
+_NOTICED: set = set()
+
+
+def notice_unwired(cfg: dict, *, stream=None) -> list[str]:
+    """打开了未接线的开关就往 stderr 提示一次（每进程每开关一次），返回本次新提示的开关名。"""
+    shown = []
+    for (section, key), why in UNWIRED_SWITCHES.items():
+        name = f"utility.{section}.{key}"
+        if (cfg.get(section) or {}).get(key) and name not in _NOTICED:
+            _NOTICED.add(name)
+            shown.append(name)
+            print(f"[EP] {name} 已打开，但它没有读取方：{why}；翻了不会改变任何行为。", file=stream or sys.stderr)
+    return shown
+
+
 def load_config(path: str | Path | None = None, overrides: dict | None = None) -> dict:
     """内置默认 → config/utility.json（或 path）→ overrides。文件缺失或损坏时退回内置默认。"""
     cfg = copy.deepcopy(_FALLBACK)
@@ -59,7 +81,9 @@ def load_config(path: str | Path | None = None, overrides: dict | None = None) -
         _merge(cfg, json.loads(target.read_text(encoding="utf-8")))
     except (OSError, ValueError):
         pass
-    return _merge(cfg, overrides or {})
+    _merge(cfg, overrides or {})
+    notice_unwired(cfg)
+    return cfg
 
 
 def resolve_path(cfg: dict, key: str) -> Path:

@@ -1443,7 +1443,12 @@
         "off": "保持 false（默认）"
       },
       "default_on_tiers": [],
-      "origin": "PRD 工作流 I（知识库治理）"
+      "origin": "PRD 工作流 I（知识库治理）",
+      "wiring": {
+        "status": "unwired",
+        "effect_of_flipping": "无",
+        "note": "review_cadence 不判 governance.cadence_enabled，复核节奏清单总是照出；翻了无效。配置里写了这个键会在启动时提示一次（kb_governance._notice_unwired）"
+      }
     },
     {
       "last_verified": "2026-12-17",
@@ -1532,6 +1537,11 @@
         "fills": "补排序对新记忆没有曝光机会、逐条效用未知的短板",
         "off_switch": "thompson_ranking.enabled=false（默认）",
         "data_gate": "单条样本 >= credits.min_samples 且过净值门（gate_open）才接管排序"
+      },
+      "wiring": {
+        "status": "unwired",
+        "effect_of_flipping": "无",
+        "note": "召回排序没有调用 utility_policies.ThompsonRanker；翻了无效。打开时 load_config 会提示一次（utility_config.notice_unwired）"
       }
     },
     {
@@ -1594,6 +1604,11 @@
         "fills": "补固定注入策略不分任务状态的短板",
         "off_switch": "policy_router.enabled=false（默认）；shadow_only=true 只记录",
         "data_gate": "影子决策 >= 200 条且优于固定策略才允许启用"
+      },
+      "wiring": {
+        "status": "unwired",
+        "effect_of_flipping": "无",
+        "note": "注入路径没有调用 PolicyRouter；翻了无效。打开时 load_config 会提示一次"
       }
     },
     {
@@ -1625,6 +1640,11 @@
         "fills": "补规则门闸难以逐条判断候选价值的短板",
         "off_switch": "arbiter.enabled=false（默认）",
         "data_gate": "标签 >= 500 条才允许训练"
+      },
+      "wiring": {
+        "status": "unwired",
+        "effect_of_flipping": "无",
+        "note": "没有训练实现，只有标签导出；翻了无效。打开时 load_config 会提示一次"
       }
     },
     {
@@ -2309,6 +2329,37 @@
       "origin": "7.0 独立评审 A5",
       "last_verified": "2026-12-18",
       "verified_basis": "初次盘点"
+    },
+    {
+      "last_verified": "2026-12-18",
+      "verified_basis": "余项第二轮：确认只留开关、没有读取方",
+      "id": "flywheel_j11_switches",
+      "name": "飞轮 J11 生态位档案与联盟贡献剪枝（只留开关）",
+      "category": "知识库治理",
+      "locations": [
+        {
+          "file": "host-adapter/lib/flywheel_modelswap.py",
+          "symbol": "j11_switches"
+        }
+      ],
+      "does": "只留开关，不实现；状态报告里回显开关值与 implemented=false",
+      "compensates": "无：PRD 要求只留开关，不主动启用",
+      "kind": "product_feature",
+      "judgement": "固定流程",
+      "switch": {
+        "type": "config",
+        "file": "host-adapter/lib/flywheel_common.py",
+        "key": "flywheel.niche_profile_enabled",
+        "marker": "niche_profile_enabled",
+        "off": "保持 false（默认）；coalition_prune_enabled 同理"
+      },
+      "wiring": {
+        "status": "unwired",
+        "effect_of_flipping": "无",
+        "note": "两个开关都没有行为读取方；配置里打开会在启动时提示一次（flywheel_common.notice_unwired）"
+      },
+      "default_on_tiers": [],
+      "origin": "PRD 工作流 J（J11）"
     }
   ]
 }
