@@ -1,9 +1,13 @@
 """Shared versioned manual loader for colocated host adapters and MCP runtime.
 
-钩子注入的使用说明在这里定型（EP 7.0 C 统一接线）：分档投递开关开着时（J15，lib/recall_delivery.tier_delivery），
-按本轮模型所在档的 injection.usage_note 取说明长短：brief 两三句、standard 原文、stepwise 原文加分步提示。
-不生效时返回 guidance 的 instruction_block 原文，逐字节不变。
+钩子注入的使用说明在这里定型（EP 7.0 C 统一接线）：
+- 工具暴露方式（lib/tool_facade_surface.resolve_surface，可按宿主）为 both / facade 时，换成四入口契约（T6/T8 读路径侧）；
+- 分档投递开关开着时（J15，lib/recall_delivery.tier_delivery），按本轮模型所在档的 injection.usage_note
+  取说明长短：brief 两三句、standard 原文、stepwise 原文加分步提示。
+都不生效（legacy 且分档关）时返回 guidance 的 instruction_block 原文，逐字节不变。
 """
+from __future__ import annotations
+
 from hashlib import sha256
 from pathlib import Path
 import os
@@ -15,6 +19,23 @@ from memory_usage_instructions import CORE_TEXT, VERSION, content_sha256, record
 from memory_usage_instructions import instruction_block as _guidance_instruction_block  # noqa: E402
 
 TAG = 'evolving_profile_memory_use_instruction'
+CONTRACT_VERSION = 'ep-four-entry-contract.v1'
+
+# 路由建议里点名的旧工具 -> 新入口写法（facade/both 时替换；长名在前，避免子串误换）
+ROUTE_NAMES = (
+    ('ep_exhaustive_search', 'ep_find（mode="inventory"）'),
+    ('user_preference', 'ep_find（kinds=["preference"]）'),
+    ('user_research', 'ep_find（exhaustive=true）'),
+    ('user_recall', 'ep_find（kinds=["fact"]）'),
+    ('agent_research', 'ep_find（kinds=["process"], exhaustive=true）'),
+    ('agent_recall', 'ep_find（kinds=["process"]）'),
+    ('find_sources', 'ep_find（terms=[…]）'),
+    ('read_research', 'ep_read'),
+    ('read_source', 'ep_read'),
+    ('read_scenario_summary', 'ep_read（id="session:…"）'),
+    ('search_scenario_summary', 'ep_find（kinds=["scenario"]）'),
+    ('refresh_runtime_guidance', 'ep_status（topic="runtime"）'),
+)
 
 BRIEF_TEXT = (
     "EP 提供你自己不可能知道的东西：用户偏好、历史事实与经历、Agent 过往经验、私有知识库。"
@@ -53,7 +74,43 @@ def _block(host: str, version: str, text: str) -> str:
     return f'<{TAG} version="{version}" sha256="{sha256(text.encode()).hexdigest()}" host="{host}">\n' + text + f'\n</{TAG}>'
 
 
+def surface_mode(env=None, hook_input=None) -> str:
+    """工具暴露方式（legacy/both/facade），按当前宿主取；读不到时 legacy。"""
+    env = dict(os.environ if env is None else env)
+    try:
+        if not env.get('EVOLVING_PROFILE_HOST_ID'):
+            from lib.host_identity import resolve_host_id
+            host = resolve_host_id('recall', hook_input if isinstance(hook_input, dict) else None, env)
+            if host and not str(host).startswith('unidentified'):
+                env['EVOLVING_PROFILE_HOST_ID'] = host
+        from lib.tool_facade_surface import resolve_surface
+        return resolve_surface(env)['mode']
+    except Exception:  # noqa: BLE001
+        return 'legacy'
+
+
+def contract_block(host: str) -> str:
+    from lib.tool_facade_surface import contract_text
+    return _block(host, CONTRACT_VERSION, contract_text())
+
+
+def route_tool_names(text: str, mode: str) -> str:
+    """路由建议里的旧工具名随暴露方式换成新入口写法；legacy 原样返回。both 时在新写法后保留旧名。"""
+    if mode not in ('both', 'facade'):
+        return text
+    import re
+    for old, new in ROUTE_NAMES:
+        repl = new if mode == 'facade' else new + '（旧名 ' + old + '）'
+        text = re.sub(r'(?<![A-Za-z_])' + old + r'(?![A-Za-z_])', lambda _m, r=repl: r, text)
+    return text
+
+
 def instruction_block(host: str, *, hook_input=None, env=None) -> str:
+    if surface_mode(env, hook_input) in ('both', 'facade'):
+        try:
+            return contract_block(host)
+        except Exception:  # noqa: BLE001 — 契约文件读不到时退回原说明
+            pass
     note = usage_note(hook_input)
     if note == 'brief':
         return _block(host, VERSION + '+brief', BRIEF_TEXT)

@@ -1695,6 +1695,14 @@ def format_memory_route_context(value: dict) -> str:
         payload['route_enforcement'] = 'advisory'
         route_instruction = _advisory(route_instruction)
         tail_rule = '目录只用于判断是否需要历史读取，不是事实证据；目录未命中不等于Bank不存在。空的 system_probe 只代表没有候选注入，不等于已检索；以上路线只是提示，是否调用、调用哪个由你按证据缺口判断。'
+    try:
+        from lib.instruction_entry import surface_mode, route_tool_names
+        mode = surface_mode(hook_input=CURRENT_HOOK_INPUT)
+        if mode != 'legacy':
+            payload['tool_surface'] = mode
+            route_instruction, tail_rule = route_tool_names(route_instruction, mode), route_tool_names(tail_rule, mode)
+    except Exception:
+        pass
     return ('<evolving_profile_memory_route check_id="'+check_id+'">\n'
             '本轮已执行低成本目录探针：'+json.dumps(payload,ensure_ascii=False)+'\n'
             + route_instruction + tail_rule +

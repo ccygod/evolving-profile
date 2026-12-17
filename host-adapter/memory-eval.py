@@ -89,6 +89,8 @@ def main(argv=None):
             p.add_argument("--k", type=int, default=me.DEFAULT_BASELINE_K)
             p.add_argument("--quiet", action="store_true")
             p.add_argument("--json", action="store_true", help="把完整结果打印为 JSON")
+            p.add_argument("--via", choices=("direct", "ep_find"), default="direct",
+                           help="direct：按题库 tool 字段直调旧工具（默认）；ep_find：只把问题交给四入口 ep_find")
         if name == "compare":
             p.add_argument("a")
             p.add_argument("b")
@@ -120,15 +122,20 @@ def main(argv=None):
             print(f"  {q['id']} [{q['group']}/{q['kind']}] tool={q['tool']} check={q['check']} as_of={q.get('as_of')}")
         return 0
     env = me.LiveEnvironment(k=args.k)
+    if args.via == "ep_find":
+        from lib.tool_facade_eval import facade_readers
+        readers = facade_readers(env)
+    else:
+        readers = env.readers()
     progress = None if args.quiet else (lambda line: print(line, file=sys.stderr))
     try:
         if args.cmd == "noise":
-            result = me.noise(chosen, env.readers(), bank_path=bank, results_dir=results_dir, progress=progress, label=args.label)
+            result = me.noise(chosen, readers, bank_path=bank, results_dir=results_dir, progress=progress, label=args.label)
             n = result["noise"]
             print(f"噪声底：{n['flips']}/{n['n']} 题翻转，翻转率 {n['rate']}（95%区间 {n['ci95']}）；"
                   f"两次结论 {n['conclusions']}，{'一致' if n['conclusion_consistent'] else '不一致'}；结果文件 {result['file']}")
         else:
-            result = me.evaluate(chosen, env.readers(), bank_path=bank, results_dir=results_dir,
+            result = me.evaluate(chosen, readers, bank_path=bank, results_dir=results_dir,
                                  baseline=None if args.no_baseline else env.naive_baseline,
                                  repeats=args.repeats, k=args.k, label=args.label,
                                  source_aliases=env.source_aliases, progress=progress,
