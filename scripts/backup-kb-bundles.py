@@ -1,0 +1,103 @@
+#!/usr/bin/env python3
+"""Pack every knowledge-plane mount (a local git repo) into a git bundle so the daily backup carries it.
+
+Writes <state-root>/knowledge-plane/bundles/<safe-id>.bundle (temp file, `git bundle verify`, atomic replace;
+a failed run never replaces an older good bundle) and <state-root>/knowledge-plane/bundle-status.json, which
+ep-health-watch's backup check reads. One failing repo never fails the others; exit code is 0 unless
+--strict is given."""
+from __future__ import annotations
+import argparse, hashlib, json, os, re, subprocess, sys, time
+from pathlib import Path
+
+SCHEMA = "evolving-profile.kb-bundles.v1"
+
+
+def safe_name(mount_id: str) -> str:
+    base = re.sub(r"[^A-Za-z0-9._-]+", "-", str(mount_id or "")).strip("-.")[:60]
+    digest = hashlib.sha1(str(mount_id).encode("utf-8")).hexdigest()[:8]
+    # stable and unique even when different ids collapse to the same ascii form
+    return f"{base}-{digest}" if base else f"kb-{digest}"
+
+
+def load_mounts(state_root: Path) -> list[dict]:
+    cfg = json.loads((state_root / "knowledge-plane" / "config.json").read_text(encoding="utf-8"))
+    return [m for m in cfg.get("mounts", []) if isinstance(m, dict) and m.get("path")]
+
+
+def _git(repo: Path, *args: str) -> subprocess.CompletedProcess:
+    return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, timeout=600)
+
+
+def bundle_one(mount: dict, out_dir: Path) -> dict:
+    mount_id = str(mount.get("id") or "")
+    repo = Path(str(mount["path"])).expanduser()
+    entry = {"id": mount_id, "bundle": f"{safe_name(mount_id)}.bundle", "status": "ok", "error": ""}
+    final = out_dir / entry["bundle"]
+    tmp = out_dir / f".{entry['bundle']}.tmp"
+    try:
+        if not repo.is_dir():
+            raise RuntimeError("repo_path_missing")
+        if _git(repo, "rev-parse", "--git-dir").returncode != 0:
+            raise RuntimeError("not_a_git_repo")
+        if _git(repo, "rev-parse", "--verify", "-q", "HEAD").returncode != 0:
+            entry["status"] = "skipped_empty"
+            return entry
+        out_dir.mkdir(parents=True, exist_ok=True)
+        tmp.unlink(missing_ok=True)
+        made = _git(repo, "bundle", "create", str(tmp), "--all")
+        if made.returncode != 0:
+            raise RuntimeError("bundle_create_failed: " + made.stderr.strip()[:200])
+        if _git(repo, "bundle", "verify", str(tmp)).returncode != 0:
+            raise RuntimeError("bundle_verify_failed")
+        os.replace(tmp, final)
+        entry["bytes"] = final.stat().st_size
+    except Exception as exc:
+        entry["status"] = "failed"
+        entry["error"] = f"{type(exc).__name__}: {exc}"[:240]
+    finally:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+    return entry
+
+
+def write_status(state_root: Path, entries: list[dict], config_error: str) -> dict:
+    status = {"schema": SCHEMA, "at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+              "config_error": config_error, "mounts": entries,
+              "failed": [e["id"] for e in entries if e["status"] == "failed"] + (["<config>"] if config_error else [])}
+    path = state_root / "knowledge-plane" / "bundle-status.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(status, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(tmp, path)
+    return status
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--state-root", default=os.environ.get("EVOLVING_PROFILE_STATE_ROOT") or str(Path.home() / ".evolving-profile"))
+    ap.add_argument("--dry-run", action="store_true", help="list what would be bundled; write nothing")
+    ap.add_argument("--strict", action="store_true", help="exit 1 when any mount failed")
+    args = ap.parse_args(argv)
+    root = Path(args.state_root)
+    out_dir = root / "knowledge-plane" / "bundles"
+    try:
+        mounts = load_mounts(root)
+        config_error = ""
+    except Exception as exc:
+        mounts, config_error = [], f"{type(exc).__name__}: {exc}"[:200]
+    if args.dry_run:
+        print(json.dumps({"dry_run": True, "config_error": config_error, "mounts": [
+            {"id": m.get("id"), "repo_exists": Path(str(m["path"])).expanduser().is_dir(),
+             "target": str(out_dir / f"{safe_name(str(m.get('id') or ''))}.bundle")} for m in mounts]},
+            ensure_ascii=False, indent=2))
+        return 0
+    entries = [bundle_one(m, out_dir) for m in mounts]
+    status = write_status(root, entries, config_error)
+    print(json.dumps(status, ensure_ascii=False))
+    return 1 if args.strict and status["failed"] else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

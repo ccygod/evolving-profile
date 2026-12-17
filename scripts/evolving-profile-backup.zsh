@@ -111,6 +111,8 @@ capture_compressed="$target/evolving-profile-capture-${timestamp}.sqlite.gz"
 capture_encrypted="$target/evolving-profile-capture-${timestamp}.sqlite.gz.enc"
 core_stage=""
 if (( INCLUDE_CONFIG )); then
+  # Knowledge repos -> git bundles under knowledge-plane/bundles (collected by the sidecar step); never fails the backup.
+  "$PY" "$STATE_ROOT/bin/backup-kb-bundles.py" --state-root "$STATE_ROOT" >/dev/null 2>&1 || print -u2 "kb bundles skipped"
   # Queue/cursor state must precede the PostgreSQL snapshot. Later capture
   # delivery markers are reconciled against this baseline during restore.
   core_stage=$(mktemp -d "$target/.data-core-${timestamp}.XXXXXX")
