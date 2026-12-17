@@ -801,7 +801,9 @@ _KB_HOST_MAP = (('claude', 'claude'), ('antigravity', 'antigravity'), ('agy', 'a
 def _kb_host():
     """宿主规范化：认得的映射成固定名；认不得的记成 unknown-<原名>，不再冒充 ep（写入时会因不在 allowed_hosts 被拒）。"""
     raw = str(os.environ.get('EVOLVING_PROFILE_HOST_ID') or os.environ.get('HINDSIGHT_AGENT_NAME') or '').strip().lower()
-    if not raw: return 'unknown'
+    if not raw:
+        from lib.host_identity import unidentified
+        return unidentified('kb_controller_mcp')
     for key, name in _KB_HOST_MAP:
         if key in raw: return name
     return 'unknown-' + re.sub(r'[^a-z0-9]+', '-', raw).strip('-')[:24]

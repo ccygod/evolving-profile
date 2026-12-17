@@ -20,6 +20,7 @@ except Exception:
         return {"attempted": False, "reason": "adapter_unavailable"}
 
 from lib.bank import derive_bank_id
+from lib.host_identity import resolve_host_id
 from lib.client import HindsightClient
 from lib.config import debug_log, load_config
 from lib.daemon import get_api_url
@@ -48,7 +49,7 @@ def main():
         from receipts import record_host_tool_response
         observed = record_host_tool_response(
             Path.home() / '.evolving-profile/guidance-v1/receipts',
-            {**hook_input, 'host_id': os.environ.get('HINDSIGHT_AGENT_NAME') or os.environ.get('EVOLVING_PROFILE_HOST_ID') or 'unknown'},
+            {**hook_input, 'host_id': resolve_host_id('post_tool_use', hook_input)},
         )
         if observed.get('state') == 'receipt_mismatch':
             print('[Evolving Profile] guidance host receipt mismatch', file=sys.stderr)
