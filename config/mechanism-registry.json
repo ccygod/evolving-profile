@@ -2504,8 +2504,8 @@
       "default_on_tiers": [],
       "tier_note": "检索质量类，不随宿主模型档",
       "origin": "PRD M3",
-      "last_verified": "2026-12-18",
-      "verified_basis": "无读取方开关处置：核对 API 与 host-adapter 读取方",
+      "last_verified": "2026-12-17",
+      "verified_basis": "MCP 适配器统一接线：透传与开关关时无键的单元测试",
       "id": "api_recall_sufficiency_signal",
       "name": "召回充分性信号（D6）",
       "compensates": "召回结果缺少问题所问的那类信息（数字、日期、版本、多对象各一）时模型不知道",
@@ -2518,6 +2518,10 @@
         {
           "file": "api/evolving_profile_api/engine/memory_engine.py",
           "symbol": "recall_sufficiency_signal"
+        },
+        {
+          "file": "host-adapter/evidence_workspace.py",
+          "symbol": "recall_signals"
         }
       ],
       "switch": {
@@ -2526,9 +2530,9 @@
         "off": "默认关"
       },
       "wiring": {
-        "status": "unwired",
-        "effect_of_flipping": "API 回包多一个 signals.sufficiency 字段，host-adapter 没有任何代码读取或转给模型，所以对模型可见的行为没有变化",
-        "note": "API 侧实现完整并有读取方；缺的是 host-adapter 的消费点（host-adapter/recall.py 调 API 召回后的回包处理、MCP 适配器 user_recall 等工具回包），两处都不在本线范围。补丁说明见 log/无读取方开关与记账余项报告.md。API 进程不打提示，host-adapter 侧没有读取点可挂提示。"
+        "status": "partial",
+        "effect_of_flipping": "API 回包带 signals.sufficiency；MCP 的 user_recall / user_research / read_research 返回顶层多一个 signals（多分面时按分面列出），ep_find 在 coverage.by_source 对应通道里带出；钩子注入（recall.py）仍不读",
+        "note": "MCP 侧已接（evidence_workspace.recall_signals）；钩子侧 recall.py 的消费点不在本线范围。开关保持关，按评测决定再开"
       }
     },
     {
@@ -2538,20 +2542,20 @@
       "default_on_tiers": [],
       "tier_note": "检索质量类，不随宿主模型档",
       "origin": "PRD M3",
-      "last_verified": "2026-12-18",
-      "verified_basis": "无读取方开关处置：核对 API 与 host-adapter 读取方",
+      "last_verified": "2026-12-17",
+      "verified_basis": "MCP 适配器统一接线：透传与开关关时无键的单元测试",
       "id": "api_recall_cross_layer_check",
       "name": "召回跨层核对（D7）",
       "compensates": "同一事实在原句、归并观察、来源原文三层说法不一致时模型不知道",
       "does": "API 在召回回包的 signals.cross_layer 里给 consistent / conflict / single_layer 标签（只标注）；每次请求多一次 SQL",
       "locations": [
         {
-          "file": "api/evolving_profile_api/engine/search/sufficiency.py",
-          "symbol": "assess_cross_layer"
-        },
-        {
           "file": "api/evolving_profile_api/engine/memory_engine.py",
           "symbol": "_cross_layer_labels"
+        },
+        {
+          "file": "host-adapter/evidence_workspace.py",
+          "symbol": "recall_signals"
         }
       ],
       "switch": {
@@ -2560,9 +2564,9 @@
         "off": "默认关"
       },
       "wiring": {
-        "status": "unwired",
-        "effect_of_flipping": "API 回包多一个 signals.cross_layer 字段并且每次请求多一次 SQL，host-adapter 没有任何代码读取或转给模型，所以对模型可见的行为没有变化，只多耗时",
-        "note": "同 api_recall_sufficiency_signal：API 侧完整，缺 host-adapter 消费点（不在本线范围）。"
+        "status": "partial",
+        "effect_of_flipping": "API 每次召回多一次 SQL，回包带 signals.cross_layer（按记忆 id 的跨层一致性标注）；MCP 工具返回顶层 signals.cross_layer 原样带出；钩子注入仍不读",
+        "note": "MCP 侧已接；逐条标注没有并进 memories 行（宿主投影只留固定字段，投影模块不在本线范围），模型按 id 对照顶层 signals.cross_layer。钩子侧 recall.py 不在本线范围"
       }
     },
     {

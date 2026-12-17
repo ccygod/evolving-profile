@@ -209,7 +209,9 @@ def test_unwired_switches_are_labelled_with_a_reason():
     unwired = {m["id"]: m for m in REG["mechanisms"] if (m.get("wiring") or {}).get("status") == "unwired"}
     noticed = {"kb_cadence", "utility_k5", "utility_k7", "utility_k8", "flywheel_j11_switches", "process_staged_writes"}
     assert noticed <= set(unwired)
-    assert {"api_recall_sufficiency_signal", "api_recall_cross_layer_check"} <= set(unwired)
+    by_id = {m["id"]: m for m in REG["mechanisms"]}
+    # MCP 适配器统一接线后 MCP 侧已消费 signals，钩子侧（recall.py）仍未接：partial
+    assert {by_id[k]["wiring"]["status"] for k in ("api_recall_sufficiency_signal", "api_recall_cross_layer_check")} == {"partial"}
     for mid, m in unwired.items():
         assert m["wiring"].get("effect_of_flipping") and m["wiring"].get("note"), mid
         if mid in noticed:

@@ -667,6 +667,8 @@ def _assemble(entry: str, runs: list[dict], *, preview_chars: int, check_id, ext
                      "total": _total(run["tool"], value or {}) if value else None, "truncated": bool(more)}
         if run.get("ms") is not None:
             entry_row["ms"] = run["ms"]
+        if isinstance((value or {}).get("signals"), dict):
+            entry_row["signals"] = value["signals"]  # API 召回信号（开关关时上游不给，这里也没有）
         if run.get("fallback"):
             entry_row["fallback"] = True
         if run.get("timed_out"):
