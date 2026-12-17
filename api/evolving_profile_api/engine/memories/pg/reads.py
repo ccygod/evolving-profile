@@ -361,6 +361,13 @@ async def list_tags(
     }
 
 
+def _live_candidate_clause() -> list[str]:
+    """B4: with the supersession chain on, superseded raw facts are not consolidation candidates."""
+    from ..lifecycle import supersession_enabled
+
+    return ["superseded_by_id IS NULL"] if supersession_enabled() else []
+
+
 async def find_unconsolidated(
     *,
     conn,
@@ -382,6 +389,7 @@ async def find_unconsolidated(
         "bank_id = $1",
         "consolidated_at IS NULL",
         "consolidation_failed_at IS NULL",
+        *_live_candidate_clause(),
     ]
     params: list[Any] = [bank_id]
     if fact_types:
@@ -422,7 +430,7 @@ async def count_unconsolidated(
     counts once; the inner ``LIMIT`` floors the count at ``limit`` exactly as walking that many rows
     would, so a huge backlog stays a single index count instead of a 17-column fetch.
     """
-    where = ["bank_id = $1", "consolidated_at IS NULL", "consolidation_failed_at IS NULL"]
+    where = ["bank_id = $1", "consolidated_at IS NULL", "consolidation_failed_at IS NULL", *_live_candidate_clause()]
     params: list[Any] = [bank_id]
     if fact_types:
         params.append(list(fact_types))

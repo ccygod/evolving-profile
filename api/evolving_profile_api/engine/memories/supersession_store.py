@@ -495,6 +495,22 @@ async def mark_dependents_for_review(
     return [str(r["id"]) for r in rows]
 
 
+async def stamp_superseded_unconsolidated(conn, fq_table, *, bank_id: str) -> int:
+    """B4: stamp superseded raw facts that were never consolidated as consolidated, so the
+    consolidator neither folds them nor keeps counting them as pending. The supersession batch
+    is recorded (``ep_consolidation_skipped_superseded``) so :func:`rollback_batch` re-opens them.
+    ``updated_at`` is left alone (bookkeeping, like ``mark_consolidated``)."""
+    rows = await conn.fetch(
+        f"UPDATE {fq_table('memory_units')} SET consolidated_at = now(), "
+        f"metadata = COALESCE(metadata, '{{}}'::jsonb) || jsonb_build_object('{META_CONSOLIDATION_SKIPPED}', "
+        f"COALESCE(metadata->>'{META_SUPERSESSION_BATCH}', 'unknown')) "
+        f"WHERE bank_id = $1 AND consolidated_at IS NULL AND consolidation_failed_at IS NULL "
+        f"AND fact_type IN ('experience', 'world') AND superseded_by_id IS NOT NULL RETURNING id",
+        bank_id,
+    )
+    return len(rows)
+
+
 async def mark_mental_model_entries_for_review(
     conn, fq_table, *, bank_id: str, superseded_ids: list[str], batch_id: str
 ) -> int:
@@ -577,8 +593,12 @@ async def rollback_batch(conn, fq_table, *, bank_id: str, batch_id: str) -> Roll
         if row["superseded_by_id"] is not None and str(row["superseded_by_id"]) != str(meta.get(META_SUPERSEDED_BY)):
             rep.skipped.append(f"{row['id']}:superseded_by changed since batch")
             continue
+        # B4: a fact the consolidator skipped because of this batch becomes consolidatable again.
+        reopen = meta.get(META_CONSOLIDATION_SKIPPED) == batch_id
         await conn.execute(
-            f"UPDATE {mu} SET superseded_by_id = NULL, supersession_scope = NULL WHERE bank_id = $1 AND id = $2",
+            f"UPDATE {mu} SET superseded_by_id = NULL, supersession_scope = NULL"
+            + (", consolidated_at = NULL" if reopen else "")
+            + " WHERE bank_id = $1 AND id = $2",
             bank_id,
             row["id"],
         )
@@ -586,6 +606,8 @@ async def rollback_batch(conn, fq_table, *, bank_id: str, batch_id: str) -> Roll
         if meta.get(META_VALID_TO_PREV):  # B8: a validity end that predates this batch comes back
             restore[META_VALID_TO] = meta[META_VALID_TO_PREV]
         remove = [*_SUPERSESSION_KEYS, META_VALID_TO_PREV, META_SUPERSESSION_CHECKED_AT]
+        if reopen:
+            remove.append(META_CONSOLIDATION_SKIPPED)
         await _merge_meta(conn, fq_table, bank_id, str(row["id"]), restore, remove=remove)
         rep.unsuperseded += 1
     # 2. newer rows that recorded "supersedes" entries / proof merges in this batch
