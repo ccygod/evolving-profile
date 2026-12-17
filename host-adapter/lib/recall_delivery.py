@@ -386,3 +386,59 @@ def lean_row(row: dict) -> dict:
 
 def order_by_confidence(rows: list[dict]) -> list[dict]:
     return sorted(rows, key=lambda r: CONFIDENCE_RANK.get(r.get("confidence"), 2))
+
+
+# ---------------------------------------------------------------- K4 历史效用标注（只标注）
+
+ENV_UTILITY_ANNOTATE = "EP_UTILITY_ANNOTATE"
+_UTILITY_LOOKUP: dict = {}
+
+
+def utility_annotate_enabled(env=None) -> bool:
+    value = str((os.environ if env is None else env).get(ENV_UTILITY_ANNOTATE, "1")).strip().casefold()
+    return value not in {"0", "false", "off", "no"}
+
+
+def utility_lookup(env=None):
+    """信用库存在才建只读连接（按路径缓存）；不存在返回 None——读路径零开销。"""
+    if not utility_annotate_enabled(env):
+        return None
+    try:
+        from lib.utility_config import load_config, resolve_path
+        cfg = load_config()
+        path = resolve_path(cfg, "credits_db")
+    except Exception:  # noqa: BLE001
+        return None
+    if not path.exists():
+        return None
+    key = str(path)
+    if key not in _UTILITY_LOOKUP:
+        try:
+            from lib.utility_credits import UtilityLookup
+            _UTILITY_LOOKUP[key] = UtilityLookup(path, cfg)
+        except Exception:  # noqa: BLE001
+            return None
+    return _UTILITY_LOOKUP[key]
+
+
+def annotate_utility(rows: list, *, host: str | None = None, env=None, lookup=None) -> list:
+    """给候选加紧凑的 utility_hint（有历史效用数据才加）；条数、顺序、其余字段都不变。"""
+    lookup = lookup if lookup is not None else utility_lookup(env)
+    if lookup is None or not rows:
+        return rows
+    family = None
+    try:
+        from lib.utility_config import family_of_host
+        family = family_of_host(lookup.cfg, host) if host else None
+    except Exception:  # noqa: BLE001
+        family = None
+    for row in rows:
+        if not isinstance(row, dict) or not row.get("id"):
+            continue
+        try:
+            hint = lookup.annotation(str(row["id"]), family) or (lookup.annotation(str(row["id"])) if family else None)
+        except Exception:  # noqa: BLE001
+            hint = None
+        if hint:
+            row["utility_hint"] = f"{hint['label_zh']}（n={hint['n']}，仅供参考）"
+    return rows
