@@ -159,6 +159,26 @@ async def pending_pairs(
     return out, skipped
 
 
+def _version_tuple(value: Any) -> tuple[int, ...] | None:
+    import re
+
+    m = re.search(r"(\d+(?:\.\d+)+)", str(value or ""))
+    return tuple(int(x) for x in m.group(1).split(".")) if m else None
+
+
+def version_step_plausible(old_value: Any, new_value: Any) -> bool:
+    """Backlog only: a newer version of the SAME thing goes up and stays in its major line.
+
+    A lower number or a jump to another major line usually means the two rows talk about
+    different components (a module's VERSION constant vs a product release), where hiding
+    the "old" one would be wrong. Those are kept as conflicts for review.
+    """
+    a, b = _version_tuple(old_value), _version_tuple(new_value)
+    if a is None or b is None:
+        return False
+    return a[0] == b[0] and b > a
+
+
 def _same_day(pair: CandidatePair) -> bool:
     a, b = pair.old.known_at, pair.new.known_at
     if a is None or b is None:
@@ -208,6 +228,13 @@ async def adjudicate_backlog(
                     # the current value, so a same-day supersede is recorded as a conflict for review.
                     if verdict == "supersede" and _same_day(pair):
                         verdict, reason = "conflict", f"same-day order uncertain; model said supersede: {reason}"
+                    elif verdict == "supersede" and vp.attribute == "version" and not version_step_plausible(
+                        vp.old_value, vp.new_value
+                    ):
+                        verdict, reason = (
+                            "conflict",
+                            f"version step implausible for one subject; model said supersede: {reason}",
+                        )
                     gated = decide(pair, verdict, reason)
                     action = await record_decision(
                         conn,
