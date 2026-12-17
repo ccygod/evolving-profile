@@ -13,6 +13,7 @@ import json
 import math
 import os
 import tempfile
+import time
 import uuid
 import re
 from . import platform_lock as fcntl
@@ -28,6 +29,7 @@ from .memory_envelope import normalize_memory_envelope
 from .process_relevance_memo import memoized_classification
 from . import process_search_view as _psv
 from . import process_prerank as _prerank
+from . import process_journal as _journal
 
 
 _MUTATION_LOCKS = {}
@@ -252,9 +254,25 @@ def compute_intervention(profile: dict[str, Any], task: dict[str, Any] | None) -
     return {"state": "independent" if level == "hint" else ("scaffolded" if level == "scaffold" else "assisted"), "intervention_level": level, "reason": "task_local_capability_policy"}
 
 
+_SWEPT_DIRS: set[str] = set()
+
+
 class ProcessMemoryStore:
     def __init__(self, path: str | os.PathLike[str]):
         self.path = Path(path)
+        # 进程内每个目录第一次使用时清一次崩溃残留的临时文件（之后每次写入前再清）。
+        key = str(self.path.parent)
+        if key not in _SWEPT_DIRS:
+            _SWEPT_DIRS.add(key)
+            self._sweep_tmp()
+
+    def _sweep_tmp(self) -> None:
+        if not _journal.sweep_enabled():
+            return
+        try:
+            _journal.sweep_stale_tmp(self.path.parent)
+        except Exception:  # noqa: BLE001 - 清理失败绝不影响读写
+            pass
 
     @contextmanager
     def locked(self):
@@ -283,7 +301,7 @@ class ProcessMemoryStore:
                     active.pop(key, None)
                     fcntl.flock(handle, fcntl.LOCK_UN)
 
-    def _read(self) -> dict[str, Any]:
+    def _read_base(self) -> dict[str, Any]:
         try:
             value = json.loads(self.path.read_text(encoding="utf-8"))
             if isinstance(value, dict) and isinstance(value.get("records"), list):
@@ -292,16 +310,23 @@ class ProcessMemoryStore:
             pass
         return {"schema": SCHEMA_VERSION, "records": [], "profiles": {}, "updated_at": _now()}
 
+    def _read(self) -> dict[str, Any]:
+        """基线 + 增量日志（若有）。先读日志再读基线：压实夹在两次读取之间时只会重复（按 id 去重），不会漏。"""
+        commits = _journal.read_commits(self.path)
+        return _journal.merge_into(self._read_base(), commits)
+
     def _read_strict(self) -> dict[str, Any]:
-        """写路径专用读取：文件存在、非空却解析失败时抛错，而不是退回空库——否则下一次写入会把整库覆盖成一条。"""
+        """写路径专用读取：文件存在、非空却解析失败时抛错，而不是退回空库——否则下一次写入会把整库覆盖成一条。
+        判断只看基线：基线损坏时不能因为日志里还有几条就当作"可读"而把基线覆盖掉。"""
         try:
             size = self.path.stat().st_size
         except OSError:
             size = 0
-        value = self._read()
+        commits = _journal.read_commits(self.path)
+        value = self._read_base()
         if size > 0 and not value.get("records") and not self._parses():
             raise ValueError("process_memory_store_unreadable")
-        return value
+        return _journal.merge_into(value, commits)
 
     def _parses(self) -> bool:
         try:
@@ -313,6 +338,7 @@ class ProcessMemoryStore:
     @serialized_mutation
     def _write(self, value: dict[str, Any], *, appended: dict[str, Any] | None = None) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
+        self._sweep_tmp()
         value["updated_at"] = _now()
         prev_stat = _psv._stat_of(self.path) if _psv.view_enabled() else None
         fd, temp = tempfile.mkstemp(prefix="process-memory-", suffix=".tmp", dir=str(self.path.parent))
@@ -328,8 +354,46 @@ class ProcessMemoryStore:
                 os.unlink(temp)
             except FileNotFoundError:
                 pass
+        # 调用方传入的是已并入日志的完整状态，基线现在包含日志里的全部内容；日志可以删了。
+        # 在替换之后才删：中途被杀只会留下"已并入基线"的日志，读取时按 id 去重。
+        if _journal.journal_path(self.path).exists():
+            _journal._fsync_dir(self.path.parent)
+            _journal.remove_journal(self.path)
         if _psv.view_enabled():
             self._view_after_write(value, appended, prev_stat)
+
+    def compact_journal(self) -> dict[str, Any]:
+        """把增量日志压实回 records.json（原子替换），返回统计。没有日志时什么也不做。"""
+        with self.locked():
+            before = _journal.journal_size(self.path)
+            if not before:
+                return {"compacted": False, "journal_bytes": 0}
+            data = self._read_strict()
+            started = time.time()
+            self._write(data)
+            return {"compacted": True, "journal_bytes": before, "records": len(data["records"]), "seconds": round(time.time() - started, 3)}
+
+    def _journal_commit(self, records: list[dict[str, Any]], profiles: dict[str, Any] | None = None) -> None:
+        """增量写：只往日志追加一行并 fsync，不读也不重写基线。须在存储锁内调用。"""
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self._sweep_tmp()
+        prev_stat = _psv._stat_of(self.path) if _psv.view_enabled() else None
+        view_total = None
+        if prev_stat is not None and len(records) == 1 and not profiles:
+            try:
+                view = _psv.SearchView(_psv.view_path_for(self.path), self.path)
+                if view.is_current():
+                    view_total = view.total()
+            except Exception:  # noqa: BLE001
+                view_total = None
+        _journal.append_commit(self.path, records, profiles, at=_now())
+        if view_total is not None:
+            try:
+                _psv.SearchView(_psv.view_path_for(self.path), self.path).append_one(records[0], index=view_total, expected_prev=prev_stat)
+            except Exception:  # noqa: BLE001 - 视图是派生物；失败时下次检索按（大小，mtime）自愈重建
+                pass
+        if _journal.journal_size(self.path) >= _journal.compact_threshold_bytes():
+            self.compact_journal()
 
     def _view_after_write(self, value: dict[str, Any], appended: dict[str, Any] | None, prev_stat: tuple[int, int] | None) -> None:
         """可检索视图随写入增量维护；任何失败都不影响写入，下次读取靠（大小，mtime）校验自愈。"""
@@ -340,6 +404,13 @@ class ProcessMemoryStore:
             view.rebuild(value["records"], value.get("profiles") or {})
         except Exception:  # noqa: BLE001 - 视图是派生物，不能拖垮原始层写入
             pass
+
+    @staticmethod
+    def _projected(row: Any) -> dict[str, Any]:
+        try:
+            return normalize_record(row)
+        except (TypeError, ValueError):
+            return project_task_outcome(row)
 
     def all(self) -> list[dict[str, Any]]:
         projected = []
@@ -396,10 +467,25 @@ class ProcessMemoryStore:
 
     @serialized_mutation
     def _append(self, record: dict[str, Any]) -> dict[str, Any]:
+        if _journal.journal_enabled():
+            if self.path.exists():  # 全新库没有基线：只有日志，读取时合并，压实时才生成基线
+                self._guard_base_readable()
+            self._journal_commit([record])
+            return record
         data = self._read_strict()
         data["records"].append(record)
         self._write(data, appended=record)
         return record
+
+    def _guard_base_readable(self) -> None:
+        """日志写入不读 65 MB 基线，只做廉价检查：基线存在且非空，但开头不是一个 JSON 对象，就拒绝写入。"""
+        try:
+            with self.path.open("rb") as handle:
+                head = handle.read(64).lstrip()
+        except OSError:
+            return
+        if head and not head.startswith(b"{"):
+            raise ValueError("process_memory_store_unreadable")
 
     @serialized_mutation
     def set_drift_status(self, process_memory_id: str, drift_status: str, verification_evidence: list[Any] | None = None) -> dict[str, Any]:
@@ -457,10 +543,13 @@ class ProcessMemoryStore:
         but a trace must carry an independent verifier receipt.  The resulting
         records remain shadow/candidate until transfer and rollout gates pass.
         """
-        records = self.all()
+        raw_rows = self._read().get("records") or []
+        # 只规范化真正用到的行（最近 limit 条 trace、全部 episode/pattern）；其余约 98% 的回执不必逐条规范化。
+        records = [self._projected(row) if (row.get("kind") if isinstance(row, dict) else None) in {"episode", "pattern"} else row for row in raw_rows]
         episode_sources = {str(source) for row in records if row.get("kind") == "episode" for source in row.get("source_trace_ids") or []}
         added_episodes = 0
-        for trace in [row for row in records if row.get("kind") == "trace"][-max(1, int(limit)):]:
+        traces = [row for row in records if isinstance(row, dict) and row.get("kind") == "trace"][-max(1, int(limit)):]
+        for trace in [self._projected(row) for row in traces]:
             if not allow_episodes:
                 continue
             trace_id = str(trace.get("process_memory_id"))
@@ -478,7 +567,8 @@ class ProcessMemoryStore:
                 "auto_derived": True,
             })
             added_episodes += 1
-        refreshed = self.all()
+        # 没有新增 episode 时存储没变，不必再整库读一遍（旧行为每次调用都读两遍）。
+        refreshed = self.all() if added_episodes else [row for row in records if isinstance(row, dict) and row.get("kind") in {"episode", "pattern"}]
         groups: dict[tuple[str, ...], list[dict[str, Any]]] = {}
         for row in refreshed:
             if row.get("kind") != "episode" or row.get("maturity") not in {"verified", "replicated", "generalized"}:
@@ -767,6 +857,9 @@ class ProcessMemoryStore:
         result = normalize_record({"kind": "capability_observation", "phase": str(observation.get("phase") or "observe"), "outcome": outcome, "maturity": "verified", "model_profile": {"family": observation.get("model_family"), "version": observation.get("model_version")}, "task_archetype": [str(observation.get("task_archetype") or "other")], "verification_evidence": evidence, "evidence_refs": _list(observation.get("evidence_refs")), "observation_scope": observation.get("verification_scope") or "task_result", "sample_id": observation.get("sample_id"), "profile": old, "bank_id": observation.get("bank_id"), "primary_context": dict(observation.get("primary_context") or {})})
         # Sample receipt and aggregate commit together. A crash cannot leave
         # a counted sample without its idempotency/source receipt.
+        if _journal.journal_enabled():
+            self._journal_commit([result], {key: old})
+            return result
         data['records'].append(result)
         self._write(data)
         return result
