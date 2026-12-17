@@ -20,6 +20,17 @@ _TOOL_RESPONSE_ARCHIVE_SCHEMA = 'ham.tool-response-archive.v1'
 _TOOL_RESPONSE_ARCHIVE_THRESHOLD_BYTES = 32 * 1024
 
 
+
+def _agent_id(hook_input):
+    """宿主标识：显式环境变量 > 宿主标记推断；识别不出记 unidentified:ham_adapter，不再默认 codex。"""
+    try:
+        from lib.host_identity import resolve_host_id
+        return resolve_host_id('ham_adapter', hook_input)
+    except Exception:
+        value = (os.environ.get('EVOLVING_PROFILE_HOST_ID') or os.environ.get('HINDSIGHT_AGENT_NAME')
+                 or os.environ.get('EVOLVING_PROFILE_AGENT_NAME') or '').strip()
+        return value or 'unidentified:ham_adapter'
+
 def _now():
     return datetime.now(timezone.utc).isoformat().replace('+00:00', 'Z')
 
@@ -200,7 +211,7 @@ def event_from_hook(hook_name: str, hook_input: dict[str, Any], origin_class='am
             payload = {
                 'schema': 'ham.event.v1', 'event_id': _id(key_data), 'idempotency_key': key,
                 'principal_id': 'ep-user',
-                'agent_id': (os.environ.get('HINDSIGHT_AGENT_NAME') or os.environ.get('EVOLVING_PROFILE_AGENT_NAME') or 'codex').strip() or 'codex',
+                'agent_id': _agent_id(source),
                 'session_id': session,
                 'project_id': hashlib.sha256(project.encode()).hexdigest()[:24],
                 'task_id': hashlib.sha256((session + '|' + project).encode()).hexdigest()[:24],

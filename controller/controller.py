@@ -4014,7 +4014,8 @@ def token_savings_payload(query: dict[str, list[str]]) -> dict[str, Any]:
     """
     audit_path = STATE_ROOT / "audit" / "recall-semantic.jsonl"
     baseline = 2400
-    now = datetime.now().astimezone()
+    from lib import ep_time as _ep_time
+    now = _ep_time.now()
     mode = (query.get("range") or ["today"])[0]
     start: datetime | None = None
     end: datetime | None = None
@@ -4028,7 +4029,7 @@ def token_savings_payload(query: dict[str, list[str]]) -> dict[str, Any]:
         def _date(name: str, end_of_day: bool = False) -> datetime | None:
             raw = (query.get(name) or [""])[0]
             try:
-                parsed = datetime.strptime(raw, "%Y-%m-%d").astimezone()
+                parsed = datetime.strptime(raw, "%Y-%m-%d").replace(tzinfo=_ep_time.tz())
                 return parsed.replace(hour=23, minute=59, second=59) if end_of_day else parsed
             except ValueError:
                 return None

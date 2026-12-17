@@ -19,6 +19,13 @@ from evolving_profile_api.engine.temporal_periods import (
     is_embedded_cjk_dateparser_match,
 )
 
+
+def _ep_now_naive() -> datetime:
+    """相对日期（昨天/上周）按 EP 计日时区（Asia/Shanghai）解析，返回 naive 以兼容既有比较。"""
+    from .ep_time import now as _ep_now
+
+    return _ep_now().replace(tzinfo=None)
+
 logger = logging.getLogger(__name__)
 
 # dateparser.search_dates over-matches: short common words that happen to be
@@ -343,7 +350,7 @@ class DateparserQueryAnalyzer(QueryAnalyzer):
             QueryAnalysis with temporal_constraint if found
         """
         if reference_date is None:
-            reference_date = datetime.now()
+            reference_date = _ep_now_naive()
 
         # Check for period expressions first (these need special handling)
         query_lower = query.lower()
@@ -565,7 +572,7 @@ class TransformerQueryAnalyzer(QueryAnalyzer):
             QueryAnalysis with temporal_constraint if found
         """
         if reference_date is None:
-            reference_date = datetime.now()
+            reference_date = _ep_now_naive()
 
         # Try rule-based extraction first (handles 90%+ of cases)
         result = self._extract_with_rules(query, reference_date)

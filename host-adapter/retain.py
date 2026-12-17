@@ -35,6 +35,7 @@ from lib.bank import derive_bank_id, ensure_bank_mission
 from lib.client import HindsightClient
 from lib.config import debug_log, load_config
 from lib.content import prepare_retention_transcript, read_transcript
+from lib.host_identity import resolve_host_id, resolve_model_id
 from lib.daemon import get_api_url
 from lib.governance import record_provisional_timeline_events, record_semantic_lifecycle_events
 from lib.handoff import save_handoff
@@ -317,7 +318,7 @@ def main():
             allowed_source_messages,
             session_id=session_id,
             turn_id=str(hook_input.get('turn_id') or ''),
-            host_id=os.environ.get('EVOLVING_PROFILE_HOST_ID') or os.environ.get('HINDSIGHT_AGENT_NAME') or 'codex',
+            host_id=resolve_host_id('retain', hook_input),
             transcript_path=transcript_path,
         )
         debug_log(config, 'Personal record index:', personal)
@@ -395,7 +396,7 @@ def main():
             write_policy=turn['write_policy'],
             messages=json.loads(structured_transcript) if structured_transcript else [],
             metadata={'source':'codex-hook-token-batch', 'session_id':session_id,
-                      'origin_agent':(os.environ.get('EVOLVING_PROFILE_HOST_ID') or os.environ.get('HINDSIGHT_AGENT_NAME') or 'codex')[:40],
+                      'origin_agent':resolve_host_id('retain', hook_input)[:40], 'origin_model':resolve_model_id('retain', hook_input)[:80],
                       'project':project, 'priority_tail':str(_priority_short_task(turn_transcript, config)).lower()},
         ) or captured
     if captured:

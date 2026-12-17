@@ -817,9 +817,10 @@ def format_memories(results: list) -> str:
 
 
 def format_current_time() -> str:
-    """Format current UTC time for recall context."""
-    now = datetime.now(timezone.utc)
-    return now.strftime("%Y-%m-%d %H:%M")
+    """Format the current time for recall context, in the EP day-cut zone (Asia/Shanghai)."""
+    from . import ep_time
+
+    return ep_time.now().strftime("%Y-%m-%d %H:%M") + " (" + ep_time.tz_name() + ")"
 
 
 # ---------------------------------------------------------------------------

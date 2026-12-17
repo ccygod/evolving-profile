@@ -64,6 +64,7 @@ except Exception:
 from lib.bank import derive_bank_id, ensure_bank_mission
 from lib.client import HindsightClient
 from lib.config import debug_log, load_config
+from lib.host_identity import resolve_host_id, resolve_model_id
 from lib.content import (
     compose_recall_query,
     extract_user_request,
@@ -317,7 +318,7 @@ def qwen_full_prompt_fallback(prompt: str, messages: list[dict], *, timeout_ms: 
 def _host_inline_limit():
     """Characters the calling host keeps inline from a Hook context, or None if unknown."""
     from lib.host_fit import host_limit
-    host = os.environ.get("EVOLVING_PROFILE_HOST_ID") or os.environ.get("HINDSIGHT_AGENT_NAME") or "codex"
+    host = resolve_host_id("recall")
     overrides = None
     try:
         with open(Path.home() / ".evolving-profile/config/guidance-settings.json", encoding="utf-8") as stream:
@@ -1489,18 +1490,16 @@ def record_prompt_ingress(config: dict, prompt: str, session_id: str, cwd: str, 
             # marker used by Trae/WorkBuddy, and only then use Codex's built-in
             # default. This keeps ordinary new Codex prompts attributable
             # without collapsing named non-Codex hosts into Codex.
-            "host_id": os.environ.get("EVOLVING_PROFILE_HOST_ID")
-                or os.environ.get("HINDSIGHT_AGENT_NAME")
-                or "codex",
+            "host_id": resolve_host_id("recall_prompt_ingress", {"transcript_path": transcript_path}),
             "cwd": str(cwd or ''),
             "transcript_path": str(transcript_path) if transcript_path else None,
-            "model": str(model) if model else None,
+            "model": str(model) if model else resolve_model_id("recall_prompt_ingress"),
             "model_provider": str(model_provider) if model_provider else None,
             "prompt_origin": prompt_origin,
             "project_key": hashlib.sha256(str(cwd or "").encode("utf-8")).hexdigest()[:16] if cwd else "",
             "prompt_preview": normalized[:600],
             "prompt_fingerprint": hashlib.sha256(normalized.encode("utf-8")).hexdigest()[:16],
-            "source": f"{os.environ.get('EVOLVING_PROFILE_HOST_ID') or os.environ.get('HINDSIGHT_AGENT_NAME') or 'codex'}-userpromptsubmit",
+            "source": f"{resolve_host_id('recall_prompt_ingress', {'transcript_path': transcript_path})}-userpromptsubmit",
         }
         path.parent.mkdir(parents=True, exist_ok=True)
         with path.open("a", encoding="utf-8") as handle:
@@ -2827,7 +2826,7 @@ def main():
         try:
             from lib.knowledge_plane import hook_probe as _kb_hook_probe
             _kb = _kb_hook_probe(prompt, check_id=hook_invocation_id,
-                                 host=os.environ.get("EVOLVING_PROFILE_HOST_ID") or os.environ.get("HINDSIGHT_AGENT_NAME") or "codex")
+                                 host=resolve_host_id("recall", hook_input))
             if _kb.get("text"):
                 ENTRY_GUIDANCE_CONTEXT += '\n' + _kb["text"]
         except Exception as _kb_error:
@@ -2836,7 +2835,7 @@ def main():
         if prompt_origin == 'user_direct':
             try:
                 from lib.knowledge_plane import capture_user_marker as _kb_marker
-                _mark = _kb_marker(prompt, host=os.environ.get("EVOLVING_PROFILE_HOST_ID") or os.environ.get("HINDSIGHT_AGENT_NAME") or "codex",
+                _mark = _kb_marker(prompt, host=resolve_host_id("recall", hook_input),
                                    check_id=hook_invocation_id)
                 if _mark and _mark.get('ok'):
                     ENTRY_GUIDANCE_CONTEXT += ('\n- 用户这句以“元认知：”开头，系统已原样记为元认知信号（' + str(_mark.get('id')) + '）。'

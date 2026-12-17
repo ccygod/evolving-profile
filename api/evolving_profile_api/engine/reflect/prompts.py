@@ -28,7 +28,9 @@ def _current_utc_datetime() -> str:
     identical prompt string — the finest granularity that still keeps prompt
     caching viable for bursty traffic.
     """
-    return datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    from ..ep_time import now as _ep_now, tz as _ep_tz
+
+    return _ep_now().strftime("%Y-%m-%d %H:%M") + f" ({_ep_tz().key})"
 
 
 def _current_datetime_section() -> str:

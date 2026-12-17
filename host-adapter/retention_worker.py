@@ -11,6 +11,7 @@ from lib.retain_tags import retain_tags
 import hashlib
 import json
 import os
+import re
 import time
 import urllib.parse
 import uuid
@@ -145,8 +146,8 @@ def run_once(config,root):
         for k,v in vars.items():s=str(s).replace('{'+k+'}',v)
         return s
     _rows=[r for r in q._read()['items'] if r['id'] in batch['item_ids']]
-    _origin=','.join(sorted({str((r.get('metadata') or {}).get('origin_agent') or 'unknown') for r in _rows})) or 'unknown'
-    _host_slug=_origin if (_origin != 'unknown' and ',' not in _origin) else config.get('retainContext','codex')
+    _origin=','.join(sorted({str((r.get('metadata') or {}).get('origin_agent') or 'unidentified:retention_worker') for r in _rows})) or 'unidentified:retention_worker'
+    _host_slug=re.sub(r'[^A-Za-z0-9._-]+','-',_origin).strip('-') if (',' not in _origin) else 'multi-host'
     item={'content':batch['content'],'document_id':f"{_host_slug}-batch-{batch['batch_id']}",
           'context':_host_slug,
           'metadata':{'source':f"{_host_slug}-hook-token-batch",'origin_agent':_origin,'project':batch['project'],'session_ids':vars['session_id'],'retained_at':vars['timestamp'],'estimated_tokens':str(batch.get('estimated_tokens',0)),
