@@ -2545,7 +2545,11 @@
       "origin": "验收补测 D8",
       "last_verified": "2026-12-18",
       "verified_basis": "初次盘点",
-      "wiring": "unwired"
+      "wiring": {
+        "status": "unwired",
+        "effect_of_flipping": "无（线上 user_research 尚未调用）",
+        "note": "实现与评测运行器已就绪；要对线上生效需 MCP 适配器的 research 改调 inventory_reconcile.research_with_inventory"
+      }
     }
   ]
 }
