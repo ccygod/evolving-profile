@@ -594,7 +594,26 @@ class ToolUsageTests(unittest.TestCase):
         self.assertEqual(value["by_channel"]["user_recall"]["latency_ms_p50"], 900)
         self.assertEqual(value["wrong_choice"]["raw"], {"user_recall→ep_find": 1})
         self.assertEqual(value["wrong_choice"]["merged"], {})  # 合并看是同一个入口，不算换工具
-        self.assertEqual(value["by_surface"], {"both": 2, "unrecorded": 1})
+        self.assertEqual(value["by_surface"], {"both": 2, "legacy": 1})
+        self.assertEqual(value["surface_detail"]["inferred_legacy"], 1)
+        self.assertEqual(value["surface_detail"]["unrecorded"], 0)
+
+    def test_surface_inference_and_unrecorded_share(self):
+        now = ep7._now()
+        rows = [
+            {"at": now, "tool": "user_recall", "returned_count": 1},                       # 无字段、名字在对照表 -> 推断 legacy
+            {"at": now, "tool": "mystery_tool", "returned_count": 1},                      # 推断不了 -> unrecorded
+            {"at": now, "tool": "user_recall", "tool_surface": "legacy", "returned_count": 1},  # 有记录
+            {"at": now, "tool": "old_alias", "alias_of": "ep_find", "returned_count": 1},   # alias_of 也算旧名
+        ]
+        with tempfile.TemporaryDirectory() as root:
+            self._write(root, rows)
+            value = ep7.tool_usage_projection(Path(root), legacy_map={"user_recall": "ep_find"})
+        detail = value["surface_detail"]
+        self.assertEqual(value["by_surface"], {"legacy": 3, "unrecorded": 1})
+        self.assertEqual((detail["recorded"], detail["inferred_legacy"], detail["unrecorded"]), ({"legacy": 1}, 2, 1))
+        self.assertEqual(detail["unrecorded_share"], 0.25)
+        self.assertEqual(detail["unrecorded_tools"], {"mystery_tool": 1})
 
     def test_missing_log_is_unavailable(self):
         with tempfile.TemporaryDirectory() as root:

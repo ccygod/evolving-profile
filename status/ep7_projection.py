@@ -1167,6 +1167,17 @@ def _pct(values, q):
     return values[min(len(values) - 1, int(q * len(values)))] if values else None
 
 
+def _surface_detail(recorded: Counter, inferred: Counter, unrecorded_tools: Counter, total: int) -> dict:
+    """by_surface 的口径说明：多少是记录里写明的、多少是按工具名推断的 legacy、多少推断不了。"""
+    unrecorded = sum(unrecorded_tools.values())
+    return {"recorded": dict(recorded), "inferred_legacy": inferred.get("legacy", 0), "unrecorded": unrecorded,
+            "unrecorded_share": round(unrecorded / total, 4) if total else None,
+            "unrecorded_tools": dict(unrecorded_tools.most_common(10)),
+            "note": "recorded 是活动记录自带的入口面字段；inferred_legacy 是旧记录没有该字段、工具名在旧名对照表里，按名字归到 legacy；"
+                    "unrecorded 是既没有字段、工具名也不在对照表里的旧记录，无法推断，保持原样。新写入的记录都带该字段（来源：host-adapter 活动日志写入处），"
+                    "窗口越新 unrecorded 占比越低。"}
+
+
 def tool_usage_projection(root: Path | None = None, hours: int = 24 * 7, limit: int = 20000, legacy_map: dict | None = None) -> dict:
     """活动日志按工具统计：旧名与四入口可分开看（by_tool）也可合并看（merged：旧名并到它对应的入口）；
     四入口的通道子记录（record_type=facade_channel）单列 by_channel（调用、超时、失败、空返回、耗时）；
@@ -1185,6 +1196,7 @@ def tool_usage_projection(root: Path | None = None, hours: int = 24 * 7, limit: 
         return at if at.tzinfo else at.replace(tzinfo=dt.timezone.utc)
 
     by_tool, merged, channels, surfaces = {}, {}, {}, Counter()
+    surface_recorded, surface_inferred, unrecorded_tools = Counter(), Counter(), Counter()
     per_prompt: dict[str, list] = {}
     parent_hits: dict[str, list] = {}
     for row in _tail_rows(path, limit):
@@ -1227,7 +1239,16 @@ def tool_usage_projection(root: Path | None = None, hours: int = 24 * 7, limit: 
             m["legacy_tools"][tool] += 1
         else:
             m["via_new_name"] += 1
-        surfaces[str(row.get("tool_surface") or "unrecorded")] += 1
+        recorded = str(row.get("tool_surface") or "").strip()
+        if recorded:
+            surfaces[recorded] += 1
+            surface_recorded[recorded] += 1
+        elif legacy:  # 旧记录没写入口面：工具名属于旧名对照表的，按名字归到 legacy（推断，不是记录）
+            surfaces["legacy"] += 1
+            surface_inferred["legacy"] += 1
+        else:
+            surfaces["unrecorded"] += 1
+            unrecorded_tools[tool] += 1
         cid = str(row.get("check_id") or "")
         if cid:
             per_prompt.setdefault(cid, []).append((str(row.get("at")), tool, group, returned, failed))
@@ -1259,6 +1280,7 @@ def tool_usage_projection(root: Path | None = None, hours: int = 24 * 7, limit: 
     return ok(window_hours=hours, total_calls=total, legacy_name_calls=legacy_calls,
               entry_calls=sum(b["calls"] for t, b in by_tool.items() if t in ENTRY_TOOLS),
               channel_rows=sum(b["calls"] for b in channels.values()), by_surface=dict(surfaces),
+              surface_detail=_surface_detail(surface_recorded, surface_inferred, unrecorded_tools, total),
               by_tool=dict(sorted(by_tool.items(), key=lambda kv: -kv[1]["calls"])[:60]),
               merged=dict(sorted(merged.items(), key=lambda kv: -kv[1]["calls"])[:30]),
               by_channel=dict(sorted(channels.items(), key=lambda kv: -kv[1]["calls"])),
