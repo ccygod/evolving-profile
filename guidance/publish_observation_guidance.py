@@ -22,6 +22,9 @@ from observation_publish import (
 )
 from observation_rebuild import atomic, load_env
 from publisher import commit_publication, prepare_publication
+import preference_review as scored
+from preference_governance import derive_governance, load_config as load_governance, switch
+from preference_write_guards import HOLD_TEMPORARY, REJECT_ONE_OFF, guard_candidate, signals_from_locators
 
 API = os.environ.get(
     "EVOLVING_PROFILE_SOURCE_API_URL", "http://127.0.0.1:12088"
@@ -161,9 +164,20 @@ def review_prompt(items: list[dict]) -> str:
 
 
 def call_qwen(cfg: dict, batch: list[dict]) -> list[dict]:
+    if scored_mode():
+        return _call_reviewer(cfg, scored.scored_review_prompt([item["scored_item"] for item in batch]), batch)
+    return _call_reviewer(cfg, review_prompt(batch), batch)
+
+
+def scored_mode() -> bool:
+    """分项打分评审（开关 ``review_mode_scored``，默认关；打开后评审签名变化，缓存的候选会重评一次）。"""
+    return switch("review_mode_scored")
+
+
+def _call_reviewer(cfg: dict, prompt: str, batch: list[dict]) -> list[dict]:
     body = {
         "model": cfg["HINDSIGHT_API_LLM_MODEL"],
-        "messages": [{"role": "user", "content": review_prompt(batch)}],
+        "messages": [{"role": "user", "content": prompt}],
         "temperature": 0,
         "max_tokens": 8192,
         "enable_thinking": False,
@@ -211,7 +225,8 @@ _monotonic = time.monotonic  # tests replace this clock
 
 def review_signature() -> str:
     """Changes with the review prompt, so a new prompt reviews every candidate again."""
-    return sha256(review_prompt([]).encode("utf-8")).hexdigest()[:16]
+    prompt = scored.scored_review_prompt([]) if scored_mode() else review_prompt([])
+    return sha256(prompt.encode("utf-8")).hexdigest()[:16]
 
 
 def candidate_review_key(candidate: dict, source_map: dict, signature: str) -> str:
@@ -247,11 +262,19 @@ def load_review_cache(path: Path | None) -> dict:
     return {}
 
 
+def provider_error_retry_runs() -> int:
+    """网关失败的候选最多重试几轮。开关 ``review_provider_error_as_unreviewed`` 打开时取配置值（默认 6），
+    之后仍记为“未评审”而不是“不通过”；关时沿用旧值 3。"""
+    if switch("review_provider_error_as_unreviewed"):
+        return int(load_governance()["review"].get("provider_error_retry_runs", RETRY_UNRECOVERABLE_RUNS))
+    return RETRY_UNRECOVERABLE_RUNS
+
+
 def cached_review(entries: dict, identifier: str, key: str) -> dict | None:
     entry = entries.get(identifier)
     if not isinstance(entry, dict) or entry.get("key") != key or not isinstance(entry.get("review"), dict):
         return None
-    if _unrecoverable(entry["review"]) and int(entry.get("attempts") or 1) < RETRY_UNRECOVERABLE_RUNS:
+    if _unrecoverable(entry["review"]) and int(entry.get("attempts") or 1) < provider_error_retry_runs():
         return None
     return entry["review"]
 
@@ -277,6 +300,20 @@ def _remember(entries: dict, touched: set[str], review: dict, key: str) -> None:
     touched.add(review["id"])
 
 
+DEFAULT_REVIEW_QUEUE = DEFAULT_REVIEW_CACHE.with_name("preference-review-queue.json")
+
+
+def save_review_queue(path: Path, entries: dict, resolved: set[str]) -> None:
+    """可复审队列：评审不过、未评审、通过但缺第二来源的候选，带原因与“缺什么就能过”。"""
+    import ep_platform_lock as platform_lock
+
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(str(path) + ".lock", "a+") as lock:
+        platform_lock.flock(lock.fileno(), platform_lock.LOCK_EX)
+        atomic(path, scored.merge_queue(path, entries, resolved), compact=True)
+
+
 def review_is_valid(review: dict) -> bool:
     return (
         review.get("support") == "supported"
@@ -296,6 +333,7 @@ def main(
     *,
     review_cache: str | Path | None = None,
     run_seconds: float | None = None,
+    review_queue: str | Path | None = None,
 ):
     """Review guidance candidates against original sources and publish the supported ones.
 
@@ -331,6 +369,14 @@ def main(
             "errors": {},
         }
     )
+    state.setdefault("unreviewed", {})
+    governance = load_governance()
+    as_unreviewed = switch("review_provider_error_as_unreviewed", governance)
+    use_scored = scored_mode()
+    guards_on = switch("write_guards", governance)
+    queue_path = Path(review_queue) if review_queue and switch("review_recheck_queue", governance) else None
+    recheck: dict[str, dict] = {}
+    resolved: set[str] = set()
     cache_path = Path(review_cache) if review_cache else None
     cache_entries = load_review_cache(cache_path)
     touched: set[str] = set()
@@ -339,17 +385,54 @@ def main(
     cfg = load_env()
     counters = {"reused_reviews": 0, "model_reviews": 0}
 
+    def scored_payload(candidate: dict) -> dict:
+        """分项评审的输入：旧的原文回读＋逐条来源定位预检＋给评审看的定位与片段。"""
+        payload = source_payload(candidate, source_map, config["bank_id"])
+        by_memory = {item["memory_id"]: item for item in payload["sources"]}
+        locators = [scored.source_locator(memory_id, ({**by_memory[memory_id], "state": "valid",
+                                                       "metadata": by_memory[memory_id].get("memory_metadata"),
+                                                       "text": by_memory[memory_id].get("source_text")}
+                                                      if memory_id in by_memory else None))
+                    for memory_id in [str(v) for v in candidate.get("evidence_ids") or []]]
+        check = scored.precheck(candidate, locators)
+        return {**payload, "locators": locators, "precheck": check,
+                "scored_item": scored.review_item(candidate, locators, payload["sources"])}
+
     def settle(review: dict, payload: dict | None) -> None:
         """Hold or publish one candidate from its review (fresh or cached)."""
         candidate = by_id[review["id"]]
         state["reviews"][review["id"]] = review
         state["errors"].pop(review["id"], None)
         state["held"].pop(review["id"], None)
-        if not review_is_valid(review):
+        state["unreviewed"].pop(review["id"], None)
+        if as_unreviewed and _unrecoverable(review):
+            # 网关/模型调用失败：未评审，下轮重试；不是“评审不通过”。
+            state["reviews"].pop(review["id"], None)
+            state["unreviewed"][review["id"]] = scored.unreviewed(review["id"], review.get("reason", ""))
+            recheck[review["id"]] = scored.queue_entry(candidate, state["unreviewed"][review["id"]], keys.get(review["id"]))
+            return
+        locators = None
+        if use_scored:
+            if payload is None or "precheck" not in payload:
+                payload = scored_payload(candidate)
+            result = scored.verdict(review, payload["precheck"], governance)
+            state["reviews"][review["id"]] = {**review, "verdict": result}
+            if result["status"] != scored.PASSED:
+                state["held"][review["id"]] = {"reason": "scored_review_not_passed", "verdict": result}
+                recheck[review["id"]] = scored.queue_entry(candidate, result, keys.get(review["id"]))
+                return
+            locators = payload.get("locators")
+            review = scored.as_semantic_review(review["id"], result)
+        elif not review_is_valid(review):
             state["held"][review["id"]] = {
                 "reason": "independent_source_review_not_supported",
                 "review": review,
             }
+            recheck[review["id"]] = scored.queue_entry(
+                candidate, {"status": scored.NOT_PASSED, "reasons": [scored.classify_legacy_review(review)["bucket"],
+                                                                      *scored.classify_legacy_review(review)["failed_flags"],
+                                                                      str(review.get("reason") or "")[:300]],
+                            "missing": []}, keys.get(review["id"]))
             return
         if payload is None:  # a cached supported review: read the sources again to check its quotes
             payload = source_payload(candidate, source_map, config["bank_id"])
@@ -369,17 +452,45 @@ def main(
                 source.get("memory_metadata"),
             ):
                 selected.append({**source, "quote": ref["quote"]})
-        if len(selected) < 2:
+        if len(selected) < int(governance["review"].get("min_publish_sources", 2)):
             state["held"][review["id"]] = {
-                "reason": "independent_source_review_not_supported",
+                "reason": "independent_source_review_not_supported" if not use_scored else "passed_needs_second_source",
                 "review": review,
             }
+            if use_scored:  # 评审通过但只有一个可用来源：进队列等第二个独立信号，不丢弃
+                recheck[review["id"]] = scored.queue_entry(
+                    candidate, {"status": "passed_needs_second_source", "reasons": ["评审通过，但只有一条可回读的用户原话"],
+                                "missing": ["第二个独立来源（另一会话或另一宿主里的用户原话）"]}, keys.get(review["id"]))
             return
+        guard = None
+        if guards_on:
+            explicit = bool((state["reviews"][review["id"]].get("verdict") or {}).get("explicit_enduring"))
+            guard_locators = locators or [scored.source_locator(item["memory_id"], {**item, "state": "valid", "metadata": item.get("memory_metadata"),
+                                                                                    "mentioned_at": item.get("event_at")})
+                                          for item in selected]
+            guard = guard_candidate(explicit=explicit, quotes=[item["quote"] for item in selected],
+                                    signals=signals_from_locators(guard_locators, explicit), config=governance)
+            if guard["action"] in {REJECT_ONE_OFF, HOLD_TEMPORARY}:
+                state["held"][review["id"]] = {"reason": "write_guard:" + guard["action"], "guard": guard}
+                recheck[review["id"]] = scored.queue_entry(candidate, {"status": guard["action"], "reasons": guard["reasons"], "missing": []},
+                                                         keys.get(review["id"]))
+                return
         try:
             revalidate_sources(selected, config["bank_id"])
             proposal = build_observation_proposal(
                 candidate, selected, config["bank_id"]
             )
+            if guard is not None:
+                # 证据里可见的信号权重；分层落点写进 governance（不改 scope，不影响现有筛选）。
+                proposal["confidence_inputs"] = {**(proposal.get("confidence_inputs") or {}),
+                                                 "signal_weights": guard["independence"]["signal_weights"] if guard["independence"] else [],
+                                                 "independence_score": guard["independence"]["score"] if guard["independence"] else None,
+                                                 "write_guard": guard["action"]}
+                projects = sorted({row.get("project") for row in guard_locators if row.get("project")})
+                proposal["governance"] = {**derive_governance(proposal, source_projects=projects,
+                                                              source_hosts={row.get("host") for row in guard_locators if row.get("host")},
+                                                              config=governance),
+                                          "tier": guard["action"], "tier_basis": "write_guard"}
             prepared = prepare_publication(
                 repo,
                 proposal,
@@ -390,6 +501,7 @@ def main(
                 ),
                 config["owner_token"],
             )
+            resolved.add(review["id"])
             state["published"][review["id"]] = commit_publication(
                 repo,
                 prepared["publication_id"],
@@ -420,6 +532,16 @@ def main(
         if known is not None:
             counters["reused_reviews"] += 1
             settle(known, None)
+            continue
+        if use_scored:
+            payload = scored_payload(candidate)
+            if payload["precheck"]["hard_fail"] or payload["precheck"]["user_located"] == 0:
+                # 证据硬条件不过（或没有任何用户原话来源）：不送模型，直接不过并进复审队列。
+                result = scored.verdict(None if payload["precheck"]["hard_fail"] else {}, payload["precheck"], governance)
+                state["held"][candidate["id"]] = {"reason": "scored_precheck_failed", "verdict": result}
+                recheck[candidate["id"]] = scored.queue_entry(candidate, result, key)
+                continue
+            payloads.append(payload)
             continue
         payload = source_payload(candidate, source_map, config["bank_id"])
         if len(payload["sources"]) < 2:
@@ -468,6 +590,7 @@ def main(
             active_published=len(state["published"]),
             held_count=len(state["held"]),
             failed=len(state["errors"]),
+            unreviewed_count=len(state["unreviewed"]),
             updated_at=dt.datetime.now(dt.timezone.utc).isoformat(),
             **counters,
         )
@@ -521,6 +644,8 @@ def main(
         pool.shutdown(wait=False, cancel_futures=True)
     if cache_path is not None and touched:
         save_review_cache(cache_path, cache_entries, touched)
+    if queue_path is not None and (recheck or resolved):
+        save_review_queue(queue_path, recheck, resolved)
     progress()
     if paused is not None or (out_of_time and queue):
         state["status"] = "paused_budget" if paused is not None else "partial_time_budget"
@@ -547,6 +672,7 @@ def main(
                 "candidate_count": len(candidates),
                 "published": len(state["published"]),
                 "held": len(state["held"]),
+                "unreviewed": len(state["unreviewed"]),
                 "failed": len(state["errors"]),
                 **counters,
             },
@@ -568,6 +694,9 @@ if __name__ == "__main__":
     parser.add_argument("--run-seconds", type=float,
                         default=float(os.environ.get("EVOLVING_PROFILE_PUBLISH_RUN_SECONDS", "240")),
                         help="stop starting new reviews after this many seconds (exit 79); 0 means no limit")
+    parser.add_argument("--review-queue", default=str(DEFAULT_REVIEW_QUEUE),
+                        help="可复审队列文件（开关 review_recheck_queue 打开时写入）；空字符串关闭")
     args = parser.parse_args()
     main(args.disposition_path, args.source_map_path, args.config_path, args.output_dir,
-         review_cache=args.review_cache or None, run_seconds=args.run_seconds or None)
+         review_cache=args.review_cache or None, run_seconds=args.run_seconds or None,
+         review_queue=args.review_queue or None)
