@@ -441,6 +441,9 @@ def prepare_agent_process_context(args: dict) -> dict:
         policy = {**policy, 'required_scope': dict(args['primary_context'])}
     page = store.search_page(str(args.get('query') or ''), policy=policy, compatibility=compatibility, task_archetype=args.get('task_archetype'), primary_context=args.get('primary_context'), include_unverified=bool(args.get('include_unverified', True)), offset=int(args.get('offset') or 0), limit=int(args.get('limit') or 3))
     rows = page['records']
+    extra = _process_load_and_order(rows, args)
+    if extra:
+        rows = extra.pop('rows')
     profile = store.capability_profile(str(args.get('model_family') or 'unknown'), str(args.get('task_archetype') or 'other'), str(args.get('phase') or 'observe'), args.get('model_version'))
     intervention = compute_intervention(profile, {'complexity': args.get('complexity', 'normal')})
     hints = [{
@@ -448,8 +451,33 @@ def prepare_agent_process_context(args: dict) -> dict:
         'applicable_when': row.get('preconditions', []), 'avoid_when': row.get('counterevidence', []),
         'suggested_checks': row.get('verification_evidence', []), 'evidence_links': row.get('source_trace_ids', []),
         'confidence': row.get('maturity'), 'intervention_level': row.get('intervention_level', intervention['intervention_level']),
+        **{key: row[key] for key in ('load_class', 'fault_match', 'source_class') if key in row},
     } for row in rows]
-    return _process_reply({'schema': 'evolving-profile.agent-process-context.v1', 'status': 'prepared' if hints else 'no_candidate', 'returned_count': len(hints), 'hints': hints, 'total_count': page['total_count'], 'offset': page['offset'], 'page_size': page['page_size'], 'next_offset': page['next_offset'], 'relevance_audit': page['relevance_audit'], 'capability_profile': profile, 'intervention': intervention, 'automatic_injection': False, 'source': 'agent_process_memory'}, args)
+    reply = {'schema': 'evolving-profile.agent-process-context.v1', 'status': 'prepared' if hints else 'no_candidate', 'returned_count': len(hints), 'hints': hints, 'total_count': page['total_count'], 'offset': page['offset'], 'page_size': page['page_size'], 'next_offset': page['next_offset'], 'relevance_audit': page['relevance_audit'], 'capability_profile': profile, 'intervention': intervention, 'automatic_injection': False, 'source': 'agent_process_memory'}
+    reply.update(extra)
+    return _process_reply(reply, args)
+
+
+def _process_load_and_order(rows, args):
+    """H3 加载策略 + H9 冲突裁决顺序接进过程经验提示包。两个开关都关（默认）时返回 {}，回包逐字节不变。
+    H3：phase 为 recover/diagnose 时按故障时机挑排障经验（query 当故障现象），否则只给成功经验；被挑掉的条数如实报出。
+    H9：每条提示标 source_class（过程经验属 skill_preference），回包附裁决顺序，取舍仍交给模型。"""
+    from lib.process_load_policy import load_policy_enabled, select_for_load
+    from lib.process_conflict import conflict_order_enabled, ORDER
+    load_on, order_on = load_policy_enabled(), conflict_order_enabled()
+    if not (load_on or order_on):
+        return {}
+    out = {'rows': list(rows)}
+    if load_on:
+        moment = 'fault' if str(args.get('phase') or '') in {'recover', 'diagnose'} else 'task_start'
+        chosen = select_for_load(out['rows'], moment=moment, error_text=str(args.get('query') or ''), enabled=True)
+        out['load_policy'] = {'moment': moment, 'kept': len(chosen), 'held_back': len(out['rows']) - len(chosen),
+                              'note': '排障经验只在故障时给、成功经验在任务开始时给；被挑掉的仍可用 agent_recall 查到'}
+        out['rows'] = chosen
+    if order_on:
+        out['rows'] = [{**row, 'source_class': 'skill_preference'} for row in out['rows']]
+        out['conflict_order'] = {'order': list(ORDER), 'note': '与当前指令、安全/遗忘要求或本机实测冲突时，以排在前面的为准'}
+    return out
 
 
 def revalidate_agent_process_memory(args: dict) -> dict:
