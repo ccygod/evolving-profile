@@ -1,0 +1,46 @@
+{
+  "schema": "ep.eval-gate.v1",
+  "description": "记忆侧变更硬门禁（EP 7.0.0 M1 B9）。提交触及 protected_paths 时必须过记忆评测；路径相对仓库根，支持 * 通配。知识库侧的规则与检索配置走 knowledge_plane 的生效后自动回归，不在这里重复。",
+  "protected_paths": [
+    "config/recall-policy.json",
+    "config/route-registry.json",
+    "config/guidance-v1.json",
+    "config/memory-contract*.json",
+    "config/memory-access-policy*.json",
+    "config/eval-gate.json",
+    "host-adapter/recall.py",
+    "host-adapter/system_probe.py",
+    "host-adapter/guidance_entry.py",
+    "host-adapter/lib/memory_packet.py",
+    "host-adapter/lib/memory_policy.py",
+    "host-adapter/lib/memory_needs.py",
+    "host-adapter/lib/memory_envelope.py",
+    "host-adapter/lib/memory_router_v*.py",
+    "host-adapter/lib/recall_relevance.py",
+    "host-adapter/lib/recall_source_context.py",
+    "host-adapter/lib/relevance.py",
+    "host-adapter/lib/retrieval_quality.py",
+    "host-adapter/lib/admission_contract.py",
+    "host-adapter/lib/instruction_entry.py",
+    "guidance/memory_usage_instructions.py",
+    "guidance/host_contract.py"
+  ],
+  "ignore_paths": [
+    "*/test_*.py"
+  ],
+  "evaluation": {
+    "groups": ["anchor"],
+    "sample": {"groups": ["dev"], "size": 8, "seed": "ep-eval-gate-v1"},
+    "repeats": 3,
+    "baseline_label_prefer": "baseline",
+    "allow_read_errors": 0
+  },
+  "mechanical": {
+    "require_valid_bank": true,
+    "require_anchor_questions": true,
+    "tests": [
+      {"path": "guidance/test_llm_single_entry.py"}
+    ]
+  },
+  "insufficient_evidence": "warn"
+}
