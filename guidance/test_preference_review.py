@@ -201,7 +201,7 @@ def test_role_is_recovered_from_the_original_chunk_when_metadata_is_missing():
 
 def test_replay_counts_without_network():
     import replay_review_precheck as rp
-    memories = {"a1": _memory(quote="以后都用三线表"), "a2": _memory(quote="以后都用三线表吧", host="claude-code"),
+    memories = {"a1": _memory(quote="以后都用三线表"), "a2": _memory(quote="今后表格也用三线表", host="claude-code"),
                 "b1": _memory(role="assistant", kind="assistant_claim")}
     fetch = lambda mid: (memories.get(mid), None)
     reviews = {"a": {"support": "partial", "scope_ok": False, "conditions_preserved": True, "source_role_ok": True,
