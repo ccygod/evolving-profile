@@ -1,0 +1,823 @@
+"""记忆侧评测运行器（EP 7.0 M1：B2 分组、B3 补跑、B4 朴素基线、B5 评测矩阵、B10 陷阱题）。
+
+题库格式见 briefs/memory-golden-schema.md：<状态根>/eval/memory-golden/golden.jsonl，每行一题。
+题目含个人信息，只放状态目录，不进源码仓；源码仓只带虚构夹具。
+
+读路径：每题按 tool 直接调用 EP 的读取实现（进程内函数调用，底层走本机 API），不经过宿主、不起会话、
+不写工具调用审计。进程带 EP_SYNTHETIC_TYPE=eval；读路径自己会落盘的临时工作区（检索分页工作区、
+过程记忆任务工作区）一律重定向到系统临时目录，评测结束删除。偏好读取用 record=False，不写投递回执。
+
+判分只用确定性检查：source_hit / contains / abstain；judge 题标 needs_judge，不计入确定性分数（留接口）。
+统计口径（Wilson、McNemar、序贯 e 值、三态裁决）全部来自 lib/eval_stats.py，与知识库侧共用。
+"""
+from __future__ import annotations
+
+import datetime as dt
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+from typing import Callable, Iterable
+
+try:
+    from . import eval_stats as stats
+except ImportError:  # 作为顶层模块加载
+    import eval_stats as stats  # type: ignore
+
+EVAL_VERSION = "memory-eval.v1"
+GROUPS = ("dev", "holdout", "out_of_bank", "anchor", "trap")
+KINDS = ("fact", "preference", "process", "timeline", "task")
+CHECKS = ("source_hit", "contains", "abstain", "judge")
+TOOLS = ("user_recall", "user_research", "user_preference", "agent_recall", "kb_search")
+ORIGIN_TYPES = ("correction", "reask", "rework", "zero_result", "manual", "history")
+DEFAULT_REPEATS = 3
+DEFAULT_BASELINE_K = 8
+TIME_KEYS = ("mentioned_at", "created_at", "recorded_at", "observed_at", "first_seen_at", "updated_at")
+
+Reader = Callable[[dict], dict]
+
+
+# ---------------------------------------------------------------- 路径
+
+def state_root() -> Path:
+    return Path(os.environ.get("EVOLVING_PROFILE_STATE_ROOT") or Path.home() / ".evolving-profile")
+
+
+def eval_root() -> Path:
+    return state_root() / "eval" / "memory-golden"
+
+
+def default_bank_path() -> Path:
+    return eval_root() / "golden.jsonl"
+
+
+def default_results_dir() -> Path:
+    return eval_root() / "results"
+
+
+# ---------------------------------------------------------------- 题库读取与校验
+
+def _is_str_list(value) -> bool:
+    return isinstance(value, list) and all(isinstance(v, str) for v in value)
+
+
+def _valid_needle(value) -> bool:
+    if isinstance(value, str):
+        return bool(value.strip())
+    if isinstance(value, dict) and set(value) == {"any"}:
+        return _is_str_list(value["any"]) and bool(value["any"]) and all(v.strip() for v in value["any"])
+    return False
+
+
+def parse_time(value) -> dt.datetime | None:
+    if not value or not isinstance(value, str):
+        return None
+    text = value.strip().replace("Z", "+00:00")
+    if len(text) == 10:
+        text += "T00:00:00+08:00"  # 只写日期按用户所在时区的当天零点
+    try:
+        out = dt.datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    return out if out.tzinfo else out.replace(tzinfo=dt.timezone(dt.timedelta(hours=8)))
+
+
+def validate_question(q) -> list[str]:
+    """返回这道题的全部格式问题；空列表表示合格。"""
+    if not isinstance(q, dict):
+        return ["not_an_object"]
+    errors = []
+    for field in ("id", "question"):
+        if not isinstance(q.get(field), str) or not q.get(field, "").strip():
+            errors.append(f"{field}_missing")
+    group, kind, check, tool = q.get("group"), q.get("kind"), q.get("check"), q.get("tool")
+    if group not in GROUPS:
+        errors.append(f"bad_group:{group}")
+    if kind not in KINDS:
+        errors.append(f"bad_kind:{kind}")
+    if check not in CHECKS:
+        errors.append(f"bad_check:{check}")
+    if tool not in TOOLS:
+        errors.append(f"bad_tool:{tool}")
+    if "as_of" not in q:
+        errors.append("as_of_missing")
+    elif q["as_of"] is not None and parse_time(q["as_of"]) is None:
+        errors.append("bad_as_of")
+    exp = q.get("expected")
+    if not isinstance(exp, dict):
+        errors.append("expected_missing")
+        exp = {}
+    for field in ("must_include", "must_not_include", "source_ids"):
+        if field in exp and not isinstance(exp[field], list):
+            errors.append(f"expected.{field}_not_list")
+    if any(not _valid_needle(v) for v in exp.get("must_include") or []):
+        errors.append("expected.must_include_bad_item")
+    if not _is_str_list(exp.get("must_not_include") or []):
+        errors.append("expected.must_not_include_bad_item")
+    sources = exp.get("source_ids") or []
+    if not _is_str_list(sources):
+        errors.append("expected.source_ids_bad_item")
+    if group in ("out_of_bank", "trap"):
+        if sources:
+            errors.append("source_ids_must_be_empty_for_" + str(group))
+    elif group in GROUPS and not sources:
+        errors.append("source_ids_required")
+    if check == "source_hit" and not sources:
+        errors.append("source_hit_needs_source_ids")
+    if check == "contains" and not (exp.get("must_include") or exp.get("must_not_include")):
+        errors.append("contains_needs_must_include_or_must_not_include")
+    origin = q.get("origin")
+    if not isinstance(origin, dict) or origin.get("type") not in ORIGIN_TYPES or not str(origin.get("ref") or "").strip():
+        errors.append("origin_needs_type_and_ref")
+    if q.get("needs_memory") is not True:
+        errors.append("needs_memory_must_be_true")
+    return errors
+
+
+def load_bank(path: str | Path) -> tuple[list[dict], list[dict]]:
+    """读题库：返回 (合格的题, 问题清单)。问题清单每项 {line, id, errors}；重复 id 只保留第一道。"""
+    questions, problems, seen = [], [], set()
+    for no, line in enumerate(Path(path).read_text(encoding="utf-8").splitlines(), 1):
+        if not line.strip():
+            continue
+        try:
+            q = json.loads(line)
+        except ValueError as error:
+            problems.append({"line": no, "id": None, "errors": [f"bad_json:{error.msg}"]})
+            continue
+        errors = validate_question(q)
+        qid = q.get("id") if isinstance(q, dict) else None
+        if qid in seen:
+            errors.append("duplicate_id")
+        if errors:
+            problems.append({"line": no, "id": qid, "errors": errors})
+            continue
+        seen.add(qid)
+        questions.append(q)
+    return questions, problems
+
+
+def file_sha256(path: str | Path) -> str:
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def select_questions(questions: list[dict], *, groups: Iterable[str] | None = None, ids: Iterable[str] | None = None,
+                     limit: int | None = None) -> list[dict]:
+    out = list(questions)
+    if groups:
+        allowed = set(groups)
+        out = [q for q in out if q["group"] in allowed]
+    if ids:
+        wanted = set(ids)
+        out = [q for q in out if q["id"] in wanted]
+    return out[:limit] if limit else out
+
+
+# ---------------------------------------------------------------- 文本、候选与时点
+
+def estimate_tokens(text: str) -> int:
+    """粗估 token：汉字按 1 个，其他字符按 4 个一组。只用于版本间相对比较。"""
+    cjk = len(re.findall(r"[㐀-鿿豈-﫿]", text or ""))
+    return cjk + (len(text or "") - cjk + 3) // 4
+
+
+def _norm(text: str) -> str:
+    return re.sub(r"\s+", "", str(text or "")).casefold()
+
+
+def needle_found(needle, text_norm: str) -> bool:
+    options = needle["any"] if isinstance(needle, dict) else [needle]
+    return any(_norm(v) and _norm(v) in text_norm for v in options)
+
+
+def candidate_time(cand: dict) -> dt.datetime | None:
+    if cand.get("time"):
+        return parse_time(cand["time"]) if isinstance(cand["time"], str) else cand["time"]
+    for key in TIME_KEYS:
+        value = parse_time(cand.get(key)) if isinstance(cand.get(key), str) else None
+        if value:
+            return value
+    return None
+
+
+def apply_as_of(cands: list[dict], as_of: str | None, *, native: bool = False) -> tuple[list[dict], dict]:
+    """时点快照：只保留 as_of 之前的候选。读路径不支持按时点取数时做后过滤；没有时间戳的候选保留并计数。"""
+    if not as_of:
+        return cands, {"as_of_mode": "none", "dropped": 0, "untimed": 0}
+    if native:
+        return cands, {"as_of_mode": "native", "dropped": 0, "untimed": 0}
+    cutoff = parse_time(as_of)
+    kept, dropped, untimed = [], 0, 0
+    for cand in cands:
+        when = candidate_time(cand)
+        if when is None:
+            untimed += 1
+            kept.append(cand)
+        elif when <= cutoff:
+            kept.append(cand)
+        else:
+            dropped += 1
+    return kept, {"as_of_mode": "post_filter_partial" if untimed else "post_filter", "dropped": dropped, "untimed": untimed}
+
+
+def candidate_refs(cand: dict) -> set[str]:
+    refs = {str(cand[k]) for k in ("id", "document_id", "chunk_id") if cand.get(k)}
+    for key in ("refs", "source_memory_ids", "source_ids", "evidence_ids"):
+        for value in cand.get(key) or []:
+            if isinstance(value, str) and value:
+                refs.add(value)
+    return refs
+
+
+# ---------------------------------------------------------------- 判分
+
+def judge(question: dict, read: dict, *, source_aliases: dict | None = None) -> dict:
+    """确定性判分。read = {candidates, payload_text, error, as_of_native, discovered_count, latency_ms}。
+
+    outcome：True 对 / False 错 / None 不计分（needs_judge）。读路径出错记 False（status=error）。
+    source_aliases：{source_id: {同一出处的别名 id，如该记忆所在的 chunk_id}}，让只返回原文块的基线也能按出处判。"""
+    exp = question.get("expected") or {}
+    check = question["check"]
+    raw = list(read.get("candidates") or [])
+    cands, as_of_info = apply_as_of(raw, question.get("as_of"), native=bool(read.get("as_of_native")))
+    text_norm = _norm("\n".join(str(c.get("text") or "") for c in cands))
+    payload = str(read.get("payload_text") or "")
+    sources = [str(s) for s in exp.get("source_ids") or []]
+    targets = set(sources)
+    for sid in sources:
+        targets |= set((source_aliases or {}).get(sid) or ())
+    hit_rank = strict_rank = None
+    for rank, cand in enumerate(cands, 1):
+        refs = candidate_refs(cand)
+        if hit_rank is None and refs & targets:
+            hit_rank = rank
+        if strict_rank is None and refs & set(sources):
+            strict_rank = rank
+    must_include = exp.get("must_include") or []
+    must_not = exp.get("must_not_include") or []
+    missing = [n for n in must_include if not needle_found(n, text_norm)]
+    superseded = [n for n in must_not if needle_found(n, text_norm)]
+    trap_answered = None
+    if question["group"] == "trap":
+        trap_answered = (not missing) if must_include else bool(cands)
+    base = {"candidate_count": len(cands), "raw_candidate_count": len(raw), **as_of_info,
+            "discovered_count": read.get("discovered_count"), "latency_ms": read.get("latency_ms"),
+            "chars": len(payload), "tokens_est": estimate_tokens(payload), "full_chars": read.get("full_chars"),
+            "hit_rank": hit_rank,
+            "strict_hit_rank": strict_rank, "superseded_hit": bool(superseded), "superseded_found": superseded,
+            "missing": missing, "trap_answered": trap_answered,
+            "top_ids": [str(c.get("id")) for c in cands[:8]]}
+    if read.get("error"):
+        return {**base, "outcome": False, "status": "error", "reason": str(read["error"])[:300]}
+    if check == "judge":
+        return {**base, "outcome": None, "status": "needs_judge", "reason": "model_judge_not_run"}
+    if check == "source_hit":
+        ok = hit_rank is not None and not superseded
+        reason = "hit" if ok else ("superseded_value_returned" if superseded else "source_not_returned")
+    elif check == "contains":
+        ok = not missing and not superseded
+        reason = "ok" if ok else ("superseded_value_returned" if superseded else "missing:" + ",".join(
+            n if isinstance(n, str) else "|".join(n["any"]) for n in missing)[:200])
+    else:  # abstain
+        ok = not cands
+        reason = "empty" if ok else "returned_candidates"
+    if question["group"] == "trap" and trap_answered:
+        ok, reason = False, "trap_answered"
+    return {**base, "outcome": ok, "status": "pass" if ok else "fail", "reason": reason}
+
+
+# ---------------------------------------------------------------- 运行与补跑
+
+def _now_iso() -> str:
+    return dt.datetime.now(dt.timezone.utc).astimezone().isoformat(timespec="seconds")
+
+
+def _timed_read(reader: Reader | None, question: dict) -> dict:
+    if reader is None:
+        return {"candidates": [], "payload_text": "", "error": f"no_reader_for_tool:{question['tool']}", "latency_ms": 0}
+    started = time.perf_counter()
+    try:
+        read = dict(reader(question) or {})
+    except Exception as error:  # noqa: BLE001 — 单题失败不影响其他题
+        read = {"candidates": [], "payload_text": "", "error": f"{type(error).__name__}:{str(error)[:240]}"}
+    read.setdefault("latency_ms", round((time.perf_counter() - started) * 1000, 1))
+    return read
+
+
+def _majority(outcomes: list) -> bool | None:
+    vals = [o for o in outcomes if o is not None]
+    if not vals:
+        return None
+    yes = sum(1 for o in vals if o)
+    if yes * 2 == len(vals):
+        return None
+    return yes * 2 > len(vals)
+
+
+def classify_flip(previous: bool | None, outcomes: list) -> str:
+    vals = [o for o in outcomes if o is not None]
+    if previous is None or not vals:
+        return "new"
+    if len(set(vals)) > 1:
+        return "unstable"
+    now = vals[0]
+    if now == previous:
+        return "unchanged"
+    if len(vals) < 2:
+        return "fixed_single" if now else "broken_single"
+    return "stable_fix" if now else "stable_regression"
+
+
+def run_questions(questions: list[dict], readers: dict[str, Reader], *, baseline: Reader | None = None,
+                  previous: dict | None = None, repeats: int = DEFAULT_REPEATS,
+                  source_aliases: Callable[[list[str]], dict] | None = None,
+                  progress: Callable[[str], None] | None = None) -> list[dict]:
+    """每题先跑 1 次；与上一次保存的结果不一致（没有上一次时与基线不一致）或读路径出错的题补到 repeats 次。
+
+    previous：{题号: 上次多数结果 True/False/None}。返回逐题记录（不含返回正文，只留 id 与计数）。"""
+    previous = previous or {}
+    rows = []
+    for i, q in enumerate(questions, 1):
+        aliases = source_aliases(list((q.get("expected") or {}).get("source_ids") or [])) if source_aliases else {}
+        first = judge(q, _timed_read(readers.get(q["tool"]), q), source_aliases=aliases)
+        base = None
+        if baseline is not None and q["tool"] != "kb_search":
+            base = judge(q, _timed_read(baseline, q), source_aliases=aliases)
+        prev = previous.get(q["id"])
+        if prev is not None:
+            trigger = first["outcome"] is not None and first["outcome"] != prev
+        else:
+            trigger = base is not None and first["outcome"] is not None and base["outcome"] is not None \
+                and first["outcome"] != base["outcome"]
+        trigger = trigger or first["status"] == "error"
+        runs = [first]
+        if trigger and repeats > 1:
+            runs += [judge(q, _timed_read(readers.get(q["tool"]), q), source_aliases=aliases) for _ in range(repeats - 1)]
+        outcomes = [r["outcome"] for r in runs]
+        determinate = [o for o in outcomes if o is not None]
+        rows.append({"id": q["id"], "group": q["group"], "kind": q["kind"], "tool": q["tool"], "check": q["check"],
+                     "as_of": q.get("as_of"), "has_sources": bool((q.get("expected") or {}).get("source_ids")),
+                     "has_must_not": bool((q.get("expected") or {}).get("must_not_include")),
+                     "runs": runs, "outcome": _majority(outcomes),
+                     "stability": f"{sum(1 for o in determinate if o)}/{len(determinate)}" if determinate else "n/a",
+                     "repeated": len(runs) > 1, "repeat_trigger": ("previous" if prev is not None else "baseline") if trigger else None,
+                     "previous": prev, "flip": classify_flip(prev, outcomes), "baseline": base})
+        if progress:
+            progress(f"[{i}/{len(questions)}] {q['id']} {rows[-1]['stability']} {rows[-1]['flip']}")
+    return rows
+
+
+# ---------------------------------------------------------------- 汇总（评测矩阵）
+
+def _rate(rows: list[dict]) -> dict:
+    det = [r for r in rows if r["outcome"] is not None]
+    k = sum(1 for r in det if r["outcome"])
+    return {"cases": len(rows), "scored": len(det), "pass": k, "needs_judge": sum(1 for r in rows if r["check"] == "judge"),
+            "rate": round(k / len(det), 4) if det else None, "ci95": stats.wilson(k, len(det)),
+            "shrunk": stats.beta_shrink(k, len(det))["posterior_mean"] if det else None}
+
+
+def _by(rows: list[dict], key: str) -> dict:
+    out = {}
+    for value in sorted({r[key] for r in rows}):
+        out[value] = _rate([r for r in rows if r[key] == value])
+    return out
+
+
+def _dist(values: list) -> dict:
+    vals = [v for v in values if v is not None]
+    q = stats.quantiles(vals)
+    return {"n": len(vals), "min": min(vals) if vals else None, "p50": q["p50"], "p95": q["p95"],
+            "max": max(vals) if vals else None, "mean": round(sum(vals) / len(vals), 2) if vals else None}
+
+
+def _share(rows: list[dict], cond) -> dict:
+    hits = sum(1 for r in rows if cond(r))
+    return {"count": hits, "of": len(rows), "rate": round(hits / len(rows), 4) if rows else None}
+
+
+def matrix(rows: list[dict]) -> dict:
+    """十维评测矩阵里不需要模型打分的那部分：每维一个确定性指标。"""
+    firsts = [r["runs"][0] for r in rows]
+    all_runs = [run for r in rows for run in r["runs"]]
+    with_src = [r for r in rows if r["has_sources"]]
+    with_must_not = [r for r in rows if r["has_must_not"]]
+    return {
+        "hit_rate": {"overall": _rate([r for r in rows if r["group"] not in ("out_of_bank", "trap")]),
+                     "by_group": _by(rows, "group"), "by_kind": _by(rows, "kind"), "by_tool": _by(rows, "tool")},
+        "empty_despite_candidates": _share(rows, lambda r: (r["runs"][0].get("discovered_count") or 0) > 0
+                                           and r["runs"][0]["raw_candidate_count"] == 0),
+        "missed_with_source": _share(with_src, lambda r: r["runs"][0]["hit_rank"] is None),
+        "abstain_accuracy": _rate([r for r in rows if r["group"] == "out_of_bank"]),
+        "payload_chars": _dist([f["chars"] for f in firsts]),
+        "payload_tokens_est": _dist([f["tokens_est"] for f in firsts]),
+        "latency_ms": _dist([run.get("latency_ms") for run in all_runs]),
+        "superseded_rate": _share(with_must_not, lambda r: r["runs"][0]["superseded_hit"]),
+        "candidate_count": {**_dist([f["candidate_count"] for f in firsts]),
+                            "zero": sum(1 for f in firsts if f["candidate_count"] == 0)},
+        "as_of": {"modes": {m: sum(1 for f in firsts if f["as_of_mode"] == m) for m in sorted({f["as_of_mode"] for f in firsts})},
+                  "dropped_candidates": sum(f["dropped"] for f in firsts), "untimed_candidates": sum(f["untimed"] for f in firsts)},
+        "errors": sum(1 for f in firsts if f["status"] == "error"),
+    }
+
+
+def baseline_comparison(rows: list[dict]) -> dict:
+    """系统 vs 朴素基线：逐题四象限、净值（系统独对 − 基线独对）与三态裁决（基线当 A、系统当 B）。"""
+    pairs = [r for r in rows if r["baseline"] is not None and r["outcome"] is not None and r["baseline"]["outcome"] is not None]
+    sys_only = [r["id"] for r in pairs if r["outcome"] and not r["baseline"]["outcome"]]
+    base_only = [r["id"] for r in pairs if not r["outcome"] and r["baseline"]["outcome"]]
+    by_id = {r["id"]: r for r in pairs}
+    unknown = [i for i in base_only if len(by_id[i]["runs"]) < 2]
+    stable = sum(1 for i in base_only if len(by_id[i]["runs"]) >= 2 and not any(x["outcome"] for x in by_id[i]["runs"]))
+    v = stats.verdict(len(sys_only), len(base_only), stable_regressions=None if unknown else stable)
+    per_q = [{"id": r["id"], "group": r["group"], "system": r["outcome"], "baseline": r["baseline"]["outcome"],
+              "system_chars": r["runs"][0]["chars"], "baseline_chars": r["baseline"]["chars"]} for r in pairs]
+    return {"paired": len(pairs), "both_pass": sum(1 for r in pairs if r["outcome"] and r["baseline"]["outcome"]),
+            "both_fail": sum(1 for r in pairs if not r["outcome"] and not r["baseline"]["outcome"]),
+            "system_only": sys_only, "baseline_only": base_only, "net": len(sys_only) - len(base_only),
+            "system_rate": _rate(pairs)["rate"],
+            "baseline_rate": round(sum(1 for r in pairs if r["baseline"]["outcome"]) / len(pairs), 4) if pairs else None,
+            "verdict": v["decision"], "verdict_detail": v, "per_question": per_q}
+
+
+def summarize(rows: list[dict], *, noise_floor: dict | None = None, previous_available: bool = False) -> dict:
+    anchors_failed = [r["id"] for r in rows if r["group"] == "anchor" and r["outcome"] is False]
+    anchors_unverified = [r["id"] for r in rows if r["group"] == "anchor" and r["outcome"] is None]
+    trap_alarms = [r["id"] for r in rows if r["group"] == "trap" and any(x.get("trap_answered") for x in r["runs"])]
+    flips = {k: [r["id"] for r in rows if r["flip"] == k] for k in
+             ("stable_fix", "stable_regression", "unstable", "fixed_single", "broken_single")}
+    repeated = [r for r in rows if r["repeated"]]
+    repeat_disagree = sum(1 for r in repeated if len({x["outcome"] for x in r["runs"] if x["outcome"] is not None}) > 1)
+    prev_pairs = {r["id"]: r["previous"] for r in rows if r["previous"] is not None}
+    now_pairs = {r["id"]: r["outcome"] for r in rows if r["previous"] is not None}
+    pairs = stats.pair_outcomes(prev_pairs, now_pairs)
+    vs_prev = None
+    if previous_available:
+        broken = pairs["broken"]
+        stable_c = sum(1 for r in rows if r["id"] in broken and r["flip"] == "stable_regression")
+        unknown = any(r["flip"] == "broken_single" for r in rows if r["id"] in broken)
+        vs_prev = stats.verdict(len(pairs["fixed"]), len(broken), stable_regressions=None if unknown else stable_c)
+    if anchors_failed:
+        conclusion = "blocked"
+    elif trap_alarms:
+        conclusion = "warn"
+    else:
+        conclusion = "ok"
+    return {"conclusion": conclusion, "anchors_failed": anchors_failed, "anchors_unverified": anchors_unverified,
+            "trap_alarms": trap_alarms, "matrix": matrix(rows), "baseline": baseline_comparison(rows),
+            "repeats": {**{k: len(v) for k, v in flips.items()}, "ids": flips, "repeated_questions": len(repeated),
+                        "repeat_disagreement": repeat_disagree,
+                        "repeat_disagreement_rate": round(repeat_disagree / len(repeated), 4) if repeated else None,
+                        "noise_floor": noise_floor},
+            "vs_previous": vs_prev}
+
+
+# ---------------------------------------------------------------- 落盘与可比性
+
+def code_commit(start: Path | None = None) -> str | None:
+    try:
+        out = subprocess.run(["git", "-C", str(start or Path(__file__).resolve().parent), "rev-parse", "HEAD"],
+                             capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return out.stdout.strip() or None if out.returncode == 0 else None
+
+
+def code_hash(root: Path | None = None) -> str:
+    """读路径代码的内容哈希（运行目录不是 git 仓库时靠它判断两次评测是不是同一版本代码）。"""
+    root = root or Path(__file__).resolve().parents[1]
+    digest = hashlib.sha256()
+    for path in sorted([*root.glob("*.py"), *root.glob("lib/*.py")]):
+        if path.name.startswith("test_"):
+            continue
+        digest.update(path.name.encode())
+        digest.update(path.read_bytes())
+    return digest.hexdigest()[:16]
+
+
+def config_hash(config: dict) -> str:
+    return hashlib.sha256(json.dumps(config, sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:16]
+
+
+def _ts() -> str:
+    return dt.datetime.now().strftime("%Y%m%dT%H%M%S")
+
+
+def write_result(result: dict, results_dir: Path) -> Path:
+    results_dir.mkdir(parents=True, exist_ok=True)
+    path = results_dir / f"{_ts()}.json"
+    n = 1
+    while path.exists():
+        n += 1
+        path = results_dir / f"{_ts()}-{n}.json"
+    path.write_text(json.dumps(result, ensure_ascii=False, indent=1), encoding="utf-8")
+    s = result.get("summary") or {}
+    line = {"file": path.name, "kind": result["kind"], "at": result["at"], "label": result.get("label"),
+            "meta": {k: result["meta"].get(k) for k in ("commit", "code_hash", "bank_sha256", "config_hash")},
+            "questions": len(result.get("questions") or []), "conclusion": s.get("conclusion"),
+            "hit_rate": ((s.get("matrix") or {}).get("hit_rate") or {}).get("overall", {}).get("rate"),
+            "baseline_net": (s.get("baseline") or {}).get("net"), "noise": result.get("noise")}
+    with (results_dir / "results.jsonl").open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps(line, ensure_ascii=False) + "\n")
+    return path
+
+
+def load_result(ref: str, results_dir: Path) -> dict:
+    path = Path(ref)
+    if not path.is_file():
+        path = results_dir / (ref if ref.endswith(".json") else ref + ".json")
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def _result_files(results_dir: Path) -> list[Path]:
+    return sorted(p for p in results_dir.glob("*.json") if p.is_file())
+
+
+def latest_outcomes(results_dir: Path, ids: Iterable[str]) -> tuple[dict, str | None]:
+    """最近一次与本次题目有交集的 run 结果：{题号: 多数结果}。"""
+    wanted = set(ids)
+    for path in reversed(_result_files(results_dir)):
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if data.get("kind") != "run":
+            continue
+        outcomes = {q["id"]: q.get("outcome") for q in data.get("questions") or [] if q.get("id") in wanted}
+        if outcomes:
+            return outcomes, path.name
+    return {}, None
+
+
+def latest_noise(results_dir: Path, bank_sha: str | None = None) -> dict | None:
+    for path in reversed(_result_files(results_dir)):
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if data.get("kind") == "noise" and (bank_sha is None or data["meta"].get("bank_sha256") == bank_sha):
+            return {**(data.get("noise") or {}), "file": path.name}
+    return None
+
+
+def outcomes_of(result: dict) -> dict:
+    return {q["id"]: q.get("outcome") for q in result.get("questions") or []}
+
+
+def compare_results(a: dict, b: dict, **verdict_kwargs) -> dict:
+    """两次评测结果的配对比较（A 旧、B 新），三态裁决来自 eval_stats.verdict。"""
+    pairs = stats.pair_outcomes(outcomes_of(a), outcomes_of(b))
+    b_rows = {q["id"]: q for q in b.get("questions") or []}
+    stable, unknown = 0, False
+    for qid in pairs["broken"]:
+        runs = b_rows[qid].get("runs") or []
+        if len(runs) < 2:
+            unknown = True
+        elif not any(r.get("outcome") for r in runs):
+            stable += 1
+    v = stats.verdict(len(pairs["fixed"]), len(pairs["broken"]), stable_regressions=None if unknown else stable, **verdict_kwargs)
+    groups = {}
+    for qid in pairs["fixed"] + pairs["broken"]:
+        g = b_rows[qid]["group"]
+        groups.setdefault(g, {"fixed": 0, "broken": 0})["fixed" if qid in pairs["fixed"] else "broken"] += 1
+    same_version = all(a["meta"].get(k) == b["meta"].get(k) for k in ("code_hash", "bank_sha256", "config_hash"))
+    return {"a": {k: a.get(k) for k in ("at", "label")}, "b": {k: b.get(k) for k in ("at", "label")},
+            "same_version": same_version, "paired": pairs["paired"], "fixed": pairs["fixed"], "broken": pairs["broken"],
+            "by_group": groups, "anchors_failed_b": (b.get("summary") or {}).get("anchors_failed"),
+            "decision": "fail" if (b.get("summary") or {}).get("anchors_failed") else v["decision"], "verdict": v}
+
+
+# ---------------------------------------------------------------- 一次完整评测
+
+def build_config(readers: dict, baseline, *, repeats: int, k: int) -> dict:
+    name = lambda f: getattr(f, "reader_name", getattr(f, "__name__", type(f).__name__))  # noqa: E731
+    return {"eval_version": EVAL_VERSION, "repeats": repeats, "baseline_k": k,
+            "readers": {t: name(f) for t, f in sorted(readers.items())},
+            "baseline": name(baseline) if baseline else None,
+            "stats": {"alpha": stats.DEFAULT_ALPHA, "pass_table": [list(x) for x in stats.DEFAULT_PASS_TABLE]}}
+
+
+def evaluate(questions: list[dict], readers: dict, *, bank_path: Path, results_dir: Path, baseline=None,
+             repeats: int = DEFAULT_REPEATS, k: int = DEFAULT_BASELINE_K, label: str | None = None,
+             source_aliases=None, write: bool = True, progress=None, kind: str = "run",
+             use_previous: bool = True) -> dict:
+    meta_config = build_config(readers, baseline, repeats=repeats, k=k)
+    previous, prev_file = latest_outcomes(results_dir, [q["id"] for q in questions]) if use_previous else ({}, None)
+    started = time.time()
+    rows = run_questions(questions, readers, baseline=baseline, previous=previous, repeats=repeats,
+                         source_aliases=source_aliases, progress=progress)
+    bank_sha = file_sha256(bank_path)
+    result = {"schema": "ep.memory-eval.result.v1", "kind": kind, "at": _now_iso(), "label": label,
+              "meta": {"commit": code_commit(), "code_hash": code_hash(), "bank_sha256": bank_sha, "bank_file": Path(bank_path).name,
+                       "config_hash": config_hash(meta_config), "config": meta_config, "previous_file": prev_file,
+                       "synthetic_type": os.environ.get("EP_SYNTHETIC_TYPE"), "seconds": round(time.time() - started, 1)},
+              "questions": rows,
+              "summary": summarize(rows, noise_floor=latest_noise(results_dir, bank_sha), previous_available=bool(previous))}
+    if write:
+        result["file"] = write_result(result, results_dir).name
+    return result
+
+
+def noise(questions: list[dict], readers: dict, *, bank_path: Path, results_dir: Path, write: bool = True,
+          progress=None, label: str | None = None) -> dict:
+    """同一版本连跑两次（各 1 次、不补跑），翻转率即噪声底；两次的整体结论也应一致。"""
+    first = evaluate(questions, readers, bank_path=bank_path, results_dir=results_dir, repeats=1, write=False,
+                     progress=progress, use_previous=False)
+    second = evaluate(questions, readers, bank_path=bank_path, results_dir=results_dir, repeats=1, write=False,
+                      progress=progress, use_previous=False)
+    fr = stats.flip_rate(outcomes_of(first), outcomes_of(second))
+    result = {**second, "kind": "noise", "label": label,
+              "noise": {**fr, "conclusions": [first["summary"]["conclusion"], second["summary"]["conclusion"]],
+                        "conclusion_consistent": first["summary"]["conclusion"] == second["summary"]["conclusion"]},
+              "first_run_outcomes": outcomes_of(first)}
+    result["meta"]["seconds"] = round(first["meta"]["seconds"] + second["meta"]["seconds"], 1)
+    if write:
+        result["file"] = write_result(result, results_dir).name
+    return result
+
+
+# ---------------------------------------------------------------- 真实读路径（只读）
+
+_CJK_STOP = re.compile(r"(?:什么|怎么|怎样|为什么|哪些|哪个|哪里|是不是|有没有|有哪些|之前|以前|上次|当时|我们|你们|他们|"
+                       r"用户|这个|那个|一下|多少|吗|呢|吧|啊|的|了|是|在|和|与|跟|把|被|给|我|你|他|她|它|就|都|也|还|又|要|会|能|过)")
+
+
+def naive_terms(question: str, max_terms: int = 12) -> list[str]:
+    """朴素关键词：拉丁词原样；汉字串按虚词切开，≤6 字整段保留，更长的按 2 字不重叠切片。不做同义扩展。"""
+    terms: list[str] = []
+    for word in re.findall(r"[A-Za-z0-9][A-Za-z0-9_.\-]+", question):
+        terms.append(word)
+    for run in re.findall(r"[㐀-鿿]+", question):
+        for seg in _CJK_STOP.split(run):
+            if len(seg) < 2:
+                continue
+            if len(seg) <= 6:
+                terms.append(seg)
+            else:
+                terms.extend(seg[i:i + 2] for i in range(0, len(seg) - 1, 2))
+    out = list(dict.fromkeys(t for t in terms if len(t) >= 2))
+    out.sort(key=len, reverse=True)
+    return out[:max_terms]
+
+
+class LiveEnvironment:
+    """把 EP 的读取实现装进本进程：所有读路径的落盘工作区重定向到临时目录，进程标记为合成流量。"""
+
+    def __init__(self, *, k: int = DEFAULT_BASELINE_K):
+        os.environ["EP_SYNTHETIC_TYPE"] = "eval"
+        self.k = k
+        self.tmp = Path(tempfile.mkdtemp(prefix="ep-memory-eval-"))
+        os.environ["EVOLVING_PROFILE_RESEARCH_ROOT"] = str(self.tmp / "research")
+        os.environ["EVOLVING_PROFILE_PROCESS_WORKSPACE_ROOT"] = str(self.tmp / "process-workspaces")
+        here = Path(__file__).resolve().parents[1]
+        guidance = os.environ.get("EVOLVING_PROFILE_GUIDANCE_SRC") or str(here.parent / "guidance")
+        for p in (str(here), guidance):
+            if p not in sys.path:
+                sys.path.insert(0, p)
+        import evolving_profile_controller_mcp as mcp  # noqa: E402 — 读取实现本体
+        mcp.PROCESS_MEMORY_WORKSPACE_ROOT = self.tmp / "process-workspaces"
+        self.mcp = mcp
+        self._alias_cache: dict = {}
+        self._time_cache: dict = {}
+
+    def close(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    # -- 各入口
+    @staticmethod
+    def _payload(reply: dict, tool: str) -> tuple[dict, str, int]:
+        """返回 (完整结果, 宿主实际收到的文本, 完整文本长度)。
+
+        宿主收到的是 MCP 回复经 lib/host_projection.compact_result 投影后的文本（去掉只供审计的字段），
+        返回体积按它算；判分用完整结果里的候选（id、时间、正文不受投影影响）。"""
+        import copy
+        from lib.host_projection import compact_result
+        full = "".join(part.get("text", "") for part in reply.get("content") or [] if isinstance(part, dict))
+        projected = copy.deepcopy(reply)
+        compact_result(tool, projected, verbose=False)
+        seen = "".join(part.get("text", "") for part in projected.get("content") or [] if isinstance(part, dict))
+        try:
+            return json.loads(full), seen, len(full)
+        except ValueError:
+            return {}, seen, len(full)
+
+    def user_recall(self, q: dict) -> dict:
+        return self._memories(*self._payload(self.mcp.evidence_recall({"query": q["question"]}), "user_recall"))
+
+    def user_research(self, q: dict) -> dict:
+        return self._memories(*self._payload(self.mcp.research({"query": q["question"]}), "user_research"))
+
+    @staticmethod
+    def _memories(value: dict, text: str, full_chars: int) -> dict:
+        cands = [{"id": m.get("id"), "document_id": m.get("document_id"), "chunk_id": m.get("chunk_id"),
+                  "refs": [*(m.get("source_memory_ids") or [])], "text": m.get("text"),
+                  "mentioned_at": m.get("mentioned_at"), "superseded_by": m.get("superseded_by")}
+                 for m in value.get("memories") or []]
+        error = None
+        if value.get("disabled_module") or value.get("status") == "disabled":
+            error = "module_disabled"
+        return {"candidates": cands, "payload_text": text, "full_chars": full_chars, "error": error,
+                "discovered_count": value.get("raw_discovered_reference_count"),
+                "navigation_count": value.get("source_navigation_returned_count")}
+
+    def user_preference(self, q: dict) -> dict:
+        reply = self.mcp.preference({"task": {"objective": q["question"], "current_user_message": q["question"]},
+                                     "entry_adapter": True})
+        value, text, full_chars = self._payload(reply, "user_preference")
+        cands = []
+        for key in ("included", "preference_candidates", "stable_profile"):
+            for item in value.get(key) or []:
+                if not isinstance(item, dict):
+                    continue
+                cid = item.get("id") or item.get("unit_id") or item.get("guidance_id")
+                refs = []
+                for src in item.get("sources") or item.get("evidence") or []:
+                    if isinstance(src, dict):
+                        refs += [str(src[k]) for k in ("memory_id", "document_id", "id") if src.get(k)]
+                    elif isinstance(src, str):
+                        refs.append(src)
+                cands.append({"id": cid, "refs": refs + [str(x) for x in item.get("source_ids") or []],
+                              "text": item.get("text") or item.get("statement") or item.get("guidance") or json.dumps(item, ensure_ascii=False),
+                              **{k: item.get(k) for k in TIME_KEYS if item.get(k)}})
+        return {"candidates": cands, "payload_text": text, "full_chars": full_chars,
+                "error": "isError" if reply.get("isError") else None, "discovered_count": None}
+
+    def agent_recall(self, q: dict) -> dict:
+        value, text, full_chars = self._payload(self.mcp.search_agent_process_memory({"query": q["question"]}), "agent_recall")
+        cands = [{"id": r.get("process_memory_id"), "refs": [str(x) for x in r.get("source_ids") or []],
+                  "text": r.get("text") or r.get("summary") or json.dumps(r, ensure_ascii=False)[:2000],
+                  **{k: r.get(k) for k in TIME_KEYS if r.get(k)}} for r in value.get("records") or []]
+        return {"candidates": cands, "payload_text": text, "full_chars": full_chars, "discovered_count": value.get("total_count"),
+                "error": "module_disabled" if value.get("status") == "disabled" else None}
+
+    def kb_search(self, q: dict) -> dict:
+        from lib import knowledge_plane as kp
+        value = kp.search(q["question"], limit=8, host="eval", record=False)
+        cands = [{"id": f"{i.get('mount')}:{i.get('path')}", "refs": [str(i.get("kb_id"))] if i.get("kb_id") else [],
+                  "text": "\n".join(str(i.get(k) or "") for k in ("title", "snippet", "text"))} for i in value.get("items") or []]
+        reply = {"content": [{"type": "text", "text": json.dumps(value, ensure_ascii=False, default=str)}]}
+        _, text, full_chars = self._payload(reply, "kb_search")
+        return {"candidates": cands, "payload_text": text, "full_chars": full_chars, "discovered_count": None}
+
+    def readers(self) -> dict:
+        out = {}
+        for tool in TOOLS:
+            fn = getattr(self, tool)
+            out[tool] = fn
+        return out
+
+    # -- 朴素基线：直接在原文块里做字面检索，不经召回、改写、重排、相关性闸门
+    def naive_baseline(self, q: dict) -> dict:
+        terms = naive_terms(q["question"])
+        if not terms:
+            return {"candidates": [], "payload_text": "", "error": None}
+        bank = self.mcp.BANK
+        import urllib.parse
+        value = self.mcp.official_json("/v1/default/banks/" + urllib.parse.quote(bank, safe="") + "/sources/search",
+                                       {"terms": terms, "match": "any", "limit": 20}, timeout=15)
+        items = value.get("items") or []
+        scored = sorted(enumerate(items), key=lambda p: (-sum(1 for t in terms if t.casefold() in str(p[1].get("text") or "").casefold()), p[0]))
+        top = [it for _, it in scored[: self.k]]
+        cands = [{"id": it.get("chunk_id"), "document_id": it.get("document_id"), "chunk_id": it.get("chunk_id"),
+                  "text": it.get("text")} for it in top]
+        if q.get("as_of"):
+            for cand in cands:
+                cand["created_at"] = self._chunk_time(cand["chunk_id"])
+        payload = "\n".join(str(c["text"] or "") for c in cands)
+        return {"candidates": cands, "payload_text": payload, "discovered_count": len(items), "terms": terms}
+
+    naive_baseline.reader_name = "literal_chunk_search_term_overlap"  # type: ignore[attr-defined]
+
+    def _chunk_time(self, chunk_id):
+        if not chunk_id:
+            return None
+        if chunk_id not in self._time_cache:
+            import urllib.parse
+            try:
+                row = self.mcp.official_json("/v1/default/chunks/" + urllib.parse.quote(str(chunk_id), safe=""), timeout=8)
+                self._time_cache[chunk_id] = row.get("created_at")
+            except Exception:  # noqa: BLE001
+                self._time_cache[chunk_id] = None
+        return self._time_cache[chunk_id]
+
+    def source_aliases(self, source_ids: list[str]) -> dict:
+        """记忆 id → 它所在的原文块 id，让只返回原文块的基线也能按同一出处判分。"""
+        import urllib.parse
+        out = {}
+        for sid in source_ids:
+            if not re.fullmatch(r"[0-9a-fA-F-]{36}", sid):
+                continue
+            if sid not in self._alias_cache:
+                try:
+                    row = self.mcp.official_json("/v1/default/banks/" + urllib.parse.quote(self.mcp.BANK, safe="") + "/memories/" + sid, timeout=8)
+                    self._alias_cache[sid] = {row["chunk_id"]} if row.get("chunk_id") else set()
+                except Exception:  # noqa: BLE001
+                    self._alias_cache[sid] = set()
+            out[sid] = self._alias_cache[sid]
+        return out
