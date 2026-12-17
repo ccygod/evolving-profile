@@ -3110,6 +3110,23 @@ def _guide_read_recently(host: str, check_id: str | None) -> bool:
     return False
 
 
+def _flywheel_gate(cfg: dict, root: Path, old_body: str, new_body: str) -> dict | None:
+    """J4：规则修订合入前的机械检查。开关 flywheel.gate_enabled 默认关：关着时照跑、只把结果挂在 evidence 里，不拦；
+    检查器自身出错一律放行（返回 None），不能因为检查代码的问题拦住提案。"""
+    try:
+        try:
+            from . import flywheel_gate as fg
+        except ImportError:
+            import flywheel_gate as fg  # type: ignore
+        known_rules = set(_meta_doc_rules(cfg))
+        known_kb = {r[0] for r in _db().execute("SELECT kb_id FROM docs WHERE kb_id IS NOT NULL")}
+        known_notes = {n.get("id") for n in _read_jsonl(root / NOTES_LOG, 50000) if n.get("id")}
+        return fg.mechanical_check(old_body, new_body, cfg, known_rules=known_rules, known_kb=known_kb, known_notes=known_notes)
+    except Exception as error:
+        audit("write", "mechanical_check_error", error=str(error)[:200])
+        return None
+
+
 def _gov():
     """治理层（lib/kb_governance.py）：懒加载，加载失败时知识平面照常工作。"""
     try:
@@ -3164,6 +3181,12 @@ def _propose(title: str, body: str, host: str = "console", target_kb_id: str | N
                 raise ValueError(f"rule_budget_exceeded:这份文档现行 {live_before} 条，上限 {budget} 条。新增一条必须在同一批里合并（MERGE）或停用（DEPRECATE）一条："
                                  "先看规则台账里长期没有信号、已被工具层替代或回放不再复现的条目。")
             evidence["live_rules"] = {"before": live_before, "after": live_after, "budget": budget or None}
+            gate = _flywheel_gate(cfg, root, target_body, body)
+            if gate:
+                evidence["mechanical_check"] = {"ok": gate["ok"], "enforced": gate["enforced"], "failures": gate["failures"]}
+                if gate["blocked"]:
+                    audit("write", "mechanical_check_refused", host=host, target=target_kb_id, failures=gate["failures"])
+                    raise ValueError("mechanical_check_failed:机械检查未通过，修订不合入：" + "；".join(gate["failures"]))
             _explain_rationale = rationale
             sources = list(sources or []) + [f"patch: {'; '.join(patch_notes)}", f"rationale: {rationale[:300]}"]
     elif ops:
@@ -4084,6 +4107,7 @@ def rule_ledger(days: int = 180) -> dict:
         rules[rid] = {"rule": rid, "doc": kb_id, "kind": lab.get("kind") or "unlabeled",
                       "origin_model": lab.get("origin_model") or "", "origin_case": lab.get("origin_case") or "",
                       "note": lab.get("note") or "", "harmful": 0.0, "helpful": 0, "last_signal": "",
+                      **{k: lab[k] for k in ("reason", "scope", "last_replay", "last_verified_at", "expires_at", "status", "control") if k in lab},
                       "replay_cases": len(mine),
                       "replay_verified": sum(1 for v in got if v["verdict"] == "verified"),
                       "replay_unreproduced": sum(1 for v in got if v["verdict"] == "unreproduced"),
@@ -4150,13 +4174,15 @@ def _replay_verdicts() -> dict:
         else:
             verdict = "not_fixed"
         out[row["case"]] = {"verdict": verdict, "at": row.get("at"), "runs": row.get("runs"), "model": row.get("model"),
-                            "a_fail": a["fail"], "b_fail": b["fail"]}
+                            "a_fail": a["fail"], "b_fail": b["fail"], "a_state": row.get("a_state") or ""}
     return out
 
 
 def ledger_label(rule: str, kind: str, origin_model: str = "", origin_case: str = "", note: str = "",
-                 host: str = "console") -> dict:
-    """给一条元认知条目打标签（类别 / 出生模型 / 起源案例）。只写标签文件，不动条目正文。"""
+                 host: str = "console", card: dict | None = None) -> dict:
+    """给一条元认知条目打标签（类别 / 出生模型 / 起源案例）。只写标签文件，不动条目正文。
+    card（J1 规则卡，可选）：reason / scope / last_replay / last_verified_at / expires_at / status / control，
+    校验后合并进该条；不给 card 时，台账里该条已有的卡片字段原样保留（不会被重新打标签冲掉）。"""
     cfg = load_config()
     if host not in ((cfg.get("routing") or {}).get("allowed_hosts") or []):
         raise ValueError(f"host_not_allowed:{host}")
@@ -4173,9 +4199,19 @@ def ledger_label(rule: str, kind: str, origin_model: str = "", origin_case: str 
     except (OSError, ValueError):
         data = {"schema": "kb-rule-ledger.v1", "rules": {}}
     before = f.read_text(encoding="utf-8") if f.exists() else None
-    data.setdefault("rules", {})[rule] = {k: v for k, v in {"kind": kind, "origin_model": origin_model.strip()[:60],
-                                         "origin_case": origin_case.strip()[:120], "note": note.strip()[:200],
-                                         "labeled_at": _now(), "labeled_by": host}.items() if v}
+    base_entry = {k: v for k, v in {"kind": kind, "origin_model": origin_model.strip()[:60],
+                                    "origin_case": origin_case.strip()[:120], "note": note.strip()[:200],
+                                    "labeled_at": _now(), "labeled_by": host}.items() if v}
+    old = (data.get("rules") or {}).get(rule) or {}
+    kept = {k: old[k] for k in ("reason", "scope", "last_replay", "last_verified_at", "expires_at", "status", "control") if k in old}
+    entry = {**kept, **base_entry}
+    if card:
+        try:
+            from . import flywheel_card as _fc
+        except ImportError:
+            import flywheel_card as _fc  # type: ignore
+        entry = _fc.merge_card_update(entry, card)
+    data.setdefault("rules", {})[rule] = entry
     f.parent.mkdir(parents=True, exist_ok=True)
     f.write_text(json.dumps(data, ensure_ascii=False, indent=1, sort_keys=True) + "\n", encoding="utf-8")
     ok, commit, log = _commit(root, [LEDGER_PATH], f"kb(ledger): {rule} {kind}", host=host)
