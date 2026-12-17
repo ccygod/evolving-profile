@@ -2781,6 +2781,40 @@
         "effect_of_flipping": "打开后适配器进程用过一次就常驻约 1 GB（空闲 5 分钟释放，Python 不一定还给系统），每次过程检索省约 0.7 秒",
         "note": "默认关的理由：每个会话（含短命子智能体）各起一个适配器进程，开了会按进程数叠加 1 GB；索引文件频繁重写时缓存也频繁失效。调用方 agent_process_scenario_followup 只读不改索引"
       }
+    },
+    {
+      "id": "midtask_subagent_scope",
+      "name": "任务恢复检查点只展开主会话自己的操作",
+      "category": "注入路径",
+      "kind": "data_contract",
+      "judgement": "给信息",
+      "compensates": "Claude Code 子智能体的工具调用带着父会话的 session_id，写进父会话的工具过程日志；压缩后父会话收到的检查点把子智能体的编辑、测试当成自己做到一半的活",
+      "does": "写入时按钩子输入的 agent_id / agent_type 给事件打来源标记；生成检查点和日志快照时只展开主会话自己的操作，子智能体的合并成一行计数；超出条数或体积上限时先淘汰最旧的子智能体事件",
+      "locations": [
+        {
+          "file": "host-adapter/lib/midtask.py",
+          "symbol": "record_tool_event"
+        },
+        {
+          "file": "host-adapter/lib/midtask.py",
+          "symbol": "_journal_text_from_events"
+        }
+      ],
+      "switch": {
+        "type": "env",
+        "key": "EP_MIDTASK_INCLUDE_SUBAGENT_EVENTS",
+        "off": "1：恢复旧行为，子智能体操作逐条展开（来源标记照写）"
+      },
+      "default_on_tiers": [],
+      "tier_note": "归属纠正，不随宿主模型档",
+      "origin": "调度者线上观测（MCP 适配器统一接线期间）",
+      "last_verified": "2026-12-17",
+      "verified_basis": "父会话 journal 实测复现；单元测试",
+      "wiring": {
+        "status": "wired",
+        "effect_of_flipping": "设 1 后检查点重新逐条列出子智能体操作",
+        "note": "旧事件没有来源标记，升级前写入的子智能体事件仍会被当作主会话的，随 80 条上限自然滚出；Codex 等不带 agent_id 的宿主行为不变"
+      }
     }
   ]
 }

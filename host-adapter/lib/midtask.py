@@ -26,6 +26,9 @@ MAX_EVENT_CHARS = 2000
 MAX_CHECKPOINT_CHARS = 6000
 MAX_ADDITIONAL_CONTEXT_TOKENS = 512
 MAX_ERROR_SIGNATURES = 256
+# Claude Code 子智能体的工具调用带着父会话的 session_id，钩子输入另有 agent_id / agent_type（主会话自己的调用没有）。
+# 检查点默认只展开主会话自己的操作，子智能体的只计数；设为 1 恢复旧行为（全部展开）。
+INCLUDE_SUBAGENT_EVENTS_ENV = "EP_MIDTASK_INCLUDE_SUBAGENT_EVENTS"
 ERROR_SIGNATURE_TTL_SECONDS = 7 * 24 * 60 * 60
 
 _SECRET_PATTERNS = (
@@ -195,12 +198,28 @@ def _load_journal(session_id: str) -> dict:
     return value
 
 
+def _is_subagent_event(event) -> bool:
+    return isinstance(event, dict) and bool(event.get("agent_id"))
+
+
+def _evict_one(events: list) -> None:
+    """超出上限时先丢最旧的子智能体操作，免得并行子智能体的大量调用把主会话自己的记录挤掉。"""
+    for index, event in enumerate(events):
+        if _is_subagent_event(event):
+            del events[index]
+            return
+    events.pop(0)
+
+
 def _save_journal(session_id: str, journal: dict) -> bool:
-    journal["events"] = journal.get("events", [])[-MAX_EVENTS:]
+    events = list(journal.get("events", []))
+    while len(events) > MAX_EVENTS:
+        _evict_one(events)
+    journal["events"] = events
     journal.pop("error_signatures", None)
     payload = json.dumps(journal, ensure_ascii=False, separators=(",", ":"))
     while journal["events"] and len(payload.encode("utf-8")) > MAX_JOURNAL_BYTES:
-        journal["events"].pop(0)
+        _evict_one(journal["events"])
         payload = json.dumps(journal, ensure_ascii=False, separators=(",", ":"))
     if len(payload.encode("utf-8")) > MAX_JOURNAL_BYTES:
         return False
@@ -386,6 +405,11 @@ def record_tool_event(hook_input: dict) -> dict:
                 "tool": _short(tool, 120),
                 "summary": detail,
             }
+            agent_id = (hook_input or {}).get("agent_id")
+            if agent_id:  # 来源标记：子智能体的调用（session_id 是父会话的）
+                event["agent_id"] = _short(agent_id, 80)
+                if (hook_input or {}).get("agent_type"):
+                    event["agent_type"] = _short(hook_input["agent_type"], 80)
             journal["next_sequence"] += 1
             if signature:
                 event["signature"] = signature
@@ -482,11 +506,26 @@ def _journal_text_unlocked(session_id: str) -> str:
     return _journal_text_from_events(journal.get("events", []))
 
 
+def _include_subagent_events() -> bool:
+    return os.environ.get(INCLUDE_SUBAGENT_EVENTS_ENV, "").strip().lower() in {"1", "true", "yes", "on"}
+
+
 def _journal_text_from_events(events: list) -> str:
     if not events:
         return ""
+    if _include_subagent_events():
+        own, delegated = list(events), []
+    else:
+        own = [item for item in events if not _is_subagent_event(item)]
+        delegated = [item for item in events if _is_subagent_event(item)]
     lines = ["<evolving_profile_midtask_journal>", "工具过程摘要（已脱敏，仅供恢复任务上下文）："]
-    lines.extend(f"- {item.get('kind', '事件')}｜{item.get('tool', 'tool')}｜{item.get('summary', '')}" for item in events)
+    lines.extend(f"- {item.get('kind', '事件')}｜{item.get('tool', 'tool')}｜{item.get('summary', '')}" for item in own)
+    if delegated:
+        agents = len({item.get("agent_id") for item in delegated})
+        types = sorted({str(item.get("agent_type")) for item in delegated if item.get("agent_type")})
+        kinds = f"（{'、'.join(types)}）" if types else ""
+        lines.append(f"- 另有 {len(delegated)} 条来自 {agents} 个子智能体{kinds}的操作，未展开；"
+                     "这些不是本会话自己做到一半的活，子智能体的进展以它们的回报为准")
     lines.append("</evolving_profile_midtask_journal>")
     return "\n".join(lines)
 
