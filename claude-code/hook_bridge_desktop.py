@@ -21,6 +21,7 @@ ADAPTERS = HOME / '.evolving-profile' / 'runtime' / 'host-adapter'
 BASE = HOME / '.evolving-profile' / 'claude-code'
 TRANSCRIPTS = BASE / 'transcripts'
 LOG = BASE / 'desktop-hook.log'
+COMPACT_SUMMARY_PREFIX = 'This session is being continued from a previous conversation'
 AGENT = 'claude-desktop'   # default; main() replaces it with detect_host()
 
 
@@ -239,8 +240,12 @@ def normalize_transcript(source, session_id):
         sys.path.insert(0, str(Path(__file__).resolve().parent))
         import desktop_rollout
         shared = desktop_rollout.read_messages(source)
-    except Exception:
+    except Exception as exc:
         shared = None
+        # The fallback parser below is a degraded state: it has none of the shared converter's
+        # host-block stripping or drop self-check. Make it visible (event name + error class,
+        # never any transcript text).
+        log('desktop_converter_fallback', error=type(exc).__name__, session=str(session_id)[:8])
     if shared is not None:
         for role, content, _ in shared:
             # Task results and Monitor events stay out of the Bank, as before.
@@ -252,6 +257,7 @@ def normalize_transcript(source, session_id):
             seen.add(key)
             records.append({'role': role, 'content': content})
         lines = []
+    fallback_summaries = 0
     for raw in lines:
         try:
             entry = json.loads(raw)
@@ -265,6 +271,10 @@ def normalize_transcript(source, session_id):
             continue
         content = text_of((msg or {}).get('content') if msg is not None else entry.get('content'))
         if not content or content.startswith('<system-reminder>') or content.startswith('<command-'):
+            continue
+        # The compaction continuation summary is host/model-written recap, not the person's words.
+        if role == 'user' and (entry.get('isCompactSummary') is True or content.startswith(COMPACT_SUMMARY_PREFIX)):
+            fallback_summaries += 1
             continue
         # Claude transports completed background-agent notifications and hand-backs in user-role
         # envelopes. Skip pure <task-notification> XML noise; keep hand-backs as assistant text.
@@ -284,6 +294,8 @@ def normalize_transcript(source, session_id):
             continue
         seen.add(key)
         records.append({'role': role, 'content': content})
+    if fallback_summaries:
+        log('desktop_fallback_compact_summary_skipped', count=fallback_summaries, session=str(session_id)[:8])
     # A memory source locator points into this file. Never rewrite a prior
     # revision when Claude appends or filters its transcript. Keep the basename
     # as the session ID for consumers that infer identity from the filename.

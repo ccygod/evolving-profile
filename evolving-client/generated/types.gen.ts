@@ -2445,6 +2445,68 @@ export type LlmCallTrace = {
 };
 
 /**
+ * LLMRequestByHostGroup
+ *
+ * LLM usage of one (host, host model) pair.
+ */
+export type LlmRequestByHostGroup = {
+    /**
+     * Host Id
+     *
+     * X-EP-Host, 'background:<type>', or null for old rows
+     */
+    host_id?: string | null;
+    /**
+     * Host Model Id
+     */
+    host_model_id?: string | null;
+    /**
+     * Count
+     */
+    count: number;
+    /**
+     * Errors
+     */
+    errors: number;
+    /**
+     * Input Tokens
+     */
+    input_tokens: number;
+    /**
+     * Output Tokens
+     */
+    output_tokens: number;
+    /**
+     * Total Tokens
+     */
+    total_tokens: number;
+};
+
+/**
+ * LLMRequestByHostResponse
+ *
+ * GET /llm-requests/by-host: LLM request counts and token sums grouped by triggering host.
+ */
+export type LlmRequestByHostResponse = {
+    /**
+     * Bank Id
+     */
+    bank_id: string;
+    /**
+     * Period
+     */
+    period: string;
+    /**
+     * Start
+     */
+    start: string;
+    /**
+     * Groups
+     */
+    groups: Array<LlmRequestByHostGroup>;
+};
+
+/**
  * LLMRequestEntry
  *
  * A single LLM request trace row, as returned by the read API.
@@ -3251,6 +3313,34 @@ export type MentalModelDryRunRefreshResult = {
 };
 
 /**
+ * MentalModelEntryCounts
+ *
+ * Entry statistics of a whole mental model.
+ */
+export type MentalModelEntryCounts = {
+    /**
+     * Sections
+     */
+    sections: number;
+    /**
+     * Entries
+     */
+    entries: number;
+    /**
+     * List Items
+     */
+    list_items: number;
+    /**
+     * With Sources
+     */
+    with_sources?: number;
+    /**
+     * Needs Review
+     */
+    needs_review?: number;
+};
+
+/**
  * MentalModelFactCounts
  *
  * Facts the refresh saw, keyed by fact type.
@@ -3306,6 +3396,102 @@ export type MentalModelListResponse = {
      * Offset that was applied
      */
     offset: number;
+};
+
+/**
+ * MentalModelPageEntry
+ *
+ * One entry (block) on a mental-model page and where it came from.
+ */
+export type MentalModelPageEntry = {
+    /**
+     * Section Id
+     */
+    section_id: string;
+    /**
+     * Id
+     */
+    id: string;
+    /**
+     * Sources
+     *
+     * Memory ids the entry rests on
+     */
+    sources?: Array<string>;
+    /**
+     * Confirmed At
+     */
+    confirmed_at?: string | null;
+    /**
+     * Review
+     *
+     * Set ('reason@batch') when a source was superseded
+     */
+    review?: string | null;
+};
+
+/**
+ * MentalModelPageSection
+ *
+ * A section heading listed in a page of the mental-model table of contents.
+ */
+export type MentalModelPageSection = {
+    /**
+     * Id
+     */
+    id: string;
+    /**
+     * Heading
+     */
+    heading?: string | null;
+};
+
+/**
+ * MentalModelPagesResponse
+ *
+ * GET /mental-models/{id}/pages: the table of contents, or one page with its entries.
+ *
+ * ``toc`` is present when no ``page`` was requested; ``page``, ``markdown``, ``continued`` and
+ * ``page_entries`` are present when one was (the response omits the other group).
+ */
+export type MentalModelPagesResponse = {
+    /**
+     * Id
+     */
+    id: string;
+    /**
+     * Name
+     */
+    name?: string | null;
+    /**
+     * Total Pages
+     */
+    total_pages: number;
+    /**
+     * Total Chars
+     */
+    total_chars: number;
+    entries: MentalModelEntryCounts;
+    /**
+     * Toc
+     */
+    toc?: Array<MentalModelTocEntry> | null;
+    /**
+     * Page
+     */
+    page?: number | null;
+    /**
+     * Markdown
+     */
+    markdown?: string | null;
+    /**
+     * Continued
+     */
+    continued?: boolean | null;
+    /**
+     * Page Entries
+     */
+    page_entries?: Array<MentalModelPageEntry> | null;
 };
 
 /**
@@ -3560,6 +3746,36 @@ export type MentalModelRetraction = {
      * Why removal was postponed, when it was. Re-ingested facts return under new ids once consolidation catches up, so a retraction seen while facts are still pending is not acted on — removing content before the replacements land would delete claims that are still true.
      */
     deferred_reason?: string | null;
+};
+
+/**
+ * MentalModelTocEntry
+ *
+ * One page of a mental model's table of contents.
+ */
+export type MentalModelTocEntry = {
+    /**
+     * Page
+     *
+     * 1-based page number
+     */
+    page: number;
+    /**
+     * Chars
+     *
+     * Characters of markdown on the page
+     */
+    chars: number;
+    /**
+     * Sections
+     */
+    sections: Array<MentalModelPageSection>;
+    /**
+     * Continued
+     *
+     * True when the page starts in the middle of a section
+     */
+    continued: boolean;
 };
 
 /**
@@ -4177,6 +4393,12 @@ export type RecallRequest = {
      */
     query_timestamp?: string | null;
     /**
+     * Scoring Now
+     *
+     * ISO timestamp used as 'now' for recency scoring only (replaying an old query with the scores it had then). Does not affect temporal-expression parsing. Defaults to query_timestamp when given, else the current time.
+     */
+    scoring_now?: string | null;
+    /**
      * Options for including additional data (entities are included by default)
      */
     include?: IncludeOptions;
@@ -4272,6 +4494,14 @@ export type RecallResponse = {
      * How much the recall looked at: scope size, per-arm candidate counts, cut points, and whether it was exhaustive (EP 7.0 M3, D8). Present only when the server enables EVOLVING_PROFILE_API_RECALL_COVERAGE_REPORT.
      */
     coverage?: {
+        [key: string]: unknown;
+    } | null;
+    /**
+     * Signals
+     *
+     * Retrieval labels (EP 7.0 M3 round 2): rewrite / alias expansion / embedding-model guard / evidence sufficiency / cross-layer agreement. Each key appears only when its server switch is on. They annotate results; nothing is removed because of them.
+     */
+    signals?: {
         [key: string]: unknown;
     } | null;
 };
@@ -5873,6 +6103,12 @@ export type GetGraphData = {
          * Chunk Id
          */
         chunk_id?: string | null;
+        /**
+         * Include Superseded
+         *
+         * Also show retired / superseded observations (only matters with the derived-layer filter on)
+         */
+        include_superseded?: boolean;
     };
     url: '/v1/default/banks/{bank_id}/graph';
 };
@@ -5950,6 +6186,12 @@ export type ListMemoriesData = {
          * Offset
          */
         offset?: number;
+        /**
+         * Include Superseded
+         *
+         * Also list retired / superseded observations (only matters with the derived-layer filter on)
+         */
+        include_superseded?: boolean;
     };
     url: '/v1/default/banks/{bank_id}/memories/list';
 };
@@ -6814,8 +7056,10 @@ export type GetMentalModelPagesResponses = {
     /**
      * Successful Response
      */
-    200: unknown;
+    200: MentalModelPagesResponse;
 };
+
+export type GetMentalModelPagesResponse = GetMentalModelPagesResponses[keyof GetMentalModelPagesResponses];
 
 export type GetMentalModelHistoryData = {
     body?: never;
@@ -9423,6 +9667,12 @@ export type ListAuditLogsData = {
          * Offset for pagination
          */
         offset?: number;
+        /**
+         * Synthetic
+         *
+         * exclude: hide eval/probe rows; only: show just them
+         */
+        synthetic?: string | null;
     };
     url: '/v1/default/banks/{bank_id}/audit-logs';
 };
@@ -9663,6 +9913,55 @@ export type LlmRequestStatsResponses = {
 };
 
 export type LlmRequestStatsResponse2 = LlmRequestStatsResponses[keyof LlmRequestStatsResponses];
+
+export type LlmRequestByHostData = {
+    body?: never;
+    headers?: {
+        /**
+         * Authorization
+         */
+        authorization?: string | null;
+    };
+    path: {
+        /**
+         * Bank Id
+         */
+        bank_id: string;
+    };
+    query?: {
+        /**
+         * Operation
+         *
+         * Filter by operation
+         */
+        operation?: string | null;
+        /**
+         * Period
+         *
+         * Time period: 1d, 7d, or 30d
+         */
+        period?: string;
+    };
+    url: '/v1/default/banks/{bank_id}/llm-requests/by-host';
+};
+
+export type LlmRequestByHostErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type LlmRequestByHostError = LlmRequestByHostErrors[keyof LlmRequestByHostErrors];
+
+export type LlmRequestByHostResponses = {
+    /**
+     * Successful Response
+     */
+    200: LlmRequestByHostResponse;
+};
+
+export type LlmRequestByHostResponse2 = LlmRequestByHostResponses[keyof LlmRequestByHostResponses];
 
 export type ApiDailyTokenBudgetV1DefaultDailyTokenBudgetGetData = {
     body?: never;

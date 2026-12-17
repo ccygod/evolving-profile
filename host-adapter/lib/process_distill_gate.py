@@ -22,7 +22,7 @@ import sqlite3
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterable, Protocol
 
-FAILURE_OUTCOMES = {"failure", "failed", "incorrect", "error"}
+FAILURE_OUTCOMES = {"failure", "failed", "incorrect", "error", "blocked", "regressed"}
 SUCCESS_OUTCOMES = {"correct", "recovered", "partially_correct", "success", "passed"}
 EXTERNAL_ID = re.compile(r"^(?:codex_thread_history|historical):([0-9a-f-]{8,})", re.I)
 
@@ -67,8 +67,11 @@ def independent_instance_count(instances: Iterable[dict[str, Any]]) -> tuple[int
 
 
 def _is_failure(item: dict[str, Any]) -> bool:
+    """失败：结局为失败类（含 blocked/regressed）、信号表 *_failed、工具回执 tool_success 为假，或带失败签名的原始回执。"""
     outcome = str(item.get("recorded_outcome") or item.get("outcome") or "").casefold()
-    return outcome in FAILURE_OUTCOMES or str(item.get("type") or "").endswith("_failed")
+    if outcome in FAILURE_OUTCOMES or str(item.get("type") or "").endswith("_failed") or item.get("tool_success") is False:
+        return True
+    return bool(item.get("failure_signature")) and str(item.get("kind") or "") in {"trace", "event", "process_observation"}
 
 
 def _is_verified_success(item: dict[str, Any]) -> bool:
@@ -168,3 +171,44 @@ def load_recovery_signals(path: str | os.PathLike[str]) -> list[dict[str, Any]]:
     finally:
         connection.close()
     return [{"session_id": r[0], "type": r[1], "turn_index": r[2], "at": r[3]} for r in rows]
+
+
+# ---- 接进写路径（promote_skill）----------------------------------------------
+
+def surprise_required(env: dict[str, str] | None = None) -> bool:
+    """EVOLVING_PROFILE_PROCESS_DISTILL_SURPRISE：required（默认，没有判定者就留在整理层）| off（只看实例数与对照）。
+    登记：意外度补的是"模型把常识当经验"这一短板；判定需要模型调用，接入前可设 off 先用确定性两项。"""
+    return str((os.environ if env is None else env).get("EVOLVING_PROFILE_PROCESS_DISTILL_SURPRISE", "required")).strip().casefold() not in {"off", "0", "false", "no", "skip"}
+
+
+def gate_for_skill_promotion(all_records: list[dict[str, Any]], pattern_records: list[dict[str, Any]], *, judge: SurpriseJudge | None = None,
+                             tiers: Iterable[str] | None = None) -> GateVerdict:
+    """裁决"把这些 pattern 提升为技能"能不能进技能层。
+
+    实例 = 候选来源链上各原始记录所属的不同会话（含历史导入指向的外部会话）；
+    对照 = 链上原始记录的先后关系 + 这些会话里用 process_pairs 构造出的配对证据（只采信 tiers，默认 strict）。"""
+    from . import process_layers as layers
+    from . import process_pairs as pairs
+
+    index = {str(r.get("process_memory_id")): r for r in all_records if isinstance(r, dict)}
+    sessions: list[str] = []
+    members: list[dict[str, Any]] = []
+    for record in pattern_records:
+        chain = layers.provenance_chain(index, str(record.get("process_memory_id")))
+        members.extend(index[i] for i in chain["raw_ids"] if i in index)
+        found = [session_of(index[i]) for i in chain["raw_ids"] if i in index] + [m.group(1) for x in chain["external_locators"] if (m := EXTERNAL_ID.match(x))]
+        for sid in found:
+            if sid and sid not in sessions:
+                sessions.append(sid)
+    wanted = tuple(tiers) if tiers is not None else pairs.accepted_tiers()
+    scope = set(sessions)
+    related = [r for r in all_records if isinstance(r, dict) and pairs.session_of(r) in scope]
+    events = members + events_from_pair_list(pairs.build_pairs(related, tiers=wanted), wanted)
+    instances = [{"primary_context": {"session_id": sid}} for sid in sessions]
+    return evaluate_distillation({"process_memory_ids": [r.get("process_memory_id") for r in pattern_records]}, instances, events=events,
+                                 judge=judge, require_surprise=surprise_required())
+
+
+def events_from_pair_list(found: list[dict[str, Any]], tiers: Iterable[str]) -> list[dict[str, Any]]:
+    from . import process_pairs as pairs
+    return pairs.events_from_pairs(found, tiers=tiers)

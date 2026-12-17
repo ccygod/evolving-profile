@@ -12,6 +12,7 @@ import hashlib
 import json
 import os
 import re
+import sys
 import time
 import urllib.parse
 import uuid
@@ -28,6 +29,36 @@ def atomic(path,value):
     path.parent.mkdir(parents=True,exist_ok=True)
     temp=path.with_suffix('.tmp');temp.write_text(json.dumps(value,ensure_ascii=False,indent=2)+'\n')
     os.chmod(temp,0o600);os.replace(temp,path)
+
+
+def _enqueue_failed_retain(bank_id, item, error, operation_id=None, source='unknown', state_root=None):
+    """Park a failed submission's payload in the replayable failed-retain queue (A3).
+
+    Never raises and never changes the caller's flow: the module is loaded by path (installed
+    copy next to lib/, source tree scripts/, or <state>/bin/); if it is missing the step is
+    skipped. Switch: EVOLVING_PROFILE_RETAIN_FAILED_QUEUE (default on; 0/false/off/no disables).
+    """
+    try:
+        if str(os.environ.get('EVOLVING_PROFILE_RETAIN_FAILED_QUEUE', '1')).strip().lower() in ('0', 'false', 'off', 'no'):
+            return None
+        import importlib.util
+        here = Path(__file__).resolve().parent
+        home = Path(os.environ.get('EVOLVING_PROFILE_STATE_ROOT') or Path.home() / '.evolving-profile')
+        for candidate in (here / 'lib' / 'retain_failed_queue.py', here.parent / 'scripts' / 'retain_failed_queue.py',
+                          home / 'bin' / 'retain_failed_queue.py'):
+            if candidate.is_file():
+                spec = importlib.util.spec_from_file_location('ep_retain_failed_queue', candidate)
+                module = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(module)
+                root = (Path(state_root) / 'retain-failed') if state_root else None
+                return module.enqueue(bank_id, item, error, operation_id=operation_id, source=source, root=root)
+        return None
+    except Exception as exc:  # noqa: BLE001 - the queue must never disturb the retain path
+        try:
+            print(f"[Evolving Profile] failed-retain queue skipped: {type(exc).__name__}", file=sys.stderr)
+        except Exception:
+            pass
+        return None
 
 
 def run_once(config,root):
@@ -163,6 +194,7 @@ def run_once(config,root):
         base['submitted_total']+=1
         return finish('submitted',operation_id=accepted,document_id=item['document_id'],item_count=len(batch['item_ids']),eligible_batches=len(batches))
     except Exception as e:
+        _enqueue_failed_retain(batch['bank_id'],item,e,operation_id=op,source='retention_worker',state_root=root)
         return finish('retry_pending',intent=intent,error=type(e).__name__,next_retry_at_epoch=time.time()+30)
 
 

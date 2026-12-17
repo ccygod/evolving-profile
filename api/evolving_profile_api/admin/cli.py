@@ -915,6 +915,21 @@ def import_bank_command(
         f"{result.knowledge_pages_imported} knowledge page(s), {result.directives_imported} directive(s), "
         f"{result.webhooks_imported} webhook(s), {result.history_rows_imported} history row(s)"
     )
+    lc = result.lifecycle
+    typer.echo(
+        f"Lifecycle: {lc.superseded_restored} superseded restored, "
+        f"{lc.superseded_successor_missing + lc.invalidated_successor_missing} superseded with successor missing "
+        f"(kept hidden, flagged), {lc.warm_restored} warm, {lc.invalidated_imported} retired unit(s), "
+        f"{lc.tombstones_imported} tombstone(s) ({lc.tombstone_ids_unmapped} with unmapped ids)"
+    )
+    stamp = result.embedding_stamp or {}
+    if stamp.get("status") == "mismatch":
+        typer.echo(
+            f"WARNING: bank carries embedding stamp {stamp.get('stamp')!r}, this instance embeds with "
+            f"{stamp.get('running')!r}. Dense recall stays off for it until re-stamped "
+            f"(tools/stamp_embedding_model.py --bank-id {result.bank_id} --apply --expect-db NAME).",
+            err=True,
+        )
 
 
 async def _decommission_worker(db_url: str, worker_id: str, schema: str = "public") -> int:

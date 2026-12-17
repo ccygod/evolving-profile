@@ -18,6 +18,7 @@ import re
 import hashlib
 from . import platform_lock as fcntl
 import threading
+from collections import OrderedDict
 from contextlib import contextmanager
 from functools import wraps
 
@@ -292,9 +293,76 @@ def read_context_index(path: str | os.PathLike) -> dict:
     return payload
 
 
+_CTX_CACHE: "OrderedDict[str, tuple[tuple[int, int, int], dict]]" = OrderedDict()
+_CTX_CACHE_LOCK = threading.Lock()
+_CTX_CACHE_MAX = 8
+_CTX_CACHE_TTL_S = 300.0  # 空闲这么久后由守护定时器释放（索引文件可达上百 MB，解析后占内存约十倍，不能让常驻适配器一直抱着）
+_CTX_CACHE_MAX_FILE_BYTES = 512 * 1024 * 1024
+_CTX_CACHE_TIMER: "threading.Timer | None" = None
+
+
+def _arm_cache_eviction() -> None:
+    """（持有 _CTX_CACHE_LOCK 时调用）重新计时：空闲 TTL 之后清空缓存。"""
+    global _CTX_CACHE_TIMER
+    if _CTX_CACHE_TIMER is not None:
+        _CTX_CACHE_TIMER.cancel()
+    timer = threading.Timer(_CTX_CACHE_TTL_S, clear_context_index_cache)
+    timer.daemon = True
+    timer.start()
+    _CTX_CACHE_TIMER = timer
+
+
+def context_index_cache_enabled() -> bool:
+    """默认开；EVOLVING_PROFILE_CONTEXT_INDEX_CACHE=0 退回每次读文件。"""
+    return str(os.environ.get("EVOLVING_PROFILE_CONTEXT_INDEX_CACHE", "1")).strip().casefold() not in {"0", "false", "off", "no"}
+
+
+def clear_context_index_cache() -> None:
+    global _CTX_CACHE_TIMER
+    with _CTX_CACHE_LOCK:
+        _CTX_CACHE.clear()
+        if _CTX_CACHE_TIMER is not None:
+            _CTX_CACHE_TIMER.cancel()
+            _CTX_CACHE_TIMER = None
+
+
+def read_context_index_cached(path: str | os.PathLike) -> dict:
+    """read_context_index 的只读专用缓存版：按（mtime_ns, 大小, inode）失效，进程内最多缓存 8 个文件。
+
+    空闲 5 分钟后整体释放。返回的是缓存里的同一个对象，调用方绝不能就地修改它（update_context_index 等写路径要继续用
+    read_context_index，它每次返回新对象）。写入走原子替换（inode 与 mtime 都变），所以文件一变缓存即失效；
+    文件缺失/无效/模式不符的"不可用"结果不缓存，每次重新判定。
+    """
+    if not context_index_cache_enabled():
+        return read_context_index(path)
+    target = Path(path).expanduser()
+    try:
+        st = target.stat()
+    except OSError:
+        return read_context_index(path)
+    key = (st.st_mtime_ns, st.st_size, st.st_ino)
+    name = str(target)
+    with _CTX_CACHE_LOCK:
+        hit = _CTX_CACHE.get(name)
+        if hit is not None and hit[0] == key:
+            _CTX_CACHE.move_to_end(name)
+            _arm_cache_eviction()
+            return hit[1]
+    value = read_context_index(path)
+    if str(value.get("status") or "").startswith("unavailable") or st.st_size > _CTX_CACHE_MAX_FILE_BYTES:
+        return value
+    with _CTX_CACHE_LOCK:
+        _CTX_CACHE[name] = (key, value)
+        _CTX_CACHE.move_to_end(name)
+        while len(_CTX_CACHE) > _CTX_CACHE_MAX:
+            _CTX_CACHE.popitem(last=False)
+        _arm_cache_eviction()
+    return value
+
+
 def context_navigation(session_id: str, cwd: str, index_path: str | os.PathLike) -> str:
     """Return a small, explicitly non-factual L0 navigation block."""
-    index = read_context_index(index_path)
+    index = read_context_index_cached(index_path)  # 只读使用，不修改 index
     project_key = hashlib.sha256(str(cwd or "").encode("utf-8")).hexdigest()[:16] if cwd else ""
     session = next((row for row in index.get("sessions", [])
                     if str(row.get("session_id") or "") == str(session_id or "")), None)
