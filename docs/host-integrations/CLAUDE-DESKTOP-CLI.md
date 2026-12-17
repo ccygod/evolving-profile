@@ -64,7 +64,7 @@ The result is written to `origin_agent` in the Bank, to `host_id` in recall rece
 
 ## 3. Install
 
-Prerequisites: a working EP 5.1 install (API on `127.0.0.1:12079`), Python 3, and – for Desktop only – `sudo` once.
+Prerequisites: a working EP 5.1-or-later install (API on `127.0.0.1:12079`), Python 3, and – for Desktop only – `sudo` once.
 
 ```bash
 # from a checkout of this repository
