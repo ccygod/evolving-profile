@@ -86,7 +86,8 @@
       "entry_preference_relevance": {
         "compensates": "每轮注入与本轮无关的偏好会稀释注意力",
         "kind": "替模型做判断",
-        "switch": "delivery.injection.mode=legacy 关闭"
+        "switch": "delivery.injection.mode=legacy 关闭",
+        "signals": "词面相关度（classify_candidate）或作用范围信号（偏好 scope 的 domains/media/project_ids 与任务交集，或 applies_when 条件实词出现在提问/任务目标里，命中≥2 且≥条件实词的 25%）任一命中即展开；已知短板：同义、语义相关的条件仍会漏判（真实样本人工复核约 1/4 漏判），留给语义判定统一解决。"
       }
     },
     "annotate_basis": "2026-12-17 诊断（dev 129 道 source_hit 题，只看 dev 定参）：放行候选在前、其余按 API 重排顺序时，前 N 条命中率 20→0.473、30→0.527、40→0.589、50→0.690、60→0.752、80→0.806；每 10 条边际增益 60 之前约 6 个点、之后约 2.7 个点，拐点取 60。API 每条约 100 token，60 条需要 max_tokens≈6000（上限）。",

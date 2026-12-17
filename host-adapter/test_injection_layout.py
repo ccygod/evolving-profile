@@ -117,3 +117,29 @@ def test_preferences_are_selected_by_relevance_not_fixed_count():
     # legacy：不筛
     text, rendered = guidance_entry.render_entry(result, '帮我把这份演示文稿的幻灯片字号调大', include_instruction=False)
     assert [r['id'] for r in rendered['included']] == ['pref-ppt', 'pref-word'] and 'withheld_low_relevance' not in rendered
+
+
+def test_preference_scope_signal_matches_conditions_and_task_goal():
+    from lib.recall_relevance import preference_scope_signal
+    row = {'id': 'pref-video', 'text': '系列视频后续模块只强调差异', 'applies_when': ['制作多模块渐进式的系列宣传视频时'],
+           'scope': {'domains': [], 'media': [], 'project_ids': []}}
+    assert preference_scope_signal(row, '把第三段宣传视频的模块顺序调一下')['matched']
+    assert not preference_scope_signal(row, '帮我算一下报销金额')['matched']
+    # 短续句本身对不上，任务目标对得上
+    assert preference_scope_signal(row, '开工', context='做一组系列宣传视频')['matched']
+    # 结构化作用范围有交集即命中
+    scoped = dict(row, applies_when=[], scope={'domains': ['software'], 'media': [], 'project_ids': []})
+    assert preference_scope_signal(scoped, '随便', task={'domains': ['software']})['by'] == 'scope.domains'
+    # 模板词与虚字不算命中
+    generic = dict(row, applies_when=['适用于用户需要的所有场景'])
+    assert not preference_scope_signal(generic, '用户需要这个场景')['matched']
+
+
+def test_render_entry_expands_preferences_matched_by_scope():
+    rows = [{'id': 'pref-video', 'text': '系列视频后续模块只强调差异', 'applies_when': ['制作多模块渐进式的系列宣传视频时']}]
+    result = {'included': rows, 'stable_profile': [], 'model_sections': [], 'coverage': 'complete_active_set'}
+    _, rendered = guidance_entry.render_entry(result, '开工', include_instruction=False, relevance=True)
+    assert rendered['withheld_low_relevance'] == ['pref-video']
+    _, rendered = guidance_entry.render_entry(result, '开工', include_instruction=False, relevance=True,
+                                              context='做一组系列宣传视频')
+    assert [r['id'] for r in rendered['included']] == ['pref-video'] and rendered['withheld_low_relevance'] == []
