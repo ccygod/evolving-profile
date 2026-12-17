@@ -1,0 +1,139 @@
+#!/usr/bin/env python3
+"""记忆侧评测（EP 7.0 M1）：一条命令对黄金题跑 EP 的真实读路径，同时跑朴素基线，按组报分。
+
+  memory-eval.py validate [--bank 路径]                      只校验题库
+  memory-eval.py run [--limit N] [--group dev,anchor] [--ids a,b] [--dry-run] [--no-baseline] [--label 名]
+  memory-eval.py compare A B                                 两次结果的配对比较（A 旧 B 新），三态裁决
+  memory-eval.py noise [--limit N] ...                       同一版本连跑两次估噪声底
+
+题库默认 <状态根>/eval/memory-golden/golden.jsonl，结果落 <状态根>/eval/memory-golden/results/<时间戳>.json，
+并追加一行摘要到 results.jsonl。进程带 EP_SYNTHETIC_TYPE=eval；读路径的临时工作区放系统临时目录，评测完删除。
+不调用任何模型（judge 题只标 needs_judge）；读路径里 API 自身若有模型调用，计在 API 的用量里。
+退出码：run 结论 blocked 时为 2；compare 裁决 fail 时为 2；题库有不合格题时 validate 为 1。
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
+
+from lib import memory_eval as me  # noqa: E402
+
+
+def _split(value):
+    return [v.strip() for v in value.split(",") if v.strip()] if value else None
+
+
+def _load(args):
+    bank = Path(args.bank) if args.bank else me.default_bank_path()
+    if not bank.is_file():
+        print(f"题库不存在：{bank}", file=sys.stderr)
+        raise SystemExit(1)
+    questions, problems = me.load_bank(bank)
+    return bank, questions, problems
+
+
+def _report_problems(problems):
+    for p in problems:
+        print(f"  第 {p['line']} 行 {p['id'] or '(无 id)'}：{'、'.join(p['errors'])}")
+
+
+def _print_summary(result):
+    s = result["summary"]
+    m = s["matrix"]
+    print(f"结论：{s['conclusion']}  题数 {len(result['questions'])}  用时 {result['meta']['seconds']}s  结果文件 {result.get('file', '(未写入)')}")
+    if s["anchors_failed"]:
+        print(f"  锚点题未过（阻断）：{', '.join(s['anchors_failed'])}")
+    if s["trap_alarms"]:
+        print(f"  陷阱题被'答对'（告警）：{', '.join(s['trap_alarms'])}")
+    for g, r in m["hit_rate"]["by_group"].items():
+        print(f"  [{g}] {r['pass']}/{r['scored']} = {r['rate']}  95%区间 {r['ci95']}  待模型裁判 {r['needs_judge']}")
+    b = s["baseline"]
+    if b["paired"]:
+        print(f"  系统 vs 朴素基线：系统 {b['system_rate']}  基线 {b['baseline_rate']}  净值 {b['net']:+d}"
+              f"（系统独对 {len(b['system_only'])}，基线独对 {len(b['baseline_only'])}）裁决 {b['verdict']}")
+    rp = s["repeats"]
+    print(f"  补跑 {rp['repeated_questions']} 题；稳定修复 {rp['stable_fix']}、稳定回归 {rp['stable_regression']}、"
+          f"不稳定 {rp['unstable']}；噪声底 {(rp['noise_floor'] or {}).get('rate', '未测')}")
+    if s["vs_previous"]:
+        print(f"  与上一次相比：{s['vs_previous']['decision']}（修好 {s['vs_previous']['b_fixed']}，改坏 {s['vs_previous']['c_broken']}）")
+    print(f"  延迟 p50/p95 {m['latency_ms']['p50']}/{m['latency_ms']['p95']} ms；返回体积 p50 {m['payload_chars']['p50']} 字符"
+          f"（约 {m['payload_tokens_est']['p50']} token）；读路径出错 {m['errors']} 题")
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description="EP 记忆侧评测")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    for name in ("validate", "run", "noise", "compare"):
+        p = sub.add_parser(name)
+        p.add_argument("--bank")
+        p.add_argument("--results-dir")
+        if name in ("run", "noise"):
+            p.add_argument("--limit", type=int)
+            p.add_argument("--group")
+            p.add_argument("--ids")
+            p.add_argument("--dry-run", action="store_true")
+            p.add_argument("--label")
+            p.add_argument("--no-baseline", action="store_true")
+            p.add_argument("--repeats", type=int, default=me.DEFAULT_REPEATS)
+            p.add_argument("--k", type=int, default=me.DEFAULT_BASELINE_K)
+            p.add_argument("--quiet", action="store_true")
+            p.add_argument("--json", action="store_true", help="把完整结果打印为 JSON")
+        if name == "compare":
+            p.add_argument("a")
+            p.add_argument("b")
+            p.add_argument("--rule", choices=("table", "evalue"), default="table")
+    args = ap.parse_args(argv)
+    results_dir = Path(args.results_dir) if args.results_dir else me.default_results_dir()
+
+    if args.cmd == "compare":
+        out = me.compare_results(me.load_result(args.a, results_dir), me.load_result(args.b, results_dir), rule=args.rule)
+        print(json.dumps(out, ensure_ascii=False, indent=1))
+        return 2 if out["decision"] == "fail" else 0
+
+    bank, questions, problems = _load(args)
+    if args.cmd == "validate":
+        print(f"题库 {bank.name}：合格 {len(questions)} 题，不合格 {len(problems)} 题")
+        _report_problems(problems)
+        by = {}
+        for q in questions:
+            by[q["group"]] = by.get(q["group"], 0) + 1
+        print("  分组：" + "，".join(f"{k} {v}" for k, v in sorted(by.items())))
+        return 1 if problems else 0
+
+    if problems:
+        print(f"跳过 {len(problems)} 道不合格的题（先跑 validate 看明细）", file=sys.stderr)
+    chosen = me.select_questions(questions, groups=_split(args.group), ids=_split(args.ids), limit=args.limit)
+    if args.dry_run:
+        print(f"dry-run：将评测 {len(chosen)} 题，不调用读路径、不写结果")
+        for q in chosen:
+            print(f"  {q['id']} [{q['group']}/{q['kind']}] tool={q['tool']} check={q['check']} as_of={q.get('as_of')}")
+        return 0
+    env = me.LiveEnvironment(k=args.k)
+    progress = None if args.quiet else (lambda line: print(line, file=sys.stderr))
+    try:
+        if args.cmd == "noise":
+            result = me.noise(chosen, env.readers(), bank_path=bank, results_dir=results_dir, progress=progress, label=args.label)
+            n = result["noise"]
+            print(f"噪声底：{n['flips']}/{n['n']} 题翻转，翻转率 {n['rate']}（95%区间 {n['ci95']}）；"
+                  f"两次结论 {n['conclusions']}，{'一致' if n['conclusion_consistent'] else '不一致'}；结果文件 {result['file']}")
+        else:
+            result = me.evaluate(chosen, env.readers(), bank_path=bank, results_dir=results_dir,
+                                 baseline=None if args.no_baseline else env.naive_baseline,
+                                 repeats=args.repeats, k=args.k, label=args.label,
+                                 source_aliases=env.source_aliases, progress=progress)
+            _print_summary(result)
+        if args.json:
+            print(json.dumps(result, ensure_ascii=False, indent=1))
+    finally:
+        env.close()
+    return 2 if result["summary"]["conclusion"] == "blocked" else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -24,6 +24,14 @@ except ImportError:  # 被当作顶层模块直接加载时
     _spec = _ilu.spec_from_file_location("ep_time", os.path.join(os.path.dirname(os.path.abspath(__file__)), "ep_time.py"))
     _ep_time = _ilu.module_from_spec(_spec)
     _spec.loader.exec_module(_ep_time)
+try:
+    from . import eval_stats as _eval_stats
+except ImportError:  # 被当作顶层模块直接加载时
+    import importlib.util as _ilu
+    import os
+    _spec = _ilu.spec_from_file_location("eval_stats", os.path.join(os.path.dirname(os.path.abspath(__file__)), "eval_stats.py"))
+    _eval_stats = _ilu.module_from_spec(_spec)
+    _spec.loader.exec_module(_eval_stats)
 import fnmatch
 import hashlib
 import json
@@ -1584,14 +1592,9 @@ def _golden_hit(got: tuple, expect) -> bool:
 
 
 def _wilson(k: int, n: int, z: float = 1.96) -> list[float] | None:
-    """二值命中率的 Wilson 95% 区间：小样本下比正态近似可靠，题少时一定要看区间而不是只看点估计。"""
-    if not n:
-        return None
-    ph = k / n
-    den = 1 + z * z / n
-    mid = (ph + z * z / (2 * n)) / den
-    half = z * math.sqrt(ph * (1 - ph) / n + z * z / (4 * n * n)) / den
-    return [round(max(0.0, mid - half), 3), round(min(1.0, mid + half), 3)]
+    """二值命中率的 Wilson 95% 区间：小样本下比正态近似可靠，题少时一定要看区间而不是只看点估计。
+    实现在 lib/eval_stats.py，与记忆侧评测共用一套口径。"""
+    return _eval_stats.wilson(k, n, z)
 
 
 def _golden_metrics(rows: list[dict]) -> dict:
