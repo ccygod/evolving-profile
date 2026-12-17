@@ -1288,6 +1288,25 @@ def tool_usage_projection(root: Path | None = None, hours: int = 24 * 7, limit: 
                             "raw": dict(raw_switch.most_common(20)), "merged": dict(merged_switch.most_common(20))})
 
 
+def version_projection() -> dict:
+    """对外报告的版本：仓库 VERSION 与 config/release-manifest.json 的 product_version 各读各的；
+    一致时给 version，不一致时 version 为 None、两者都返回并标 consistent=false。读不到的一项为 None（不猜）。"""
+    base = next((p for p in (ROOT, runtime_root()) if (p / "VERSION").is_file() or (p / "config/release-manifest.json").is_file()), ROOT)
+    try:
+        version_file = (base / "VERSION").read_text(encoding="utf-8").strip() or None
+    except OSError:
+        version_file = None
+    manifest = _read_json(base / "config/release-manifest.json", {}) or {}
+    manifest_version = manifest.get("product_version") if isinstance(manifest, dict) else None
+    known = [v for v in (version_file, manifest_version) if v]
+    consistent = bool(known) and len(set(known)) == 1 and len(known) == 2
+    return ok(version=known[0] if consistent else None, consistent=consistent, version_file=version_file, manifest_version=manifest_version,
+              build_id=manifest.get("build_id") if isinstance(manifest, dict) else None,
+              release_channel=manifest.get("release_channel") if isinstance(manifest, dict) else None,
+              mismatch=None if consistent or len(known) < 2 else {"VERSION": version_file, "release-manifest.json": manifest_version},
+              note=None if consistent else "VERSION 与 release-manifest.json 不一致或缺一项：两者原样返回，不替你选一个。")
+
+
 def overview_projection() -> dict:
     """全链路图各节点的角标：只摘各投影的一两个数。"""
     e, t, o, s = (cached(key, fn) for key, fn in (("eval", eval_projection), ("trace", trace_projection),
@@ -1296,7 +1315,7 @@ def overview_projection() -> dict:
                                                      ("evolution", evolution_projection), ("budget", budget_projection),
                                                      ("utility", utility_projection)))
     latest = next((run for run in reversed(e.get("runs") or []) if run.get("comparable")), None) if e.get("available") else None
-    return ok(nodes={
+    return ok(version=version_projection(), nodes={
         "write": {"available": s["available"], "headline": f"现行 {s['active']} / 总 {s['total']}" if s["available"] else None},
         "supersession": {"available": s["available"], "headline": f"已取代 {s['superseded']} · 冲突 {s['conflicts']} · 待复核 {s['needs_review']}" if s["available"] else None},
         "retrieval": {"available": e["available"], "headline": f"命中率 {latest['overall']['rate'] * 100:.1f}%" if latest and latest.get("overall") else None},
@@ -1326,6 +1345,7 @@ ROUTES = {
     "/api/ep7/budget": lambda: cached("budget", budget_projection),
     "/api/ep7/utility": lambda: cached("utility", utility_projection, 60),
     "/api/ep7/switches": lambda: cached("switches", switches_projection, 60),
+    "/api/ep7/version": lambda: cached("version", version_projection, 30),
     "/api/ep7/tool-usage": lambda: cached("tool_usage", tool_usage_projection, 30),
 }
 

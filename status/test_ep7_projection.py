@@ -558,6 +558,42 @@ if __name__ == "__main__":
     unittest.main()
 
 
+class VersionProjectionTests(unittest.TestCase):
+    def _run(self, version, manifest):
+        with tempfile.TemporaryDirectory() as root:
+            base = Path(root)
+            (base / "config").mkdir()
+            if version is not None:
+                (base / "VERSION").write_text(version + "\n", encoding="utf-8")
+            if manifest is not None:
+                (base / "config/release-manifest.json").write_text(json.dumps({"product_version": manifest, "build_id": "b1"}), encoding="utf-8")
+            old = ep7.ROOT
+            ep7.ROOT = base
+            try:
+                return ep7.version_projection()
+            finally:
+                ep7.ROOT = old
+
+    def test_consistent(self):
+        out = self._run("7.0.0", "7.0.0")
+        self.assertEqual((out["version"], out["consistent"], out["build_id"]), ("7.0.0", True, "b1"))
+
+    def test_mismatch_returns_both(self):
+        out = self._run("7.0.1", "7.0.0")
+        self.assertIsNone(out["version"])
+        self.assertFalse(out["consistent"])
+        self.assertEqual(out["mismatch"], {"VERSION": "7.0.1", "release-manifest.json": "7.0.0"})
+
+    def test_missing_one_is_not_guessed(self):
+        out = self._run("7.0.0", None)
+        self.assertIsNone(out["version"])
+        self.assertEqual(out["version_file"], "7.0.0")
+        self.assertIsNone(out["manifest_version"])
+
+    def test_route_registered(self):
+        self.assertIn("/api/ep7/version", ep7.ROUTES)
+
+
 class ToolUsageTests(unittest.TestCase):
     """第二轮：工具用量按旧名/四入口分开与合并统计，通道子记录单列，选错（先空后换）分析。"""
 
