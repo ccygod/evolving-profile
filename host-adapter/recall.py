@@ -1674,6 +1674,12 @@ def format_memory_route_context(value: dict) -> str:
         payload['probe_route']=route
         payload['recommended_route']=route='exhaustive'
         payload['coverage_contract']={k:coverage.get(k) for k in ('window','inventory','time_zone')}
+    elif route in ('recall','research'):
+        aligned=_aligned_route(str(value.get('raw_prompt') or value.get('query') or ''))
+        if aligned:
+            payload['probe_route']=route
+            payload['recommended_route']=route=aligned
+            payload['route_aligned_by']='tool_router'
     route_instruction = (
         _coverage_instruction(coverage)
         if coverage else
@@ -1685,6 +1691,8 @@ def format_memory_route_context(value: dict) -> str:
         if route == "research" else
         "这是对用户已记录偏好、格式或协作习惯的询问；必须实际调用 user_preference，并按返回的适用条件和例外回答。"
         if route == "get_preference" else
+        "这是 Agent 过去如何执行、踩过什么坑、怎么修复的问题；必须实际调用 agent_recall（跨任务比较过程模式用 agent_research）；问到用户项目事实时再补 user_recall。"
+        if route == "agent_process" else
         "这是实时链路审计，优先调用 audit_thread_history（若当前宿主已挂载）并读取 Hook 回执和 MCP 活动记录，不查询普通历史 Bank。"
         if route == "live_audit" else
         "当前任务可先依据现有上下文处理；若发现证据缺口，再调用相应历史工具。"
@@ -1707,6 +1715,28 @@ def format_memory_route_context(value: dict) -> str:
             '本轮已执行低成本目录探针：'+json.dumps(payload,ensure_ascii=False)+'\n'
             + route_instruction + tail_rule +
             '\n</evolving_profile_memory_route>')
+
+
+ROUTE_ALIGN_ENV = 'EVOLVING_PROFILE_HOOK_ROUTE_ALIGN'
+
+
+def _aligned_route(query: str):
+    """C9：钩子判为 recall/research、但内部路由器（lib/tool_router，只读复用）判出偏好或过程经验信号时，
+    点名改为 user_preference（get_preference）或 agent_recall（agent_process）。返回 None 表示不改。
+    偏好优先于过程；过程只在过程提示为必需、或提问含排障/修复/执行过程字样时改。开关默认开，设 0 回到原点名。"""
+    if str(os.environ.get(ROUTE_ALIGN_ENV, '1')).strip().casefold() in {'0', 'off', 'false', 'no'} or not query.strip():
+        return None
+    try:
+        from lib import tool_router
+        signals = tool_router.hook_signals(query)
+        kinds = set(tool_router.route(query, signals=signals).get('kinds') or [])
+        if 'preference' in kinds and tool_router._PREFERENCE.search(query):
+            return 'get_preference'
+        if 'process' in kinds and ((signals.get('process') or {}).get('required') or tool_router._PROCESS.search(query)):
+            return 'agent_process'
+    except Exception:  # noqa: BLE001
+        return None
+    return None
 
 
 def _route_enforcement() -> str:

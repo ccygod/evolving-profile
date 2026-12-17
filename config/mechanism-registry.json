@@ -2017,6 +2017,63 @@
       "origin": "PRD M3",
       "last_verified": "2026-12-17",
       "verified_basis": "C 统一接线登记"
+    },
+    {
+      "id": "hook_route_align",
+      "name": "钩子点名与内部路由器对齐（C9）",
+      "category": "注入路径",
+      "kind": "model_workaround",
+      "judgement": "替模型做判断",
+      "compensates": "钩子把偏好询问、Agent 过程经验问题一律点名 user_recall，模型照着点名查错通道",
+      "does": "钩子判为 recall/research 时复用 lib/tool_router 的偏好/过程信号，改点 user_preference 或 agent_recall；回包保留 probe_route 原判",
+      "locations": [
+        {
+          "file": "host-adapter/recall.py",
+          "symbol": "_aligned_route"
+        }
+      ],
+      "switch": {
+        "type": "env",
+        "key": "EVOLVING_PROFILE_HOOK_ROUTE_ALIGN",
+        "off": "设 0 回到原点名"
+      },
+      "default_on_tiers": [
+        "medium",
+        "weak"
+      ],
+      "tier_note": "强档路由措辞本身是 advisory；点名内容各档一致",
+      "origin": "PRD C9",
+      "last_verified": "2026-12-17",
+      "verified_basis": "C 统一接线登记"
+    },
+    {
+      "id": "prefix_turn_split",
+      "name": "逐轮变化行移出固定前缀（C8）",
+      "category": "注入路径",
+      "kind": "resource_limit",
+      "judgement": "限制",
+      "compensates": "固定前缀里逐轮变化的计数与提示让宿主前缀缓存失效",
+      "does": "知识平面\"本轮…\"提示行与导航地图计数行移到中段，信息不删",
+      "locations": [
+        {
+          "file": "host-adapter/lib/injection_layout.py",
+          "symbol": "split_turn_lines"
+        }
+      ],
+      "switch": {
+        "type": "env",
+        "key": "EVOLVING_PROFILE_PREFIX_TURN_SPLIT",
+        "off": "设 0 不拆"
+      },
+      "default_on_tiers": [
+        "strong",
+        "medium",
+        "weak"
+      ],
+      "tier_note": "缓存类，各档一样",
+      "origin": "PRD C8/C1",
+      "last_verified": "2026-12-17",
+      "verified_basis": "C 统一接线登记"
     }
   ]
 }
