@@ -1754,6 +1754,35 @@
       "verified_basis": "初次登记"
     },
     {
+      "id": "facade_channel_log",
+      "name": "四入口活动日志通道子记录",
+      "category": "工具入口",
+      "kind": "product_feature",
+      "judgement": "给信息",
+      "compensates": "经 ep_find 间接调到的旧实现只在返回的 coverage 里，切换后无法按通道统计用量与选错率",
+      "does": "每次四入口调用在活动日志里按通道追加子记录（tool=<入口>:<旧实现>、record_type=facade_channel、耗时、返回条数、是否超时；参数只记名字/类型/长度）",
+      "locations": [
+        {
+          "file": "host-adapter/evolving_profile_controller_mcp.py",
+          "symbol": "_write_facade_channels"
+        },
+        {
+          "file": "host-adapter/lib/tool_facade.py",
+          "symbol": "_channel_log"
+        }
+      ],
+      "switch": {
+        "type": "env",
+        "key": "EVOLVING_PROFILE_FACADE_CHANNEL_LOG",
+        "off": "0（默认开）"
+      },
+      "default_on_tiers": [],
+      "tier_note": "审计记录，不按模型档",
+      "origin": "T 第二轮",
+      "last_verified": "2026-12-17",
+      "verified_basis": "初次登记"
+    },
+    {
       "id": "host_fit_degrade",
       "name": "宿主上限有序降级",
       "category": "注入路径",

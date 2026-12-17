@@ -119,6 +119,44 @@ class ActivityLogTests(unittest.TestCase):
         self.assertEqual(receipt["coverage_contract"]["candidate_state"], "candidate_unverified")
 
 
+class FacadeChannelLogTests(unittest.TestCase):
+    """第二轮：每次 ep_find 写主记录之外，再按通道写子记录；宿主收到紧凑形态。"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.module = importlib.import_module("evolving_profile_controller_mcp")
+
+    def test_facade_call_writes_channel_rows_and_returns_compact_items(self):
+        from test_tool_facade import FakeBackend
+        with tempfile.TemporaryDirectory() as home, \
+             patch.object(self.module.Path, "home", return_value=Path(home)), \
+             patch.object(self.module, "CURRENT_TOOL_CALL", {"name": "ep_find", "tool_call_id": "tc-1"}), \
+             patch.object(self.module, "_facade_backend", return_value=FakeBackend()), \
+             patch.dict(os.environ, {s.SURFACE_ENV: "both"}):
+            reply = self.module.facade_call("ep_find", {"query": "私人问题原文", "kinds": ["fact", "preference"], "check_id": "chk"})
+            rows = [json.loads(line) for line in (Path(home) / ".evolving-profile/audit/mcp-tool-activity.jsonl").read_text().splitlines()]
+        body = json.loads(reply["content"][0]["text"])
+        self.assertNotIn("_channels", body)
+        self.assertIn("row_defaults", body)
+        self.assertEqual([r["tool"] for r in rows], ["ep_find:user_recall", "ep_find:user_preference"])
+        for row in rows:
+            self.assertEqual((row["record_type"], row["parent_tool"], row["parent_tool_call_id"], row["check_id"]),
+                             ("facade_channel", "ep_find", "tc-1", "chk"))
+            self.assertEqual(row["tool_surface"], "both")
+            self.assertIn("latency_ms", row)
+            self.assertIn("timed_out", row)
+            self.assertNotIn("私人问题原文", json.dumps(row, ensure_ascii=False))
+
+    def test_channel_log_switch_off_writes_nothing(self):
+        from test_tool_facade import FakeBackend
+        with tempfile.TemporaryDirectory() as home, \
+             patch.object(self.module.Path, "home", return_value=Path(home)), \
+             patch.object(self.module, "_facade_backend", return_value=FakeBackend()), \
+             patch.dict(os.environ, {"EVOLVING_PROFILE_FACADE_CHANNEL_LOG": "0"}):
+            self.module.facade_call("ep_find", {"query": "q", "kinds": ["fact"]})
+            self.assertFalse((Path(home) / ".evolving-profile/audit/mcp-tool-activity.jsonl").exists())
+
+
 class StdioTests(unittest.TestCase):
     """真实起一个适配器进程（HOME 指向临时目录，活动日志不落到真实状态目录）。"""
 

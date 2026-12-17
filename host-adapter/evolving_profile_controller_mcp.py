@@ -3034,16 +3034,46 @@ def _surface_instructions():
         return GUIDANCE_INSTRUCTIONS
 
 
+def _write_facade_channels(entry, channels, args):
+    """四入口活动日志的子记录：每路通道一条（通道名、耗时、返回条数、是否超时；参数只记名字/类型/长度）。
+
+    tool 写成 "<入口>:<旧实现>"，旧统计按 tool 聚合时不会把它算成旧名调用，也不会重复计入入口本身；
+    record_type=facade_channel、parent_tool_call_id 指向主记录。开关 EVOLVING_PROFILE_FACADE_CHANNEL_LOG=0 关闭。"""
+    if not channels or os.environ.get('EVOLVING_PROFILE_FACADE_CHANNEL_LOG', '1').strip().lower() in {'0', 'false', 'off', 'no'}:
+        return
+    try:
+        call = CURRENT_TOOL_CALL or {}
+        check_id = str((args or {}).get('check_id') or '').strip() if isinstance(args, dict) else ''
+        host_id = _resolve_host_id()
+        surface = _tool_surface().get('mode')
+        at = datetime.datetime.now(datetime.timezone.utc).isoformat()
+        root = Path.home()/'.evolving-profile/audit'
+        root.mkdir(parents=True, exist_ok=True)
+        with (root/'mcp-tool-activity.jsonl').open('a', encoding='utf-8') as stream:
+            for channel in channels:
+                row = {'at': at, 'record_type': 'facade_channel', 'tool': f"{entry}:{channel.get('channel_tool')}",
+                       'parent_tool': entry, 'parent_tool_call_id': call.get('tool_call_id'), 'check_id': check_id,
+                       'host_id': host_id, 'caller_host': host_id, 'tool_surface': surface, 'via_alias': False,
+                       'alias_of': None, 'failed': bool(channel.get('error')) and channel.get('error') != 'module_disabled',
+                       'status': 'partial' if channel.get('timed_out') else ('failed' if channel.get('error') else 'ok'),
+                       **{k: channel.get(k) for k in ('channel_tool', 'channel_kind', 'latency_ms', 'returned_count',
+                                                       'timed_out', 'fallback', 'argument_summary')}}
+                if channel.get('error'):
+                    row['error'] = mask_text(str(channel['error']))[:300]
+                stream.write(json.dumps(row, ensure_ascii=False) + '\n')
+    except Exception:
+        pass
+
+
 def facade_call(name, args):
     """四入口的 MCP 实现：返回 MCP content 包（宿主收到紧凑形态；verbose 时给完整值）。"""
     from lib import tool_facade
     from lib.tool_facade_surface import contract_text
     value = tool_facade.dispatch(name, args, _facade_backend(), verbose=RESPONSE_VERBOSE, surface=_tool_surface(),
                                  contract_text=contract_text(), research_exists=_research_exists)
+    _write_facade_channels(name, value.pop('_channels', None), args)
     if not RESPONSE_VERBOSE:
         value = tool_facade.compact_for_host(value, query=str((args or {}).get('query') or '') if isinstance(args, dict) else '')
-    else:
-        value.pop('_channels', None)
     value['adapter_version'] = VERSION
     return {'content': [{'type': 'text', 'text': json.dumps(value, ensure_ascii=False, default=str)}],
             'isError': False}
