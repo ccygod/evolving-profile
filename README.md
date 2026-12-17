@@ -60,6 +60,34 @@ Most cross-agent memory tools squeeze conversations into flat summaries, dump ke
 
 ---
 
+<a id="whats-new-7-0"></a>
+
+## What's new in 7.0
+
+6.2 made memory "complete and retrievable". 7.0 answers three questions that could not be answered before: did the memory we delivered make the result better? Is a change a real improvement or evaluation noise? When should something in the bank retire?
+This release does not add features for their own sake; it builds the ruler first and then uses it to change the read and write paths.
+
+- **Self-built evaluation and statistical admission**: one command runs your own question bank through the real read path with a naive baseline, reporting dev, holdout, out-of-bank, anchor and trap groups separately; a full run costs zero model tokens.
+  A "real improvement" must meet a paired statistical rule (at least 6 fixed with 0 broken, or 8 fixed with at most 1 broken), not "a few points higher on average". See the [evaluation guide](docs/EVALUATION.md).
+- **Read path: annotate, do not reject**: low-relevance candidates are no longer rejected wholesale; they are kept and annotated with confidence, source level, time and downgrade reason, and the choice is left to the model.
+  Measured on the author's single-user machine (a self-built 289-question bank): source-hit rate dev 42%→72%, holdout 49%→74%, anchors 35%→75%; "candidates found but none returned" 26 questions→0;
+  the price is a median payload that grew from about 4,100 to about 26,000 characters (layered previews are still being worked on and are not in this release).
+- **Write path with a life cycle**: supersession chain (`include_superseded`, `as_of`), source authority, re-import guard, append-only consolidation, paged mental models.
+  On the author's machine 7,300 duplicate memories were marked superseded, with no physical deletion and per-batch rollback.
+- **Retrieval**: CJK full text, a typed-value channel, fusion correction, exact scan and stable ordering, all behind switches. Offline estimate of questions whose correct source lands in the top 20: dev 92→139, holdout 27→41 (**not verified by a full live re-run**).
+- **Preferences, knowledge base, episode summaries, process memory, utility and flywheel**: governance layers and shadow features, mostly off by default; every mechanism that "decides for the model" is registered in the
+  [mechanism registry](config/mechanism-registry.json), stating which model shortcoming it compensates for, how to turn it off and when it is reviewed.
+- **Tool convergence**: in progress; the exposed tool names and parameters are unchanged in this release. `[[TBD-AT-RELEASE: tool convergence final state]]`
+
+**Evidence boundary**: all numbers above come from the author's single-user machine and a self-built bank, with no third-party reproduction; a hit rate measures "the expected source appears in the returned candidates", not "the model answered correctly";
+the holdout has only 53 questions and the anchor group 20, so the intervals are wide. The utility loop does not yet have enough samples to show memory making results better or worse. For the full account, migration notes and every switch default see
+**[CHANGELOG-7.0.md](CHANGELOG-7.0.md)**, the [7.0 architecture](docs/ARCHITECTURE-v7.md) and the [configuration reference](docs/CONFIG-REFERENCE.md).
+
+> On the "164 ms Recall" figure above: that is retrieval-call time in the PersonaMem-32K benchmark environment. On the author's real read path (including MCP adaptation and result shaping)
+> the end-to-end p50 with 7.0 annotation on is about 1.1→1.5 seconds. The two numbers are measured differently; do not substitute one for the other.
+
+---
+
 <a id="five-dimensional-preferences"></a>
 
 ## 6 Engineering Highlights
@@ -232,7 +260,7 @@ Full per-host checklists: **[docs/AGENT-SETUP.md](docs/AGENT-SETUP.md)** · Day-
 
 - **Setup**: [Deployment Guide](docs/DEPLOYMENT.md) · [Host Setup](docs/HOST-SETUP.md) · [Claude Desktop & CLI](docs/host-integrations/CLAUDE-DESKTOP-CLI.md) · [Local Setup & Rollback](docs/LOCAL-SETUP.md)
 - **Agents**: [Agent Setup Prompts](docs/AGENT-SETUP.md) · [Agent Operating Guide](docs/AGENT-USAGE.md) · [Memory Capabilities](docs/MEMORY-CAPABILITIES.md)
-- **Engineering**: [Architecture v6](docs/ARCHITECTURE-v6.md) · [CHANGELOG 6.2](CHANGELOG-6.2.md) · [CHANGELOG 6.1](CHANGELOG-6.1.md) · [CHANGELOG 6.0](CHANGELOG-6.0.md) · [Deep Dive](docs/DEEP-DIVE.md)
+- **Engineering**: [CHANGELOG 7.0](CHANGELOG-7.0.md) · [Architecture v7](docs/ARCHITECTURE-v7.md) · [Configuration reference](docs/CONFIG-REFERENCE.md) · [Evaluation guide](docs/EVALUATION.md) · [Architecture v6](docs/ARCHITECTURE-v6.md) · [CHANGELOG 6.2](CHANGELOG-6.2.md) · [CHANGELOG 6.1](CHANGELOG-6.1.md) · [CHANGELOG 6.0](CHANGELOG-6.0.md) · [Deep Dive](docs/DEEP-DIVE.md)
 - **Governance**: [Contributing](CONTRIBUTING.md) · [Security Policy](SECURITY.md) · [Attribution Notice](NOTICE.md) · [MIT License](LICENSE)
 
 ---
