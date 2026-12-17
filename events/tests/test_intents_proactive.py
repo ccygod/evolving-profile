@@ -165,3 +165,134 @@ def test_candidates_from_due_intents():
     due = it.due_intents(datetime(2026, 12, 24, tzinfo=Z), {}, st)
     cs = pa.candidates_from_intents(due)
     assert cs[0]["kind"] == "intent_due" and cs[0]["dedupe_key"].startswith("intent:") and cs[0]["source_ids"] == [A1]
+
+
+# ---------------------------------------------------------------- 调用点、文件存储、读路径接口
+import json as _json
+import intents  # noqa: E402
+from datetime import datetime as _dt, timedelta as _td, timezone as _tz
+import episode_schema as _es
+
+_REF = _dt(2026, 12, 14, 10, 0, tzinfo=_tz.utc)   # 周一
+_ITEMS = [("T:codex/aaaabbbb/1", "请求: 这个周先把接口改完。下周三记得提醒我去核对报表。\\n最终回答: 好的"),
+          ("T:codex/aaaabbbb/2", "请求: 报表核对完了\\n最终回答: 收到")]
+
+
+def _doc():
+    d = _es.empty_doc()
+    d["blockers_next"] = [{"id": "B-1", "kind": "next", "text": "下周三去核对报表", "when_raw": "下周三", "anchors": ["T:codex/aaaabbbb/1"], "status": "active"},
+                          {"id": "B-2", "kind": "next", "text": "没有时间的计划", "anchors": ["T:codex/aaaabbbb/1"], "status": "active"},
+                          {"id": "B-3", "kind": "next", "text": "助手自己说的下周一", "when_raw": "下周一", "anchors": ["T:codex/aaaabbbb/2"], "status": "active"}]
+    return d
+
+
+def test_intents_from_doc_only_user_quoted_time(monkeypatch):
+    built = intents.intents_from_doc(_doc(), _ITEMS, _REF, host="codex", session_id="s1", project_key="p")
+    assert len(built["rows"]) == 1
+    r = built["rows"][0]
+    assert r["trigger_kind"] == "time" and "下周三" in r["quote"] and r["trigger_at"].date().isoformat() == "2026-12-23"
+    assert len(built["rejected"]) == 1  # B-3：时间用语不在用户原话里
+
+
+def test_file_store_roundtrip_idempotent_and_evidence(tmp_path):
+    st = intents.FileStore(str(tmp_path / "i.jsonl"))
+    row = intents.intents_from_doc(_doc(), _ITEMS, _REF, host="codex", session_id="s1", project_key="p")["rows"][0]
+    assert st.insert(row) and not st.insert(row)
+    st2 = intents.FileStore(str(tmp_path / "i.jsonl"))   # 新进程回放
+    got = st2.get(row["intent_id"])
+    assert got["status"] == "open" and got["trigger_at"] == row["trigger_at"]
+    with pytest.raises(ValueError):
+        intents.retire(st2, row["intent_id"], "done", [], _REF)
+    assert intents.retire(st2, row["intent_id"], "done", ["T:codex/aaaabbbb/2"], _REF)
+    assert intents.FileStore(str(tmp_path / "i.jsonl")).get(row["intent_id"])["status"] == "done"
+    assert not intents.retire(st2, row["intent_id"], "done", ["T:x"], _REF)  # 重复淘汰 no-op
+    # 损坏的半行不影响读取
+    with open(tmp_path / "i.jsonl", "a") as fh:
+        fh.write('{"op": "ins')
+    assert intents.FileStore(str(tmp_path / "i.jsonl")).get(row["intent_id"])
+
+
+def _ctx(tmp_path, doc):
+    root = tmp_path / "sum"
+    rel = "session/2026-12/x.md"
+    (root / "session/2026-12").mkdir(parents=True)
+    (root / rel).write_text("---\nkey: codex:s1\n---\n\n" + _es.render_text(doc) + "\n" + _es.embed_json(doc), encoding="utf-8")
+    return str(root), {"host": "codex", "session_id": "s1", "items": _ITEMS, "rel_path": rel, "now": _REF, "turn_times": {},
+                       "last_turn_at": _REF, "projects": ["p"]}
+
+
+def test_after_session_disabled_is_noop_and_enabled_writes_then_closes(tmp_path, monkeypatch):
+    root, ctx = _ctx(tmp_path, _doc())
+    st = intents.FileStore(str(tmp_path / "i.jsonl"))
+    monkeypatch.delenv("EP_FORWARD_INTENTS", raising=False)
+    assert intents.after_session(ctx, st, root=root) == {"skipped": "disabled"} and not os.path.exists(tmp_path / "i.jsonl")
+    monkeypatch.setenv("EP_FORWARD_INTENTS", "1")
+    out = intents.after_session(ctx, st, root=root)
+    assert out["inserted"] == 1 and out["llm"] == 0
+    assert intents.after_session(ctx, st, root=root)["inserted"] == 0   # 重跑幂等
+    d2 = _doc()
+    d2["timeline"] = [{"id": "L-1", "state": "done", "text": "下周三去核对报表", "anchors": ["T:codex/aaaabbbb/2"], "status": "active"}]
+    (tmp_path / "b").mkdir()
+    root2, ctx2 = _ctx(tmp_path / "b", d2)
+    assert intents.after_session(ctx2, st, root=root2)["retired"] == 1
+    row = st.all_rows()[0]
+    assert row["status"] == "done" and row["status_evidence"] == ["T:codex/aaaabbbb/2"]
+
+
+def test_after_session_llm_step_only_when_switched_on(tmp_path, monkeypatch):
+    root, ctx = _ctx(tmp_path, _es.empty_doc())
+    st = intents.FileStore(str(tmp_path / "i.jsonl"))
+    monkeypatch.setenv("EP_FORWARD_INTENTS", "1")
+    calls = []
+    llm = lambda s, u: calls.append(1) or _json.dumps({"intents": []})
+    intents.after_session(ctx, st, llm, root=root)
+    assert not calls
+    monkeypatch.setenv("EP_FORWARD_INTENTS_LLM", "1")
+    intents.after_session(ctx, st, llm, root=root)
+    assert len(calls) == 1
+
+
+def test_due_for_scopes_off_switch_and_no_writes(tmp_path, monkeypatch):
+    st = intents.FileStore(str(tmp_path / "i.jsonl"))
+    base = intents.intents_from_doc(_doc(), _ITEMS, _REF, host="codex", session_id="s1", project_key="p")["rows"][0]
+    other = dict(base, intent_id="fi-other", project_key="q", session_id="s9")
+    free = dict(base, intent_id="fi-free", project_key="", session_id="s8")
+    ev = dict(base, intent_id="fi-ev", trigger_kind="event", trigger_at=None, trigger_keywords=["测试", "通过"], session_id="s7")
+    for r in (base, other, free, ev):
+        st.insert(r)
+    now = base["trigger_at"] + _td(hours=3)
+    monkeypatch.delenv("EP_FORWARD_INTENTS", raising=False)
+    assert intents.due_for(session="codex:s1", now=now, store=st) == []
+    monkeypatch.setenv("EP_FORWARD_INTENTS", "1")
+    size = os.path.getsize(tmp_path / "i.jsonl")
+    got = intents.due_for(session="codex:zz", project="p", now=now, store=st)
+    assert [(g["intent_id"] == base["intent_id"], g["scope"]) for g in got][:2] == [(True, "project"), (False, "unscoped")]
+    assert {g["scope"] for g in got} == {"project", "unscoped"} and got[0]["overdue_hours"] == 3.0
+    assert intents.due_for(session="codex:s1", project="p", now=now, store=st)[0]["scope"] == "session"
+    assert any(g["scope"] == "other" for g in intents.due_for(project="p", now=now, store=st, include_other_projects=True))
+    assert not any(g["intent_id"] == "fi-ev" for g in got)
+    assert intents.due_for(project="p", now=base["trigger_at"] - _td(days=1), store=st) == []
+    assert os.path.getsize(tmp_path / "i.jsonl") == size            # 只读
+    assert intents.due_for(project="p", now=now, store=object()) == []  # 异常被吞
+
+
+def test_due_for_event_trigger_needs_project_scope(tmp_path, monkeypatch):
+    monkeypatch.setenv("EP_FORWARD_INTENTS", "1")
+    st = intents.FileStore(str(tmp_path / "i.jsonl"))
+    base = intents.intents_from_doc(_doc(), _ITEMS, _REF, host="codex", session_id="s1", project_key="p")["rows"][0]
+    st.insert(dict(base, intent_id="fi-ev", trigger_kind="event", trigger_at=None, trigger_keywords=["测试", "通过"]))
+    got = intents.due_for(project="p", now=_REF, store=st, text="等测试通过后再发")
+    assert [g["due_reason"] for g in got] == ["event"]
+    assert intents.due_for(project="p", now=_REF, store=st, text="无关内容") == []
+
+
+def test_due_for_time_budget(tmp_path, monkeypatch):
+    monkeypatch.setenv("EP_FORWARD_INTENTS", "1")
+    st = intents.FileStore(str(tmp_path / "i.jsonl"))
+    base = intents.intents_from_doc(_doc(), _ITEMS, _REF, host="codex", session_id="s1", project_key="p")["rows"][0]
+    for n in range(3000):
+        st.insert(dict(base, intent_id="fi-%d" % n))
+    import time
+    t = time.monotonic()
+    got = intents.due_for(project="p", now=base["trigger_at"] + _td(hours=1), store=st, limit=5)
+    assert len(got) == 5 and time.monotonic() - t < 1.0

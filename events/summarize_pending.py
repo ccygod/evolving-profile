@@ -489,8 +489,19 @@ def main(argv=None) -> int:
 
 
 def _hook_factory(now):
-    """会话纪要写出后的钩子（意图抽取等）；默认没有，由后续接线填充。"""
-    return None
+    """会话纪要写出后的钩子：EP_FORWARD_INTENTS 开启时做意图抽取（确定性为主；EP_FORWARD_INTENTS_LLM=1 再加一次模型步骤，
+    走同一个计数的模型入口，计入本次预算）。关闭时返回 None，不增加任何开销。"""
+    import intents
+    if not intents.enabled():
+        return None
+
+    def factory(conn, llm):
+        if os.environ.get("EP_FORWARD_INTENTS_STORE", "file").strip().lower() == "db":
+            store = intents.DbStore(conn)
+        else:
+            store = intents.FileStore()
+        return lambda ctx: intents.after_session(ctx, store, llm)
+    return factory
 
 
 if __name__ == "__main__":
