@@ -7279,7 +7279,7 @@ class MemoryQueryController:
             "/v1/default/banks/"
             + urllib.parse.quote(bank_id, safe="")
             + "/memories/list?"
-            + urllib.parse.urlencode({"q": anchor, "limit": 12, "offset": 0})
+            + urllib.parse.urlencode({"q": anchor, "limit": 12, "offset": 0, "include_superseded": "true"})
         )
         started = time.monotonic()
         receipt: dict[str, Any] = {
@@ -7377,6 +7377,9 @@ class MemoryQueryController:
             # “云深处科技和宇树科技是不是同一实体” the useful seeds are the
             # two names, not the entire interrogative sentence.
             relation_text = full_prompt_text(query)
+            # Evolution / provenance questions need superseded versions in the subgraph too; ordinary questions keep
+            # the API's default (current-only) view.
+            historical_graph = bool(requires_historical_bank_recall(relation_text))
             graph_stop_names = {"用户", "问题", "内容", "信息", "记忆", "图谱", "实体", "要求", "应该", "什么", "怎样", "为什么", "这个", "那个", "所有", "全部", "当前", "历史", "方案", "观察", "心智模型"}
             # The helper deliberately orders explicit anchors and approved
             # aliases before generic prose.  The old inline extraction put
@@ -7413,6 +7416,8 @@ class MemoryQueryController:
             for graph_params in graph_requests:
                 if time.monotonic() >= started + max(0.25, timeout):
                     break
+                if historical_graph:
+                    graph_params = {**graph_params, "include_superseded": "true"}
                 graph_path = (
                     "/v1/default/banks/"
                     + urllib.parse.quote(bank_id, safe="")
@@ -9422,6 +9427,13 @@ def is_client_disconnect(error: BaseException) -> bool:
     return isinstance(error, (BrokenPipeError, ConnectionResetError, ConnectionAbortedError))
 
 
+def observation_timeline_path(bank_id: str) -> str:
+    """Upstream list path for the observation timeline.  The timeline shows how observations changed, so it must
+    include superseded ones (the API hides them by default once derived-layer lifecycle filtering is on)."""
+    return (f"/v1/default/banks/{urllib.parse.quote(bank_id, safe='')}/memories/list?"
+            + urllib.parse.urlencode({"type": "observation", "limit": 500, "offset": 0, "include_superseded": "true"}))
+
+
 class ControllerHandler(BaseHTTPRequestHandler):
     server_version = f"MemoryQueryController/{VERSION}"
 
@@ -9530,7 +9542,7 @@ class ControllerHandler(BaseHTTPRequestHandler):
                 self.send_json(400, {"schema": 1, "error": "valid bank is required", "items": []}, headers=headers)
                 return
             try:
-                path = f"/v1/default/banks/{urllib.parse.quote(bank_id, safe='')}/memories/list?type=observation&limit=500&offset=0"
+                path = observation_timeline_path(bank_id)
                 status, _, body = self.app.upstream("GET", path, None, dict(self.headers.items()), 20)
                 if status != 200:
                     raise RuntimeError(f"upstream observation list HTTP {status}")

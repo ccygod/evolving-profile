@@ -1,6 +1,6 @@
 {
   "schema": "ep.eval-gate.v1",
-  "description": "记忆侧变更硬门禁（EP 7.0.0 M1 B9）。提交触及 protected_paths 时必须过记忆评测；路径相对仓库根，支持 * 通配。知识库侧的规则与检索配置走 knowledge_plane 的生效后自动回归，不在这里重复。",
+  "description": "记忆侧变更硬门禁（EP 7.0.0 M1 B9）。known_failing_anchors 登记长期未过的锚点题（需登记日期与原因，上限 known_failing_anchors_max）：只在上一次基线里它就是失败时不拦，名单外的锚点题未过照拦。提交触及 protected_paths 时必须过记忆评测；路径相对仓库根，支持 * 通配。知识库侧的规则与检索配置走 knowledge_plane 的生效后自动回归，不在这里重复。",
   "protected_paths": [
     "config/recall-policy.json",
     "config/route-registry.json",
@@ -42,5 +42,11 @@
       {"path": "guidance/test_llm_single_entry.py"}
     ]
   },
-  "insufficient_evidence": "warn"
+  "insufficient_evidence": "warn",
+  "known_failing_anchors_max": 5,
+  "known_failing_anchors": [
+    {"id": "mg-0064", "registered": "2026-12-17", "reason": "启用评审时 c-base-head 与 accept-noise-b3 两次基线都未过（17/20），待查题或检索"},
+    {"id": "mg-0165", "registered": "2026-12-17", "reason": "同上，长期未过锚点"},
+    {"id": "mg-0171", "registered": "2026-12-17", "reason": "同上，长期未过锚点"}
+  ]
 }

@@ -25,6 +25,7 @@ GOV_DEFAULTS: dict[str, Any] = {
     "dedupe_enabled": False,         # I1 提案自查：纯重复自动驳回（会拒绝提案）
     "dedupe_min_chars": 40,          # 提案归一化后少于这个长度不做重复判定
     "dedupe_containment": 0.9,       # 提案内容被某篇现有文档覆盖的比例达到它即视为纯重复
+    "dedupe_sentence_containment": 0.8,  # 融合分支逐句比对：一句话的 4 字片段有这么多出现在同一行里就算"近似原句"
     "merge_advice_similarity": 0.5,  # 无 target 的提案与现有文档相似度达到它时提示改走融合
     "parallel_similarity": 0.2,      # 达到它记为并列（互相关联）
     "signals_enabled": True,         # I3 使用信号回写到复盘 / 台账（只读汇总）
@@ -172,30 +173,112 @@ def _resolve_index(docs: list[dict]) -> dict:
 
 # --------------------------------------------------------------------------- I1 提案自查
 
+_SENT_SPLIT = re.compile(r"[。！？!?；;\n]+")
+SENT_MIN_SHINGLE_CHARS = 8   # 句子归一化后短于它的只做整句子串匹配，不做 4 字片段近似
+
+
+def _sentences(text: str) -> list[str]:
+    """按句号/换行切句，丢掉归一化后为空的碎片（纯标点、分隔线）。"""
+    return [p.strip() for p in _SENT_SPLIT.split(text or "") if _norm(p)]
+
+
+def _locate(doc: dict, sent: str) -> dict:
+    """在文档里找与该句最接近的一行，给出所在小节标题和片段，作为"重复于哪篇哪段"的指向。"""
+    sh = _shingles(sent)
+    heading, best = "", (0.0, "", "")
+    for line in (doc.get("body") or "").splitlines():
+        if line.lstrip().startswith("#"):
+            heading = line.strip().lstrip("#").strip()
+            continue
+        if not _norm(line):
+            continue
+        c = _containment(sh, _shingles(line))
+        if c > best[0]:
+            best = (c, heading, line.strip())
+    return {"doc": doc["key"], "rel": doc["rel"], "title": doc["title"], "section": best[1], "excerpt": best[2][:60]}
+
+
+def _line_index(text: str) -> list[tuple[str, set]]:
+    """文档按行建索引（归一化文本、4 字片段集）。"覆盖"只认单行，避免模板化文档里碎片拼凑出"全覆盖"的假象。"""
+    out = []
+    for line in (text or "").splitlines():
+        n = _norm(line)
+        if n:
+            out.append((n, _shingles(line)))
+    return out
+
+
+def _covered_by(sent: str, lines: list[tuple[str, set]], thr: float) -> bool:
+    n = _norm(sent)
+    if not n:
+        return True
+    short = len(n) < SENT_MIN_SHINGLE_CHARS
+    sh = None if short else _shingles(sent)
+    for ln, lsh in lines:
+        if short:
+            if n in ln:
+                return True
+        elif _containment(sh, lsh) >= thr:
+            return True
+    return False
+
+
+def _added_sentences(draft: str, base: str, thr: float) -> tuple[list[str], list[str]]:
+    """修订稿相对原文的新增句（草稿里原文找不到近似行的）与删除句（原文里草稿找不到的）。"""
+    dl, bl = _line_index(draft), _line_index(base)
+    added = [s for s in _sentences(draft) if not _covered_by(s, bl, thr)]
+    removed = [s for s in _sentences(base) if not _covered_by(s, dl, thr)]
+    return added, removed
+
+
 def dedupe_check(kp, title: str, body: str, target_kb_id: str | None = None, cfg: dict | None = None,
                  docs: list[dict] | None = None) -> dict | None:
-    """能从现有文件直接查到的纯重复提案：返回 {duplicate_of, containment, reason}；不重复返回 None。
+    """能从现有文件直接查到的纯重复提案：返回 {duplicate_of, containment, reason, matches}；不重复返回 None。
 
-    判定只看字面：提案正文（归一化后的 4 字片段）被某一篇现有文档覆盖的比例 ≥ dedupe_containment，
-    且提案不短于 dedupe_min_chars。融合提案（带 target）则只和目标比：修订稿与目标现文几乎一致等于空修订。
+    新文档提案：正文（归一化后的 4 字片段）被某一篇现有文档覆盖的比例 ≥ dedupe_containment，且不短于 dedupe_min_chars。
+    融合提案（带 target）：按"新增片段"判定，不看全文相似度（大文档追加一小段时全文相似度必然很高）。
+    把修订稿相对目标现文新增的句子切出来：新增为空且也没有删改，是空修订；新增句逐句都能在目标或库内其他文档里
+    找到近似原句，是纯重复。只要有一句真新内容就放行（宁可放过，不误驳）。驳回时 matches 给出重复于哪篇哪节。
     """
     cfg = cfg or kp.load_config()
     g = gcfg(kp, cfg)
     norm = _norm(body)
     if len(norm) < int(g["dedupe_min_chars"]):
         return None
-    mine = _shingles(body)
     thr = float(g["dedupe_containment"])
+    sthr = float(g["dedupe_sentence_containment"])
     docs = docs if docs is not None else load_docs(kp, cfg)
     if target_kb_id:
         tgt = next((d for d in docs if d["kb_id"] == target_kb_id or d["key"] == target_kb_id), None)
-        if tgt:
-            c = _containment(mine, _shingles(tgt["body"]))
-            back = _containment(_shingles(tgt["body"]), mine)
-            if c >= thr and back >= thr:
-                return {"duplicate_of": tgt["key"], "kb_id": tgt["kb_id"] or None, "containment": round(c, 3),
-                        "reason": f"融合修订稿与目标 {tgt['rel']} 现文几乎一致（双向覆盖 {round(min(c, back), 2)}），没有实质修订"}
-        return None
+        if not tgt:
+            return None
+        added, removed = _added_sentences(body, tgt["body"], sthr)
+        if removed:
+            return None  # 有删改的修订是真修订
+        if not added:
+            return {"duplicate_of": tgt["key"], "kb_id": tgt["kb_id"] or None, "containment": 1.0, "matches": [],
+                    "reason": f"融合修订稿相对目标 {tgt['rel']} 现文没有新增内容（每一句都已在原文里），没有实质修订"}
+        others = [d for d in docs if d["key"] != tgt["key"] and d["status"] not in RETIRE_STATUSES]
+        cache: dict[str, list[tuple[str, set]]] = {}
+        matches = []
+        for s in added:
+            hit = None
+            for d in others:
+                if d["key"] not in cache:
+                    cache[d["key"]] = _line_index(d["body"])
+                if _covered_by(s, cache[d["key"]], sthr):
+                    hit = {**_locate(d, s), "sentence": s[:40]}
+                    break
+            if hit is None:
+                return None  # 至少一句是真新内容
+            matches.append(hit)
+        m0 = matches[0]
+        return {"duplicate_of": m0["doc"], "kb_id": next((d["kb_id"] for d in others if d["key"] == m0["doc"]), "") or None,
+                "containment": 1.0, "matches": matches[:5],
+                "reason": (f"融合修订稿相对目标 {tgt['rel']} 的 {len(added)} 句新增内容，逐句都已出现在库内其他文档里，"
+                           f"属于纯重复：如「{m0['sentence']}」重复于 {m0['rel']}（{m0['title']}）"
+                           f"{'「' + m0['section'] + '」节' if m0['section'] else ''}：{m0['excerpt']}")}
+    mine = _shingles(body)
     best = None
     for d in docs:
         if d["status"] in RETIRE_STATUSES:
@@ -205,8 +288,14 @@ def dedupe_check(kp, title: str, body: str, target_kb_id: str | None = None, cfg
             best = (c, d)
     if best:
         c, d = best
+        # 指向：取提案里最长的一句，指出它在该文档的哪一节
+        longest = max(_sentences(body), key=lambda x: len(_norm(x)), default=body[:40])
+        loc = _locate(d, longest)
         return {"duplicate_of": d["key"], "kb_id": d["kb_id"] or None, "containment": round(c, 3),
-                "reason": f"提案内容已有 {round(c * 100)}% 出现在现有文档 {d['rel']}（{d['title']}）里，属于纯重复；要补充请改走融合（target_kb_id）并只写新增的部分"}
+                "matches": [{**loc, "sentence": longest[:40]}],
+                "reason": (f"提案内容已有 {round(c * 100)}% 出现在现有文档 {d['rel']}（{d['title']}）里，属于纯重复"
+                           f"{'，如「' + loc['section'] + '」节：' + loc['excerpt'] if loc['excerpt'] else ''}；"
+                           "要补充请改走融合（target_kb_id）并只写新增的部分")}
     return None
 
 
