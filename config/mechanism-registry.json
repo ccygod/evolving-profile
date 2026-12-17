@@ -71,6 +71,14 @@
       {
         "pattern": "EVOLVING_PROFILE_API_RECALL_CJK_BM25_COLUMN",
         "reason": "中文全文检索所用列名，属取值配置不是机制开关；机制本身由 RECALL_CJK_BM25 登记"
+      },
+      {
+        "pattern": "^EP_OUTCOME_SIGNALS_DB$",
+        "reason": "结果信号库的路径读取键，不是机制开关"
+      },
+      {
+        "pattern": "^EP_STATUS_LAUNCHAGENTS_DIR$",
+        "reason": "状态服务读取 LaunchAgents 目录的路径键，不是机制开关"
       }
     ]
   },
@@ -2074,6 +2082,134 @@
       "origin": "PRD C8/C1",
       "last_verified": "2026-12-17",
       "verified_basis": "C 统一接线登记"
+    },
+    {
+      "last_verified": "2026-12-18",
+      "verified_basis": "初次盘点",
+      "id": "pref_conflict_pairing",
+      "name": "偏好发布前的冲突配对",
+      "category": "偏好治理",
+      "locations": [
+        {
+          "file": "guidance/preference_governance.py",
+          "symbol": "switch"
+        }
+      ],
+      "does": "新候选发布前与已生效偏好做冲突预筛与裁决",
+      "compensates": "同一用户的偏好会随时间互相矛盾，模型无法自行分辨哪条现行",
+      "kind": "data_contract",
+      "judgement": "限制",
+      "switch": {
+        "type": "config",
+        "file": "guidance/preference_governance.json",
+        "key": "switches.conflict_pairing",
+        "off": "false（默认关）",
+        "aliases": [
+          "EP_PREF_CONFLICT_PAIRING"
+        ]
+      },
+      "default_on_tiers": [
+        "strong",
+        "medium",
+        "weak"
+      ],
+      "origin": "F 偏好第二轮"
+    },
+    {
+      "last_verified": "2026-12-18",
+      "verified_basis": "初次盘点",
+      "id": "pref_signal_evidence_merge",
+      "name": "结果信号合入偏好证据",
+      "category": "偏好治理",
+      "locations": [
+        {
+          "file": "guidance/preference_governance.py",
+          "symbol": "switch"
+        }
+      ],
+      "does": "发布与重评时把来源会话的纠正、返工等信号写进证据权重",
+      "compensates": "评审模型看不到事后用户是否纠正过",
+      "kind": "data_contract",
+      "judgement": "限制",
+      "switch": {
+        "type": "config",
+        "file": "guidance/preference_governance.json",
+        "key": "switches.signal_evidence_merge",
+        "off": "false",
+        "aliases": [
+          "EP_PREF_SIGNAL_EVIDENCE_MERGE"
+        ]
+      },
+      "default_on_tiers": [
+        "strong",
+        "medium",
+        "weak"
+      ],
+      "origin": "F 偏好第二轮"
+    },
+    {
+      "last_verified": "2026-12-18",
+      "verified_basis": "初次盘点",
+      "id": "pref_signal_affects_promotion",
+      "name": "结果信号影响偏好通过判定",
+      "category": "偏好治理",
+      "locations": [
+        {
+          "file": "guidance/preference_governance.py",
+          "symbol": "switch"
+        }
+      ],
+      "does": "让事后信号参与通过与否的判定",
+      "compensates": "同上；默认关，只记证据",
+      "kind": "data_contract",
+      "judgement": "限制",
+      "switch": {
+        "type": "config",
+        "file": "guidance/preference_governance.json",
+        "key": "switches.signal_affects_promotion",
+        "off": "false（默认关）",
+        "aliases": [
+          "EP_PREF_SIGNAL_AFFECTS_PROMOTION"
+        ]
+      },
+      "default_on_tiers": [
+        "strong",
+        "medium",
+        "weak"
+      ],
+      "origin": "F 偏好第二轮"
+    },
+    {
+      "id": "episode_rollup",
+      "name": "纪要分层确定性汇总",
+      "category": "纪要",
+      "locations": [
+        {
+          "file": "events/episode_rollup.py",
+          "symbol": "enabled"
+        }
+      ],
+      "does": "day/week/project 层由下层六栏条目确定性合并，不对摘要再做摘要",
+      "compensates": "逐层用模型再摘要会累积失真",
+      "kind": "model_workaround",
+      "judgement": "限制",
+      "switch": {
+        "type": "env",
+        "key": "EP_EPISODE_ROLLUP",
+        "off": "0（默认 0）",
+        "aliases": [
+          "EP_EPISODE_ROLLUP_LLM"
+        ]
+      },
+      "default_on_tiers": [
+        "strong",
+        "medium",
+        "weak"
+      ],
+      "tier_note": "作用对象是纪要生成模型而不是宿主模型，按纪要模型换代时复验",
+      "origin": "G 纪要分层",
+      "last_verified": "2026-12-18",
+      "verified_basis": "初次盘点"
     }
   ]
 }
