@@ -1268,8 +1268,14 @@ async def _extract_and_embed(
 
         tombstones = await fetch_bank_tombstones(pool, bank_id)
         if tombstones:
+            from ..memories.lifecycle import supersession_enabled
+
             out_extracted, out_processed, suppressed = filter_extracted_against_tombstones(
-                out_extracted, out_processed, tombstones
+                out_extracted,
+                out_processed,
+                tombstones,
+                # E5: remap causal ordinals after the drop (the defect stays only with the flag off).
+                remap_causal=_remap_causal_relations if supersession_enabled() else None,
             )
             if suppressed:
                 log_buffer.append(f"  Tombstone reflux guard: suppressed {len(suppressed)} overturned claim(s)")

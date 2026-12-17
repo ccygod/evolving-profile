@@ -364,6 +364,58 @@ async def _dedup_adjudicate(
     return _DedupOutcome(best_id=best_id, merged_text=merged_text, should_merge=True, best_text=best_text)
 
 
+from ..memories.lifecycle import lifecycle_clause  # noqa: E402
+
+
+def _append_only_consolidation() -> bool:
+    """E5 switch: consolidation keeps what it supersedes (same flag as the supersession chain)."""
+    from ..memories.lifecycle import supersession_enabled
+
+    return supersession_enabled()
+
+
+async def _snapshot_before_dedup_overwrite(
+    conn, bank_id: str, observation_id: str, expected_text: str, new_source_ids: list, config: Any
+) -> None:
+    """E5: before semantic dedup overwrites a twin's text, keep the old text in
+    ``observation_history`` (the same capped snapshot the UPDATE action writes).
+
+    No-op with the flag off (the old behaviour) or when the twin no longer holds
+    ``expected_text`` (the fold below is gated on the same text and will not happen).
+    Locks the twin row; called after the source-liveness check, so the lock order stays
+    sources-before-observation.
+    """
+    if not _append_only_consolidation():
+        return
+    row = await conn.fetchrow(
+        f"SELECT text, tags, occurred_start, occurred_end, mentioned_at FROM {fq_table('memory_units')} "
+        f"WHERE id = $1::uuid AND bank_id = $2 AND text = $3 FOR UPDATE",
+        uuid.UUID(str(observation_id)),
+        bank_id,
+        expected_text,
+    )
+    if row is None:
+        return
+
+    def _iso(v: Any) -> str | None:
+        return v.isoformat() if v is not None else None
+
+    await _append_observation_history(
+        conn,
+        bank_id,
+        str(observation_id),
+        _ObservationHistorySnapshot(
+            previous_text=row["text"],
+            previous_tags=[str(t) for t in (row["tags"] or [])],
+            previous_occurred_start=_iso(row["occurred_start"]),
+            previous_occurred_end=_iso(row["occurred_end"]),
+            previous_mentioned_at=_iso(row["mentioned_at"]),
+            new_source_memory_ids=[str(x) for x in (new_source_ids or [])],
+        ),
+        config.observation_history_max_entries,
+    )
+
+
 async def _dedup_reconcile_create(
     pool: DatabaseBackend,
     memory_engine: "MemoryEngine",
@@ -412,6 +464,9 @@ async def _dedup_reconcile_create(
                 # native PG tsvector column, "" otherwise (see #3021 — the raw ::regconfig cast
                 # breaks Oracle). RETURNING-gate on the twin's probe-time text so a concurrent
                 # survivor rewrite during the connection-free LLM window can't be clobbered.
+                await _snapshot_before_dedup_overwrite(
+                    conn, bank_id, outcome.best_id, outcome.best_text, live_source_ids, config
+                )
                 search_vector_clause = _native_search_vector_update(config, "$1")
                 folded = await conn.fetchval(
                     f"""
@@ -535,6 +590,9 @@ async def _dedup_reconcile_update(
                 # Oracle-safe search_vector clause (#3021): "" unless a native PG tsvector column.
                 # RETURNING-gate on both rows' probe-time text so a survivor/updated rewrite during
                 # the connection-free LLM window can't be clobbered or fold a stale row.
+                await _snapshot_before_dedup_overwrite(
+                    conn, bank_id, outcome.best_id, outcome.best_text, live_u_sources, config
+                )
                 search_vector_clause = _native_search_vector_update(config, "$1")
                 folded = await conn.fetchval(
                     f"""
@@ -586,7 +644,19 @@ async def _dedup_reconcile_update(
                     _TemporalBounds.of(updated_obs[0]),
                     txn=txn,
                 )
-            await _execute_delete_action(conn, bank_id, updated_id, txn=txn)
+            await _execute_delete_action(
+                conn,
+                bank_id,
+                updated_id,
+                txn=txn,
+                # E5: with the flag on the updated row is marked merged into the twin (kept,
+                # history kept); with it off this is the old delete, byte-for-byte.
+                **(
+                    {"reason": "consolidation_dedup_merged", "superseded_by_id": outcome.best_id}
+                    if _append_only_consolidation()
+                    else {}
+                ),
+            )
     logger.info(
         "[CONSOLIDATION] dedup-merged updated observation %s into %s (cosine>=%.2f)",
         updated_id[:8],
@@ -883,7 +953,9 @@ async def _count_observations_for_scope(
     if store.writes_memory_rows_in_sql_for(bank_id):
         return await conn.fetchval(
             f"SELECT COUNT(*) FROM {fq_table('memory_units')} "
-            f"WHERE bank_id = $1 AND fact_type = 'observation' AND tags @> $2::varchar[]",
+            f"WHERE bank_id = $1 AND fact_type = 'observation' AND tags @> $2::varchar[]"
+            # E5: retired observations are kept now; they must not use up the scope's capacity.
+            + lifecycle_clause(""),
             bank_id,
             tags,
         )
@@ -3073,9 +3145,20 @@ async def _execute_delete_action(
     reason: str | None = "consolidation_superseded",
     superseded_by_id: str | None = None,
 ) -> None:
-    """Delete a superseded or contradicted observation and record a scoped tombstone."""
+    """Delete a superseded or contradicted observation and record a scoped tombstone.
+
+    EP 7.0 M2 (E5): with ``memory_supersession_enabled`` and a SQL-backed store the observation
+    is NOT deleted. It is marked superseded (``merged`` into ``superseded_by_id`` when given,
+    ``retracted`` otherwise — see :func:`..memories.supersession_store.retire_observation`) and
+    its ``observation_history`` is kept; every read arm already hides superseded rows. The
+    tombstone is still written: it stops the overturned claim from re-entering through retain,
+    which a mark on the old row cannot do.
+    """
+    from ..memories.lifecycle import supersession_enabled
     from ..memories.supersession import record_supersession
 
+    store = get_memories()
+    append_only = supersession_enabled() and store.writes_memory_rows_in_sql_for(bank_id)
     try:
         obs_row = await conn.fetchrow(
             f"SELECT text, tags, occurred_start FROM {fq_table('memory_units')} "
@@ -3095,11 +3178,25 @@ async def _execute_delete_action(
                 old_claim_text=obs_row["text"],
                 reason=reason,
                 effective_from=obs_row["occurred_start"],
+                update_rows=not append_only,
             )
     except Exception as exc:
         logger.debug("Best-effort tombstone recording skipped for %s: %s", observation_id, exc)
 
-    store = get_memories()
+    if append_only:
+        from ..memories.supersession_store import retire_observation
+
+        await retire_observation(
+            conn,
+            fq_table,
+            bank_id=bank_id,
+            observation_id=observation_id,
+            superseded_by_id=superseded_by_id,
+            reason=reason or "consolidation_superseded",
+        )
+        logger.debug(f"Retired observation {observation_id} (append-only, superseded_by={superseded_by_id})")
+        return
+
     if store.writes_memory_rows_in_sql_for(bank_id):
         await conn.execute(
             f"DELETE FROM {fq_table('memory_units')} WHERE id = $1 AND bank_id = $2 AND fact_type = 'observation'",

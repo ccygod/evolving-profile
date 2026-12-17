@@ -55,8 +55,16 @@ META_COEXIST_LOG = "ep_coexist_log"
 
 SCOPE_VALUE = "value"
 SCOPE_DUPLICATE = "duplicate"
+#: E5 (consolidation is append-only): an observation the consolidator withdrew without naming a
+#: successor. ``superseded_by_id`` points at the row itself so every reader that already filters
+#: ``superseded_by_id IS NULL`` hides it; nothing follows the chain, so the self-reference is safe.
+SCOPE_RETRACTED = "retracted"
+#: E5: an observation folded into another by semantic dedup; ``superseded_by_id`` = the keeper.
+SCOPE_MERGED = "merged"
+META_RETIRED_REASON = "ep_retired_reason"
 
 _SUPERSESSION_KEYS = (
+    "ep_retired_reason",
     META_VALID_TO,
     META_SUPERSEDED_AT,
     META_SUPERSEDED_BY,
@@ -229,6 +237,68 @@ async def apply_conflict(
     if not wrote:
         return WriteResult(False, "already_conflicting")
     return WriteResult(True, "conflict", [str(a_id), str(b_id)])
+
+
+async def retire_observation(
+    conn,
+    fq_table,
+    *,
+    bank_id: str,
+    observation_id: str,
+    superseded_by_id: str | None,
+    reason: str,
+    decided_by: str = "consolidation",
+) -> WriteResult:
+    """E5: withdraw an observation by marking it, instead of deleting it (and its history).
+
+    With a successor the row is ``merged`` into it; without one it is ``retracted`` (self
+    reference, see :data:`SCOPE_RETRACTED`). The batch id written lets
+    :func:`rollback_batch` bring the observation back.
+    """
+    scope = SCOPE_MERGED if superseded_by_id else SCOPE_RETRACTED
+    target = str(superseded_by_id or observation_id)
+    batch_id = new_batch_id(f"consolidation-{scope}")
+    now = datetime.now(UTC).isoformat()
+    patch = {
+        META_VALID_TO: now,
+        META_SUPERSEDED_AT: now,
+        META_SUPERSEDED_BY: target,
+        META_SUPERSESSION_REASON: str(reason or "")[:500],
+        META_SUPERSESSION_BASIS: f"consolidation {scope}",
+        META_SUPERSESSION_DECIDED_BY: decided_by,
+        META_SUPERSESSION_BATCH: batch_id,
+        META_SUPERSESSION_RECORDED_AT: now,
+        META_SUPERSESSION_SCOPE: scope,
+        META_RETIRED_REASON: str(reason or "")[:500],
+    }
+    row = await conn.fetchrow(
+        f"UPDATE {fq_table('memory_units')} SET superseded_by_id = $3, supersession_scope = $4, "
+        f"metadata = COALESCE(metadata, '{{}}'::jsonb) || $5::jsonb "
+        f"WHERE bank_id = $1 AND id = $2 AND fact_type = 'observation' AND superseded_by_id IS NULL RETURNING id",
+        bank_id,
+        uuid.UUID(str(observation_id)),
+        uuid.UUID(target),
+        scope,
+        json.dumps(patch, ensure_ascii=False),
+    )
+    if row is None:
+        return WriteResult(False, "missing_or_already_superseded")
+    if superseded_by_id:
+        keeper = await conn.fetchrow(
+            f"SELECT metadata FROM {fq_table('memory_units')} WHERE bank_id = $1 AND id = $2 FOR UPDATE",
+            bank_id,
+            uuid.UUID(target),
+        )
+        if keeper is not None:
+            log = _split(_meta(keeper["metadata"]).get(META_SUPERSEDES_LOG)) + [f"{observation_id}@{batch_id}"]
+            await _merge_meta(
+                conn,
+                fq_table,
+                bank_id,
+                target,
+                {META_SUPERSEDES_LOG: ",".join(log), META_SUPERSEDES: _log_ids(log), META_SUPERSEDES_AT: now},
+            )
+    return WriteResult(True, scope, [str(observation_id), target])
 
 
 async def apply_coexist(conn, fq_table, *, bank_id: str, a_id: str, b_id: str, batch_id: str) -> WriteResult:
