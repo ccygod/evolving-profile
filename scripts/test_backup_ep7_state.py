@@ -133,3 +133,19 @@ def test_backup_script_never_leaves_an_unencrypted_sidecar_archive():
     assert 'encrypted_data_sidecars_backup' in text
     assert "AES-256-GCM" in (HERE / "backup-data-sidecars.py").read_text(encoding="utf-8")
     assert "operational_credential_files_included" in (HERE / "backup-data-sidecars.py").read_text(encoding="utf-8")
+
+
+def test_top_level_golden_work_files_are_archived_but_scratch_dir_is_not(tmp_path):
+    state = tmp_path / "state"
+    make_state(state)
+    for rel, text in (("eval/memory-golden/candidates-v9.jsonl", '{"id":"c"}\n'), ("eval/memory-golden/fixes-v9.json", "{}")):
+        path = state / rel
+        path.write_text(text, encoding="utf-8")
+    out = tmp_path / "out" / "data.tar.gz"
+    bs.build(state, tmp_path / "home", out, tmp_path / "out" / "report.json")
+    with tarfile.open(out, "r:gz") as archive:
+        names = set(archive.getnames())
+    assert "ep/eval/memory-golden/candidates-v9.jsonl" in names and "ep/eval/memory-golden/fixes-v9.json" in names
+    assert "ep/eval/memory-golden/work/draft.py" not in names
+    assert bs.permitted_archive_path("ep/eval/memory-golden/candidates-v9.jsonl")
+    assert not bs.permitted_archive_path("ep/eval/memory-golden/work/x.json")

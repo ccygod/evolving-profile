@@ -172,7 +172,7 @@ def rollback_skill_lineage(store: Any, lineage: str, target_version: int, *, rea
     from datetime import datetime, timezone
     now = datetime.now(timezone.utc).isoformat()
     with store.locked():
-        data = store._read()
+        data = store._read_strict()  # 写路径：基线不可读时抛错，不能退回空库再整库覆盖
         members = [r for r in data["records"] if str(r.get("kind") or "") == kind and skill_lineage_key(r) == lineage]
         if not members:
             raise ValueError("skill_lineage_not_found")

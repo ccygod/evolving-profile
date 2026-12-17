@@ -33,6 +33,24 @@ BACKUP_FILES = (
     # F 偏好评审队列与续跑缓存（缓存里是已花过模型费用的评审结论）
     "guidance-v1/preference-review-queue.json",
     "guidance-v1/publication-review-cache.json",
+    # 过程记忆的增量写：日志里是最近尚未压实的记录（只在这里，records.json 里还没有），必须和基线一起备份
+    "process-memory/records.journal.jsonl",
+    "process-memory/records.untrusted.json",        # 信任分流的非可信分区
+    "process-memory/records.distill-gate.jsonl",    # 提炼门槛裁决留痕
+    "process-memory/records.staging.jsonl",         # 暂存写入日志（可选路径，没开时不存在）
+    # 前瞻意图（默认的文件存储）
+    "intents/forward-intents.jsonl",
+    # 偏好冲突落地的回执（回退要用）
+    "guidance-v1/preference-conflicts/decisions.jsonl",
+    # 合成会话登记（评测与探针会话的标记，召回统计据此排除）
+    "audit/synthetic-sessions.jsonl",
+    # 主动提醒的决策日志（影子期评估的依据，只追加）
+    "proactive/decisions.jsonl",
+)
+
+# 由别处的备份清单负责、这里不重复登记的 7.0 相关文件（覆盖检查据此不误报）
+BACKED_UP_ELSEWHERE = (
+    "process-memory/records.json",   # backup-data-sidecars.py 的 FILES：过程记忆基线
 )
 
 # ---------------------------------------------------------------- 备份：目录树（目录 -> 允许的后缀）
@@ -44,6 +62,12 @@ BACKUP_TREES = {
     "guidance-v1/preference-backfill": {".json", ".jsonl"},    # 偏好回填工作目录（含按批回退所需的前像）
     "eval/spot-check": {".json", ".jsonl"},                    # 人工抽检判断与随机抽审清单（只追加）
     "retain-failed": {".json"},                                # 写入失败的待重试队列（含负载，可能有用户原话；只进加密备份）
+}
+
+# 目录下"直接放着的"文件（不递归，子目录如临时草稿目录不算）-> 允许的后缀。
+# 题库目录里整理阶段产生的候选、待定修复、盘点等中间文件放在目录第一层，丢了要重新整理。
+BACKUP_FLAT_DIRS = {
+    "eval/memory-golden": {".json", ".jsonl"},
 }
 
 # ---------------------------------------------------------------- 备份：配置（来源 runtime/config，归档名 ep/config-7/<名>）
@@ -81,6 +105,18 @@ PROTECTED = (
     "guidance-v1/preference-backfill",
     "eval/spot-check",
     "retain-failed",
+    "process-memory/records.untrusted.json",
+    "process-memory/records.distill-gate.jsonl",
+    "intents/forward-intents.jsonl",
+    "guidance-v1/preference-conflicts/decisions.jsonl",
+    "proactive/decisions.jsonl",
+)
+
+# 要备份、但不能列入"消失即告警"的文件：压实会删掉日志，暂存日志按需创建，审计登记可能被轮转。
+PROTECTED_EXEMPT = (
+    "process-memory/records.journal.jsonl",
+    "process-memory/records.staging.jsonl",
+    "audit/synthetic-sessions.jsonl",
 )
 
 # ---------------------------------------------------------------- 有意不备份的 7.0 状态（可重建或临时），登记以便覆盖检查不误报
@@ -93,11 +129,15 @@ NOT_BACKED_UP = {
     "mechanisms/launchd.out.log": "日志",
     "model-tiers/launchd.out.log": "日志",
     "model-tiers/launchd.err.log": "日志",
+    "process-memory/records.search-view.sqlite": "过程记忆检索视图，派生物，process-search-view.py build 可重建",
+    "process-memory/workspaces": "读路径的临时工作区，可重建",
+    "process-memory/quarantine-tmp": "写到一半被杀留下的临时文件的隔离区，最多 5 个、保留 7 天，不含有效数据",
 }
 
 # 7.0 状态所在的顶层区域；覆盖检查只在这些区域里找"存在但没被备份"的文件。
 SCAN_ROOTS = ("eval/memory-golden", "eval/outcome-signals", "eval/utility", "audit/turn-traces", "model-tiers",
-              "mechanisms", "guidance-v1/preference-backfill", "retain-failed", "eval/spot-check")
+              "mechanisms", "guidance-v1/preference-backfill", "retain-failed", "eval/spot-check",
+              "process-memory", "intents", "guidance-v1/preference-conflicts", "proactive")
 SCAN_SKIP_MARKERS = (".pre-", ".bak", ".tmp", ".lock", "-wal", "-shm", ".DS_Store")
 
 
@@ -116,9 +156,12 @@ def state_root() -> Path:
 def is_backed_up(relative: str) -> bool:
     """某个相对路径是否被 7.0 备份清单覆盖（精确文件，或在受备份目录树内且后缀被允许）。"""
     rel = relative.replace("\\", "/").lstrip("/")
-    if rel in BACKUP_FILES:
+    if rel in BACKUP_FILES or rel in BACKED_UP_ELSEWHERE:
         return True
     suffix = Path(rel).suffix
+    parent = str(Path(rel).parent).replace("\\", "/")
+    if parent in BACKUP_FLAT_DIRS and suffix in BACKUP_FLAT_DIRS[parent]:
+        return True
     for tree, suffixes in BACKUP_TREES.items():
         if rel.startswith(tree + "/") and suffix in suffixes:
             return True

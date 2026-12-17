@@ -202,8 +202,9 @@ class SearchView:
             values["profiles"] = json.dumps(profiles, ensure_ascii=False)
         conn.executemany("INSERT INTO meta(key, value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", list(values.items()))
 
-    def append_one(self, record: Any, *, index: int, expected_prev: tuple[int, int] | None = None) -> bool:
-        """只追加了一条记录时的增量路径。要求视图在写入前与源文件一致，否则返回 False 让调用方全量重建。"""
+    def append_one(self, record: Any, *, index: int, expected_prev: tuple[int, int] | None = None, profiles: dict[str, Any] | None = None) -> bool:
+        """只追加了一条记录时的增量路径。要求视图在写入前与源文件一致，否则返回 False 让调用方全量重建。
+        带 profiles 时（能力观察：一条记录加画像更新）把这些键整条覆盖进视图里存的画像聚合。"""
         conn = self._connect()
         try:
             meta = self._meta(conn)
@@ -219,7 +220,12 @@ class SearchView:
             with conn:
                 conn.execute("INSERT INTO records(seq, id, retained, rule, body) VALUES (?,?,?,?,?)",
                              (index, record_id(record, index), 0 if cls == "noise" else 1, rule, None if cls == "noise" else _body(record)))
-                self._set_meta(conn, total=index + 1, counts=counts)
+                merged_profiles = None
+                if profiles:
+                    row = conn.execute("SELECT value FROM meta WHERE key='profiles'").fetchone()
+                    merged_profiles = json.loads(row[0]) if row and row[0] else {}
+                    merged_profiles.update(profiles)
+                self._set_meta(conn, total=index + 1, counts=counts, profiles=merged_profiles)
             return True
         except sqlite3.Error:
             return False

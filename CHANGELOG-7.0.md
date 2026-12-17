@@ -1,6 +1,8 @@
-# EP 7.0 更新日志
+# Evolving Profile 7.0.0
 
-版本：7.0.0（发版前文本；仓库 `VERSION`、README 徽章与发行清单在发版时同步升级，目前仍是 6.2.11）　发布日期：`[[待发版补：发布日期]]`　基线：EP 6.2.11
+**EP 7.0 更新日志**
+
+版本：`7.0.0`　发布日期：`[[待发版补：发布日期]]`　基线：EP 6.2.11
 
 7.0 的目标是让 EP 从"存得全、取得出"走向"送出去的记忆有用、改动的好坏量得出来、库里的东西有出口"。
 这一版没有堆新功能的数量，重点在三件事：先建尺子（评测地基），再用尺子改读路径和写路径，最后把
@@ -15,6 +17,81 @@
 - **证据边界**：所有实测数字来自作者本机的单用户环境，样本量很小，不能外推。统一汇总在
   [证据边界](#证据边界)一节，每节里的数字都在那里有对应说明。
 - 所有开关、环境变量与默认值的完整清单见 [docs/CONFIG-REFERENCE-中文.md](docs/CONFIG-REFERENCE-中文.md)。
+
+## 按合并补全的变更清单（7.0.0）
+
+下面按 `git log --first-parent` 从 7.0 基线到发版时的每一次合并整理，按使用者关心的类别分组，每条一句话说清行为变化与开关默认值。
+前面按工作流写的各节里，凡与本清单不一致的（例如"尚未接进读写路径""没有对应代码"），**以本清单为准**。所有开关的完整取值见 [docs/CONFIG-REFERENCE-中文.md](docs/CONFIG-REFERENCE-中文.md)。
+
+### 读路径
+
+- **读路径：标注而不拒绝、注入排布、评测打分**：拿不准的候选照样给，带置信度、来源与时间标注，由模型取舍；注入块按固定排布，随附配置默认 `annotate`。
+- **读路径第二轮**：预览按档分层、相同取值的字段提到包头（紧凑行）、按时点读取（`as_of`）时的打分可固定时刻、给偏好条目带上作用域信号；对应开关都在召回策略配置里，随附默认 `annotate`。
+- **检索第一批**：中文全文臂、数值通道、加权融合、精确扫描、覆盖报告全部默认关；稳定排序默认开（只打破并列）。
+- **检索第二批**：别名挖掘（默认 dry-run）、查询改写、覆盖上限标注、嵌入模型校验，全部默认关。
+- **控制器的取代历史**：召回接口支持 `include_superseded`，默认不带被取代的旧值，要看历史才打开。
+- **派生的生命周期过滤**：读取时按取代链与撤回标记过滤被推翻的观察；撤回与合并的观察在列表、图浏览与统计里是否可见，另由单独开关决定，细节见配置参考。
+- **统一接线**：宿主上限内的分步降级（`EVOLVING_PROFILE_HOST_FIT_DEGRADE`，默认开）、按模型档投递（`EVOLVING_PROFILE_MODEL_TIER_DELIVERY`，默认关）、偏好治理字段的读取、压缩之后的交接卡注入（`EVOLVING_PROFILE_POST_COMPACT_HANDOFF`，默认开）、钩子点名与内部路由对齐（`EVOLVING_PROFILE_HOOK_ROUTE_ALIGN`，默认开）、前缀与本轮分段稳定（`EVOLVING_PROFILE_PREFIX_TURN_SPLIT`，默认开）、效用提示标注（`EP_UTILITY_ANNOTATE`，默认开，没有效用数据时不产生标注）。
+
+### 写路径
+
+- **取代链**：新值取代旧值，旧记录指向新记录并默认被检索过滤，写入带来源权威闸门与重复导入保护；总开关 `EVOLVING_PROFILE_API_MEMORY_SUPERSESSION_ENABLED` 代码默认关。
+- **积压裁决、只追加归并、失败旧账、心智模型分页**：积压裁决与失败旧账工具默认 dry-run；归并只追加、不物理删除；心智模型条目化与分页默认关，关闭时文档字节不变。
+- **积压裁决的三处收紧**：不可信的版本步长保留为冲突、同日取代记为冲突、只有版本对才自动隐藏，其他取值只做冲突标注（对应三次修复）。
+- **API 补齐**：宿主归因请求头、合成会话的审计标记、嵌入模型校验、温层表、采样表、链式取代，都随取代链与各自开关生效，默认不改变现有行为。
+- **库间迁移带上取代链**：记忆库导出与导入（档案格式第 2 版）会带走取代链、温层与取代墓碑，OpenAPI 与客户端已重新生成。
+- **逻辑备份表清单补全**：管理命令的备份表清单加入取代墓碑与温层表，恢复后不再丢这两张表。
+
+### 过程记忆
+
+- **相关度缓存与四个新模块**：`agent_recall` 的相关度分类缓存默认开、输出不变；提炼门槛、按时机加载、分层与版本回滚、冲突裁决顺序都带开关，默认关。
+- **第二轮**：可检索的 SQLite 视图（`EVOLVING_PROFILE_PROCESS_SEARCH_VIEW`）、预排序（`..._PRERANK`）、跨模型对比（`..._CROSS_MODEL`）默认关；模板化经验的去重工具默认 dry-run 且可按批回退；技能效果审计只读；暂存日志为可选路径。
+- **增量日志写**：`EVOLVING_PROFILE_PROCESS_JOURNAL` 默认关，打开后新增记录只追加一行日志、不再整库重写，可用 `process-journal.py compact` 压实。
+- **残留临时文件清理**：写到一半被杀留下的临时文件超过一小时且无人持有时移入隔离目录（不删除），默认开，`EVOLVING_PROFILE_PROCESS_TMP_SWEEP=0` 关闭。
+- **分层、门槛、信任分流接线**：技能版本字段与回滚（`..._LAYER_FIELDS`）、提炼门槛（`..._DISTILL_GATE`）、非可信分区（`..._TRUST_ROUTING`）已接进写路径，全部默认关；配对证据工具只读。
+- **上下文索引缓存**：`EVOLVING_PROFILE_CONTEXT_INDEX_CACHE` 默认开，常驻进程在空闲后自动释放。
+- **日志与基线的合并修正**：旧代码整文件重写基线之后，日志里更早的画像快照不再把新值盖回去；历史导入与分层回滚改为在锁内严格读取；日志与检索视图同开时，带画像的写入也走视图增量。
+- **去重回退按原样还原**：每批回退按"原本有没有这个键"逐键还原，多批覆盖同一代表条目时互不破坏。
+
+### 偏好
+
+- **偏好治理第一批**：分项评分评审、写入守卫、作用域回填、治理视图字段；评审出错记为未评审、复核队列、写入守卫默认开，评分评审等其余开关默认关。
+- **偏好第二轮**：冲突配对（`conflict_pairing`）、结果信号加权合并（`signal_evidence_merge`）、复核抽样、分类步骤、有效性统计、结果信号影响晋升（`signal_affects_promotion`），开关都在偏好治理配置里，默认关。
+
+### 纪要与主动记忆
+
+- **六栏纪要、交接卡、前瞻意图、主动动作**：`EP_EPISODE_SIX_COLUMN=0`、`EP_FORWARD_INTENTS=0`、`EP_PROACTIVE_MODE=off`、`EP_PROACTIVE_INTERRUPT=0`，全部默认关。
+- **纪要汇总**：日、周、项目层的六栏汇总按确定性规则从下层条目合并、不对摘要再做摘要（`EP_EPISODE_ROLLUP`，默认关；"同一件事的不同表述"合并需要模型，另有 `EP_EPISODE_ROLLUP_LLM`，默认关）。
+- **纪要调度入口、意图存储与到期查询、主动判断、原始事件兜底**：纪要按调度入口生成，前瞻意图默认存成状态目录下的追加文件、可查到期项，主动判断对每一轮给出决定并写决策日志（默认不判断）；交接卡在没有纪要时可退回原始事件（`EP_HANDOFF_RAW_FALLBACK`，默认开）。
+
+### 知识库
+
+- **知识库治理层**：路由、合并账本、漂移检查、零结果分诊；只读统计默认开，路由、去重、复核节奏、矛盾扫描默认关；合并可用 `kb-governance.py undo` 还原。
+- **知识库合并提案改按新增句子判断**：比较的是新增内容而不是整篇相似度；属于知识库治理的去重，`dedupe_enabled` 默认关。
+- **评测门禁的已知失败锚点**：门禁配置可列出已知失败的锚点题作为基线，只对新增的失败拒绝；列表默认为空。
+
+### 宿主与工具
+
+- **工具收敛**：路由器与四个入口（`ep_find` 等）和 `ep` 命令行；`EVOLVING_PROFILE_TOOL_SURFACE_MODE` 默认 `legacy`，对外仍是原有工具，路由默认 `auto`。
+- **宿主适配**：宿主与模型归因、压缩信号、桌面转录剥离、客户端同步、配置契约与迁移脚本（默认只报告）、探针（默认只打印命令）。
+- **共享的宿主块剥离**：Codex 与 WorkBuddy 共用一份提醒块剥离逻辑并带一致性测试，属于修正，无开关。
+- **桌面转录的中段剥离**：消息中间出现的宿主注入块也会剥掉，并加入"没有整条丢用户消息"的不变量测试，属于修正，无开关。
+- **控制台**：开关页、宿主归因、合成会话过滤、心智模型分页、效用面板；状态服务与控制台新增 7.0 的各项投影页面。
+- **摘要请求带上客户端标识**：事件摘要的请求头加了 User-Agent，修复被 CDN 网关拒绝的问题。
+- **宿主生成来源标记工具、写入失败队列接线、桌面桥回退跳过**：把来自宿主压缩摘要的记忆标成"二手转述"的工具默认 dry-run，只写标记、不删不改正文；提交失败的写入进入可重放的待重试队列（`EVOLVING_PROFILE_RETAIN_FAILED_QUEUE`，默认开）；桌面桥的降级转换路径跳过压缩摘要并留下可搜索的告警。
+
+### 运维与发版
+
+- **评测地基**：记忆侧评测运行器、统计准入、每轮轨迹、结果信号表、硬门禁（提交钩子不会自动安装）。
+- **模型分档与机制登记**：按模型能力分档、机制登记表与日落清单；日落默认只出清单，不自动休眠。
+- **效用闭环与飞轮**：配对重放（默认 dry-run，`run --execute` 才调模型）、规则卡、重放快照、机械门禁、依赖图；后验采样、策略路由、本地仲裁默认关。
+- **发版工具**：`release-check`、回滚计划（只生成不执行）、注入链路探针、备份覆盖检查、保留策略（只压缩不删）、公开基准跑法（默认 dry-run）。
+- **运维补齐**：备份演练、写入失败重试队列、无用配置扫描、人工抽检与随机抽审（默认关）、桌面续写摘要跳过、缺失用户原话补录（默认只打印）。
+- **机制登记补登**：偏好第二轮、纪要汇总、前瞻意图与主动判断等新增开关都已登记，并带"补的是哪个模型短板"。
+- **备份范围补全**：过程记忆的增量日志、非可信分区、提炼门槛留痕、前瞻意图、偏好冲突回执、合成会话登记与主动决策日志进入备份清单，三个新状态目录进入覆盖扫描。
+- **回滚计划补强**：执行前检查所有目标目录；回滚前默认只打印的"数据层预处理"（压实过程记忆日志、导出再移走被撤回或合并的观察）；写明数据库迁移只增不改、不回退。
+- **发布仓清理**：回滚计划与发版清单不再引用仓库外的目录与工具（备份根改为必填参数或环境变量 `EP_DEPLOY_MANIFESTS_ROOT`）；密钥扫描新增"私有项目目录名"规则；脚本头里的本机统计数字已删除。
+- **文档**：更新日志、7.0 架构说明、配置参考、评测指南，以及发版占位清单与来源措辞（两轮）。
 
 ## 一、评测地基（工作流 B）
 
@@ -502,7 +579,7 @@
 
 ## English summary
 
-**EP 7.0.0** (pre-release text; `VERSION`, the README badge and the release manifest are bumped at release and still read 6.2.11), `[[TBD-AT-RELEASE: date]]`, baseline EP 6.2.11. Theme: build the ruler first, then use it to change the read and write paths, then register every mechanism that "makes decisions for the model" so it can be switched off, compared and retired. Full detail is in the Chinese text above; this is the faithful short form.
+**EP 7.0.0** (`VERSION`, the README badge and the release manifest read 7.0.0), `[[TBD-AT-RELEASE: date]]`, baseline EP 6.2.11. Theme: build the ruler first, then use it to change the read and write paths, then register every mechanism that "makes decisions for the model" so it can be switched off, compared and retired. Full detail is in the Chinese text above; this is the faithful short form.
 
 - **Evaluation foundation.** A memory-side eval runner (`host-adapter/memory-eval.py`) runs a question bank through the real read path plus a naive raw-text baseline, reports per group (dev, holdout, out-of-bank, anchor, trap), uses deterministic scoring only (zero model tokens per full run), re-runs only discordant questions up to 3 times, and adds a statistics library (Wilson, McNemar, sequential e-value, three-state verdict). Per-turn retrieval receipts, an outcome-signal table and an opt-in commit gate are included. Only a synthetic fixture ships; the author's 289-question bank (169 dev, 53 holdout, 26 out-of-bank, 20 anchor, 21 trap) is private. Holdout is reported separately but is not blind.
 - **Write path and lifecycle.** Supersession chain (`include_superseded`, `as_of`), source-authority levels with taint inheritance, re-import guard, dependency review, append-only consolidation, paged mental models (≤ 10,000 characters per page), failure-ledger cleanup. One switch (`EVOLVING_PROFILE_API_MEMORY_SUPERSESSION_ENABLED`) covers most of it; **off by default in code**. On the author's machine 7,300 exact-duplicate memories were marked superseded (no physical deletion, reversible by batch). A migration `a7c1d2e3f4b5` brings the supersession columns into the alembic chain; it is idempotent.

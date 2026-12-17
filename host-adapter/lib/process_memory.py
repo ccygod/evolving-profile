@@ -321,7 +321,8 @@ class ProcessMemoryStore:
     def _read(self) -> dict[str, Any]:
         """基线 + 增量日志（若有）。先读日志再读基线：压实夹在两次读取之间时只会重复（按 id 去重），不会漏。"""
         commits = _journal.read_commits(self.path)
-        return _journal.merge_into(self._read_base(), commits)
+        mtime = _journal.base_mtime_ns(self.path) if commits else 0
+        return _journal.merge_into(self._read_base(), commits, mtime)
 
     def _read_strict(self) -> dict[str, Any]:
         """写路径专用读取：文件存在、非空却解析失败时抛错，而不是退回空库——否则下一次写入会把整库覆盖成一条。
@@ -331,10 +332,11 @@ class ProcessMemoryStore:
         except OSError:
             size = 0
         commits = _journal.read_commits(self.path)
+        mtime = _journal.base_mtime_ns(self.path) if commits else 0
         value = self._read_base()
         if size > 0 and not value.get("records") and not self._parses():
             raise ValueError("process_memory_store_unreadable")
-        return _journal.merge_into(value, commits)
+        return _journal.merge_into(value, commits, mtime)
 
     def _parses(self) -> bool:
         try:
@@ -387,7 +389,7 @@ class ProcessMemoryStore:
         self._sweep_tmp()
         prev_stat = _psv._stat_of(self.path) if _psv.view_enabled() else None
         view_total = None
-        if prev_stat is not None and len(records) == 1 and not profiles:
+        if prev_stat is not None and len(records) == 1:
             try:
                 view = _psv.SearchView(_psv.view_path_for(self.path), self.path)
                 if view.is_current():
@@ -397,7 +399,7 @@ class ProcessMemoryStore:
         _journal.append_commit(self.path, records, profiles, at=_now())
         if view_total is not None:
             try:
-                _psv.SearchView(_psv.view_path_for(self.path), self.path).append_one(records[0], index=view_total, expected_prev=prev_stat)
+                _psv.SearchView(_psv.view_path_for(self.path), self.path).append_one(records[0], index=view_total, expected_prev=prev_stat, profiles=profiles or None)
             except Exception:  # noqa: BLE001 - 视图是派生物；失败时下次检索按（大小，mtime）自愈重建
                 pass
         if _journal.journal_size(self.path) >= _journal.compact_threshold_bytes():

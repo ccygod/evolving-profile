@@ -12,6 +12,7 @@
 """
 from __future__ import annotations
 
+import copy
 import hashlib
 import re
 import uuid
@@ -91,6 +92,22 @@ def plan(records: list[dict[str, Any]], *, kinds: tuple[str, ...] = DEDUPE_KINDS
             "records_in_scope": sum(1 for r in records if isinstance(r, dict) and r.get("kind") in kinds), "entries": entries}
 
 
+_REP_KEYS = ("instance_count", "represents_count", "represents_ids", "dedupe_rep_batch", "updated_at")
+
+
+def _snapshot(record: dict[str, Any], keys: tuple[str, ...]) -> dict[str, Any]:
+    """只记"原本有的键"和它们的原值；原本没有的键不进快照，回退时据此删掉而不是写成默认值。"""
+    return {key: copy.deepcopy(record[key]) for key in keys if key in record}
+
+
+def _restore(record: dict[str, Any], keys: tuple[str, ...], prev: dict[str, Any]) -> None:
+    for key in keys:
+        if key in prev:
+            record[key] = copy.deepcopy(prev[key])
+        else:
+            record.pop(key, None)
+
+
 def apply_plan(store, the_plan: dict[str, Any], *, batch_id: str | None = None) -> dict[str, Any]:
     batch = batch_id or "dedupe_" + uuid.uuid4().hex[:12]
     with store.locked():
@@ -107,7 +124,7 @@ def apply_plan(store, the_plan: dict[str, Any], *, batch_id: str | None = None) 
                 member = by_id.get(mid)
                 if member is None or member.get("superseded_by") or member.get("dedupe_batch"):
                     continue
-                member["dedupe_prev_status"] = member.get("status")
+                member["dedupe_prev"] = _snapshot(member, _MEMBER_KEYS)
                 member["status"] = "deprecated"
                 member["superseded_by"] = entry["representative"]
                 member["dedupe_batch"] = batch
@@ -115,6 +132,8 @@ def apply_plan(store, the_plan: dict[str, Any], *, batch_id: str | None = None) 
                 ids.append(mid)
                 merged += 1
             if ids:
+                # 代表条目可能被多个批次先后覆盖：每批把"覆盖前原样"压进历史栈，回退时按栈还原
+                rep.setdefault("dedupe_rep_history", []).append({"batch": batch, "prev": _snapshot(rep, _REP_KEYS)})
                 rep["instance_count"] = entry["real_session_count"]
                 rep["represents_count"] = len(ids) + 1
                 rep["represents_ids"] = ids
@@ -122,6 +141,9 @@ def apply_plan(store, the_plan: dict[str, Any], *, batch_id: str | None = None) 
                 rep["updated_at"] = stamp
         store._write(data)
     return {"batch_id": batch, "merged": merged}
+
+
+_MEMBER_KEYS = ("status", "updated_at")
 
 
 def revert_batch(store, batch_id: str) -> dict[str, Any]:
@@ -133,13 +155,27 @@ def revert_batch(store, batch_id: str) -> dict[str, Any]:
             if not isinstance(record, dict):
                 continue
             if record.get("dedupe_batch") == batch_id:
-                prev = record.pop("dedupe_prev_status", None)
-                record["status"] = prev if prev is not None else "active"
+                if "dedupe_prev" in record:
+                    _restore(record, _MEMBER_KEYS, record.pop("dedupe_prev") or {})
+                else:  # 旧批次（只有 dedupe_prev_status）：沿用旧口径
+                    prev = record.pop("dedupe_prev_status", None)
+                    record["status"] = prev if prev is not None else "active"
+                    record["updated_at"] = stamp
                 record.pop("superseded_by", None)
                 record.pop("dedupe_batch", None)
-                record["updated_at"] = stamp
                 restored += 1
-            if record.get("dedupe_rep_batch") == batch_id:
+            history = record.get("dedupe_rep_history")
+            if isinstance(history, list) and any(h.get("batch") == batch_id for h in history if isinstance(h, dict)):
+                position = next(i for i, h in enumerate(history) if isinstance(h, dict) and h.get("batch") == batch_id)
+                prev = history[position].get("prev") or {}
+                if position == len(history) - 1:
+                    _restore(record, _REP_KEYS, prev)  # 最新一批：还原到它覆盖之前的样子
+                else:
+                    history[position + 1]["prev"] = prev  # 夹在中间的一批：后一批的"覆盖前"改成更早的原样，当前值不动
+                history.pop(position)
+                if not history:
+                    record.pop("dedupe_rep_history", None)
+            elif record.get("dedupe_rep_batch") == batch_id:  # 旧批次没有历史栈
                 for key in ("instance_count", "represents_count", "represents_ids", "dedupe_rep_batch"):
                     record.pop(key, None)
                 record["updated_at"] = stamp

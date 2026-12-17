@@ -14,6 +14,14 @@ PATTERNS=[('api_key',re.compile(r'(?<![A-Za-z0-9])(?:sk-|gsk_)[A-Za-z0-9]{12,}')
     ('cloud_key',re.compile(r'AKIA[0-9A-Z]{16}')),
     ('private_key',re.compile(r'BEGIN (?:RSA|OPENSSH|EC) PRIVATE KEY')),
     ('personal_name',re.compile('\u5218\u4e2d\u6d0b'))]
+# Private project directory names: a path into the maintainer's private working directory must never ship
+# (use an environment variable or a required argument instead). The built-in name is written in two halves so this
+# file does not flag itself; EP_SCAN_PRIVATE_DIRS adds more names (comma separated).
+_PRIVATE_DIRS=['EP'+' Memory']
+_PRIVATE_DIRS+=[n.strip() for n in os.environ.get('EP_SCAN_PRIVATE_DIRS','').split(',') if n.strip()]
+for _name in _PRIVATE_DIRS:
+    # "Projects/<name>", "Projects", "<name>" (path pieces in code), or "<name>/" followed by a path
+    PATTERNS.append(('private_project_dir',re.compile(r'Projects["\'\s,/\\]*'+re.escape(_name)+'|'+re.escape(_name)+r'["\']?\s*[,/\\]\s*["\']?(?:backups|tools|log|briefs|logs)\b')))
 # Operator-specific bank names are never stored in the repository. Set
 # EP_SCAN_PERSONAL_BANK to a bank name to have the scan flag it as well.
 if os.environ.get('EP_SCAN_PERSONAL_BANK'):
