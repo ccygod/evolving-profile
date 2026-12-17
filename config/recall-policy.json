@@ -1,16 +1,44 @@
 {
   "schema": "evolving-profile.recall-policy.v1",
   "policy_version": "recall-relevance.v1",
-  "levels": ["strong", "medium", "weak"],
+  "levels": [
+    "strong",
+    "medium",
+    "weak"
+  ],
   "default_min_relevance": "weak",
-  "plane_overrides": ["inherit", "strong", "medium", "weak"],
+  "plane_overrides": [
+    "inherit",
+    "strong",
+    "medium",
+    "weak"
+  ],
   "defaults": {
-    "recall_policy": {"default_min_relevance": "weak", "user_memory": "inherit", "agent_memory": "inherit", "advanced": {"allow_transferable_methods": true, "allow_background": true, "historical_mode": "reference_only", "scope_unknown_mode": "keep_navigation", "adaptive_enabled": true}},
-    "rag": {"minimum_relevance": "weak"}
+    "recall_policy": {
+      "default_min_relevance": "weak",
+      "user_memory": "inherit",
+      "agent_memory": "inherit",
+      "advanced": {
+        "allow_transferable_methods": true,
+        "allow_background": true,
+        "historical_mode": "reference_only",
+        "scope_unknown_mode": "keep_navigation",
+        "adaptive_enabled": true
+      }
+    },
+    "rag": {
+      "minimum_relevance": "weak"
+    }
   },
   "advanced_enums": {
-    "historical_mode": ["reference_only", "current_only"],
-    "scope_unknown_mode": ["keep_navigation", "require_verified"]
+    "historical_mode": [
+      "reference_only",
+      "current_only"
+    ],
+    "scope_unknown_mode": [
+      "keep_navigation",
+      "require_verified"
+    ]
   },
   "definitions": {
     "strong": "Direct content answers the subject, constraint, or requested procedure.",
@@ -18,5 +46,49 @@
     "weak": "Content has an explained partial relation that may help as background.",
     "none": "No meaningful content relation; metadata and generic boilerplate are insufficient.",
     "unknown": "Insufficient readable content to establish a relation."
+  },
+  "delivery": {
+    "mode": "annotate",
+    "modes": {
+      "legacy": "相关度闸门拒绝低相关候选，主动检索默认 6 条（M1 及以前的行为，逐字节不变）",
+      "annotate": "标注不拒绝：低相关候选保留并排在后面，逐条带置信度、来源等级、时间、降级原因与取代/冲突说明"
+    },
+    "annotate": {
+      "max_results": 60,
+      "api_max_tokens": 6000,
+      "char_budget": 24000,
+      "preview_chars": 1200,
+      "min_item_chars": 240
+    },
+    "model_tiers": [],
+    "model_tiers_note": "按 lib/host_identity.resolve_model_id() 的模型标识覆盖档位：[{\"match\": 正则, \"mode\": \"legacy\"|\"annotate\"}]，先匹配先用；默认空，全部走 mode。",
+    "hard_filters": [
+      "已被取代的旧值（API 默认隐藏，include_superseded=true 可打开）",
+      "逐字重复",
+      "权限/作用域硬拒绝与已撤回的记录"
+    ],
+    "mechanisms": {
+      "lexical_relevance_gate": {
+        "compensates": "弱模型会被字面上不相关的候选带偏、把背景当答案",
+        "kind": "替模型做判断",
+        "switch": "delivery.mode=legacy 时生效为拒绝；annotate 时只产出 confidence 与 downgrade_reason"
+      },
+      "result_count_cap": {
+        "compensates": "弱模型上下文短、长列表里抓不住重点",
+        "kind": "限制",
+        "switch": "delivery.annotate.max_results / char_budget"
+      },
+      "per_item_preview_cut": {
+        "compensates": "上下文预算",
+        "kind": "限制",
+        "switch": "delivery.annotate.preview_chars；超长时保留关键句而不是只截开头"
+      },
+      "entry_preference_relevance": {
+        "compensates": "每轮注入与本轮无关的偏好会稀释注意力",
+        "kind": "替模型做判断",
+        "switch": "delivery.injection.mode=legacy 关闭"
+      }
+    },
+    "annotate_basis": "2026-12-17 诊断（dev 129 道 source_hit 题，只看 dev 定参）：放行候选在前、其余按 API 重排顺序时，前 N 条命中率 20→0.473、30→0.527、40→0.589、50→0.690、60→0.752、80→0.806；每 10 条边际增益 60 之前约 6 个点、之后约 2.7 个点，拐点取 60。API 每条约 100 token，60 条需要 max_tokens≈6000（上限）。"
   }
 }
