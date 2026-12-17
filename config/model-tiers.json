@@ -98,7 +98,7 @@
   },
   "known_models": [
     {"match": "^claude-opus", "tier": "strong", "basis": "家族判断：Anthropic 旗舰档（作者按家族定位给的临时档，待本机对照复核）", "decided_at": "2026-12-17", "provisional": true},
-    {"match": "^fable", "tier": "strong", "basis": "家族判断：本机已作为主力兜底模型使用（见用户分档规则），临时强档", "decided_at": "2026-12-17", "provisional": true},
+    {"match": "^(claude-)?fable", "tier": "strong", "basis": "家族判断：本机已作为主力兜底模型使用（见用户分档规则），临时强档", "decided_at": "2026-12-17", "provisional": true},
     {"match": "^claude-sonnet-(4|5|6)", "tier": "strong", "basis": "家族判断：Sonnet 4 起的代码与长上下文能力，临时强档", "decided_at": "2026-12-17", "provisional": true},
     {"match": "^claude-haiku-(4|5|6)", "tier": "medium", "basis": "家族判断：小型快速档，临时中档", "decided_at": "2026-12-17", "provisional": true},
     {"match": "^claude-(3|haiku-3|3-5-haiku)", "tier": "weak", "basis": "家族判断：Claude 3 代及更早，临时弱档", "decided_at": "2026-12-17", "provisional": true},

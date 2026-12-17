@@ -156,8 +156,13 @@ def _jev_review(query: str, items: list[dict], settings: dict) -> dict:
     started = time.monotonic()
     try:
         timeout = max(0.5, min(15.0, float(judge.get("timeout_ms") or 5000) / 1000))
-        with urllib.request.urlopen(request, timeout=timeout) as response:
-            body = json.loads(response.read().decode("utf-8", errors="replace"))
+        from lib.llm_entry import FOREGROUND, BudgetPaused, call_model
+        try:
+            with call_model(request, timeout=timeout, caller="external_rag_judge", priority=FOREGROUND, max_attempts=1) as response:
+                body = json.loads(response.read().decode("utf-8", errors="replace"))
+        except BudgetPaused:
+            return {**base, "calls": 0, "status": "unavailable", "decision": "fallback_rules", "reason": "BudgetPaused",
+                    "latency_ms": round((time.monotonic() - started) * 1000)}
         result = body if isinstance(body, dict) else {}
         ids = {str(item.get("id")) for item in candidates}
         answers = result.get("answers") if isinstance(result.get("answers"), dict) else {}

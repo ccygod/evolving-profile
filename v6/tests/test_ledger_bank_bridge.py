@@ -86,11 +86,11 @@ class RoleAttributionTest(unittest.TestCase):
         self.assertEqual(levels, ["user_stated", "assistant_unconfirmed"])
 
     @unittest.skipIf(attribution is None, "api package not importable")
-    def test_without_the_flag_assistant_self_reports_rank_as_unknown_legacy(self):
-        """Documents the defect this change fixes: no role metadata -> unknown_legacy (rank 3 > assistant 2)."""
+    def test_without_the_flag_no_role_metadata_never_ranks_as_user_stated(self):
+        """Old submissions carry no role metadata; the API's text-signal fallback keeps them below user statements."""
         meta = {"source": "antigravity-ledger-bridge"}
         self.assertFalse(attribution.requires_attribution(meta))
-        self.assertEqual(classify_source_authority("助手报告已发布", meta)[0], "unknown_legacy")
+        self.assertIn(classify_source_authority("助手报告已发布", meta)[0], ("assistant_unconfirmed", "unknown_legacy"))
 
     def test_switch_off_restores_the_old_submission(self):
         with mock.patch.dict(os.environ, {"EP_LEDGER_BRIDGE_ROLE_ATTRIBUTION": "0"}):
