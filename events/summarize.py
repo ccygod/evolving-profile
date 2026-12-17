@@ -589,6 +589,12 @@ def run_session(conn, cfg, store, host, session_id, now):
     sid_hash = hashlib.sha1((session_id or "").encode("utf-8")).hexdigest()[:8]
     rel = "session/%s/%s-%s-%s.md" % (first.strftime("%Y-%m"), host, sid8(session_id), sid_hash)
     d0, d1 = first.date().isoformat(), turns[-1][6].astimezone(TZ).date().isoformat()
+    if os.environ.get("EP_EPISODE_SIX_COLUMN", "0").strip().lower() in ("1", "true", "on", "yes"):
+        import episode_six  # M4 G1/G2: 六栏纪要（默认关）
+        return episode_six.generate_six(
+            key="%s:%s" % (host, session_id), items=items, llm=lambda s, u: call_llm(cfg, s, u), store=store,
+            root=SUMMARY_ROOT, rel_path=rel, model=cfg["model"], header=header, period=(d0, d1),
+            project_keys=sorted(projects), now=now, ref=turns[-1][6])
     return generate("session", "%s:%s" % (host, session_id), items,
                     llm=lambda s, u: call_llm(cfg, s, u), store=store, root=SUMMARY_ROOT, rel_path=rel,
                     prompt=_read_prompt("session"), prompt_version=PROMPT_VERSION, model=cfg["model"], header=header,
