@@ -225,7 +225,7 @@ README 应该表达的就是这个差异：EP 难以被一个记忆后端替代�
 - **双时态可变状态与数据本体治理**：新增通用双时态 **Entity State** 状态账本（`v6/entity_state.py`，`ep_events.entity_state`，带 `valid_from`/`valid_to`/`superseded_by`）、IDF 加权 **实体图谱**（`v6/entity_graph.py`）、**双时态与信任重排器**（`v6/reranker.py`）、自动化 **本体与偏好治理引擎**（`v6/ontology_hygiene.py`：活跃认知模型去重、偏好 `enforcement` 红线分级与 `scope_level` 作用域隔离、未确认助手经历软降权、测试 Bank 与孤儿 HNSW 索引及单次实体自动清理）、**SQLite 与旧构建治理**（`v6/sqlite_hygiene.py`）以及 **黄金质量门禁**（`v6/eval_harness.py`）。
 - **Web 控制台可视化匹配**：多维度偏好星座图与详情面板同步展示红线禁令 / 作用域分级，记忆星座图自动淡化软降权历史噪声同时保留可追溯性，全链路拓扑图补齐「实体状态」与「双时态与信任重排」节点。
 
-EP 基于 [Hindsight](https://github.com/vectorize-io/hindsight) 开发，见 [NOTICE.md](NOTICE.md)。完整变更见 [CHANGELOG-6.2.md](CHANGELOG-6.2.md) · [CHANGELOG-6.1.md](CHANGELOG-6.1.md) · [CHANGELOG-6.0.md](CHANGELOG-6.0.md)，架构说明见 [docs/ARCHITECTURE-v6.md](docs/ARCHITECTURE-v6.md)（历史 5.1 变更见 [CHANGELOG-5.1.md](CHANGELOG-5.1.md)）。
+EP 是原创系统；早期存储原型参考了 MIT 协议的上游开源实现，完整版权声明与第三方致谢见 [NOTICE.md](NOTICE.md)。完整变更见 [CHANGELOG-6.2.md](CHANGELOG-6.2.md) · [CHANGELOG-6.1.md](CHANGELOG-6.1.md) · [CHANGELOG-6.0.md](CHANGELOG-6.0.md)，架构说明见 [docs/ARCHITECTURE-v6.md](docs/ARCHITECTURE-v6.md)（历史 5.1 变更见 [CHANGELOG-5.1.md](CHANGELOG-5.1.md)）。
 
 产品版本以 [VERSION](VERSION) 为唯一权威，构建信息见 [发行清单](config/release-manifest.json)。当前文档与代码所在的分支和标签见[发布记录](RELEASE-LEDGER.md)：`[[待发版补：发布分支与标签]]`；个人镜像见 [`ccygod/evolving-profile`](https://github.com/ccygod/evolving-profile)。
 
@@ -552,9 +552,9 @@ EP 发行作者/维护者：**CCY**。[主仓库](https://github.com/gtkj/evolvi
 - [6.2 更新日志](CHANGELOG-6.2.md) · [6.1 更新日志](CHANGELOG-6.1.md) · [6.0 更新日志](CHANGELOG-6.0.md) · [v6 架构说明](docs/ARCHITECTURE-v6.md) · [历史 5.1 更新日志](CHANGELOG-5.1.md)
 - [唯一真相源](config/source-of-truth.json) · [安全策略](SECURITY.md)
 
-## 基于 Hindsight 开发
+## 来历与致谢
 
-**Evolving Profile 基于 [Hindsight](https://github.com/vectorize-io/hindsight) 开发。**
-Hindsight 提供上游记忆基础；EP 在此基础上构建用户与智能体记忆组织、条件化偏好、
-宿主集成和可观察控制层。感谢 Hindsight 项目及其贡献者的工作。
-使用和再分发相关代码时，请保留 [NOTICE](NOTICE.md) 以及适用的上游许可证与版权声明。
+**Evolving Profile 是原创系统。** 早期存储原型参考了 MIT 协议的上游开源实现；
+用户与智能体记忆组织、条件化偏好、宿主集成和可观察控制层是 EP 自己的工作。
+感谢上游项目及其贡献者，具体名称见 [NOTICE](NOTICE.md)。
+使用和再分发相关代码时，请保留 NOTICE 以及适用的上游许可证与版权声明。

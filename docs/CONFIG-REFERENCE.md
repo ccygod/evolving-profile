@@ -28,6 +28,13 @@ python3 host-adapter/mechanism-registry.py check     # switch without entry / en
 | `RECALL_STABLE_ORDERING` | **on** | Ties on equal scores are broken by id (SQL, Python sort, fusion, graph-arm budget truncation) | Tie order may vary between runs, so the same query may return different results |
 | `RECALL_FUSION_WEIGHTS` | empty (= plain RRF) | Per-arm weights, for example `graph:0.5,value:1`; arm names are limited to `semantic,bm25,graph,temporal,value`; malformed entries are ignored with a warning; weight 0 drops that arm's votes | Back to equal-weight RRF |
 | `RECALL_COVERAGE_REPORT` | off | Adds `coverage` to the recall response: total in scope, candidates per arm, saturated arms, truncation points, whether exhaustive | No coverage information |
+| `RECALL_ALIAS_EXPANSION` | off | Query-time alias expansion: entity names and aliases mentioned in the query add their other names to the keyword and value arms (`RECALL_ALIAS_MAX_TERMS`, default 12, caps the added terms). Offline net effect on the author's bank was negative; keep off unless you have measured it | No alias expansion |
+| `RECALL_QUERY_REWRITE` | off | When the first pass is weak (top semantic score below `RECALL_QUERY_REWRITE_MIN_TOP_SCORE` 0.89, or fewer than `RECALL_QUERY_REWRITE_MIN_AGREEMENT` 1 shared candidate between the semantic and keyword arms, or fewer than `RECALL_QUERY_REWRITE_MIN_CANDIDATES` 5 candidates), ask the model for `RECALL_QUERY_REWRITE_VARIANTS` (3) rewrites and merge them; `RECALL_QUERY_REWRITE_TIMEOUT` 8 seconds, `RECALL_QUERY_REWRITE_DAILY_CALLS` 300 per day per process; any failure just means no variants | No rewriting, no model call |
+| `RECALL_POOL_FOLLOWS_BUDGET` | off | With a pass-through reranker the candidate pool follows the caller's token budget instead of the fixed configured size | Fixed pool size |
+| `RECALL_EMBEDDING_GUARD` | off | Before retrieval, compare the bank's stamped embedding-model id with the running model; on mismatch skip the dense arms (semantic, graph, temporal) and say so in the response; an unstamped bank is unchanged. Stamping is an explicit operation (`api/tools/stamp_embedding_model.py`) | No check |
+| `RECALL_SUFFICIENCY_SIGNAL` | off | Adds `signals.sufficiency` (`sufficient`/`partial`/`insufficient`/`not_applicable`): whether numeric, time and version asks, and each object in a multi-object question, appear in the returned candidates. Annotation only | No signal |
+| `RECALL_CROSS_LAYER_CHECK` | off | Adds `signals.cross_layer` for the first 10 results: fact, observation and source text agree (`consistent`), disagree (`conflict`) or only one layer exists (`single_layer`). Annotation only | No signal |
+| `EMBEDDING_MODEL_TAG` | empty | Hand-set tag mixed into the embedding-model id, for when the weights change under the same name | — |
 
 Per-call parameters (not switches): `include_superseded` (boolean, default false) and `as_of` (ISO time; a bare date means 23:59:59+08:00 of that day).
 
@@ -41,6 +48,8 @@ Per-call parameters (not switches): `include_superseded` (boolean, default false
 | `delivery.annotate.char_budget` | 24000 | Whole-packet character budget; when exceeded, each item is squeezed to no less than `min_item_chars`, none is dropped | — |
 | `delivery.annotate.preview_chars` | 1200 | Per-item preview length; when too long the key sentence is kept rather than only the start | — |
 | `delivery.annotate.min_item_chars` | 240 | Minimum characters kept per item when squeezing | — |
+| `delivery.annotate.compact_rows` | `true` in the shipped config | Fields shared by more than half of the rows move to a header `row_defaults`; repeated document ids and project names become short aliases (full names in the header); times keep only the date | Every row repeats all fields; the payload grows by roughly a third |
+| `delivery.annotate.low_confidence_preview_chars` | 120 | Low-confidence candidates show only the key sentence around the matched words, up to this many characters (120 was the shortest value that lost no hit on the author's dev group) | Low-confidence candidates use the full `preview_chars` |
 | `delivery.model_tiers` | empty array | Override the delivery mode by normalised model id, e.g. `[{"match": "regex", "mode": "legacy"}]`, first match wins | Everything follows `delivery.mode` |
 | `delivery.injection.mode` | `annotate` in the shipped config; `legacy` by default | Per-turn injection layout: stable prefix constant across turns, delivered stable blocks de-duplicated, candidate preferences expanded by relevance | `legacy`: the 6.2 injection |
 | Env `EVOLVING_PROFILE_RECALL_DELIVERY_MODE` | unset | Temporarily overrides `delivery.mode` (for evaluation A/B) | — |
@@ -181,3 +190,15 @@ Per-call parameters (not switches): `include_superseded` (boolean, default false
 | `api/evolving_profile_api/alembic/versions/a7c1d2e3f4b5_supersession_columns_in_alembic.py` | Recommended; a no-op on a database that already has the supersession columns | Brings the supersession columns that 6.2.3 added with a stand-alone SQL script into the alembic chain; idempotent; the downgrade is a no-op |
 | `events/ddl/002_forward_intents.sql` | Only when `EP_FORWARD_INTENTS` is enabled | Forward-intent tables |
 | `events/ddl/003_proactive_decisions.sql` | Only when proactive decisions are logged to the database (optional) | Default is an append-only file |
+
+## 14. Tool surface, host identity and release tooling
+
+| Name | Default | What it does | If turned off |
+| --- | --- | --- | --- |
+| `EVOLVING_PROFILE_TOOL_SURFACE_MODE` | unset (= `legacy`) | Which MCP tool list the host sees: `legacy` (the original tools), `both` (old and new, old descriptions point at the new entries), `facade` (the four entries `ep_find`, `ep_read`, `ep_status`, `ep_write` plus the unmapped write tools). Old names stay callable in every mode. Precedence: this variable > the host's value in `tool-surface.json` > its `default` > `legacy`; an invalid value falls back to `legacy` | `legacy`: the original tool list |
+| `EVOLVING_PROFILE_TOOL_SURFACE_CONFIG` | `tool-surface.json` in the state root | Path of the per-host surface file, e.g. `{"default": "legacy", "hosts": {"codex": "both"}}` | — |
+| `EVOLVING_PROFILE_TOOL_ROUTER_MODE` | `auto` | `auto`: the internal router decides which kinds of memory `ep_find` queries; `all`: no decision, query all five main kinds | — |
+| `EVOLVING_PROFILE_POST_COMPACT`, `EVOLVING_PROFILE_COMPACT_SEQ` | set by the Claude bridge | Set to `1` and an increasing number for the first prompt after a compaction; the read path can use them to attach a handoff card | Not set: no post-compaction signal |
+| `EVOLVING_PROFILE_AGENT_NAME` | unset | Names the calling agent for attribution only (it does not bind a host namespace) | Attribution falls back to `unidentified:<entry>` |
+| `config/trace-retention.json` (state root, optional) | built-in defaults | Overrides of the retention policy of `scripts/ep-trace-lifecycle.py`: turn traces are compressed (never deleted) after 180 days; evaluation results are kept; worker-run archives older than 90 days are only listed as deletion candidates unless `--enable-delete` is passed | Defaults apply |
+| `benchmarks/run_7_0.py` | dry-run | Prints commands, API switch combination and estimated tokens; runs only with `--execute --budget-tokens N --api-started-with COMBO`, one combination at a time, against a separate API instance | Nothing runs |

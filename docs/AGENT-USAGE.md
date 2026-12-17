@@ -130,8 +130,8 @@ This describes 7.0 behaviour; whether your deployment has it enabled is shown by
   When governance fields are on in a deployment, each preference also carries `governance` (short statement, conditions, exceptions, scope, tier, dimension, evidence strength, confirmation time, ...),
   and the top level may carry `hard_predicates` ("forget X" and explicit user prohibitions): these must be obeyed regardless of relevance.
   A compensation rule written to correct one assistant's past failure names its target assistant and need not hold for another. Preferences remain advisory and authorise no action.
-- **The tool set is unchanged.** The exposed tools keep their names and parameters; only the recall tools gained `include_superseded` and `as_of`.
-  `[[TBD-AT-RELEASE: tool convergence final state]]`
+- **The tool set is unchanged by default.** The exposed tools keep their names and parameters; only the recall tools gained `include_superseded` and `as_of`.
+  This release also ships four entry points (`ep_find`, `ep_read`, `ep_status`, `ep_write`) and a command line `ep`, but they are listed only when the deployment sets the tool surface mode to `both` or `facade` (`EVOLVING_PROFILE_TOOL_SURFACE_MODE`, or `tool-surface.json` per host). The old names keep working in every mode, so a session that never sees the new entries can ignore them. Until a deployment switches, follow the instructions that name the old tools.
 
 ## Copyable operating request
 

@@ -243,7 +243,7 @@ It builds on 6.1, the unified v6 architecture with cross-platform adaptive runti
 - **Bi-Temporal State & Ontology Hygiene**: generalized mutable **Entity State** ledger (`v6/entity_state.py`, `ep_events.entity_state` with `valid_from`/`valid_to`/`superseded_by`), IDF-weighted **Entity Graph** (`v6/entity_graph.py`), **Bi-Temporal & Trust Reranker** (`v6/reranker.py`), automated **Ontology & Preference Governance** (`v6/ontology_hygiene.py`: active model deduplication, `enforcement` guardrails + `scope_level` isolation, unconfirmed assistant experience soft-demotion, orphan HNSW index & singleton entity cleanup), **SQLite & Release Hygiene** (`v6/sqlite_hygiene.py`), and an automated **Golden Quality Gate** (`v6/eval_harness.py`).
 - **Matched Web Console Visualization**: Preference Constellation highlights `hard_guardrail` vs `default_policy` / `soft_style` and `scope_level`, Memory Constellation dims soft-demoted entries while preserving traceability, and the Full-Chain Topology exposes **Entity State** and **Bi-temporal & Trust Rerank**.
 
-EP is developed on top of [Hindsight](https://github.com/vectorize-io/hindsight); see [NOTICE.md](NOTICE.md). Full notes: [CHANGELOG-6.2.md](CHANGELOG-6.2.md) · [CHANGELOG-6.1.md](CHANGELOG-6.1.md) · [CHANGELOG-6.0.md](CHANGELOG-6.0.md) · Architecture: [docs/ARCHITECTURE-v6.md](docs/ARCHITECTURE-v6.md) · Earlier 5.1 notes: [CHANGELOG-5.1.md](CHANGELOG-5.1.md).
+EP is an original system; its early storage primitives drew on MIT-licensed upstream open-source work, and full attribution and third-party notices are in [NOTICE.md](NOTICE.md). Full notes: [CHANGELOG-6.2.md](CHANGELOG-6.2.md) · [CHANGELOG-6.1.md](CHANGELOG-6.1.md) · [CHANGELOG-6.0.md](CHANGELOG-6.0.md) · Architecture: [docs/ARCHITECTURE-v6.md](docs/ARCHITECTURE-v6.md) · Earlier 5.1 notes: [CHANGELOG-5.1.md](CHANGELOG-5.1.md).
 
 Product version comes from [VERSION](VERSION); channel/build metadata comes from
 the checked [release manifest](config/release-manifest.json). The branch and tag that hold
@@ -629,11 +629,11 @@ ownership, Git commit identity and upstream acknowledgment remain distinct.
 - [Changelog (6.2)](CHANGELOG-6.2.md) · [Changelog (6.1)](CHANGELOG-6.1.md) · [Changelog (6.0)](CHANGELOG-6.0.md) · [Architecture (v6)](docs/ARCHITECTURE-v6.md) · [Earlier 5.1 notes](CHANGELOG-5.1.md)
 - [Source-of-truth map](config/source-of-truth.json) · [Security policy](SECURITY.md)
 
-## Built on Hindsight
+## Origin and attribution
 
-**Evolving Profile is developed on top of [Hindsight](https://github.com/vectorize-io/hindsight).**
-Hindsight provides the upstream memory foundation; EP builds its user/agent
-memory organization, conditional preferences, host integration and observable
-control plane on that foundation. Credit for the upstream work belongs to the
-Hindsight project and its contributors. Preserve [NOTICE](NOTICE.md) and all
-applicable upstream licenses and notices when using or redistributing the code.
+**Evolving Profile is an original system.** Its early storage primitives drew on an
+MIT-licensed upstream open-source implementation; the user/agent memory
+organization, conditional preferences, host integration and observable control
+plane are EP's own work. Credit for the upstream work belongs to its project and
+contributors, named in [NOTICE](NOTICE.md). Preserve NOTICE and all applicable
+upstream licenses and notices when using or redistributing the code.
