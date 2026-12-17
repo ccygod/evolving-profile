@@ -117,3 +117,27 @@ await client.createBank("my-bank", {
 ## Documentation
 
 For full documentation, visit [hindsight](https://github.com/vectorize-io/hindsight).
+
+
+## EP 7.0 additions
+
+```typescript
+// Recall with lifecycle awareness
+const r = await client.recall("my-bank", "Where does Alice work?", {
+  includeSuperseded: true,            // also return results a newer memory replaced
+  asOf: "2026-06-01T00:00:00Z",      // the bank as it stood at that moment
+});
+r.coverage;                           // how much the recall looked at (when the server reports it)
+import { epMetadata, isSuperseded } from "@evolving-profile/client";
+epMetadata(r.results[0]);             // typed ep_* lifecycle and source-authority keys
+isSuperseded(r.results[0]);
+
+// Mental models as pages of at most 10 000 characters
+const toc = await client.getMentalModelPages("my-bank", "mm-id");            // table of contents
+const page = await client.getMentalModelPages("my-bank", "mm-id", { page: 2 });
+```
+
+### Regenerating the client
+
+`generated/` comes from `openapi/evolving-profile-api.json`, which is exported from the API code
+(no database, no network): `npm run generate:spec` then `npm run generate`.

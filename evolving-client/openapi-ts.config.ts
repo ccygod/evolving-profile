@@ -2,7 +2,7 @@ import { defineConfig } from "@hey-api/openapi-ts";
 
 export default defineConfig({
   client: "@hey-api/client-fetch",
-  input: "../openapi/evolving-profile-api.json",
+  input: "./openapi/evolving-profile-api.json",
   output: {
     path: "./generated",
     format: "prettier",
