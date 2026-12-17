@@ -3,6 +3,8 @@
 三步：
   (a) scope     给生效偏好补结构化作用域（domains/media/项目）、时间字段、七维归类、是否助手补偿规则、硬谓词；
   (b) adjudicate 待复核条目的自动裁决（通过 / 不过并给原因 / 合并到已有条目）；
+  (d) classify  F8 维度归类（八类）的单独执行入口：只用确定性规则，默认 dry-run 列出将改判的条目（编号与新旧维度），
+                ``--apply`` 只对改判的条目写派生修订（governance.dimension），按批日志可 ``--rollback``。
   (c) rereview  用新评审规则重评旧发布评审里证据可定位的候选——统计在这里做，真正的重评由发布链路在
                 打开 ``EP_PREF_REVIEW_MODE_SCORED=1`` 后完成（它还负责回读原文与发布），见报告的上线步骤。
                 试跑：``--sample N --seed S`` 分层抽 N 条（默认只输出结构与词元估算，不发模型；``--dry-run-prompts`` 同义；
@@ -248,6 +250,70 @@ def apply_scope_model(row: dict, result: dict, config: dict) -> dict:
     gov["needs_model"] = []
     gov["derived_by"] = gov.get("derived_by", "") + "+model"
     return {**row, "governance": gov, "needs_model": [], "model_reason": str(result.get("reason") or "")[:200]}
+
+
+# ---- (d) 维度归类的单独执行入口（F8） -----------------------------------------------------------------------
+
+def plan_classify(units: list[dict], config: dict | None = None) -> list[dict]:
+    """逐条按确定性规则重新归维度。``old`` 是当前生效的维度（已存的 governance.dimension，没有则是旧五维 primary_category）；
+    只有 ``new != old`` 的条目才需要写入。判不准的（``ambiguous``）列出来，留给 scope 步骤的模型判维度。"""
+    from preference_governance import classify_dimension
+
+    config = config or load_config()
+    plan = []
+    for unit in units:
+        stored = unit.get("governance") if isinstance(unit.get("governance"), dict) else None
+        old = (stored or {}).get("dimension") or unit.get("primary_category")
+        result = classify_dimension(unit, config)
+        if stored and stored.get("dimension_basis") == "model":
+            result = {**result, "dimension": stored["dimension"], "basis": "model", "ambiguous": False}  # 模型判过的不覆盖
+        plan.append({"id": unit["id"], "revision": unit["revision"], "legacy": unit.get("primary_category"), "old": old,
+                     "new": result["dimension"], "basis": result["basis"], "ambiguous": result["ambiguous"],
+                     "has_stored_governance": stored is not None, "changed": result["dimension"] != old})
+    return plan
+
+
+def summarize_classify(plan: list[dict], config: dict | None = None) -> dict:
+    from collections import Counter
+
+    config = config or load_config()
+    labels = config["dimensions"]["labels"]
+    return {"units": len(plan), "to_write": sum(1 for r in plan if r["changed"]), "ambiguous_for_model": sum(1 for r in plan if r["ambiguous"]),
+            "by_new_dimension": {labels.get(k, k): v for k, v in Counter(r["new"] for r in plan).items()},
+            "changes": [{k: r[k] for k in ("id", "old", "new", "basis")} for r in plan if r["changed"]],
+            "dimension_table": [{"key": key, "label": labels[key], "legacy": key in config["dimensions"]["order"][:5]}
+                                for key in config["dimensions"]["order"]]}
+
+
+def apply_classify(repo, units_by_id: dict, plan: list[dict], work: "Workdir", *, batch_size: int, config: dict | None = None,
+                   max_batches: int | None = None) -> dict:
+    """写入：只对 ``changed`` 的条目写派生修订，只改 ``governance.dimension``/``dimension_basis``（没有 governance 的先按确定性规则补全）；
+    不改 primary_category、正文与审计。每批一个日志文件，可 ``--rollback`` 回退。"""
+    config = config or load_config()
+    state = work.load()
+    done = set(state["done"])
+    todo = [row for row in plan if row["changed"] and row["id"] not in done]
+    applied = []
+    for index in range(0, len(todo), batch_size):
+        if max_batches is not None and len(applied) >= max_batches:
+            break
+        batch = todo[index:index + batch_size]
+        batch_id = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%S%fZ") + f"-classify-{index // batch_size:03d}"
+        records = []
+        for row in batch:
+            unit = units_by_id[row["id"]]
+            payload = {k: v for k, v in unit.items() if not k.startswith("_")}
+            gov = dict(payload.get("governance") or derive_governance(unit, config=config))
+            gov.update(dimension=row["new"], dimension_basis=row["basis"], needs_model=[n for n in gov.get("needs_model", []) if n != "dimension_ambiguous"])
+            payload["governance"] = {k: v for k, v in gov.items() if k not in {"match_terms"}}
+            receipt = repo.write_derived_revision(row["id"], row["revision"], payload, reason="f8_dimension_classify")
+            records.append({"kind": "revision", "old_dimension": row["old"], "new_dimension": row["new"], **receipt})
+            done.add(row["id"])
+        work.log_batch(batch_id, records)
+        state["done"] = sorted(done)
+        work.save(state)
+        applied.append({"batch_id": batch_id, "count": len(records)})
+    return {"applied_batches": applied, "remaining": len([r for r in plan if r["changed"] and r["id"] not in done])}
 
 
 # ---- (c') 重评试跑：分层抽样 + 提示词结构 + 小样本真跑 ------------------------------------------------------
@@ -519,7 +585,7 @@ def sample(plan: list[dict], n: int = 30) -> list[dict]:
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description="存量偏好清理（默认 dry-run）")
     parser.add_argument("--config", required=True, help="guidance-v1.json（取 db 路径与 bank_id）")
-    parser.add_argument("--step", choices=("scope", "adjudicate", "rereview"), default="scope")
+    parser.add_argument("--step", choices=("scope", "adjudicate", "rereview", "classify"), default="scope")
     parser.add_argument("--apply", action="store_true", help="写入（分批、带断点与批日志）")
     parser.add_argument("--with-model", action="store_true", help="对需要模型的条目发起后台模型调用（--apply 时才真正发出）")
     parser.add_argument("--batch-size", type=int, default=20)
@@ -596,6 +662,10 @@ def main(argv=None) -> int:
         out = {"step": "scope", "dry_run": not args.apply, "wal_pending": wal_pending(db_path), "summary": summarize_scope(plan),
                "model_estimate": estimate_tokens(lambda batch: scope_prompt(batch, governance), items, args.batch_size),
                "sample": sample(plan)}
+    elif args.step == "classify":
+        plan = plan_classify(units, governance)
+        items = []
+        out = {"step": "classify", "dry_run": not args.apply, "wal_pending": wal_pending(db_path), "summary": summarize_classify(plan, governance)}
     else:
         plan = plan_adjudication(units)
         items = adjudication_items(units_by_id, plan)
@@ -631,7 +701,10 @@ def main(argv=None) -> int:
                 print(json.dumps({"status": "paused_budget", "model_results": len(state["model_results"])}, ensure_ascii=False))
                 return EX_TEMPFAIL
         results = state["model_results"]
-        if args.step == "scope":
+        if args.step == "classify":
+            out["applied"] = apply_classify(repo, units_by_id, plan, work, batch_size=args.batch_size, config=governance,
+                                            max_batches=args.max_batches)
+        elif args.step == "scope":
             plan = [apply_scope_model(row, results[row["id"]], governance) if row["id"] in results else row for row in plan]
             out["applied"] = apply_scope(repo, units_by_id, plan, work, batch_size=args.batch_size, max_batches=args.max_batches)
         else:
