@@ -125,13 +125,14 @@ EQUIVALENCE = [
     ("kb_propose", {"title": "t", "body": "b"}, "ep_write", {"target": "kb_propose", "payload": {"title": "t", "body": "b"}}),
     ("kb_note", {"text": "t", "kind": "gap"}, "ep_write", {"target": "kb_note", "payload": {"text": "t", "kind": "gap"}}),
     ("kb_ledger", {"action": "label", "rule": "r"}, "ep_write", {"target": "kb_ledger", "payload": {"action": "label", "rule": "r"}}),
-]
+] + [(tool, {"x": 1, "y": "虚构"}, "ep_write", {"target": kind, "payload": {"x": 1, "y": "虚构"}})
+     for kind, tool in f.PROCESS_WRITE_TARGETS.items()]
 
 
 class EquivalenceTests(unittest.TestCase):
-    def test_table_covers_all_thirty_legacy_tools(self):
+    def test_table_covers_all_legacy_tools(self):
         self.assertEqual(sorted(t for t, *_ in EQUIVALENCE), sorted(LEGACY_MAP))
-        self.assertEqual(len(LEGACY_MAP), 30)
+        self.assertEqual(len(LEGACY_MAP), 43)  # 30 个读/知识库工具 + 第二轮并入 ep_write 的 13 个写入/记录工具
         for tool, _, entry, _ in EQUIVALENCE:
             self.assertEqual(LEGACY_MAP[tool][0], entry, tool)
 
@@ -446,3 +447,20 @@ class SecondRoundTests(unittest.TestCase):
             self.assertNotIn("很私密", json.dumps(row, ensure_ascii=False))
         self.assertEqual(rows[0]["returned_count"], 2)
         self.assertEqual(rows[0]["argument_summary"]["query"], {"type": "str", "len": 8})
+
+    def test_process_write_kinds_route_to_the_legacy_tool_verbatim(self):
+        backend = FakeBackend()
+        value = f.ep_write({"target": "task_state", "payload": {"session_id": "s", "goal": "虚构"}, "check_id": "c"}, backend)
+        self.assertEqual(backend.called("update_task_state"), [{"session_id": "s", "goal": "虚构"}])
+        self.assertEqual((value["outcome"], value["items"][0]["kind"]), ("hit", "process"))
+        f.ep_write({"kind": "record_agent_trajectory", "payload": {"a": 1}}, backend)
+        self.assertEqual(backend.called("record_agent_trajectory"), [{"a": 1}])
+
+    def test_process_write_respects_the_existing_permission(self):
+        backend = FakeBackend()
+        allowed = {"kb_note"}
+        with self.assertRaises(f.FacadePermissionError):
+            f.ep_write({"target": "process_draft", "payload": {"a": 1}}, backend, authorize=lambda t: t in allowed)
+        self.assertFalse(backend.called("record_agent_process_draft"))
+        self.assertEqual(f.ep_write({"target": "kb_note", "payload": {"text": "t"}}, backend,
+                                    authorize=lambda t: t in allowed)["outcome"], "hit")

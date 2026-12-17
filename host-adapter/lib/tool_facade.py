@@ -189,7 +189,7 @@ FIND_PARAMS = {"query", "kinds", "scope", "exhaustive", "time_range", "as_of", "
                "cursor", "terms", "mode", "task", "facets", "options", "preview_chars", "check_id"}
 READ_PARAMS = {"id", "ids", "section", "cursor", "options", "check_id"}
 STATUS_PARAMS = {"topic", "query", "task", "runtime_event", "options", "check_id"}
-WRITE_PARAMS = {"target", "payload", "check_id"}
+WRITE_PARAMS = {"target", "kind", "payload", "check_id"}
 
 
 # ---------------------------------------------------------------- 结果归一
@@ -1314,30 +1314,69 @@ def _kb_status_brief(value):
 WRITE_TARGETS = {"kb_propose": "kb_propose", "kb": "kb_propose", "proposal": "kb_propose", "propose": "kb_propose",
                  "kb_note": "kb_note", "note": "kb_note", "signal": "kb_note",
                  "kb_ledger": "kb_ledger", "ledger": "kb_ledger"}
+# 第二轮：Codex 原先单列的 13 个写入/记录类工具并入 ep_write（按 kind 分流），旧名照常可调。
+# 权限照旧：调用方传 authorize(旧工具名)->bool，受治理宿主原先调不到的，经 ep_write 也调不到。
+PROCESS_WRITE_TARGETS = {
+    "process_draft": "record_agent_process_draft",
+    "process_promote": "promote_agent_process_memory",
+    "trajectory": "record_agent_trajectory",
+    "process_context": "prepare_agent_process_context",
+    "process_workspace": "write_agent_process_workspace",
+    "process_revalidate": "revalidate_agent_process_memory",
+    "process_evaluate": "evaluate_agent_process_memory",
+    "process_rollout": "manage_agent_process_rollout",
+    "capability_observation": "record_agent_capability_observation",
+    "evidence_decision": "record_evidence_decision",
+    "task_state": "update_task_state",
+    "operation_risk": "review_operation_risk",
+    "thread_audit": "audit_thread_history",
+}
+for _kind, _tool in list(PROCESS_WRITE_TARGETS.items()):
+    WRITE_TARGETS[_kind] = _tool
+    WRITE_TARGETS[_tool] = _tool
+KB_WRITE_TOOLS = ("kb_propose", "kb_note", "kb_ledger")
 
 
-def ep_write(args, backend: Backend, *, verbose: bool = False) -> dict:
+class FacadePermissionError(PermissionError):
+    """ep_write 转调的旧工具不在该宿主的授权集里：适配器按 tool_not_authorized 返回。"""
+
+    def __init__(self, tool: str):
+        self.tool = tool
+        super().__init__("tool_not_authorized")
+
+
+def ep_write(args, backend: Backend, *, verbose: bool = False, authorize=None) -> dict:
     args = _check_args(args, WRITE_PARAMS, "ep_write")
     check_id = _text(args.get("check_id"), "check_id").strip() or None
-    target = WRITE_TARGETS.get(_text(args.get("target"), "target").strip().lower())
+    raw = _text(args.get("target"), "target").strip() or _text(args.get("kind"), "kind").strip()
+    target = WRITE_TARGETS.get(raw.lower())
     if not target:
-        raise FacadeArgumentError("target", "kb_propose / kb_note / kb_ledger", '{"target":"kb_note","payload":{"text":"…","kind":"gap"}}')
+        raise FacadeArgumentError("target", "kb_propose / kb_note / kb_ledger, or a process kind: " + "/".join(PROCESS_WRITE_TARGETS),
+                                  '{"target":"kb_note","payload":{"text":"…","kind":"gap"}}')
+    if authorize is not None and not authorize(target):
+        raise FacadePermissionError(target)
     payload = args.get("payload")
-    if not isinstance(payload, dict) or not payload:
+    if not isinstance(payload, dict) or (not payload and target in KB_WRITE_TOOLS):
         raise FacadeArgumentError("payload", f"a non-empty object of {target} parameters (same as the legacy tool)")
-    value, error = _call(backend, target, _with_check(dict(payload), check_id))
+    # 过程类写入的 payload 原样转交（与旧工具参数完全相同，check_id 要就放进 payload）
+    call_args = _with_check(dict(payload), check_id) if target in KB_WRITE_TOOLS else dict(payload)
+    value, error, ms = _timed_call(backend, target, call_args)
     ok = bool(value) and not error and value.get("ok") is not False and not value.get("error")
-    item = {"id": str((value or {}).get("kb_id") or (value or {}).get("note_id") or (value or {}).get("path") or target),
-            "kind": "kb", "via": target, "status": "written" if ok else "rejected"}
+    item_id = (value or {}).get("kb_id") or (value or {}).get("note_id") or (value or {}).get("path") \
+        or (value or {}).get("process_memory_id") or ((value or {}).get("record") or {}).get("process_memory_id") or target
+    item = {"id": str(item_id), "kind": "kb" if target in KB_WRITE_TOOLS else "process", "via": target,
+            "status": "written" if ok else "rejected"}
     out = {"schema": SCHEMA, "entry": "ep_write", "outcome": "hit" if ok else "none", "items": [item],
            "coverage": {"target": target, "failed": [] if ok else [target], "complete": ok},
            "next": [] if ok else [{"action": "ep_write", "why": "按 result 里的拒绝原因改参数再提交；约束与旧工具完全一致"}],
-           "check_id": check_id, "result": value if value is not None else {"error": error}}
+           "check_id": check_id, "result": value if value is not None else {"error": error},
+           "_channels": _channel_log([{"tool": target, "kind": item["kind"], "args": call_args, "ms": ms,
+                                       "returned": 1 if ok else 0, "error": error}])}
     return out
 
 
 def dispatch(name: str, args, backend: Backend, *, verbose: bool = False, surface: dict | None = None,
-             contract_text: str = "", research_exists=None, signals=None) -> dict:
+             contract_text: str = "", research_exists=None, signals=None, authorize=None) -> dict:
     if name == "ep_find":
         return ep_find(args, backend, verbose=verbose, signals=signals)
     if name == "ep_read":
@@ -1345,6 +1384,6 @@ def dispatch(name: str, args, backend: Backend, *, verbose: bool = False, surfac
     if name == "ep_status":
         return ep_status(args, backend, verbose=verbose, surface=surface, contract_text=contract_text)
     if name == "ep_write":
-        return ep_write(args, backend, verbose=verbose)
+        return ep_write(args, backend, verbose=verbose, authorize=authorize)
     raise ValueError("unknown tool")
 
