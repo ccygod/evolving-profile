@@ -853,21 +853,55 @@ def _safe_value(name: str, value) -> str | None:
     return text
 
 
-def _env_sources(root: Path) -> list[tuple[str, dict]]:
-    """读各处环境配置（只保留调用方点名要的键，这里先整体解析，出口再按白名单过滤）。"""
-    sources: list[tuple[str, dict]] = []
-    for label, path in (("API 环境文件", root / "profiles" / "evolving-profile-api.env"), ("检索模型环境文件", root / "config" / "retrieval-models.env")):
-        values: dict = {}
-        try:
-            for line in path.read_text(encoding="utf-8").splitlines():
-                line = line.strip()
-                if not line or line.startswith("#") or "=" not in line:
-                    continue
-                key, _, value = line.partition("=")
-                values[key.strip().removeprefix("export ").strip()] = value.strip().strip("'\"")
-        except OSError:
+def _parse_env_file(path: Path) -> dict:
+    values: dict = {}
+    for line in path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
             continue
-        sources.append((label, values))
+        key, _, value = line.partition("=")
+        values[key.strip().removeprefix("export ").strip()] = value.strip().strip("'\"")
+    return values
+
+
+_SCRIPT_ASSIGN = re.compile(r"^\s*(?:export\s+)?([A-Z][A-Z0-9_]{3,})=(.*)$")
+
+
+def _parse_script_exports(root: Path, names: set) -> dict:
+    """启动脚本里字面写死的 `NAME=值` / `export NAME=值`（只认调用方点名的键）。
+    值里带 $ 引用的算不出来，记为 None（该层命中但值未知）。读不到目录时抛 OSError。"""
+    bin_dir = root / "bin"
+    if not bin_dir.is_dir():
+        raise FileNotFoundError(str(bin_dir))
+    values: dict = {}
+    for path in sorted(list(bin_dir.glob("*.zsh")) + list(bin_dir.glob("*.sh"))):
+        for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+            hit = _SCRIPT_ASSIGN.match(line)
+            if not hit or hit.group(1) not in names:
+                continue
+            raw = hit.group(2).split(" #", 1)[0].strip().strip("'\"")
+            values[hit.group(1)] = None if "$" in raw else raw
+    return values
+
+
+# 优先级由高到低：启动脚本 export > 脚本 source 进来的环境文件（后 source 的检索模型文件覆盖 API 环境文件）> LaunchAgent plist 的环境变量
+# > 状态服务自己的进程环境（只作参考，不是被控进程的环境）。配置文件与出厂默认在环境层之后。
+LAYER_ORDER = ("launch_script", "retrieval_env_file", "api_env_file", "launchagent", "process_env")
+
+
+def _env_layers(root: Path, names: set | None = None) -> list[dict]:
+    """每层：{id, label, status: read|unknown, values}。读不到的层 status=unknown、values 为空，不猜。"""
+    layers: list[dict] = []
+    try:
+        layers.append({"id": "launch_script", "label": "启动脚本", "status": "read", "values": _parse_script_exports(root, names or set())})
+    except OSError:
+        layers.append({"id": "launch_script", "label": "启动脚本", "status": "unknown", "values": {}})
+    for layer_id, label, path in (("retrieval_env_file", "检索模型环境文件", root / "config" / "retrieval-models.env"),
+                                  ("api_env_file", "API 环境文件", root / "profiles" / "evolving-profile-api.env")):
+        try:
+            layers.append({"id": layer_id, "label": label, "status": "read", "values": _parse_env_file(path)})
+        except OSError:
+            layers.append({"id": layer_id, "label": label, "status": "unknown", "values": {}})
     agents = Path(os.environ.get("EP_STATUS_LAUNCHAGENTS_DIR") or (HOME / "Library" / "LaunchAgents"))
     try:
         for plist in sorted(agents.glob("com.evolving-profile.*.plist")):
@@ -875,11 +909,56 @@ def _env_sources(root: Path) -> list[tuple[str, dict]]:
                 env = (plistlib.loads(plist.read_bytes()).get("EnvironmentVariables") or {})
             except Exception:
                 continue
-            sources.append((f"LaunchAgent {plist.stem.removeprefix('com.evolving-profile.')}", {str(k): str(v) for k, v in env.items()}))
+            layers.append({"id": "launchagent", "label": f"LaunchAgent {plist.stem.removeprefix('com.evolving-profile.')}", "status": "read",
+                           "values": {str(k): str(v) for k, v in env.items()}})
+        if not any(l["id"] == "launchagent" for l in layers):
+            if not agents.is_dir():
+                raise OSError
+            layers.append({"id": "launchagent", "label": "LaunchAgent", "status": "read", "values": {}})
     except OSError:
-        pass
-    sources.append(("状态服务进程环境", dict(os.environ)))
-    return sources
+        layers.append({"id": "launchagent", "label": "LaunchAgent", "status": "unknown", "values": {}})
+    layers.append({"id": "process_env", "label": "状态服务进程环境", "status": "read", "values": dict(os.environ)})
+    return layers
+
+
+def _env_sources(root: Path) -> list[tuple[str, dict]]:
+    """兼容旧接口：(标签, 值) 列表，次序即优先级（不含启动脚本层与读不到的层）。"""
+    order = {key: i for i, key in enumerate(LAYER_ORDER)}
+    layers = [l for l in _env_layers(root) if l["status"] == "read" and l["id"] != "launch_script"]
+    layers.sort(key=lambda l: order.get(l["id"], 99))
+    return [(l["label"], l["values"]) for l in layers]
+
+
+def _effective(names: list, layers: list[dict], fallback: dict | None = None) -> dict:
+    """按优先级算同一开关的实际生效值与来源层。
+    layers_seen：每层是 set / not_set / unknown；certain=False 表示有更高优先级的层读不到，结论可能被它改写。"""
+    order = {key: i for i, key in enumerate(LAYER_ORDER)}
+    ranked = sorted(layers, key=lambda l: order.get(l["id"], 99))
+    seen, hits, unknown_above = [], [], []
+    for layer in ranked:
+        if layer["status"] != "read":
+            state = "unknown"
+        else:
+            name = next((n for n in names if n in layer["values"]), None)
+            state = "set" if name else "not_set"
+        entry = {"layer": layer["id"], "label": layer["label"], "state": state}
+        if state == "set":
+            entry["name"] = name
+            entry["value"] = _safe_value(name, layer["values"][name]) if layer["values"][name] is not None else "（脚本里由变量计算，读不出）"
+            hits.append(entry)
+        seen.append(entry)
+    out = {"layers": seen}
+    if hits:
+        top = hits[0]
+        unknown_above = [e["label"] for e in seen[:seen.index(top)] if e["state"] == "unknown"]
+        out.update(value=top["value"], layer=top["layer"], layer_label=top["label"], shadowed=[h["layer"] for h in hits[1:]])
+    else:
+        unknown_above = [e["label"] for e in seen if e["state"] == "unknown"]
+        out.update(value=(fallback or {}).get("value"), layer=(fallback or {}).get("layer"), layer_label=(fallback or {}).get("label"), shadowed=[])
+    out["ambiguous"] = bool(hits) and len({h["value"] for h in hits if h["layer"] == hits[0]["layer"]}) > 1
+    out["certain"] = not unknown_above and not out["ambiguous"]
+    out["unknown_layers"] = unknown_above
+    return out
 
 
 def _dotted_get(obj, path: str):
@@ -947,6 +1026,14 @@ def data_gates_projection(root: Path) -> list[dict]:
     return gates
 
 
+def _wiring(mech: dict) -> dict | None:
+    """机制登记表里的接线状态：status / effect_of_flipping / note。登记表没写的返回 None（页面按"未登记"处理，不要猜成已接线）。"""
+    wiring = mech.get("wiring")
+    if not isinstance(wiring, dict):
+        return None
+    return {"status": wiring.get("status"), "effect_of_flipping": wiring.get("effect_of_flipping"), "note": wiring.get("note")}
+
+
 def switches_projection(root: Path | None = None, registry: dict | None = None) -> dict:
     """每个机制登记的开关：名称、当前值、默认值、所属机制、说明、回退办法。密钥与连接串不出。"""
     root = root or state_root()
@@ -956,7 +1043,13 @@ def switches_projection(root: Path | None = None, registry: dict | None = None) 
             registry = mr.load_registry()
         except Exception as error:
             return unavailable(f"机制登记模块不可用：{type(error).__name__}: {str(error)[:120]}")
-    sources = _env_sources(root)
+    wanted = set()
+    for mech in registry.get("mechanisms", []):
+        sw = mech.get("switch") or {}
+        wanted.update(n for n in ([sw.get("key")] + list(sw.get("aliases") or [])) if n and _ENV_NAME.match(str(n)))
+    layers = _env_layers(root, wanted)
+    order = {key: i for i, key in enumerate(LAYER_ORDER)}
+    sources = [(l["label"], l["values"]) for l in sorted(layers, key=lambda l: order.get(l["id"], 99)) if l["status"] == "read" and l["id"] != "launch_script"]
     rows = []
     for mech in registry.get("mechanisms", []):
         switch = mech.get("switch") or {}
@@ -965,7 +1058,8 @@ def switches_projection(root: Path | None = None, registry: dict | None = None) 
                "class": "补偿类" if mech.get("kind") == "model_workaround" else "不变类",
                "type": kind, "name": None, "file": switch.get("file"), "current": None, "default": None, "is_set": False,
                "source": None, "aliases": [], "how_off": switch.get("off"), "note": switch.get("note") or switch.get("planned"),
-               "does": mech.get("does"), "compensates": mech.get("compensates"), "restart": None, "enable_value": None}
+               "does": mech.get("does"), "compensates": mech.get("compensates"), "restart": None, "enable_value": None,
+               "wiring": _wiring(mech), "wiring_status": (mech.get("wiring") or {}).get("status") or "unrecorded", "effective": None}
         names = [switch.get("key")] if switch.get("key") else []
         if kind == "env":
             names += [a for a in (switch.get("aliases") or []) if _ENV_NAME.match(str(a))]
@@ -980,6 +1074,9 @@ def switches_projection(root: Path | None = None, registry: dict | None = None) 
             row["default"] = found.group(1) if found else None
             row["restart"] = "api-shadow" if str(row["name"]).startswith("EVOLVING_PROFILE_API_") else "新会话"
             row["enable_value"] = "1" if _bool_like(switch.get("off")) else None
+            row["effective"] = _effective(names, layers, {"value": row["default"], "layer": "registry_default", "label": "登记表里写的默认值"} if row["default"] else None)
+            if row["effective"]["layer"] == "launch_script":  # 启动脚本压过环境文件，旧字段跟着改，避免两处说法不一
+                row["current"], row["source"], row["is_set"] = row["effective"]["value"], "启动脚本", True
         elif kind == "config":
             row["name"] = switch.get("key")
             row["aliases"] = [a for a in (switch.get("aliases") or []) if not _ENV_NAME.match(str(a))]
@@ -1002,6 +1099,18 @@ def switches_projection(root: Path | None = None, registry: dict | None = None) 
                 row["source"] = "内置默认（在代码里）"
             row["restart"] = "新会话（配置文件按需重读）"
             row["enable_value"] = None
+            fallback = None
+            if rel.endswith(".json") and switch.get("key"):
+                if deployed is None:
+                    fallback = {"value": None, "layer": "config_file", "label": "部署的配置文件（读不到）", "unknown": True}
+                elif row["is_set"] and row["source"] == "部署的配置文件":
+                    fallback = {"value": row["current"], "layer": "config_file", "label": "部署的配置文件"}
+                elif row["default"] is not None:
+                    fallback = {"value": row["default"], "layer": "shipped_default", "label": "仓库随附的默认配置"}
+            eff = _effective(env_aliases, layers, fallback)
+            if fallback and fallback.get("unknown") and eff["layer"] == "config_file":
+                eff["certain"], eff["unknown_layers"] = False, eff["unknown_layers"] + ["部署的配置文件"]
+            row["effective"] = eff
         elif kind == "code":
             row["name"] = switch.get("marker") or switch.get("key")
             row["source"] = "代码常量"
@@ -1013,6 +1122,8 @@ def switches_projection(root: Path | None = None, registry: dict | None = None) 
     counts = Counter(r["type"] for r in rows)
     return ok(rows=rows, data_gates=data_gates_projection(root), counts={"total": len(rows), **dict(counts), "set": sum(1 for r in rows if r["is_set"])},
               sources_checked=[label for label, _ in sources if not label.startswith("状态服务")],
+              layer_status={l["id"]: l["status"] for l in layers if l["id"] != "launchagent"} | {"launchagent": "read" if any(l["id"] == "launchagent" and l["status"] == "read" for l in layers) else "unknown"},
+              layer_priority=list(LAYER_ORDER) + ["config_file", "shipped_default"],
               note="只读：当前值来自 API 环境文件、检索模型环境文件、LaunchAgent 的环境变量与部署的配置文件；宿主侧自己的环境变量不在这里读取，未设置按默认处理。含 KEY/TOKEN/URL 等字样的项一律不出值。")
 
 

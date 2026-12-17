@@ -441,6 +441,47 @@ class SwitchesProjectionTest(unittest.TestCase):
         self.assertEqual(rows["m_none"]["source"], "尚未接线")
         self.assertEqual(out["counts"]["total"], 6)
 
+    def test_wiring_object_is_returned_per_switch(self):
+        reg = json.loads(json.dumps(REGISTRY))
+        reg["mechanisms"][0]["wiring"] = {"status": "unwired", "effect_of_flipping": "无", "note": "没有读取方"}
+        out = ep7.switches_projection(self.root, registry=reg)
+        rows = {r["mechanism"]: r for r in out["rows"]}
+        self.assertEqual(rows["m_env"]["wiring"], {"status": "unwired", "effect_of_flipping": "无", "note": "没有读取方"})
+        self.assertEqual(rows["m_env"]["wiring_status"], "unwired")
+        self.assertIsNone(rows["m_cfg"]["wiring"])
+        self.assertEqual(rows["m_cfg"]["wiring_status"], "unrecorded")
+
+    def test_effective_value_follows_layer_priority(self):
+        import plistlib
+        write(self.root / "profiles/evolving-profile-api.env", "EP_TEST_FLAG_MODE=envfile\n")
+        agents = self.root / "agents"
+        agents.mkdir()
+        (agents / "com.evolving-profile.demo.plist").write_bytes(plistlib.dumps({"EnvironmentVariables": {"EP_TEST_FLAG_MODE": "plist"}}))
+        out, rows = self.rows()
+        eff = rows["m_env"]["effective"]
+        self.assertEqual((eff["value"], eff["layer"]), ("envfile", "api_env_file"))
+        self.assertEqual(eff["shadowed"], ["launchagent"])
+        # 启动脚本目录不存在：脚本层 unknown，结论标为不确定
+        self.assertFalse(eff["certain"])
+        self.assertIn("启动脚本", eff["unknown_layers"])
+        self.assertEqual(out["layer_status"]["launch_script"], "unknown")
+
+    def test_launch_script_export_beats_env_file_and_unresolved_is_marked(self):
+        write(self.root / "profiles/evolving-profile-api.env", "EP_TEST_FLAG_MODE=envfile\n")
+        write(self.root / "bin/start.zsh", "export EP_TEST_FLAG_MODE=fromscript\nexport EP_TEST_CFG_ENV=$OTHER\n")
+        out, rows = self.rows()
+        self.assertEqual(rows["m_env"]["effective"]["layer"], "launch_script")
+        self.assertEqual(rows["m_env"]["effective"]["value"], "fromscript")
+        self.assertEqual(rows["m_env"]["current"], "fromscript")
+        self.assertIn("读不出", rows["m_cfg"]["effective"]["value"])
+        self.assertEqual(out["layer_status"]["launch_script"], "read")
+
+    def test_config_effective_falls_back_to_deployed_file(self):
+        write(self.root / "runtime/config/sample.json", json.dumps({"deliver": {"mode": "legacy"}}))
+        _, rows = self.rows()
+        eff = rows["m_cfg"]["effective"]
+        self.assertEqual((eff["value"], eff["layer"]), ("legacy", "config_file"))
+
     def test_route_is_registered(self):
         self.assertIn("/api/ep7/switches", ep7.ROUTES)
 
