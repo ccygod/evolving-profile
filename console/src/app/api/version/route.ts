@@ -27,7 +27,7 @@ export async function GET(request: Request) {
     const features = (data.features ?? {}) as Record<string, boolean>;
     features.access_key_auth = !!process.env.EVOLVING_PROFILE_ACCESS_KEY;
     data.features = features;
-    try { data.evolving_profile = JSON.parse(await readFile(RELEASE_MANIFEST_PATH, "utf8")); } catch { data.evolving_profile = { product_version: "5.1", release_channel: "development", build_id: "ep51-dev" }; }
+    try { data.evolving_profile = JSON.parse(await readFile(RELEASE_MANIFEST_PATH, "utf8")); } catch { data.evolving_profile = { product_version: null, release_channel: "unknown", build_id: null }; }
 
     return NextResponse.json(data, { status: 200 });
   } catch (error) {

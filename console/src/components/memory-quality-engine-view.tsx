@@ -109,7 +109,7 @@ export function MemoryQualityEngineView() {
   };
   return <div className="space-y-6">
     <header className="flex flex-col gap-4 rounded-2xl border bg-card p-6 shadow-sm md:flex-row md:items-start md:justify-between">
-      <div><div className="mb-2 flex items-center gap-2 text-xs font-bold uppercase tracking-[0.18em] text-primary"><Activity className="h-4 w-4" /> EP 5.1</div><h1 className="text-2xl font-semibold tracking-tight">{copy.title}</h1><p className="mt-2 max-w-3xl text-sm text-muted-foreground">{copy.subtitle}</p></div>
+      <div><div className="mb-2 flex items-center gap-2 text-xs font-bold uppercase tracking-[0.18em] text-primary"><Activity className="h-4 w-4" /> EP</div><h1 className="text-2xl font-semibold tracking-tight">{copy.title}</h1><p className="mt-2 max-w-3xl text-sm text-muted-foreground">{copy.subtitle}</p></div>
       <ActionButton variant="outline" type="button" onAction={load} className="inline-flex items-center justify-center gap-2 rounded-lg border px-3 py-2 text-sm font-medium hover:bg-accent"><RefreshCw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} /> {copy.refresh}</ActionButton>
     </header>
     <section className="rounded-xl border bg-card p-4" data-testid="quality-jev-review">

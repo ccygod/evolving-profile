@@ -180,7 +180,6 @@ const ZH_TO_EN: Record<string, string> = {
   "更新时间线": "Update timeline",
   "数据与备份": "Data and backup",
   "前台边界": "Foreground boundary",
-  "查看当前实际使用的模型、宿主和本机服务。版本 5.1": "View the models, host, and local services currently in use. Version 5.1",
   "入口": "Entry", "回答": "Answer", "上一页": "Previous", "下一页": "Next",
   "正在读取链路记录…": "Loading flow records…", "选择一条用户 Prompt": "Select a user prompt",
   "记忆使用说明书": "Memory usage guide", "旧记录未保存说明版本": "The old receipt did not save the guidance version",
@@ -188,7 +187,7 @@ const ZH_TO_EN: Record<string, string> = {
   "点击查看本轮 L0，并预览 L1 / L2 下钻状态": "Click to view this turn's L0 and preview L1 / L2 drill-down status",
   "UserPromptSubmit · 说明与偏好入口": "UserPromptSubmit · guidance and preference entry",
   "路径 A": "Path A", "路径 B": "Path B", "偏好路径": "Preference path",
-  "EP 5.1 开发态": "EP 5.1 development", "链路": "Flow",
+  "链路": "Flow",
   "从 Prompt 到回答的可观测证据图": "Observable evidence path from prompt to answer",
   "左侧选择用户 Prompt，中间查看本轮路径，右侧查看节点真实回执。": "Select a user prompt on the left, inspect its path in the center, and review node receipts on the right.",
   "共": "Total", "条": "items", "尚无可展示的用户 Prompt。": "No user prompts to display.",
@@ -256,7 +255,6 @@ Object.assign(EN_TO_ZH, {
   "OpenAI / DeepSeek / Ollama": "OpenAI / DeepSeek / Ollama", "Session：": "Session：",
   "Session Scenario Summary": "Session 情景摘要", "Claude Code": "Claude Code", "Codex CLI": "Codex CLI",
   "LLM Requests": "模型请求", "Audit Logs": "审计日志", On: "开启", Off: "关闭",
-  "查看当前实际使用的模型、宿主和本机服务。版本 5.1": "查看当前实际使用的模型、宿主和本机服务。版本 5.1",
 });
 
 function localeFromDocument(): string {

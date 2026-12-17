@@ -12,7 +12,7 @@ import {
 } from "@evolving-profile/client";
 import { EP_STATE_ROOT, EP_DEFAULT_STATE_ROOT } from "@/lib/ep-state-paths";
 
-// EP5.1's local shadow data plane is the service that owns the live bank API.
+// The local shadow data plane is the service that owns the live bank API.
 // Keep the environment override for packaged deployments, but do not fall
 // back to the retired 8888 control-plane port on a fresh local install.
 export const DATAPLANE_URL = process.env.EVOLVING_PROFILE_DATAPLANE_API_URL?.trim() || (EP_STATE_ROOT === EP_DEFAULT_STATE_ROOT ? "http://127.0.0.1:12088" : "");

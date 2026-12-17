@@ -1194,7 +1194,7 @@ function RuntimeOverview({ state }: { state: any }) {
       <SectionHeading
         icon={<Activity className="h-4 w-4" />}
         title={inlineUiText("运行配置概览")}
-        description={`${inlineUiText("查看当前实际使用的模型、宿主和本机服务。版本")} ${state.release?.product_version ?? "5.1"}`}
+        description={`${inlineUiText("查看当前实际使用的模型、宿主和本机服务。版本")} ${state.release?.product_version ?? inlineUiText("未知")}`}
       />
       <RuntimeLoadStatus data={state.runtimeLoad}/>
       <div className="grid gap-4 md:grid-cols-2">
