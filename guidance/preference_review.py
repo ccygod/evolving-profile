@@ -21,6 +21,7 @@ import datetime as dt
 from hashlib import sha256
 import json
 from pathlib import Path
+import re
 
 from preference_governance import load_config
 
@@ -47,6 +48,44 @@ def _day(value) -> str | None:
     return str(value)[:10] if value else None
 
 
+def _norm(text: str) -> str:
+    return re.sub(r"[\s\u3000，,。.；;：:！!？?、“”\"'（）()【】\[\]<>《》-]+", "", str(text or "")).casefold()
+
+
+def role_from_chunk(text: str, chunk_text: str | None) -> str | None:
+    """元数据没写角色的旧记忆：在原始 chunk 里按消息角色找这段原文（规范化后包含，取前 40 字）。
+    只在 user 消息里出现 → user；只在助手/工具消息里出现 → assistant；找不到或两边都有 → None。"""
+    if not chunk_text or not text:
+        return None
+    needle = _norm(text)[:40]
+    if len(needle) < 8:
+        return None
+    try:
+        messages = json.loads(chunk_text)
+    except ValueError:
+        messages = None
+    roles = set()
+    if isinstance(messages, list):
+        for message in messages:
+            if not isinstance(message, dict):
+                continue
+            body = message.get("content", message.get("text", ""))
+            if isinstance(body, list):
+                body = " ".join(str(part.get("text") or "") for part in body if isinstance(part, dict))
+            if needle in _norm(body):
+                roles.add("user" if message.get("role") == "user" else "assistant")
+    else:
+        current = None
+        for line in str(chunk_text).splitlines():
+            marker = re.match(r"^\[role:\s*(\w+)\]", line.strip())
+            if marker:
+                current = marker.group(1)
+                continue
+            if current and needle in _norm(line):
+                roles.add("user" if current == "user" else "assistant")
+    return roles.pop() if len(roles) == 1 else None
+
+
 def source_locator(memory_id: str, memory: dict | None, chunk_text: str | None = None) -> dict:
     """一条证据的确定性预检：能否定位、谁说的、来自哪个宿主/项目/哪天。``memory`` 为 None 表示读不到。"""
     if not memory:
@@ -69,7 +108,7 @@ def source_locator(memory_id: str, memory: dict | None, chunk_text: str | None =
     elif role == "user" and str(meta.get("independent_user_evidence", "true")).lower() != "false":
         role_class = "user"
     else:
-        role_class = "unknown"
+        role_class = role_from_chunk(quote or str(memory.get("text") or ""), chunk_text) or "unknown"
     tags = memory.get("tags") or []
     host = meta.get("origin_agent") or next((t.split(":", 1)[1] for t in tags if str(t).startswith("host:")), None)
     return {
@@ -86,6 +125,7 @@ def source_locator(memory_id: str, memory: dict | None, chunk_text: str | None =
         "project": meta.get("project"),
         "session_id": meta.get("session_ids"),
         "quote": quote[:300] if quote else None,
+        "memory_text": str(memory.get("text") or "")[:300] or None,
     }
 
 
@@ -112,6 +152,7 @@ def precheck(candidate: dict, locators: list[dict]) -> dict:
         "evidence_total": len(evidence_ids),
         "located": len(located),
         "user_located": len(user_located),
+        "role_unknown": sum(1 for row in located if row.get("role") == "unknown"),
         "assistant_only": bool(located) and not user_located and all(r.get("role") == "assistant" for r in located),
         "independent_user_groups": len(groups),
         "independent_host_days": len(host_days),
@@ -132,8 +173,11 @@ def review_item(candidate: dict, locators: list[dict], sources: list[dict] | Non
         if text and quote and quote in text:
             at = text.index(quote)
             window = text[max(0, at - CONTEXT_CHARS):at + len(quote) + CONTEXT_CHARS]
+        elif text:  # 没有逐字片段（旧记忆是改写后的事实句）：给开头一段原文，让评审自己看角色
+            window = text[:2 * CONTEXT_CHARS]
         evidence.append({key: row.get(key) for key in ("memory_id", "document_id", "chunk_id", "evidence_group_id", "role",
-                                                       "statement_kind", "host", "day", "quote")} | {"context": window})
+                                                       "statement_kind", "host", "day", "quote")}
+                        | {"memory_text": str(row.get("memory_text") or "")[:300], "context": window})
     return {"candidate": {key: candidate.get(key) for key in ("id", "primary_category", "text", "applies_when", "exceptions",
                                                                "effect_on_action")},
             "evidence": evidence}
@@ -176,9 +220,9 @@ def verdict(row: dict | None, check: dict, config: dict | None = None) -> dict:
                 "model_reviewed": False}
     scores = {key: _score(row.get(key)) for key in SCORED_ITEMS}
     reasons, missing = [], []
-    if check.get("user_located", 0) == 0:
+    if check.get("assistant_only"):
         scores["user_authored"] = 0.0
-        reasons.append("可定位的来源里没有用户本人的原话（只有助手或角色不明的来源）")
+        reasons.append("可定位的来源全是助手的话，没有用户本人的原话")
         missing.append("找到用户本人说过这条偏好的原话")
     if row.get("evidence_ok") is False:
         reasons.append("引用的原文不支持候选主张")
@@ -197,7 +241,7 @@ def verdict(row: dict | None, check: dict, config: dict | None = None) -> dict:
         missing.append("用户说明长期有效，或之后再次提出")
     total = round(sum(scores[key] * float(review["weights"][key]) for key in SCORED_ITEMS), 3)
     passed = (total >= float(review["pass_line"]) and row.get("evidence_ok") is not False and scores["user_authored"] > 0
-              and not vetoed)
+              and not vetoed and not check.get("assistant_only"))
     conflicts = row.get("conflicts") if isinstance(row.get("conflicts"), list) else []
     if not passed:
         for key in SCORED_ITEMS:

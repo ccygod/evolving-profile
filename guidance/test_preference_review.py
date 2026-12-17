@@ -56,7 +56,7 @@ def test_scored_items_pass_on_the_line_instead_of_all_or_nothing():
     assert any("不可泛化" in reason for reason in weak["reasons"]) and weak["missing"] == ["需要另一个任务里的用户原话"]
 
 
-def test_no_user_source_or_unsupported_quote_never_passes():
+def test_assistant_only_or_unsupported_quote_never_passes():
     perfect = {"evidence_ok": True, "user_authored": 1, "generalizable": 1, "clear_with_conditions": 1}
     assert r.verdict(perfect, _check(user=0))["status"] == r.NOT_PASSED
     assert r.verdict({**perfect, "evidence_ok": False}, _check())["status"] == r.NOT_PASSED
@@ -179,3 +179,37 @@ def test_scored_mode_changes_the_cache_signature(monkeypatch):
     legacy = p.review_signature()
     monkeypatch.setenv("EP_PREF_REVIEW_MODE_SCORED", "1")
     assert p.review_signature() != legacy
+
+
+def test_role_unknown_old_memories_go_to_the_model_instead_of_failing():
+    old = {"state": "valid", "document_id": "d", "chunk_id": "k", "text": "用户要求表格统一使用三线表", "metadata": {}}
+    row = r.source_locator("m", old, chunk_text="[]")
+    assert row["locatable"] and row["role"] == "unknown"
+    check = r.precheck({"evidence_ids": ["m"]}, [row])
+    assert not check["hard_fail"] and not check["assistant_only"] and check["role_unknown"] == 1
+    passed = r.verdict({"evidence_ok": True, "user_authored": 0.9, "generalizable": 0.8, "clear_with_conditions": 0.8}, check)
+    assert passed["status"] == r.PASSED
+
+
+def test_role_is_recovered_from_the_original_chunk_when_metadata_is_missing():
+    chunk = json.dumps([{"role": "assistant", "content": "我会改用三线表并统一字号。"},
+                        {"role": "user", "content": "以后所有表格都统一使用三线表，不要竖线"}], ensure_ascii=False)
+    assert r.role_from_chunk("以后所有表格都统一使用三线表，不要竖线", chunk) == "user"
+    assert r.role_from_chunk("我会改用三线表并统一字号", chunk) == "assistant"
+    assert r.role_from_chunk("完全不在原文里的一句话内容", chunk) is None
+
+
+def test_replay_counts_without_network():
+    import replay_review_precheck as rp
+    memories = {"a1": _memory(quote="以后都用三线表"), "a2": _memory(quote="以后都用三线表吧", host="claude-code"),
+                "b1": _memory(role="assistant", kind="assistant_claim")}
+    fetch = lambda mid: (memories.get(mid), None)
+    reviews = {"a": {"support": "partial", "scope_ok": False, "conditions_preserved": True, "source_role_ok": True,
+                     "hypothetical_only": False, "conflicts": []},
+               "b": {"reason": "provider_output_unrecoverable:HTTPError"}, "c": {"support": "unsupported"}}
+    candidates = {"a": {"id": "a", "evidence_ids": ["a1", "a2"]}, "b": {"id": "b", "evidence_ids": ["b1"]},
+                  "c": {"id": "c", "evidence_ids": ["zz"]}}
+    out = rp.replay(reviews, candidates, fetch)
+    assert out["legacy_buckets"] == {"model_partial": 1, "provider_error": 1, "model_unsupported": 1}
+    assert out["new_rule"] == {"model_review_user_confirmed": 1, "assistant_only": 1, "hard_fail_evidence": 1}
+    assert out["model_judged"] == 2

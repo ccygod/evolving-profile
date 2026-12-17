@@ -535,8 +535,8 @@ def main(
             continue
         if use_scored:
             payload = scored_payload(candidate)
-            if payload["precheck"]["hard_fail"] or payload["precheck"]["user_located"] == 0:
-                # 证据硬条件不过（或没有任何用户原话来源）：不送模型，直接不过并进复审队列。
+            if payload["precheck"]["hard_fail"] or payload["precheck"]["assistant_only"]:
+                # 证据硬条件不过（或可定位来源全是助手的话）：不送模型，直接不过并进复审队列。
                 result = scored.verdict(None if payload["precheck"]["hard_fail"] else {}, payload["precheck"], governance)
                 state["held"][candidate["id"]] = {"reason": "scored_precheck_failed", "verdict": result}
                 recheck[candidate["id"]] = scored.queue_entry(candidate, result, key)
