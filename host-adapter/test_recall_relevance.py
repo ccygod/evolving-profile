@@ -299,3 +299,20 @@ def test_unknown_and_none_exclusions_keep_actual_classification_reasons():
     assert audit["exclusion_reasons"] == {"no_readable_candidate_content": 1, "no_meaningful_content_relation": 1}
     assert sum(audit["exclusion_reasons"].values()) == 2
     assert "configured_minimum_relevance" not in audit["exclusion_reasons"]
+
+
+def test_cjk_filler_is_not_a_required_subject_when_query_names_a_latin_identifier():
+    from lib import recall_relevance as rr
+    contract = rr.subject_contract("让你给我安装git，当时检查出来是什么版本")
+    assert contract["compounds"] == []
+    assert contract["identifiers"] == ["git"]
+    record = {"process_memory_id": "pm_x", "summary": "给我安装 Git 已经安装好了，当前版本 2.39.5"}
+    level = rr.classify_candidate("让你给我安装git，当时检查出来是什么版本", record)["level"]
+    assert level != "none"
+
+
+def test_three_or_more_latin_names_match_as_an_enumeration_not_one_literal():
+    from lib import recall_relevance as rr
+    query = "指导节点 Hint Recommend Scaffold Guard 是哪四个标"
+    assert rr.subject_witness(query, "补上 Hint、Recommend、Scaffold、Guard 四个标签")["matched"]
+    assert not rr.subject_witness(query, "只提到了 Hint 和 Guard")["matched"]
