@@ -2,11 +2,14 @@
 
 全部在临时目录里的假知识库上跑，模型是打桩函数，不联网。
 """
+from __future__ import annotations
+
 import datetime as dt
 import hashlib
 import importlib
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -19,6 +22,10 @@ sys.path.insert(0, str(HERE))
 RULES = ("---\nid: kb-meta-003\ntype: method\nstatus: active\nsources: []\n---\n# 沉淀说明书\n\n## 一、写\n"
          "- [g-01] 写入前先查重。\n- [g-02] 不写密钥。\n- [g-03] 讲解要先给结论。\n")
 
+CONTENT = ("---\nid: kb-20261201-001\ntype: method\nstatus: draft\nsources:\n  - 会话提炼\n---\n# 客户交流方法论\n\n"
+           "## 一、会前\n\n先查对方单位的公开资料，列出三个可能的合作切口。会前准备要落到一页纸上。\n\n"
+           "## 二、会后\n\n会后整理纪要，按对方关心的问题排序。纪要发出前请同事过一遍。\n")
+
 
 def _git(root, *args):
     return subprocess.run(["git", "-c", "core.quotePath=false", "-C", str(root), *args], capture_output=True, text=True, check=True)
@@ -27,12 +34,21 @@ def _git(root, *args):
 class FakeLLM:
     """按调用方返回预设输出，并记下每次调用。"""
 
-    def __init__(self, draft: dict, verdict: str = "approve", reason: str = "依据充分", fail_draft: bool = False):
+    def __init__(self, draft: dict, verdict: str = "approve", reason: str = "依据充分", fail_draft: bool = False,
+                 disp: dict | None = None, disp_default: str = "agree"):
         self.draft, self.verdict, self.reason, self.fail_draft = draft, verdict, reason, fail_draft
+        self.disp, self.disp_default = disp or {}, disp_default
         self.calls = []
+        self.prompts = []
 
     def __call__(self, spec, prompt, *, caller, max_tokens, timeout):
-        self.calls.append({"caller": caller, "model": spec["model"], "provider": spec["provider"]})
+        kind = "draft" if caller.endswith("draft") else "disposition" if "终局判定" in prompt else "patch"
+        self.calls.append({"caller": caller, "model": spec["model"], "provider": spec["provider"], "kind": kind})
+        self.prompts.append(prompt)
+        if kind == "disposition":
+            ids = sorted(set(re.findall(r'"note": "(n-[0-9a-f]{8})"', prompt)))
+            items = [{"note": i, "verdict": self.disp.get(i, self.disp_default), "reason": "审查理由"} for i in ids]
+            return {"text": json.dumps({"items": items}, ensure_ascii=False), "tokens": 200}
         if caller.endswith("draft"):
             if self.fail_draft:
                 raise RuntimeError("provider down")
@@ -188,17 +204,20 @@ class AutoReflectTest(unittest.TestCase):
         head = _git(self.vault, "rev-parse", "HEAD").stdout
         llm = FakeLLM(self.narrow(ids), verdict="reject", reason="证据不支持这样改")
         res = self.ar.run(self.kp, force=True, llm=llm)
-        self.assertEqual(res["status"], "rejected")
+        self.assertEqual(res["status"], "settled")
         b = res["batches"][0]
         self.assertEqual(b["status"], "review_rejected")
         self.assertIn("证据不支持", b["reason"])
-        self.assertEqual(_git(self.vault, "rev-parse", "HEAD").stdout, head)  # 没有任何提交
         self.assertEqual(list((self.vault / "inbox").glob("*.md")), [])      # 不留给人审
-        self.assertEqual(self.kp.friction_compute(30)["count"], 5)            # 信号留着
-        # 信号没变：下一次不重复花模型
-        self.assertEqual(self.ar.due(self.kp, now=dt.datetime.now().astimezone() + dt.timedelta(hours=7))["state"], "unchanged")
-        # 起草与互审是不同家族
-        self.assertEqual([c["model"] for c in llm.calls], ["gpt-x", "qwen-y"])
+        self.assertNotIn("[g-01] When", self.doc())                          # 规则没变
+        # 补丁被驳回：这些信号草拟“暂缓”、过互审后落地（只多一次结案提交），不再挂在门槛上
+        self.assertEqual([d["outcome"] for d in res["dispositions"]], ["deferred"] * 5)
+        self.assertIn("review_rejected", res["dispositions"][0]["reason"])
+        self.assertEqual(_git(self.vault, "log", "--format=%s", f"{head.strip()}..HEAD").stdout.count("auto-reflect dispositions"), 1)
+        fr = self.kp.friction_compute(30)
+        self.assertEqual((fr["count"], fr["deferred"]), (0, 5))
+        # 起草与互审是不同家族（补丁互审 + 终局互审）
+        self.assertEqual([c["model"] for c in llm.calls], ["gpt-x", "qwen-y", "qwen-y"])
         self.assertFalse(b["review"]["same_family"])
 
     def test_evidence_gate_rejects_before_review(self):
@@ -209,7 +228,7 @@ class AutoReflectTest(unittest.TestCase):
         res = self.ar.run(self.kp, force=True, llm=llm)
         b = res["batches"][0]
         self.assertEqual((b["status"], b["gate"]), ("gate_rejected", "evidence"))
-        self.assertEqual([c["caller"] for c in llm.calls], ["kb_auto_reflect.draft"])  # 没花互审 token
+        self.assertEqual([c["kind"] for c in llm.calls], ["draft", "disposition"])  # 补丁没花互审 token，只审终局
         self.assertEqual(b["sources"], [f"note:{ids[0]}"])  # 不认识的信号编号被剔除
 
     def test_same_family_review_is_labelled(self):
@@ -273,8 +292,10 @@ class AutoReflectTest(unittest.TestCase):
         self.assertNotIn("[g-01] When", self.doc())
         self.assertEqual(list((self.vault / "inbox").glob("*.md")), [])  # 不留给人审
         self.assertTrue(list((self.vault / "inbox/rejected").glob("*.md")))
-        self.assertEqual(self.kp.friction_compute(30)["count"], 5)  # 信号重新打开，下次再处理
-        self.assertEqual(res["status"], "rejected")
+        # 修订被自动撤销：信号不算已处理，按“修订未生效”草拟暂缓并过互审
+        self.assertTrue(all(d["outcome"] == "deferred" and "golden_reverted" in d["reason"] for d in res["dispositions"]))
+        self.assertEqual(self.kp.friction_compute(30)["deferred"], 5)
+        self.assertEqual(res["status"], "settled")
 
     def test_golden_flat_keeps_the_patch(self):
         self.assertFalse(self.ar.golden_declined({"hit_at_3_count": 5, "mrr": 0.8, "cases": 6}, {"hit_at_3_count": 5, "mrr": 0.8, "cases": 6}))
@@ -317,6 +338,190 @@ class AutoReflectTest(unittest.TestCase):
         self.assertIn("自动复盘", how)
         fw = self.kp.flywheel(30)
         self.assertIn("next", fw["auto_reflect"])
+
+    # ---- 第二轮：内容文档、终局、暂缓
+    def content_setup(self):
+        (self.vault / "wiki/客户交流方法论.md").write_text(CONTENT, encoding="utf-8")
+        _git(self.vault, "add", "-A")
+        _git(self.vault, "commit", "-qm", "add content")
+        self.kp.index_build(full=True, vectors=False)
+
+    def note(self, nid, kind="correction", rules=(), days_ago=0, text="写纪要时人名只按录音转写推断，没有核实就交付", source="agent", diagnosis=None):
+        at = (dt.datetime.now().astimezone() - dt.timedelta(days=days_ago)).isoformat(timespec="seconds")
+        with (self.vault / self.kp.NOTES_LOG).open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps({"id": nid, "at": at, "kind": kind, "text": text, "rules": list(rules), "host": "claude",
+                                 "source": source, "diagnosis": diagnosis}, ensure_ascii=False) + "\n")
+        _git(self.vault, "add", "-A")
+        _git(self.vault, "commit", "-qm", "kb(note): one")
+        (self.state / "knowledge-plane/friction-cache.json").unlink(missing_ok=True)
+        return nid
+
+    def content_patch(self, ids, find="会后整理纪要，按对方关心的问题排序。",
+                      replace="会后整理纪要，按对方关心的问题排序；纪要里的人名、职务先按待办出行记录、记忆系统、公开资料核实，查不到的标存疑并写明查过哪里。"):
+        return {"target_kb_id": "kb-20261201-001", "title": "纪要人名先核实", "edits": [{"find": find, "replace": replace}],
+                "sources": [f"note:{i}" for i in ids], "rationale": "用户纠正：人名没核实。", "explain": "会后纪要的人名要先核实。" * 12}
+
+    def test_content_doc_fusion_applies_via_propose_and_undo_reopens(self):
+        self.content_setup()
+        nid = self.note("n-c0000001", rules=("kb-20261201-001",))
+        others = self.notes(4)
+        draft = {"patches": [self.content_patch([nid])],
+                 "dispositions": [{"note": i, "outcome": "closed", "diagnosis": "not_rule", "reason": "一次性需求"} for i in others]}
+        llm = FakeLLM(draft)
+        res = self.ar.run(self.kp, force=True, llm=llm)
+        self.assertEqual(res["status"], "applied", res)
+        b = res["batches"][0]
+        self.assertEqual((b["kind"], b["status"], b["target"]), ("content", "applied", "wiki/客户交流方法论.md"))
+        text = (self.vault / "wiki/客户交流方法论.md").read_text(encoding="utf-8")
+        self.assertIn("查不到的标存疑", text)
+        self.assertIn("先查对方单位的公开资料", text)  # 其余正文原样保留
+        self.assertIn(f"note:{nid}", text)             # 来源并集：信号经被引用关闭（与人主动沉淀同一条路）
+        self.assertIn("id: kb-20261201-001", text)
+        # 一条用户纠正（2 分）就够内容融合，不因“只有一条”暂缓
+        self.assertEqual(b["checks"]["evidence"]["score"], 2.0)
+        self.assertIn("第 1 处", b["diff"][0]["id"])
+        outcomes = {d["note"]: d["outcome"] for d in res["dispositions"]}
+        self.assertEqual(outcomes[nid], "revised")
+        self.assertEqual({outcomes[i] for i in others}, {"closed"})
+        self.assertEqual(self.kp.friction_compute(30)["count"], 0)
+        # 撤销这次修订：它关闭的信号重新打开
+        u = self.kp.review_undo(b["commit"])
+        self.assertTrue(u["ok"], u)
+        self.assertNotIn("查不到的标存疑", (self.vault / "wiki/客户交流方法论.md").read_text(encoding="utf-8"))
+        st = self.ar.status_summary(self.kp)["runs"][0]
+        self.assertTrue(next(d for d in st["dispositions"] if d["note"] == nid)["reopened"])
+        self.assertEqual(self.kp.friction_compute(30)["count"], 1)
+
+    def test_content_fusion_needs_external_anchor(self):
+        self.content_setup()
+        ids = [self.note(f"n-a000000{i}", kind="gap", rules=("kb-20261201-001",)) for i in range(5)]  # 只有 AI 自检：5×0.5
+        llm = FakeLLM({"patches": [self.content_patch(ids)], "dispositions": []})
+        res = self.ar.run(self.kp, dry_run=True, llm=llm)
+        b = res["batches"][0]
+        self.assertEqual((b["status"], b["gate"]), ("gate_rejected", "evidence"))
+        self.assertIn("全是 AI 自检", b["reason"])
+        self.assertEqual([c["kind"] for c in llm.calls], ["draft", "disposition"])
+        self.assertTrue(all(d["outcome"] == "deferred" for d in res["dispositions"]))
+
+    def test_content_edit_must_match_exactly_once(self):
+        with self.assertRaises(ValueError):
+            self.ar.apply_edits("甲乙丙丁戊己庚辛\n甲乙丙丁戊己庚辛\n", [{"find": "甲乙丙丁戊己庚辛", "replace": "x"}], 6)
+        with self.assertRaises(ValueError):
+            self.ar.apply_edits("甲乙丙丁戊己庚辛\n", [{"find": "不存在的一段文字啊", "replace": "x"}], 6)
+        out, diff = self.ar.apply_edits("- 第一条内容在这里\n- 第二条\n", [{"after": "第一条内容在这里", "insert": "- 新增一条"}], 6)
+        self.assertEqual(out, "- 第一条内容在这里\n- 新增一条\n- 第二条\n")
+        self.assertEqual(diff[0]["change"], "新增")
+
+    def test_numbered_docs_stay_ops_only(self):
+        ids = self.notes(5)
+        p = self.content_patch(ids)
+        p["target_kb_id"] = "kb-meta-003"
+        res = self.ar.run(self.kp, dry_run=True, llm=FakeLLM({"patches": [p]}))
+        self.assertEqual(res["batches"][0]["status"], "gate_rejected")
+        self.assertIn("ops", res["batches"][0]["reason"])
+
+    def test_other_library_is_skipped_with_ownership_reason(self):
+        other = Path(self.tmp.name) / "other"
+        (other / "cards").mkdir(parents=True)
+        (other / "cards/卡片.md").write_text("---\nid: kb-20261202-009\ntype: concept\nstatus: active\n---\n# 培训卡片\n\n正文内容。\n", encoding="utf-8")
+        cfg = self.kp.load_config()
+        cfg["mounts"].append({"id": "ai-training", "name": "AI培训资料", "path": str(other), "role": "reference", "enabled": True,
+                              "include": ["**/*.md"], "exclude": [], "readonly_dirs": [], "health_cmd": "", "write_mode": "native_rules"})
+        self.assertTrue(self.kp.config_set(cfg)["ok"])
+        self.kp.index_build(full=True, vectors=False)
+        nid = self.note("n-e0000001", rules=("kb-20261202-009",))
+        self.notes(4)
+        p = self.content_patch([nid])
+        p["target_kb_id"] = "kb-20261202-009"
+        llm = FakeLLM({"patches": [p]})
+        res = self.ar.run(self.kp, dry_run=True, llm=llm)
+        b = res["batches"][0]
+        self.assertEqual(b["gate"], "ownership")
+        self.assertIn("AI培训资料", b["reason"])
+        self.assertIn("AI培训资料", llm.prompts[0])  # 起草时就告诉模型这个库不归自动复盘写
+
+    def test_dispositions_close_defer_dispute_and_undo_restores(self):
+        self.content_setup()
+        a = self.note("n-d0000001", text="一次性的格式需求", diagnosis="not_rule")
+        b = self.note("n-d0000002", rules=("kb-20261201-001",))
+        c = self.note("n-d0000003", rules=("kb-20261201-001",), text="会前没查资料")
+        d = self.note("n-d0000004", kind="gap", rules=("g-02",))
+        e = self.note("n-d0000005", kind="correction", rules=("g-03",))
+        draft = {"patches": [], "dispositions": [
+            {"note": a, "outcome": "closed", "diagnosis": "not_rule", "reason": "一次性需求，不是规则问题"},
+            {"note": b, "outcome": "closed", "diagnosis": "rule_missing", "reason": "已写进方法论",
+             "covered_by": {"kb_id": "kb-20261201-001", "quote": "纪要发出前请同事过一遍"}},
+            {"note": c, "outcome": "closed", "diagnosis": "rule_missing", "reason": "已写进",
+             "covered_by": {"kb_id": "kb-20261201-001", "quote": "这句话原文里根本没有"}},
+            {"note": d, "outcome": "deferred", "reason": "只有 AI 自检，缺外部证据"}]}  # e 漏判
+        llm = FakeLLM(draft, disp={e: "disagree"})
+        head = _git(self.vault, "rev-parse", "HEAD").stdout.strip()
+        res = self.ar.run(self.kp, force=True, llm=llm)
+        self.assertEqual(res["status"], "settled", res)
+        got = {x["note"]: x for x in res["dispositions"]}
+        self.assertEqual(got[a]["outcome"], "closed")
+        self.assertEqual((got[b]["outcome"], got[b]["diagnosis"]), ("closed", "rule_missing"))
+        self.assertEqual((got[c]["outcome"], got[c]["by"]), ("deferred", "close_unverified"))  # 摘句对不上：不许关闭
+        self.assertEqual(got[d]["outcome"], "deferred")
+        self.assertEqual((got[e]["outcome"], got[e]["proposed"], got[e]["by"]), ("open", "deferred", "missing"))  # 互审不同意：留着
+        self.assertIn("kb-20261201-001", got[c]["rules"])
+        rec = json.loads((self.vault / self.kp.ARCHIVE_DIR / f"{self.kp.AUTO_DISPOSITION_PREFIX}{res['id']}.json").read_text(encoding="utf-8"))
+        self.assertEqual([x["ref"] for x in rec["closed"]], [f"note:{a}", f"note:{b}"])
+        self.assertNotIn("note:", json.dumps(rec["deferred"], ensure_ascii=False))  # 暂缓只写裸编号，不算已处理
+        fr = self.kp.friction_compute(30)
+        self.assertEqual((fr["count"], fr["deferred"]), (1, 2))  # 门槛只剩互审不同意的那条
+        commit = res["disposition_commit"]
+        self.assertEqual(self.kp._undo_window(self.kp.load_config(), commit), 168.0)
+        st = self.ar.status_summary(self.kp)["runs"][0]
+        self.assertTrue(st["disposition_undoable"])
+        self.assertEqual(st["outcome_counts"], {"revised": 0, "closed": 2, "deferred": 2, "open": 1})
+        # 撤销结案提交：关闭与暂缓一并恢复
+        self.assertTrue(self.kp.review_undo(commit)["ok"])
+        fr = self.kp.friction_compute(30)
+        self.assertEqual((fr["count"], fr["deferred"]), (5, 0))
+        st = self.ar.status_summary(self.kp)["runs"][0]
+        self.assertTrue(st["disposition_undone"])
+        self.assertTrue(all(x["reopened"] for x in st["dispositions"] if x["outcome"] in ("closed", "deferred")))
+        self.assertNotEqual(head, _git(self.vault, "rev-parse", "HEAD").stdout.strip())
+
+    def test_deferred_reopens_on_new_signal_for_same_entry_or_expiry(self):
+        self.content_setup()
+        ids = [self.note(f"n-f000000{i}", kind="gap", rules=("kb-20261201-001",)) for i in range(5)]
+        llm = FakeLLM({"patches": [], "dispositions": [{"note": i, "outcome": "deferred", "reason": "只有 AI 自检"} for i in ids]})
+        res = self.ar.run(self.kp, force=True, llm=llm)
+        self.assertEqual(res["status"], "settled")
+        self.assertEqual(self.kp.friction_compute(30)["count"], 0)
+        self.assertEqual(self.ar.due(self.kp, now=dt.datetime.now().astimezone() + dt.timedelta(hours=7))["state"], "waiting_signals")
+        # 指向别的条目的新信号：不影响暂缓
+        self.note("n-f1000001", kind="gap", rules=("g-02",))
+        self.assertEqual(self.kp.friction_compute(30)["count"], 1)
+        # 指向同一文档的新信号：同一文档的暂缓信号提前重开
+        self.note("n-f1000002", kind="correction", rules=("kb-20261201-001",))
+        fr = self.kp.friction_compute(30)
+        self.assertEqual((fr["count"], fr["deferred"]), (7, 0))
+        # 到期：重新计入
+        f = self.vault / self.kp.ARCHIVE_DIR / f"{self.kp.AUTO_DISPOSITION_PREFIX}{res['id']}.json"
+        rec = json.loads(f.read_text(encoding="utf-8"))
+        rec["at"] = "2999-01-01T00:00:00+00:00"  # 让“新信号”判定失效，只看到期
+        for x in rec["deferred"]:
+            x["until"] = "2000-01-01T00:00:00+00:00"
+        f.write_text(json.dumps(rec, ensure_ascii=False), encoding="utf-8")
+        self.assertEqual(self.kp.friction_compute(30)["deferred"], 0)
+
+    def test_draft_prompt_states_correction_weight_and_hard_floor(self):
+        self.content_setup()
+        self.note("n-b0000001", rules=("kb-20261201-001",))
+        self.notes(4)
+        llm = FakeLLM({"patches": [], "dispositions": []})
+        self.ar.run(self.kp, dry_run=True, llm=llm)
+        p = llm.prompts[0]
+        self.assertIn("一条用户纠正就有 2 分", p)
+        self.assertIn("不要因为“只有一条”就暂缓", p)
+        self.assertIn('"severity":"hard"', p)
+        self.assertIn("只有 AI 自检信号（0.5 分）的条目，攒再多也只作候选", p)
+        self.assertIn("内容文档 kb-20261201-001", p)    # 信号点名的内容文档送给了起草模型
+        self.assertIn("n-b0000001", p.rsplit("恰好一次", 1)[1])  # 每条都要给终局
+        self.assertIn("用户纠正（kind=correction，2 分）一条就够", llm.prompts[-1])  # 终局互审也讲了
 
 
 if __name__ == "__main__":

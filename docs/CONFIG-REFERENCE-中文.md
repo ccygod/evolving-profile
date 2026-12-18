@@ -161,6 +161,12 @@ python3 host-adapter/mechanism-registry.py check     # 找"有开关没登记 / 
 | `golden_guard` | 开 | 生效后黄金题集（前 3 命中数或 MRR）比生效前下降就自动撤销 | 不做这一步回归（其余闸门照旧） |
 | `drafter` / `reviewer` | 空 | 可选覆写 `{base_url, model, api_key_env}`；不写就从运行设置的供应商链里选 | — |
 | `window_days` / `check_interval_minutes` / `lock_stale_minutes` | 30 / 10 / 90 | 信号窗口、检查节流、残留锁判定 | — |
+| `content_docs` | 开 | 信号指向主库 `wiki/` 下未编号的内容文档（客户交流、方法论等）时，也起草融合修订：模型给出按处改写（`find`/`replace` 或 `after`/`insert`，每处在原文中必须恰好出现一次），系统拼成完整正文走与人主动沉淀相同的融合提案；依据信号须合计 ≥2 分且至少一条带外部锚点（说明书 g-39：一条用户纠正即可，只有 AI 自检只作候选）。编号文档仍只能按条 ops；其他库的文档按 `kb_status.ownership` 由各库流程写回，自动复盘不代写 | 只修订元认知文档 |
+| `max_content_docs` / `content_max_edits` / `search_per_note` | 3 / 6 / 2 | 每次最多送几份内容文档、每份一批最多改几处、没点名文档的信号检索取前几篇 | — |
+| `defer_days` | 14 | “证据不足暂缓”的信号多久后重新计入门槛；期间出现指向同一文档或条目的新信号会提前重开 | — |
+| `disposition_review_max_tokens` | 2000 | 终局互审的输出上限 | — |
+
+**每条信号都有终局**：一次复盘考察的信号逐条落到 revised（据此修订，补丁生效后经 `note:` 引用关闭）、closed（`diagnosis` 沿用信号的现有取值；`not_rule` 之外的关闭必须给出现行文档的逐字摘句，机器核对确在原文中）、deferred（证据不足，不计入门槛）之一；关闭与暂缓同样交另一家模型互审，不同意的保持未处理（open），下次再议。补丁被闸门或互审拦下的信号草拟为暂缓，同样过互审。关闭与暂缓写进主库 `meta/提案档案/自动复盘结案-<运行编号>.json` 并以 `kb(review):` 提交，撤销这次提交（7 天内）即全部恢复打开；撤销某批修订，它关闭的信号也随之重开。
 
 命令：`kb-auto-reflect.py run --dry-run`（走完起草与互审，打印补丁，不写入）、`kb-auto-reflect.py run [--force]`（正式运行）、`due`、`status`、`models`。
 

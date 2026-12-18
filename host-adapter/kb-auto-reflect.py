@@ -44,8 +44,20 @@ def _print_dry(res: dict) -> None:
         if b.get("checks"):
             print(f"   闸门：{json.dumps(b['checks'], ensure_ascii=False)}")
         print(f"   依据：{', '.join(b.get('sources') or [])}")
+        if not b.get("diff") and (b.get("edits") or b.get("ops")):
+            print(f"   起草原文：{json.dumps(b.get('edits') or b.get('ops'), ensure_ascii=False)[:1200]}")
         for e in b.get("diff") or []:
             print(f"   [{e['id']} {e['change']}]\n     前：{(e.get('before') or '—')[:400]}\n     后：{(e.get('after') or '—')[:400]}")
+    labels = {"revised": "据此修订", "closed": "关闭", "deferred": "暂缓", "open": "仍未处理（互审不同意）"}
+    if res.get("dispositions"):
+        print("\n== 每条信号的终局")
+        for d in res["dispositions"]:
+            extra = f"（起草原判 {d.get('proposed')}）" if d.get("outcome") == "open" else ""
+            print(f" - {d.get('note')} {labels.get(d.get('outcome'), d.get('outcome'))}{extra} {d.get('diagnosis') or ''}：{(d.get('reason') or '')[:300]}")
+            if d.get("covered_by"):
+                print(f"     已覆盖：{d['covered_by'].get('kb_id')}「{d['covered_by'].get('quote')}」")
+            if d.get("review"):
+                print(f"     互审：{d['review'].get('verdict')} — {d['review'].get('reason')}")
     if res.get("errors"):
         print("\n调用失败记录：" + "；".join(res["errors"]))
 

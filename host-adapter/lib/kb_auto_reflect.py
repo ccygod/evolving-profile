@@ -18,6 +18,14 @@
   6. 记录：每次运行写进状态目录的 auto-reflect-runs.jsonl；控制台据此展示，并可一键撤销（复用 review_undo，
      自动复盘这一类的撤销窗口单独放长，默认 7 天，见 undo_window_hours）。
 
+第二轮（同日）：
+  - 信号指向主库 wiki/ 下的内容文档时，也起草融合修订（按处 find/replace、after/insert，确定性拼成完整正文走 _propose 的融合路径）；
+    证据按说明书 g-39：合计 ≥2 分且至少一条外部锚点。编号文档仍只能按条 ops；其他库按 kb_status.ownership 不代写。
+  - 每条被考察的信号都有终局：revised / closed（复用 NOTE_DIAGNOSES，非 not_rule 要逐字摘句、机器核对）/ deferred；
+    关闭与暂缓也交另一家模型互审，不同意的留 open。关闭与暂缓写进主库 meta/提案档案/自动复盘结案-<运行>.json 并以
+    kb(review): 提交：关闭复用“被 note:<id> 引用即已处理”，暂缓只写裸编号、由 knowledge_plane._mark_deferred 识别；
+    撤销这次提交即全部恢复打开。
+
 模型调用一律经 lib/llm_entry.call_model（后台优先级，受每日预算护栏管），调用方标识
 kb_auto_reflect.draft / kb_auto_reflect.review 单独归账；本模块另有自己的每日 token 上限。
 开关：知识平面配置 auto_reflect.enabled（缺省 True，代码默认值生效）。
@@ -55,6 +63,12 @@ DEFAULTS: dict[str, Any] = {
     "timeout_seconds": 180,
     "doc_chars": 30000,             # 每份目标文档送给模型的最大字数（只送现行条目区，历史区不送）
     "golden_guard": True,           # 生效后黄金题集下降就自动撤销（机器检查，不是人工闸门）
+    "content_docs": True,           # 信号指向主库里的内容文档（未编号的 wiki 文档）时，也起草融合修订（按处改写，拼成完整正文走 propose）
+    "max_content_docs": 3,          # 每次最多送几份内容文档给起草模型（按信号点名优先，其次检索命中）
+    "content_max_edits": 6,         # 每份内容文档一批最多改几处
+    "search_per_note": 2,           # 没点名文档的信号，按原文检索取前几篇作候选
+    "defer_days": 14,               # 判“证据不足暂缓”的信号多久后重新计入（期间出现指向同一条目的新信号会提前重开）
+    "disposition_review_max_tokens": 2000,
     "drafter": {},                  # 可选覆写：{"base_url", "model", "api_key_env"}；缺省从运行设置的供应商链里选
     "reviewer": {},
 }
@@ -65,6 +79,8 @@ LOCK_FILE = "auto-reflect.lock"
 LOG_FILE = "auto-reflect.log"
 CALLER_DRAFT = "kb_auto_reflect.draft"
 CALLER_REVIEW = "kb_auto_reflect.review"
+KB_ID_RE = re.compile(r"kb-(?:\d{8}-\d{3}|meta-\d{3})")
+OUTCOMES = ("revised", "closed", "deferred", "open")  # 每条被考察信号的终局；open = 互审不同意关闭或暂缓，留着下次再议
 HOST = "ep"                         # 提案宿主：用已在允许名单里的 ep，不改用户配置
 TITLE_PREFIX = "自动复盘："
 APPLIED = ("applied",)
@@ -410,47 +426,142 @@ def _live(body: str, kp) -> str:
     return body.split("\n" + kp.HISTORY_HEADING, 1)[0].split("\n## 历史", 1)[0]
 
 
-def target_docs(kp, cfg: dict) -> dict:
-    """可自动修订的文档：知识平面登记的、主库里按条编号的元认知文档（kb_id 登记的那几份）。"""
-    root = Path(kp._primary(cfg)["path"]).expanduser()
+def _doc_title(body: str, rel: str) -> str:
+    return next((l[2:].strip() for l in body.splitlines() if l.startswith("# ")), Path(rel).stem)
+
+
+def _read_doc(kp, root: Path, rel: str) -> tuple[dict, str] | None:
+    f = root / rel
+    if not f.is_file():
+        return None
+    return kp.parse_frontmatter(f.read_text(encoding="utf-8", errors="ignore"))
+
+
+def target_docs(kp, cfg: dict, extra_ids: list[str] | None = None) -> dict:
+    """可按条修订的文档：知识平面登记的元认知文档，加上信号点名的、主库里按条编号的其他文档。只收主库。"""
+    m = kp._primary(cfg)
+    root = Path(m["path"]).expanduser()
     conn = kp._db()
+    roles = {d.get("kb_id"): d.get("role") for d in kp.META_DOCS if d.get("kb_id")}
     out = {}
-    for d in kp.META_DOCS:
-        kid = d.get("kb_id")
-        if not kid:
+    for kid in list(roles) + [k for k in (extra_ids or []) if k not in roles]:
+        row = conn.execute("SELECT rel FROM docs WHERE mount=? AND kb_id=?", (m["id"], kid)).fetchone()
+        doc = _read_doc(kp, root, row[0]) if row else None
+        if not doc or not kp.rule_ids(doc[1]):
             continue
-        row = conn.execute("SELECT rel FROM docs WHERE kb_id=?", (kid,)).fetchone()
-        if not row or not (root / row[0]).is_file():
-            continue
-        text = (root / row[0]).read_text(encoding="utf-8", errors="ignore")
-        _, body = kp.parse_frontmatter(text)
-        if not kp.rule_ids(body):
-            continue
-        out[kid] = {"kb_id": kid, "rel": row[0], "role": d.get("role"), "body": body,
-                    "title": next((l[2:].strip() for l in body.splitlines() if l.startswith("# ")), Path(row[0]).stem),
-                    "live_rules": len(kp._entry_blocks(body.splitlines()))}
+        body = doc[1]
+        out[kid] = {"kb_id": kid, "rel": row[0], "role": roles.get(kid) or "信号点名的编号文档", "body": body, "kind": "rules",
+                    "title": _doc_title(body, row[0]), "live_rules": len(kp._entry_blocks(body.splitlines()))}
     return out
+
+
+def _doc_row(kp, kid: str | None = None, mount: str | None = None, rel: str | None = None) -> dict | None:
+    conn = kp._db()
+    if kid:
+        row = conn.execute("SELECT mount, rel, kb_id, title FROM docs WHERE kb_id=? ORDER BY mount", (kid,)).fetchone()
+    else:
+        row = conn.execute("SELECT mount, rel, kb_id, title FROM docs WHERE mount=? AND rel=?", (mount, rel)).fetchone()
+    return {"mount": row[0], "rel": row[1], "kb_id": row[2], "title": row[3]} if row else None
+
+
+def content_targets(kp, cfg: dict, a: dict, notes: list[dict], rule_docs: dict) -> dict:
+    """信号指向的内容文档（第二轮：自动复盘也能对它们提融合修订）。
+
+    候选来源：信号 rules 里点名的 kb_id 优先，其次用信号原文检索（只取前 search_per_note 篇）。
+    主库里未编号、不在控制面禁区的文档 → 可融合修订的目标；其他库的文档 → 记下归属（按 kb_status.ownership 的规矩写回原库，
+    自动复盘不代写），供起草模型判终局。返回 {docs, external, note_targets}。"""
+    m = kp._primary(cfg)
+    root = Path(m["path"]).expanduser()
+    mounts = {x["id"]: x for x in cfg.get("mounts") or []}
+    picked: list[dict] = []
+    note_targets: dict[str, list[str]] = {}
+    seen: set[tuple[str, str]] = set()
+
+    def add(row: dict | None, nid: str) -> None:
+        if not row:
+            return
+        key = (row["mount"], row["rel"])
+        note_targets.setdefault(nid, [])
+        tag = row.get("kb_id") or f"path:{row['rel']}"
+        if tag not in note_targets[nid]:
+            note_targets[nid].append(tag)
+        if key not in seen:
+            seen.add(key)
+            picked.append(row)
+
+    for n in notes:
+        for r in n.get("rules") or []:
+            if KB_ID_RE.fullmatch(str(r)):
+                add(_doc_row(kp, kid=str(r)), str(n.get("id")))
+    for n in notes:
+        if any(KB_ID_RE.fullmatch(str(r)) for r in n.get("rules") or []) or n.get("rules"):
+            continue  # 点名了条目（g-xx 指向元认知文档，kb_id 已在上面收下）的不再检索
+        try:
+            hits = kp.search(str(n.get("text") or "")[:300], mode="lexical", limit=int(a["search_per_note"]) * 3, host=HOST, record=False)
+        except Exception:  # noqa: BLE001
+            hits = {"items": []}
+        got = 0
+        for it in hits.get("items") or []:
+            if got >= int(a["search_per_note"]):
+                break
+            row = {"mount": it.get("mount"), "rel": it.get("path"), "kb_id": it.get("kb_id"), "title": it.get("title")}
+            if not row["rel"] or (row["kb_id"] or "") in rule_docs:
+                continue
+            add(row, str(n.get("id")))
+            got += 1
+    docs, external = {}, []
+    for row in picked:
+        if row.get("kb_id") in rule_docs:
+            continue
+        mt = mounts.get(row["mount"]) or {}
+        if row["mount"] != m["id"]:
+            external.append({"kb_id": row.get("kb_id"), "rel": row["rel"], "mount": row["mount"], "name": mt.get("name") or row["mount"],
+                             "write_mode": mt.get("write_mode") or "", "skill": mt.get("skill") or "", "write_note": mt.get("write_note") or ""})
+            continue
+        if not row.get("kb_id") or not str(row["rel"]).startswith("wiki/"):
+            continue  # 只修 wiki/ 下有 kb_id 的内容文档；meta/ 与 raw/ 不在这条路上
+        if kp._control_plane(root, row["rel"]):
+            continue
+        doc = _read_doc(kp, root, row["rel"])
+        if not doc or kp.rule_ids(doc[1]):
+            continue  # 编号文档只能按条修订，不走内容融合
+        if len(docs) >= int(a["max_content_docs"]):
+            continue
+        docs[row["kb_id"]] = {"kb_id": row["kb_id"], "rel": row["rel"], "role": "内容文档", "body": doc[1], "kind": "content",
+                              "title": _doc_title(doc[1], row["rel"]), "status": (doc[0] or {}).get("status")}
+    return {"docs": docs, "external": external, "note_targets": note_targets}
 
 
 def gather(kp, a: dict, cfg: dict) -> dict:
     root = Path(kp._primary(cfg)["path"]).expanduser()
     days = int(a["window_days"])
     sig = kp._meta_signals(root, kp._since(days).isoformat())
-    open_notes = [n for n in sig["notes"] if not n["resolved"] and n.get("kind") != "praise"]
+    active = [n for n in sig["notes"] if not n["resolved"] and n.get("kind") != "praise"]
+    open_notes = [n for n in active if not n.get("deferred")]
+    deferred = [n for n in active if n.get("deferred")]
     mr = kp.meta_review(days)
-    docs = target_docs(kp, cfg)
+    named = [str(r) for n in open_notes for r in (n.get("rules") or []) if KB_ID_RE.fullmatch(str(r))]
+    docs = target_docs(kp, cfg, named)
+    ct = content_targets(kp, cfg, a, open_notes, docs) if a.get("content_docs", True) else {"docs": {}, "external": [], "note_targets": {}}
     rule_docs = kp._meta_doc_rules(cfg)
     friction = kp.friction_compute(days)
     recent = [b for r in read_runs(kp, 50)[-10:] for b in (r.get("batches") or []) if b.get("status") not in APPLIED]
-    return {"root": root, "open_notes": open_notes, "post_edits": sig.get("post_edits") or [], "meta_review": mr,
-            "docs": docs, "rule_docs": rule_docs, "friction": friction, "recent_rejected": recent[-10:],
+    disputed = [d for r in read_runs(kp, 50)[-5:] for d in (r.get("dispositions") or []) if d.get("outcome") == "open"]
+    return {"root": root, "open_notes": open_notes, "deferred_notes": deferred, "post_edits": sig.get("post_edits") or [],
+            "meta_review": mr, "docs": docs, "content_docs": ct["docs"], "external": ct["external"], "note_targets": ct["note_targets"],
+            "rule_docs": rule_docs, "friction": friction, "recent_rejected": recent[-10:], "recent_disputed": disputed[-10:],
             "budget": int(((cfg.get("write") or {}).get("rule_budget")) or 0)}
 
 
-def _note_line(kp, n: dict) -> str:
+def all_docs(ctx: dict) -> dict:
+    return {**ctx["docs"], **ctx.get("content_docs", {})}
+
+
+def _note_line(kp, n: dict, ctx: dict | None = None) -> str:
     return json.dumps({"id": n.get("id"), "kind": n.get("kind"), "source": n.get("source"), "diagnosis": n.get("diagnosis") or "",
                        "rules": n.get("rules") or [], "host": n.get("host"), "day": kp.note_day(n), "weight": kp.note_weight(n),
-                       "text": str(n.get("text") or "")[:400], "evidence": str(n.get("evidence") or "")[:200]}, ensure_ascii=False)
+                       "docs": ((ctx or {}).get("note_targets") or {}).get(str(n.get("id"))) or [],
+                       "text": str(n.get("text") or "")[:500], "evidence": str(n.get("evidence") or "")[:240]}, ensure_ascii=False)
 
 
 def draft_prompt(kp, a: dict, ctx: dict, cfg: dict) -> str:
@@ -459,30 +570,56 @@ def draft_prompt(kp, a: dict, ctx: dict, cfg: dict) -> str:
     docs_txt = []
     for d in ctx["docs"].values():
         live = _live(d["body"], kp)[: int(a["doc_chars"])]
-        docs_txt.append(f"### 目标文档 {d['kb_id']}《{d['title']}》（{d['role']}；现行条目 {d['live_rules']} 条，上限 {ctx['budget'] or '不限'}）\n{live}")
+        docs_txt.append(f"### 编号文档 {d['kb_id']}《{d['title']}》（{d['role']}；只能按条 ops；现行条目 {d['live_rules']} 条，上限 {ctx['budget'] or '不限'}）\n{live}")
+    for d in ctx.get("content_docs", {}).values():
+        docs_txt.append(f"### 内容文档 {d['kb_id']}《{d['title']}》（主库 {d['rel']}；status={d.get('status') or '?'}；用 edits 按处融合）\n"
+                        + d["body"][: int(a["doc_chars"])])
+    ext = "\n".join(f"- {e.get('kb_id') or e['rel']}（{e['name']}，写入方式 {e['write_mode'] or '见库内规矩'}{('，配套 ' + e['skill']) if e['skill'] else ''}）：{e['write_note'][:160]}"
+                    for e in ctx.get("external") or []) or "（无）"
     rejected = "\n".join(f"- {b.get('target_kb_id')} {b.get('summary') or ''}：{b.get('status')}，{b.get('reason') or ''}"[:300]
                          for b in ctx["recent_rejected"]) or "（无）"
-    return f"""你是个人知识库“元认知文档”的修订者。系统已经自动收集了使用中的摩擦信号，现在由你据此起草按条修订。
-你的补丁会先过机械检查，再交给另一家模型互审，通过后直接生效（没有人工审核，人只保留撤销）。所以宁缺毋滥：证据不足就不改。
+    disputed = "\n".join(f"- {d.get('note')}：起草判 {d.get('proposed') or ''}，互审不同意：{(d.get('review') or {}).get('reason') or ''}"[:300]
+                         for d in ctx.get("recent_disputed") or []) or "（无）"
+    ids = [str(n.get("id")) for n in ctx["open_notes"][:60]]
+    return f"""你是个人知识库的自动复盘者。系统已经自动收集了使用中的摩擦信号，现在由你逐条判终局并起草修订。
+你的补丁和判定会先过机械检查，再交给另一家模型互审，通过后直接生效（没有人工审核，人只保留撤销）。用户不会来处理这些信号，所以每条都要给出终局。
 
-## 规则（硬约束，违反的补丁会被机器直接拒掉）
-1. 目标只能是下面列出的已编号文档，只能用按条操作 ops，每份文档一批、每批最多 3 条：
-   - {{"op":"NARROW","id":"g-03","text":"改写后的完整条目正文（不带编号）"}}  收窄或改写一条
-   - {{"op":"MERGE","ids":["g-03","g-05"],"text":"合并后的条目正文"}}  合并多条，保留第一个编号
-   - {{"op":"DEPRECATE","id":"g-07","reason":"停用理由（≥5 字）"}}  停用
-   - {{"op":"ADD","after":"g-03","text":"新条目正文"}} 或 {{"op":"ADD","section":"小节标题","text":"..."}}  新增（可加 "severity":"hard"）
-   正文里不要自己写 [g-xx] 编号；核心区条目照样可以按条改。
-2. 新增（ADD）要过证据闸门：引用信号折成独立证据（同一宿主同一天只算一个、取最重的一条；用户纠正或用户标记 2 分、生效后被改写 1 分、AI 自检 0.5 分），
-   合计 ≥{g.get('add_min_score', 3):g} 分且跨 ≥{g.get('add_min_days', 2)} 天，或跨 ≥2 个宿主且 ≥{g.get('cross_host_min_score', 2):g} 分；
-   数据破坏、编造这类硬底线可标 severity=hard，凭一条用户纠正即可。收窄、合并、停用不设门槛。
-3. 诊断是 not_followed（规则对但没照做）的信号不能用来新增规则：改成 NARROW 把原条目写得更可执行，或者不改。
-4. 条目到上限时新增必须在同一批里合并或停用一条（进一退一）。
-5. 每个补丁的 sources 必须列出它依据的信号，写成 "note:n-xxxxxxxx"；只能引用下面“未处理信号”里的编号。
-6. 不放宽任何已有门禁或底线；不为单条一次性的情况写规则；不是规则问题（diagnosis=not_rule）的信号不处理。
-7. 下面“近期被驳回的自动补丁”说明了以前为什么没通过，不要原样再提。
+## 一、每条信号必须落到三种终局之一
+- revised：据此修订。把它写进某个补丁的 sources（"note:n-xxxxxxxx"），补丁生效即关闭。
+- closed：判定不需要再改，关闭。diagnosis 必须取下列之一（沿用记录信号时的诊断，不另造）：
+  not_rule（不是规则或内容的问题：一次性需求、知识盲区、关于“用户这个人”的偏好与项目事实——这些归 EP 记忆，不进知识库）；
+  rule_missing / rule_wrong / not_followed（这件事现行文档已经写了、已经改对了，不需要再改）——这三种必须给 covered_by：
+  {{"kb_id":"…","quote":"从该文档原文逐字摘出的一句（≥8 字），证明已经覆盖"}}，摘句对不上会被机器打回。
+- deferred：证据不足，暂缓。写清还缺什么证据。暂缓的信号 {a['defer_days']} 天内不计入复盘门槛，期间出现指向同一文档或条目的新信号会提前重开。
+不要用“暂不处理”压下真问题：暂缓同样要过互审。
 
-## 未处理信号（近 {a['window_days']} 天，共 {len(ctx['open_notes'])} 条）
-{chr(10).join(_note_line(kp, n) for n in ctx['open_notes'][:60]) or '（无）'}
+## 二、证据怎么算（照《沉淀与提炼说明书》g-33 / g-39 现行规则，不放宽也不加严）
+- 权重：用户纠正（kind=correction）与用户显式标记各 2 分；生效后 24 小时内被改写记 1 分；AI 自检的缺口 / 冲突只记 0.5 分；认可不计分。
+- 一条用户纠正就有 2 分，已经够对它指向的条目或内容提 NARROW / MERGE / DEPRECATE 或内容融合修订：不要因为“只有一条”就暂缓。
+- 只有 AI 自检信号（0.5 分）的条目，攒再多也只作候选：不能单凭它们修订，判 deferred（写清缺什么外部证据）或 closed。
+- 编号文档 ADD 新增条目还要过证据闸门：引用信号折成独立证据（同一宿主同一天只算一个、取最重的一条），
+  合计 ≥{g.get('add_min_score', 3):g} 分且跨 ≥{g.get('add_min_days', 2)} 天，或跨 ≥2 个宿主且 ≥{g.get('cross_host_min_score', 2):g} 分；
+  数据破坏、编造这类硬底线给该 ADD 加 "severity":"hard"，凭一条用户纠正即可。
+- 诊断是 not_followed（规则对但没照做）的信号不能用来新增规则：改成 NARROW 把原条目写得更可执行（挪到动作发生的地方），或判终局。
+
+## 三、值不值得写、写到哪（说明书第零、二、三节）
+- 四问任一为否就不写：可复用吗（换个任务还用得上）、稳定吗（方法与结论，不是临时状态）、有依据吗（能指到信号原话）、属于知识库吗（方法论、领域知识、原子规则；用户个人偏好、人脉、项目事实归 EP 记忆）。
+- 融合优先：有讲同一件事的文档就融进去，不新建。自动复盘只做融合修订，不新建文档；确实需要新建的判 deferred 并写明“需新建文档”。
+- 各回各家：只能改下面列出的主库文档。指向其他库（见“其他库”）的内容按那个库的规矩写回，自动复盘不代写：判 deferred 并写明归属与写入方式。
+- 严禁写入密钥、客户隐私原文（真实人名、单位内部细节、联系方式）；把个案抽象成可复用的做法，人名一律不写。
+- 克制膨胀：能并进现有条目或段落的就不新开；同一件事的多条信号合成一个补丁。
+
+## 四、补丁格式
+编号文档（只能按条 ops，每份一批、每批最多 3 条；正文里不要自己写 [g-xx] 编号；条目到上限时新增必须同批合并或停用一条）：
+  {{"op":"NARROW","id":"g-03","text":"改写后的完整条目正文"}} / {{"op":"MERGE","ids":["g-03","g-05"],"text":"…"}} /
+  {{"op":"DEPRECATE","id":"g-07","reason":"≥5 字"}} / {{"op":"ADD","after":"g-03","text":"When … → Do …，附正例或反例"}}
+内容文档（edits，每份一批、最多 {a['content_max_edits']} 处；系统按处替换后拼成完整正文提交，保留原有结构和仍然成立的内容）：
+  {{"find":"原文中恰好出现一次的一段（逐字照抄，≥8 字）","replace":"改写后的文字"}}
+  {{"after":"原文中恰好出现一次的一段（新内容插在这段所在行之后）","insert":"新增的段落或列表项"}}
+每个补丁的 sources 只能引用下面“未处理信号”的编号，写成 "note:n-xxxxxxxx"。
+
+## 未处理信号（近 {a['window_days']} 天，共 {len(ctx['open_notes'])} 条；docs 是系统找到的相关文档）
+{chr(10).join(_note_line(kp, n, ctx) for n in ctx['open_notes'][:60]) or '（无）'}
 
 ## 生效后被大幅改写（外部摩擦）
 {json.dumps(ctx['post_edits'][:10], ensure_ascii=False)}
@@ -492,47 +629,71 @@ def draft_prompt(kp, a: dict, ctx: dict, cfg: dict) -> str:
 建议：
 {chr(10).join('- ' + s for s in (mr.get('suggestions') or [])[:12])}
 
-## 近期被驳回的自动补丁
+## 近期被驳回的自动补丁（不要原样再提）
 {rejected}
+
+## 近期互审不同意的终局判定（参考对方理由重新判断）
+{disputed}
+
+## 其他库（不归自动复盘写）
+{ext}
 
 {chr(10).join(docs_txt)}
 
 ## 输出
 只输出一个 JSON 对象，不要别的文字：
-{{"patches":[{{"target_kb_id":"kb-...","title":"一句话标题（≤30 字）","ops":[...],"sources":["note:n-..."],
+{{"patches":[{{"target_kb_id":"kb-...","title":"一句话标题（≤30 字）","ops":[...] 或 "edits":[...],"sources":["note:n-..."],
   "rationale":"为什么这样改、依据哪些信号（≤400 字）",
   "explain":"采纳前讲解（≥150 字）：这是什么、为什么改、改前改后同一场景有什么不同、风险与怎么撤销"}}],
- "skipped":[{{"note":"n-...","why":"为什么这次不处理"}}]}}
-最多 {a['max_batches_per_run']} 个补丁（每份文档至多一个）。没有值得改的就返回 {{"patches":[],"skipped":[...]}}。"""
+ "dispositions":[{{"note":"n-...","outcome":"closed 或 deferred","diagnosis":"not_rule|rule_missing|rule_wrong|not_followed","reason":"理由（≤200 字）",
+   "covered_by":{{"kb_id":"…","quote":"…"}}}}]}}
+最多 {a['max_batches_per_run']} 个补丁（每份文档至多一个）。下面每个编号都必须出现在某个补丁的 sources 或 dispositions 里，恰好一次：
+{', '.join(ids)}"""
+
+
+def _review_head(kind: str) -> str:
+    return f"""你是独立审查员。另一个模型（另一家）为个人知识库起草了下面的{kind}，通过后会直接生效（没有人工审核，人只保留撤销）。
+请严格审查，任何一条不满足就驳回：
+1. 修订确实由所引用的信号支持，不是借题发挥；一条用户纠正（2 分）足以支持收窄、合并、停用或内容融合，只有 AI 自检（0.5 分）的不够；
+   编号文档新增条目要有跨天或跨宿主的独立证据（硬底线凭一条用户纠正即可）；
+2. 没有放宽已有门禁或底线，没有删掉仍然成立的内容或约束；
+3. 与文档里其他内容不矛盾、不重复；措辞具体可执行（规则最好是“When 情境 → Do 动作”）；
+4. 诊断为“规则对但没照做”的信号，没有被用来新增规则；
+5. 符合《沉淀与提炼说明书》四问（可复用、稳定、有依据、属于知识库：用户个人偏好与项目事实归 EP 记忆）；
+6. 不含密钥、客户隐私原文（真实人名、单位内部细节）或与知识库无关的内容。
+"""
 
 
 def review_prompt(kp, patch: dict, check: dict, ctx: dict) -> str:
-    doc = ctx["docs"][patch["target_kb_id"]]
+    doc = all_docs(ctx)[patch["target_kb_id"]]
     cited = [n for n in ctx["open_notes"] if f"note:{n.get('id')}" in (patch.get("sources") or [])]
     diff = "\n".join(json.dumps(e, ensure_ascii=False) for e in check.get("diff") or [])
     ev = {k: (check.get("evidence") or {}).get(k) for k in ("basis", "units", "days", "hosts", "score")}
-    return f"""你是独立审查员。另一个模型（另一家）为个人知识库的元认知文档起草了下面的按条修订，通过后会直接生效（没有人工审核）。
-请严格审查，任何一条不满足就驳回：
-1. 修订确实由所引用的信号支持，不是借题发挥；新增条目有跨天或跨宿主的独立证据，不为单条一次性情况写规则；
-2. 没有放宽已有门禁或底线，没有删掉仍然必要的约束；
-3. 与文档里其他现行条目不矛盾、不重复；措辞具体可执行（最好是“When 情境 → Do 动作”）；
-4. 诊断为“规则对但没照做”的信号，没有被用来新增规则；
-5. 不含密钥、个人隐私或与知识库无关的内容。
-
-## 目标文档 {doc['kb_id']}《{doc['title']}》现行条目（节选）
-{_live(doc['body'], kp)[:12000]}
+    if doc.get("kind") == "content":
+        head = _review_head("内容文档融合修订（按处改写，系统拼成完整正文）")
+        body = doc["body"][:16000]
+        mech = f"证据：引用信号合计 {ev.get('score')} 分；机械检查：通过；正文 {check.get('len_before')} → {check.get('len_after')} 字"
+        what = "改动（每处 before → after；新增段落 before 为空）"
+    else:
+        head = _review_head("按条修订")
+        body = _live(doc["body"], kp)[:12000]
+        mech = f"证据闸门：{json.dumps(ev, ensure_ascii=False)}；机械检查：通过；条目数 {check.get('live_before')} → {check.get('live_after')}"
+        what = "条目变化（before → after）"
+    return f"""{head}
+## 目标文档 {doc['kb_id']}《{doc['title']}》（节选）
+{body}
 
 ## 补丁：{patch.get('title')}
-条目变化（before → after）：
+{what}：
 {diff}
 
 起草理由：{str(patch.get('rationale') or '')[:800]}
 
 ## 引用的信号
-{chr(10).join(_note_line(kp, n) for n in cited) or '（无）'}
+{chr(10).join(_note_line(kp, n, ctx) for n in cited) or '（无）'}
 
 ## 机器检查结果
-证据闸门：{json.dumps(ev, ensure_ascii=False)}；机械检查：通过；条目数 {check.get('live_before')} → {check.get('live_after')}
+{mech}
 
 ## 输出
 只输出 JSON：{{"verdict":"approve" 或 "reject","reason":"一两句理由（中文）","risks":["…"]}}"""
@@ -544,16 +705,74 @@ def _secret_hit(cfg: dict, text: str) -> bool:
     return any(re.search(p, text) for p in (cfg.get("privacy") or {}).get("secret_patterns") or [])
 
 
-def local_check(kp, cfg: dict, ctx: dict, patch: dict) -> dict:
-    """先在本地把补丁合并一遍、跑证据闸门、条目预算和机械检查；不过的不送互审（省 token）。
+def apply_edits(body: str, edits: Any, max_edits: int) -> tuple[str, list[dict]]:
+    """内容文档的按处修订：每处 find 或 after 必须在当前正文里恰好出现一次；确定性拼出完整正文。"""
+    if not isinstance(edits, list) or not edits:
+        raise ValueError("修订没有 edits")
+    if len(edits) > max_edits:
+        raise ValueError(f"一批最多改 {max_edits} 处，这批 {len(edits)} 处")
+    out, diff = body, []
+    for i, e in enumerate(edits, 1):
+        if not isinstance(e, dict):
+            raise ValueError(f"第 {i} 处格式不对")
+        if e.get("find") is not None:
+            find, rep = str(e.get("find") or ""), str(e.get("replace") or "")
+            anchor = find
+        elif e.get("after") is not None:
+            anchor, rep = str(e.get("after") or ""), str(e.get("insert") or "")
+            if not rep.strip():
+                raise ValueError(f"第 {i} 处：insert 为空")
+        else:
+            raise ValueError(f"第 {i} 处：要写 find/replace 或 after/insert")
+        if len(anchor.strip()) < 8:
+            raise ValueError(f"第 {i} 处：定位原文太短（≥8 字）")
+        c = out.count(anchor)
+        if c != 1:
+            raise ValueError(f"第 {i} 处：定位原文在正文里出现 {c} 次（必须恰好 1 次，逐字照抄）")
+        if e.get("find") is not None:
+            if anchor.strip() == rep.strip():
+                raise ValueError(f"第 {i} 处：改前改后相同")
+            out = out.replace(anchor, rep, 1)
+            diff.append({"id": f"第 {i} 处", "change": "改写" if rep.strip() else "删除", "before": anchor, "after": rep or None})
+        else:
+            idx = out.find(anchor) + len(anchor)
+            pos = out.find("\n", idx)
+            pos = len(out) if pos < 0 else pos
+            out = out[:pos] + "\n" + rep.strip("\n") + out[pos:]
+            diff.append({"id": f"第 {i} 处", "change": "新增", "before": None, "after": rep.strip("\n"), "anchor": anchor[:80]})
+    return out, diff
+
+
+def content_evidence(kp, ctx: dict, ids: list[str]) -> dict:
+    """内容修订的证据门槛（说明书 g-39，与按条修订的收窄 / 合并同一标准）：依据信号合计 ≥2 分，
+    且至少一条带外部锚点（用户纠正 / 用户标记 / 生效后改写）；只有 AI 自检的信号只作候选。"""
+    notes = [n for n in ctx["open_notes"] if str(n.get("id")) in ids]
+    weights = [float(kp.note_weight(n)) for n in notes]
+    score = round(sum(weights), 2)
+    anchored = any(w >= 1 for w in weights)
+    return {"ok": score >= 2 and anchored, "score": score, "anchored": anchored, "basis": "content_g39",
+            "units": len(notes), "days": len({kp.note_day(n) for n in notes}), "hosts": len({n.get("host") for n in notes})}
+
+
+def _external_owner(kp, cfg: dict, kid: str) -> str | None:
+    row = _doc_row(kp, kid=kid)
+    if not row or row["mount"] == kp._primary(cfg)["id"]:
+        return None
+    mt = next((x for x in cfg.get("mounts") or [] if x["id"] == row["mount"]), {})
+    return f"{mt.get('name') or row['mount']}（写入方式 {mt.get('write_mode') or '见库内规矩'}）"
+
+
+def local_check(kp, cfg: dict, ctx: dict, patch: dict, a: dict | None = None) -> dict:
+    """先在本地把补丁合并一遍、跑证据门槛、条目预算和机械检查；不过的不送互审（省 token）。
     这里的机械检查按一票否决执行（自动流程没有人兜底，比 flywheel.gate_enabled 默认的只挂结果更严，不是放宽）。"""
+    a = a or DEFAULTS
     kid = str(patch.get("target_kb_id") or "")
-    doc = ctx["docs"].get(kid)
+    doc = all_docs(ctx).get(kid)
     if not doc:
-        return {"ok": False, "reason": f"目标不是可自动修订的元认知文档：{kid or '（空）'}"}
-    ops = patch.get("ops")
-    if not isinstance(ops, list) or not ops:
-        return {"ok": False, "reason": "补丁没有 ops"}
+        owner = _external_owner(kp, cfg, kid) if kid else None
+        if owner:
+            return {"ok": False, "reason": f"目标归属 {owner}，不归个人知识库，自动复盘不代写（按该库的规矩写回原库）", "gate": "ownership"}
+        return {"ok": False, "reason": f"目标不是可自动修订的主库文档：{kid or '（空）'}"}
     open_ids = {str(n.get("id")) for n in ctx["open_notes"]}
     sources = [s for s in (patch.get("sources") or []) if isinstance(s, str)]
     cited = sorted({m for s in sources for m in re.findall(r"note:(n-[0-9a-f]{8})", s)})
@@ -561,6 +780,11 @@ def local_check(kp, cfg: dict, ctx: dict, patch: dict) -> dict:
     if not valid:
         return {"ok": False, "reason": "没有引用任何未处理信号（sources 要写 note:<id>）"}
     patch["sources"] = [f"note:{i}" for i in valid]
+    if doc.get("kind") == "content":
+        return _content_check(kp, cfg, ctx, patch, doc, valid, a)
+    ops = patch.get("ops")
+    if not isinstance(ops, list) or not ops:
+        return {"ok": False, "reason": "编号文档只能按条修订，补丁没有 ops"}
     blob = json.dumps(ops, ensure_ascii=False) + str(patch.get("rationale") or "") + str(patch.get("explain") or "") + str(patch.get("title") or "")
     if _secret_hit(cfg, blob):
         return {"ok": False, "reason": "补丁里疑似含密钥"}
@@ -583,6 +807,180 @@ def local_check(kp, cfg: dict, ctx: dict, patch: dict) -> dict:
     return {"ok": True, "new_body": new, "patch_notes": notes, "diff": kp._rule_entry_diff(old, new), "evidence": evidence,
             "mechanical": {"ok": bool(mech is None or mech.get("ok")), "ran": mech is not None},
             "live_before": before, "live_after": after}
+
+
+def _content_check(kp, cfg: dict, ctx: dict, patch: dict, doc: dict, valid: list[str], a: dict) -> dict:
+    if patch.get("ops"):
+        return {"ok": False, "reason": "内容文档用 edits 按处修订，不用 ops"}
+    edits = patch.get("edits")
+    blob = json.dumps(edits, ensure_ascii=False) + str(patch.get("rationale") or "") + str(patch.get("explain") or "") + str(patch.get("title") or "")
+    if _secret_hit(cfg, blob):
+        return {"ok": False, "reason": "补丁里疑似含密钥"}
+    ev = content_evidence(kp, ctx, valid)
+    if not ev["ok"]:
+        return {"ok": False, "gate": "evidence", "evidence": ev,
+                "reason": f"证据不足：内容修订要求依据信号合计 ≥2 分且至少一条带外部锚点（用户纠正 / 标记 / 生效后改写），这批 {ev['score']} 分"
+                          + ("" if ev["anchored"] else "、全是 AI 自检")}
+    old = doc["body"]
+    try:
+        new, diff = apply_edits(old, edits, int(a.get("content_max_edits") or DEFAULTS["content_max_edits"]))
+    except ValueError as error:
+        return {"ok": False, "reason": f"补丁不合规：{error}"}
+    if len(new.strip()) < len(old.strip()) * 0.6:
+        return {"ok": False, "reason": "修订后正文短于原文 60%（与融合提案同一条底线）", "gate": "mechanical"}
+    if kp.rule_ids(new):
+        return {"ok": False, "reason": "内容修订不能引入 [g-01] 这类条目编号（编号文档另有按条修订的规矩）", "gate": "mechanical"}
+    # 飞轮机械检查（_flywheel_gate）只适用于编号条目文档；内容融合与人主动沉淀一样，由提交前体检（断链、字段、不可见字符、raw/ 保护）把关
+    return {"ok": True, "new_body": new, "diff": diff, "evidence": ev,
+            "mechanical": {"ok": True, "ran": False, "note": "内容文档由提交前体检把关"},
+            "len_before": len(old), "len_after": len(new)}
+
+
+# --------------------------------------------------------------------------- 每条信号的终局（关闭 / 暂缓要过互审）
+
+def plan_dispositions(kp, ctx: dict, draft: dict, batches: list[dict], dry_run: bool) -> tuple[list[dict], list[dict]]:
+    """把起草模型的判定与补丁结果合成每条信号的终局草案。返回 (已定终局 revised, 待互审的 closed/deferred 草案)。
+
+    - 补丁生效（或 dry-run 会生效）引用的信号 → revised，无需再审（补丁本身已过互审）；
+    - 补丁没生效的信号 → 草拟 deferred，理由写明补丁被拦的原因，交互审；
+    - 起草给 closed：diagnosis 必须是现有取值；非 not_rule 必须给 covered_by，摘句要在该文档原文里逐字找得到，否则改草拟 deferred；
+    - 起草漏掉的信号 → 草拟 deferred（理由写明“起草未给判定”），同样交互审。"""
+    open_ids = [str(n.get("id")) for n in ctx["open_notes"]]
+    ok_status = ("would_apply",) if dry_run else APPLIED
+    revised: dict[str, dict] = {}
+    failed: dict[str, dict] = {}
+    for b in batches:
+        ids = [m for s in (b.get("sources") or []) if isinstance(s, str) for m in re.findall(r"note:(n-[0-9a-f]{8})", s)]
+        for nid in ids:
+            if nid not in open_ids:
+                continue
+            if b.get("status") in ok_status:
+                revised[nid] = {"note": nid, "outcome": "revised", "target_kb_id": b.get("target_kb_id"), "commit": b.get("commit"),
+                                "reason": f"据此修订《{b.get('title') or b.get('target_kb_id')}》"}
+            else:
+                failed.setdefault(nid, b)
+    docs = all_docs(ctx)
+    proposals: list[dict] = []
+    given = {}
+    for d in draft.get("dispositions") or draft.get("skipped") or []:
+        if isinstance(d, dict) and str(d.get("note") or "") in open_ids:
+            given.setdefault(str(d["note"]), d)
+    for nid in open_ids:
+        if nid in revised:
+            continue
+        targets = list(dict.fromkeys(([str(failed[nid].get("target_kb_id"))] if nid in failed and failed[nid].get("target_kb_id") else [])
+                                     + (ctx.get("note_targets") or {}).get(nid, [])))
+        if nid in failed:
+            b = failed[nid]
+            proposals.append({"note": nid, "outcome": "deferred", "by": "patch_failed", "targets": targets,
+                              "reason": f"据此起草的修订没有生效（{b.get('status')}：{str(b.get('reason') or '')[:160]}），证据或写法不足，暂缓到有新证据"})
+            continue
+        d = given.get(nid)
+        if not d:
+            proposals.append({"note": nid, "outcome": "deferred", "by": "missing", "targets": targets,
+                              "reason": "起草模型没有给出判定，暂缓到期再议"})
+            continue
+        outcome = str(d.get("outcome") or "").lower()
+        diag = str(d.get("diagnosis") or "")
+        reason = str(d.get("reason") or d.get("why") or "").strip()[:400]
+        item = {"note": nid, "outcome": "deferred" if outcome != "closed" else "closed", "by": "drafter", "targets": targets,
+                "reason": reason or "（起草未写理由）"}
+        if diag in kp.NOTE_DIAGNOSES:
+            item["diagnosis"] = diag
+        if item["outcome"] == "closed":
+            problem = None
+            if diag not in kp.NOTE_DIAGNOSES:
+                problem = "关闭必须给现有诊断取值"
+            elif diag != "not_rule":
+                cov = d.get("covered_by") if isinstance(d.get("covered_by"), dict) else {}
+                kid, quote = str(cov.get("kb_id") or ""), str(cov.get("quote") or "").strip()
+                body = (docs.get(kid) or {}).get("body")
+                if body is None and kid:
+                    row = _doc_row(kp, kid=kid)
+                    got = _read_doc(kp, Path(ctx["root"]), row["rel"]) if row and row["mount"] == kp._primary(kp.load_config())["id"] else None
+                    body = got[1] if got else None
+                if len(quote) < 8 or not body or quote not in body:
+                    problem = "说已被现行文档覆盖，但摘句在该文档原文里找不到"
+                else:
+                    item["covered_by"] = {"kb_id": kid, "quote": quote[:300]}
+            if problem:
+                item.update(outcome="deferred", by="close_unverified", reason=f"{problem}，改为暂缓（起草原判：关闭，{reason[:160]}）")
+        proposals.append(item)
+    by_id = {str(n.get("id")): n for n in ctx["open_notes"]}
+    for p in proposals:  # 暂缓记录里的“条目”：信号自己点名的加上相关文档，之后指向其中任何一个的新信号会让它提前重开
+        p["rules"] = list(dict.fromkeys([str(r) for r in (by_id.get(p["note"]) or {}).get("rules") or []] + p.pop("targets", [])))
+    return list(revised.values()), proposals
+
+
+def dispositions_prompt(kp, a: dict, ctx: dict, proposals: list[dict]) -> str:
+    by_id = {str(n.get("id")): n for n in ctx["open_notes"]}
+    rows = []
+    for p in proposals:
+        n = by_id.get(p["note"]) or {}
+        rows.append(json.dumps({"note": p["note"], "判定": p["outcome"], "diagnosis": p.get("diagnosis") or "", "理由": p["reason"],
+                                "已覆盖的原文": (p.get("covered_by") or {}), "信号": json.loads(_note_line(kp, n, ctx)) if n else {}},
+                               ensure_ascii=False))
+    return f"""你是独立审查员。另一个模型（另一家）对个人知识库的摩擦信号给出了下面的终局判定：closed（关闭，不再处理）或 deferred（证据不足，暂缓 {a['defer_days']} 天，
+期间出现指向同一条目的新信号会提前重开）。判定通过后直接生效（没有人工审核）。你的任务是防止真问题被压下去：
+- 关闭（closed）：not_rule 要确实不是规则或内容的问题（一次性需求、知识盲区、属于“用户这个人”的偏好与项目事实——这些归 EP 记忆）；
+  其他诊断要确实已被现行文档覆盖（摘句已由机器核对确在原文中，你判断它是否真的覆盖了信号说的问题）。
+- 暂缓（deferred）：要确实证据不足。用户纠正（kind=correction，2 分）一条就够修订它指向的内容或条目，不能以“只有一条”为由暂缓；
+  只有 AI 自检（0.5 分）的信号按规则只作候选，暂缓是对的。修订被闸门或互审拦下而暂缓的，看理由是否成立。
+不同意就写 disagree：该信号保持未处理，下次复盘再议。
+
+## 判定
+{chr(10).join(rows)}
+
+## 输出
+只输出 JSON：{{"items":[{{"note":"n-...","verdict":"agree 或 disagree","reason":"一句话（中文）"}}]}}，每条判定都要有。"""
+
+
+def finalize_dispositions(a: dict, proposals: list[dict], verdict: dict | None, now: _dt.datetime) -> list[dict]:
+    got = {}
+    for it in (verdict or {}).get("items") or []:
+        if isinstance(it, dict) and it.get("note"):
+            got[str(it["note"])] = it
+    out = []
+    for p in proposals:
+        v = got.get(p["note"])
+        agree = bool(v) and str(v.get("verdict") or "").lower() in ("agree", "approve", "approved", "同意", "通过")
+        review = {"verdict": "agree" if agree else "disagree", "reason": str((v or {}).get("reason") or ("互审没有给出意见，按不同意处理" if verdict else "互审调用失败"))[:300]}
+        item = {**p, "review": review, "proposed": p["outcome"]}
+        if not agree:
+            item["outcome"] = "open"
+        elif p["outcome"] == "deferred":
+            item["until"] = _iso(now + _dt.timedelta(days=float(a["defer_days"])))
+        out.append(item)
+    return out
+
+
+def commit_dispositions(kp, cfg: dict, run_rec: dict, items: list[dict], now: _dt.datetime) -> dict | None:
+    """把互审同意的关闭与暂缓写进主库 meta/提案档案/自动复盘结案-<运行>.json 并提交（kb(review): 前缀，可用 review_undo 撤销）。
+    关闭的信号以 note:<id> 引用（被引用即已处理，复用 _meta_signals 的判定）；暂缓的只写裸编号。"""
+    closed = [i for i in items if i["outcome"] == "closed"]
+    deferred = [i for i in items if i["outcome"] == "deferred"]
+    if not closed and not deferred:
+        return None
+    root = Path(kp._primary(cfg)["path"]).expanduser()
+    rel = kp.ARCHIVE_DIR + kp.AUTO_DISPOSITION_PREFIX + run_rec["id"] + ".json"
+    data = {"kind": "auto_reflect_dispositions", "run": run_rec["id"], "at": _iso(now), "host": HOST,
+            "title": f"自动复盘结案：关闭 {len(closed)} 条、暂缓 {len(deferred)} 条",
+            "examined": [str(x) for x in run_rec.get("signals") or []],
+            "drafter": run_rec.get("drafter"), "reviewer": run_rec.get("disposition_reviewer") or run_rec.get("reviewer"),
+            "closed": [{"ref": f"note:{i['note']}", "diagnosis": i.get("diagnosis"), "reason": _no_note_refs(i["reason"]),
+                        "covered_by": i.get("covered_by"), "review": {k: _no_note_refs(v) for k, v in i["review"].items()}} for i in closed],
+            "deferred": [{"id": i["note"], "until": i.get("until"), "rules": i.get("rules") or [], "reason": _no_note_refs(i["reason"]),
+                          "review": {k: _no_note_refs(v) for k, v in i["review"].items()}} for i in deferred]}
+    f = root / rel
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    w = cfg.get("write") or {}
+    ok, commit, log = kp._commit(root, [rel], f"{w.get('commit_prefix', 'kb(review):')} auto-reflect dispositions {run_rec['id']}", host=HOST)
+    if not ok:
+        f.unlink(missing_ok=True)
+        return {"ok": False, "error": log[-300:]}
+    kp.audit("write", "auto_reflect_dispositions", host=HOST, run=run_rec["id"], commit=commit, closed=len(closed), deferred=len(deferred))
+    return {"ok": True, "commit": commit, "path": rel}
 
 
 # --------------------------------------------------------------------------- 生效与黄金题守卫
@@ -612,7 +1010,8 @@ def golden_declined(before: dict | None, after: dict | None) -> bool:
     return (after.get("mrr") or 0) < (before.get("mrr") or 0) - 1e-9
 
 
-def apply_patch(kp, a: dict, cfg: dict, run: dict, patch: dict, batch: dict) -> None:
+def apply_patch(kp, a: dict, cfg: dict, run: dict, patch: dict, batch: dict, content_body: str | None = None) -> None:
+    """content_body 不为空 = 内容文档的融合修订：提交修订后的完整正文（与人主动沉淀的融合提案同一条 propose 路径）。"""
     drafter, reviewer = run.get("drafter") or {}, run.get("reviewer") or {}
     header = (f"自动复盘 {run['id']}：起草 {drafter.get('model')}（{drafter.get('family')}），互审 {reviewer.get('model')}（{reviewer.get('family')}，"
               f"{(run.get('pairing') or {}).get('label', '')}），审查意见：{batch.get('review', {}).get('reason', '')}")
@@ -623,8 +1022,12 @@ def apply_patch(kp, a: dict, cfg: dict, run: dict, patch: dict, batch: dict) -> 
     title = (TITLE_PREFIX + str(patch.get("title") or "按条修订")).strip()[:60]
     before = _golden_snapshot(kp, f"auto-reflect:before {run['id']}") if a.get("golden_guard", True) else None
     try:
-        res = kp._propose(title, rationale, host=HOST, target_kb_id=patch["target_kb_id"], sources=patch["sources"],
-                          ops=patch["ops"], explain=explain)
+        if content_body is not None:
+            res = kp._propose(title, content_body, host=HOST, target_kb_id=patch["target_kb_id"], sources=patch["sources"],
+                              explain=rationale + "\n\n" + explain)
+        else:
+            res = kp._propose(title, rationale, host=HOST, target_kb_id=patch["target_kb_id"], sources=patch["sources"],
+                              ops=patch["ops"], explain=explain)
     except ValueError as error:
         batch.update(status="gate_rejected", reason=f"提交时被拦下：{str(error)[:300]}")
         return
@@ -678,6 +1081,41 @@ def _call(llm, order: list[dict], prompt: str, *, caller: str, max_tokens: int, 
     return None, None
 
 
+def settle(kp, a: dict, cfg: dict, ctx: dict, run_rec: dict, draft: dict, spec: dict, reviewers: list[dict], llm, budget_left,
+           dry_run: bool, now: _dt.datetime) -> None:
+    """每条被考察的信号落到终局：revised（补丁生效）/ closed / deferred（都要互审同意）/ open（互审不同意，下次再议）。
+    正式运行把 closed 与 deferred 写成一次 kb(review): 提交，撤销这次提交即全部恢复打开。"""
+    revised, proposals = plan_dispositions(kp, ctx, draft, run_rec["batches"], dry_run)
+    final = list(revised)
+    if proposals:
+        verdict = None
+        try:
+            rspec, rout = _call(llm, reviewers, dispositions_prompt(kp, a, ctx, proposals), caller=CALLER_REVIEW,
+                                max_tokens=int(a["disposition_review_max_tokens"]), timeout=float(a["timeout_seconds"]),
+                                budget_left=budget_left, errors=run_rec["errors"])
+        except Skip as s:
+            rspec, rout = None, None
+            run_rec["errors"].append(f"终局互审未做：{s}")
+        if rspec:
+            run_rec["disposition_reviewer"] = public(rspec)
+            run_rec.setdefault("reviewer", public(rspec))
+            run_rec.setdefault("pairing", pairing(spec, rspec))
+            run_rec["tokens"]["review"] += int(rout["tokens"])
+            run_rec["tokens"]["total"] += int(rout["tokens"])
+            try:
+                verdict = parse_json(rout["text"])
+            except ValueError:
+                verdict = {"items": []}
+        final += finalize_dispositions(a, proposals, verdict, now)
+    run_rec["dispositions"] = final
+    if not dry_run:
+        res = commit_dispositions(kp, cfg, run_rec, final, now)
+        if res:
+            run_rec["disposition_result"] = res
+            if res.get("ok"):
+                run_rec["disposition_commit"] = res["commit"]
+
+
 def run(kp, trigger: str = "manual", dry_run: bool = False, force: bool = False, llm: Callable[..., dict] | None = None,
         now: _dt.datetime | None = None) -> dict:
     """跑一次自动复盘。dry_run：走完起草与互审，返回将要提交的补丁，不写知识库、不写状态。
@@ -711,8 +1149,8 @@ def run(kp, trigger: str = "manual", dry_run: bool = False, force: bool = False,
         if not ctx["open_notes"]:
             run_rec.update(status="nothing", reason="没有未处理的信号可引用")
             return run_rec
-        if not ctx["docs"]:
-            run_rec.update(status="nothing", reason="主库里没有按条编号的元认知文档")
+        if not ctx["docs"] and not ctx.get("content_docs"):
+            run_rec.update(status="nothing", reason="主库里没有可自动修订的文档")
             return run_rec
         cands = model_candidates(kp, a)
         if len(cands) < 2:
@@ -729,7 +1167,6 @@ def run(kp, trigger: str = "manual", dry_run: bool = False, force: bool = False,
             draft = parse_json(out["text"])
         except ValueError:
             raise RuntimeError("draft_unparseable")
-        run_rec["skipped_notes"] = [s for s in (draft.get("skipped") or []) if isinstance(s, dict)][:30]
         patches, seen = [], set()
         for p in draft.get("patches") or []:
             if isinstance(p, dict) and p.get("target_kb_id") not in seen:
@@ -737,23 +1174,32 @@ def run(kp, trigger: str = "manual", dry_run: bool = False, force: bool = False,
                 patches.append(p)
         patches = patches[: int(a["max_batches_per_run"])]
         reviewers = reviewer_order(cands, spec)
-        if patches and not reviewers:
+        if not reviewers:
             raise Skip("no_reviewer")
         for p in patches:
-            ops_summary = "；".join(f"{str(o.get('op') or '').upper()} {o.get('id') or ','.join(o.get('ids') or []) or o.get('after') or o.get('section') or ''}".strip()
+            if p.get("edits") is not None and not p.get("ops"):
+                summary = f"按处融合 {len(p.get('edits') or [])} 处" if isinstance(p.get("edits"), list) else "按处融合"
+            else:
+                summary = "；".join(f"{str(o.get('op') or '').upper()} {o.get('id') or ','.join(o.get('ids') or []) or o.get('after') or o.get('section') or ''}".strip()
                                    for o in (p.get("ops") or []) if isinstance(o, dict))
-            batch: dict[str, Any] = {"target_kb_id": p.get("target_kb_id"), "title": str(p.get("title") or "")[:80], "summary": ops_summary,
-                                     "ops": p.get("ops"), "sources": p.get("sources")}
+            batch: dict[str, Any] = {"target_kb_id": p.get("target_kb_id"), "title": str(p.get("title") or "")[:80], "summary": summary,
+                                     "ops": p.get("ops"), "edits": p.get("edits"), "sources": p.get("sources")}
             run_rec["batches"].append(batch)
-            chk = local_check(kp, cfg, ctx, p)
+            chk = local_check(kp, cfg, ctx, p, a)
             batch["sources"] = p.get("sources")
             if not chk["ok"]:
                 batch.update(status="gate_rejected", reason=chk["reason"], gate=chk.get("gate") or "patch")
                 continue
-            batch["target"] = ctx["docs"][p["target_kb_id"]]["rel"]
+            doc = all_docs(ctx)[p["target_kb_id"]]
+            batch["target"] = doc["rel"]
+            batch["kind"] = doc.get("kind") or "rules"
             batch["diff"] = chk["diff"]
             batch["checks"] = {"evidence": {k: chk["evidence"].get(k) for k in ("basis", "units", "days", "hosts", "score")},
-                               "mechanical": chk["mechanical"], "live_rules": [chk["live_before"], chk["live_after"]]}
+                               "mechanical": chk["mechanical"]}
+            if batch["kind"] == "content":
+                batch["checks"]["length"] = [chk["len_before"], chk["len_after"]]
+            else:
+                batch["checks"]["live_rules"] = [chk["live_before"], chk["live_after"]]
             rspec, rout = _call(llm, reviewers, review_prompt(kp, p, chk, ctx), caller=CALLER_REVIEW, max_tokens=int(a["review_max_tokens"]),
                                 timeout=float(a["timeout_seconds"]), budget_left=budget_left, errors=run_rec["errors"])
             if not rspec:
@@ -777,16 +1223,20 @@ def run(kp, trigger: str = "manual", dry_run: bool = False, force: bool = False,
             if dry_run:
                 batch.update(status="would_apply")
                 continue
-            apply_patch(kp, a, cfg, run_rec, p, batch)
+            apply_patch(kp, a, cfg, run_rec, p, batch, content_body=chk["new_body"] if batch["kind"] == "content" else None)
+        settle(kp, a, cfg, ctx, run_rec, draft, spec, reviewers, llm, budget_left, dry_run, now)
         statuses = [b.get("status") for b in run_rec["batches"]]
         if any(s in APPLIED for s in statuses):
             run_rec["status"] = "applied"
         elif dry_run and "would_apply" in statuses:
             run_rec["status"] = "would_apply"
+        elif (run_rec.get("disposition_result") or {}).get("ok") or (dry_run and any(
+                d.get("outcome") in ("closed", "deferred") for d in run_rec.get("dispositions") or [])):
+            run_rec["status"] = "would_settle" if dry_run else "settled"
         elif statuses:
             run_rec["status"] = "rejected"
         else:
-            run_rec.update(status="nothing", reason="起草模型认为这批信号不需要改规则")
+            run_rec.update(status="nothing", reason="这批信号没有可生效的修订，终局判定也都没有通过互审")
         return run_rec
     except Skip as s:
         run_rec.update(status="skipped", reason=str(s))
@@ -817,13 +1267,17 @@ def _finish(kp, a: dict, run_rec: dict, now: _dt.datetime) -> None:
     (Path(kp.KP_ROOT) / "friction-cache.json").unlink(missing_ok=True)
     kp.audit("write", "auto_reflect", host=HOST, run=run_rec["id"], trigger=run_rec.get("trigger"), status=run_rec["status"],
              reason=run_rec.get("reason"), tokens=run_rec["tokens"]["total"],
-             batches=[{k: b.get(k) for k in ("target_kb_id", "status", "commit")} for b in run_rec["batches"]])
+             batches=[{k: b.get(k) for k in ("target_kb_id", "status", "commit")} for b in run_rec["batches"]],
+             dispositions={o: sum(1 for d in run_rec.get("dispositions") or [] if d.get("outcome") == o) for o in OUTCOMES},
+             disposition_commit=run_rec.get("disposition_commit"))
 
 
 # --------------------------------------------------------------------------- 撤销窗口与控制台
 
 def auto_commits(kp) -> set[str]:
-    return {str(b["commit"]) for r in read_runs(kp, 2000) for b in (r.get("batches") or []) if b.get("commit")}
+    out = {str(b["commit"]) for r in read_runs(kp, 2000) for b in (r.get("batches") or []) if b.get("commit")}
+    out |= {str(r["disposition_commit"]) for r in read_runs(kp, 2000) if r.get("disposition_commit")}
+    return out
 
 
 def is_auto_commit(kp, commit: str, commits: set[str] | None = None) -> bool:
@@ -868,10 +1322,25 @@ def status_summary(kp, friction: dict | None = None, limit: int = 10) -> dict:
             at = _parse(r.get("at"))
             item["undoable"] = bool(b.get("status") == "applied" and c and not item["undone"] and at and (now - at).total_seconds() <= window * 3600)
             bs.append(item)
+        at = _parse(r.get("at"))
+        dc = str(r.get("disposition_commit") or "")
+        d_undone = bool(dc) and any(u.startswith(dc) or dc.startswith(u) for u in undone if u)
+        batch_undone = {str(b.get("commit")): b["undone"] for b in bs if b.get("commit")}
+        disp = []
+        for d in r.get("dispositions") or []:
+            x = {k: d.get(k) for k in ("note", "outcome", "proposed", "diagnosis", "reason", "covered_by", "review", "until", "target_kb_id", "commit", "by")}
+            # 撤销后的实际状态：撤销修订 → 它关闭的信号重新打开；撤销结案提交 → 关闭与暂缓一并恢复
+            x["reopened"] = bool((d.get("outcome") == "revised" and batch_undone.get(str(d.get("commit")))) or
+                                 (d.get("outcome") in ("closed", "deferred") and d_undone))
+            disp.append(x)
         out_runs.append({k: r.get(k) for k in ("id", "at", "trigger", "status", "reason", "drafter", "reviewer", "pairing", "tokens", "signals", "friction")}
-                        | {"batches": bs, "signal_count": len(r.get("signals") or []), "skipped_notes": (r.get("skipped_notes") or [])[:20]})
+                        | {"batches": bs, "signal_count": len(r.get("signals") or []), "skipped_notes": (r.get("skipped_notes") or [])[:20],
+                           "dispositions": disp, "disposition_commit": dc or None, "disposition_undone": d_undone,
+                           "disposition_undoable": bool(dc and not d_undone and at and (now - at).total_seconds() <= window * 3600),
+                           "outcome_counts": {o: sum(1 for x in disp if x["outcome"] == o) for o in OUTCOMES}})
     applied = [b for r in out_runs for b in r["batches"] if b["status"] == "applied" and not b["undone"]]
     return {"enabled": bool(a.get("enabled", True)), "next": d, "undo_window_hours": window, "runs": out_runs,
             "last_run": out_runs[0] if out_runs else None, "applied_open": len([b for b in applied if b["undoable"]]),
             "tokens_today": tokens_today(kp, now), "daily_token_cap": int(a["daily_token_cap"]),
-            "daily_max_runs": int(a["daily_max_runs"])}
+            "daily_max_runs": int(a["daily_max_runs"]), "deferred_signals": int(friction.get("deferred") or 0),
+            "defer_days": float(a["defer_days"])}

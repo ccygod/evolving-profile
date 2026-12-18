@@ -2187,7 +2187,8 @@ def review_undo(commit: str, host: str = "console") -> dict:
             raise ValueError("config_changed_since:采纳后配置又被改过，自动还原会覆盖之后的改动；请先撤销更晚的配置变更")
         if snap.get("golden_after") is not None and GOLDEN_PATH.exists() and GOLDEN_PATH.read_text(encoding="utf-8") != snap["golden_after"]:
             raise ValueError("golden_changed_since:采纳后黄金题集又被改过，请先处理更晚的改动")
-    res = _git(m["path"], "revert", "--no-edit", commit, timeout=180, env_extra=_unlock_env(host))
+    # 关掉目录改名推断：提案档案目录文件少时，Git 会把 inbox/notes → 提案档案 的移动误判成“目录改名”，撤销时与之后新增的档案冲突
+    res = _git(m["path"], "-c", "merge.directoryRenames=false", "revert", "--no-edit", commit, timeout=180, env_extra=_unlock_env(host))
     ok = res.returncode == 0
     if not ok:
         _git(m["path"], "revert", "--abort")
@@ -2915,9 +2916,13 @@ def _meta_signals(root: Path, since_iso: str) -> dict:
                 notes.append(n)
     # 已处理：任何提案（inbox、档案、wiki 提交信息）引用了 note:<id>
     cited = set()
+    # 被撤销后搁置（held）的提案不算处理过：用户撤销了那次修订，它依据的信号要重新打开
+    held = {k for k, v in _review_state().items() if isinstance(v, dict) and v.get("held")}
     for folder in (root / "inbox", adir):
         if folder.is_dir():
             for f in list(folder.glob("*.md")) + list(folder.glob("*.json")):
+                if str(f.relative_to(root)) in held:
+                    continue
                 cited.update(re.findall(r"note:(n-[0-9a-f]{8})", f.read_text(encoding="utf-8", errors="ignore")))
     cited.update(re.findall(r"note:(n-[0-9a-f]{8})", _git(str(root), "log", "-200", "--format=%B").stdout))
     # 已生效的修订把 note:<id> 写进目标文档的 sources（融合时来源取并集），也算已处理
@@ -2932,6 +2937,7 @@ def _meta_signals(root: Path, since_iso: str) -> dict:
                     cited.update(re.findall(r"note:(n-[0-9a-f]{8})", head))
     for n in notes:
         n["resolved"] = n["id"] in cited
+    _mark_deferred(root, notes)
     by_rule: dict[str, int] = {}
     for n in notes:
         if not n["resolved"]:
@@ -2939,6 +2945,59 @@ def _meta_signals(root: Path, since_iso: str) -> dict:
                 by_rule[r] = by_rule.get(r, 0) + note_weight(n)
     return {"archive": arch, "notes": notes, "open_by_rule": dict(sorted(by_rule.items(), key=lambda x: -x[1])),
             "post_edits": _post_edit_signals(root, since_iso)}
+
+
+# 自动复盘的结案记录（kb_auto_reflect 写，进 Git）：关闭的信号以 note:<id> 引用，沿用上面“被引用即已处理”的判定；
+# 暂缓的信号只写裸编号（不带 note: 前缀，不会被当成已处理），由 _mark_deferred 标成 deferred。
+# 撤销这次结案提交（review_undo）文件就随之消失，关闭与暂缓一并恢复。
+AUTO_DISPOSITION_PREFIX = "自动复盘结案-"
+
+
+def _deferral_index(root: Path) -> dict[str, dict]:
+    """每条信号最近一次被判“暂缓”的记录：{note_id: {at, until, rules, reason, run}}（按结案时间取最新）。"""
+    out: dict[str, dict] = {}
+    adir = root / ARCHIVE_DIR
+    if not adir.is_dir():
+        return out
+    for f in sorted(adir.glob(AUTO_DISPOSITION_PREFIX + "*.json")):
+        try:
+            d = json.loads(f.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        for item in d.get("deferred") or []:
+            nid = str((item or {}).get("id") or "")
+            if not re.fullmatch(r"n-[0-9a-f]{8}", nid):
+                continue
+            rec = {"at": d.get("at"), "until": item.get("until"), "rules": item.get("rules") or [], "reason": item.get("reason"),
+                   "run": d.get("run"), "examined": d.get("examined") or []}
+            if str(rec["at"] or "") >= str((out.get(nid) or {}).get("at") or ""):
+                out[nid] = rec
+    return out
+
+
+def _mark_deferred(root: Path, notes: list[dict]) -> None:
+    """暂缓中的信号标 deferred（不计入自动复盘门槛）。到期，或之后出现指向同一条目的新信号（未处理），就重新打开。"""
+    idx = _deferral_index(root)
+    if not idx:
+        return
+    import datetime as _dt
+    now = _dt.datetime.now().astimezone()
+    for n in notes:
+        rec = idx.get(str(n.get("id")))
+        if n.get("resolved") or not rec:
+            continue
+        until = _parse_at(rec.get("until"))
+        if not until or until <= now:
+            n["deferral_expired"] = rec
+            continue
+        keys = set(rec.get("rules") or []) | set(n.get("rules") or [])
+        seen = set(rec.get("examined") or [])  # 那次复盘已经看过的信号不算“新信号”
+        newer = next((m for m in notes if m is not n and not m.get("resolved") and m.get("id") not in seen
+                      and str(m.get("at") or "") >= str(rec.get("at") or "")[:19] and keys & set(m.get("rules") or [])), None)
+        if newer:
+            n["deferral_reopened_by"] = newer.get("id")
+            continue
+        n["deferred"] = rec
 
 
 POST_EDIT_WINDOW_H = 24
@@ -3048,7 +3107,11 @@ def friction_compute(days: int = 30) -> dict:
     sig = _meta_signals(Path(_primary(cfg)["path"]).expanduser(), _since(days).isoformat())
     by_kind: dict[str, int] = {}
     keys = []
+    deferred = 0
     for n in sig["notes"]:
+        if not n["resolved"] and n.get("kind") != "praise" and n.get("deferred"):
+            deferred += 1  # 暂缓中：不计入门槛，也不进指纹（出现同一条目的新信号或到期后重新计入）
+            continue
         if not n["resolved"] and n.get("kind") != "praise":
             k = "user_marker" if n.get("source") == "user_marker" else n.get("kind") or "gap"
             by_kind[k] = by_kind.get(k, 0) + 1
@@ -3058,7 +3121,8 @@ def friction_compute(days: int = 30) -> dict:
         keys += [f"{p.get('commit')}:{p.get('file')}" for p in sig["post_edits"]]
     count = sum(by_kind.values())
     fp = hashlib.sha1("\n".join(sorted(keys)).encode()).hexdigest()[:12] if keys else ""
-    return {"count": count, "threshold": FRICTION_BADGE_MIN, "ripe": count >= FRICTION_BADGE_MIN, "by_kind": by_kind, "fingerprint": fp}
+    return {"count": count, "threshold": FRICTION_BADGE_MIN, "ripe": count >= FRICTION_BADGE_MIN, "by_kind": by_kind, "fingerprint": fp,
+            "deferred": deferred}
 
 
 def lag_metrics(days: int = 90) -> dict:
