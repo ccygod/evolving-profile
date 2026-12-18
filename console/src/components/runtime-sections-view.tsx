@@ -1862,7 +1862,20 @@ function DailyTokenBudgetCard({ state }: { state: any }) {
     </div>
   );
 }
+/** 情景摘要分页的会话分类：与概览同一口径；读不到时返回 null（页面显示"未知"，不是 0）。 */
+export function scenarioBreakdownRows(context: any): Array<[string, string, number]> | null {
+  const b = context?.sessionBreakdown;
+  if (!b || b.status !== "observed") return null;
+  const n = (v: unknown) => (typeof v === "number" ? v : 0);
+  return [
+    ["total", "会话总数", n(b.total)], ["reviewed", "已发布摘要", n(b.reviewed)], ["pending", "待审查/排队", n(b.pending) + n(b.waitingSource)],
+    ["failed", "失败", n(b.failed)], ["notApplicable", "无需摘要", n(b.notApplicable)], ["protected", "受保护", n(b.protected)], ["unknown", "未归类", n(b.unknown)],
+  ];
+}
 function ScenarioPanel({ state }: { state: any }) {
+  const english = !useLocale().startsWith("zh");
+  const rows = scenarioBreakdownRows(state.context);
+  const enLabel: Record<string, string> = { total: "Sessions", reviewed: "Published", pending: "Pending / queued", failed: "Failed", notApplicable: "Not applicable", protected: "Protected", unknown: "Unclassified" };
   return (
     <section className="space-y-4">
       <SectionHeading
@@ -1870,13 +1883,25 @@ function ScenarioPanel({ state }: { state: any }) {
         title={inlineUiText("情景摘要")}
         description={inlineUiText("Session/Project 情境摘要、复核状态和图谱读取状态。")}
       />
+      {rows ? (
+        <div className="grid gap-3 sm:grid-cols-4 lg:grid-cols-7" data-testid="scenario-breakdown">
+          {rows.map(([key, zh, value]) => (
+            <div key={key} className="rounded-lg border p-3 text-sm">
+              <div className="text-xs text-muted-foreground">{english ? enLabel[key] : zh}</div>
+              <div className="mt-1 text-lg font-semibold">{value.toLocaleString("en-US")}</div>
+            </div>
+          ))}
+        </div>
+      ) : (
+        <p role="status" className="rounded-lg border p-4 text-sm text-amber-700 dark:text-amber-300">{english ? "Session classification is unavailable for this bank." : "当前记忆库的会话分类不可用，数字未知。"}</p>
+      )}
       <div className="grid gap-4 md:grid-cols-3">
         <div className="rounded-lg border p-4 text-sm">
           {inlineUiText("Session：")}
           {state.context.sessionCount}
         </div>
         <div className="rounded-lg border p-4 text-sm">
-          {inlineUiText("待复核：")}
+          {english ? "Index nodes pending review (sessions + workspaces): " : "索引节点待复核（会话+工作区）："}
           {state.context.pendingReview}
         </div>
         <div className="rounded-lg border p-4 text-sm">

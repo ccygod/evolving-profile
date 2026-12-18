@@ -13,6 +13,7 @@ import { resolveConsoleOrigin } from "@/lib/console-origin";
 import { normalizeJevJudge } from "@/lib/jev-provider";
 import { parseModelEnvironment, resolveEffectiveEmbedding, maskRetrievalModels } from "@/lib/retrieval-model-identity";
 import {normalizeCoverageSettings} from "@/lib/scenario-coverage";
+import { scenarioOperationalEvidence } from "@/lib/scenario-operational";
 import {readRuntimeLoadEvidence,writeConsoleRuntimeProbe} from "@/lib/runtime-load-evidence.server";
 import { resolveHostSourceRoot } from "@/lib/host-source-root";
 
@@ -283,6 +284,8 @@ export async function GET(request?: Request) {
     dataEndpoints: { scenarioGraph: "/api/evolving-profile/scenario/graph", scenarioDetail: "/api/evolving-profile/scenario/detail", scenarioEpisodes: "/api/evolving-profile/scenario/episodes", processGraph: "/api/evolving-profile/process-memory/graph" },
     context: scenarioSnapshot ? {
       ...scenarioMetadata(scenarioSnapshot, liveBankTotal),
+      // 与概览"情景摘要"同一口径（按会话逐条分类），设置页据此展示，避免两处数字对不上。
+      sessionBreakdown: scenarioOperationalEvidence(scenarioSnapshot),
       executionOwner: "deterministic_projection_pending_model_review", externalEpModel: effectiveProvider.model,
       progress: contextProgress, audit: contextAudit,
     } : {

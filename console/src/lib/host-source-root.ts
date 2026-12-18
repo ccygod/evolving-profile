@@ -17,7 +17,7 @@ const NEED_FILE: Record<HostSourceNeed, string> = {
   adapter: path.join("host-adapter", "evolving_profile_controller_mcp.py"),
 };
 
-export function hostSourceRootCandidates(env: NodeJS.ProcessEnv = process.env, cwd: string = process.cwd(), stateRoot: string = EP_STATE_ROOT): string[] {
+export function hostSourceRootCandidates(env: Record<string, string | undefined> = process.env, cwd: string = process.cwd(), stateRoot: string = EP_STATE_ROOT): string[] {
   const list = [env.EVOLVING_PROFILE_HOST_SOURCE_ROOT, path.join(stateRoot, "runtime"), path.resolve(cwd, ".."), cwd]
     .filter((value): value is string => Boolean(value));
   return [...new Set(list)];
@@ -27,7 +27,7 @@ export type HostSourceResolution = { root: string | null; tried: string[]; confi
 
 export function resolveHostSourceRoot(
   need: HostSourceNeed,
-  options: { env?: NodeJS.ProcessEnv; cwd?: string; stateRoot?: string; exists?: (file: string) => boolean } = {},
+  options: { env?: Record<string, string | undefined>; cwd?: string; stateRoot?: string; exists?: (file: string) => boolean } = {},
 ): HostSourceResolution {
   const env = options.env ?? process.env;
   const exists = options.exists ?? existsSync;
