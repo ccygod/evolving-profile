@@ -181,3 +181,30 @@ class HardCapStructureTests(unittest.TestCase):
         from lib.host_fit import _close_open_tags
         self.assertEqual(_close_open_tags('<a><b>x</b><c attr="1">y'), '</c></a>')
         self.assertEqual(_close_open_tags('<a/>x'), '')
+
+
+def test_hard_cap_does_not_drop_a_long_last_line_to_align_on_newline():
+    """兜底截断只该截掉超出的部分：最后一行很长时不能为了对齐换行把整行丢掉（体检 2026-12-18）。"""
+    from lib.host_fit import fit_injection
+    route = '<evolving_profile_memory_route>\nroute\n</evolving_profile_memory_route>'
+    big = '<evolving_profile_memory>\n' + 'a' * 3000 + '\n' + 'b' * 6000 + '\n</evolving_profile_memory>'
+    other = '<evolving_profile_guidance_entry>\n' + 'c' * 500 + '\n</evolving_profile_guidance_entry>'
+    text = other + '\n' + big + '\n' + route
+    out, report = fit_injection(text, 8749)
+    assert len(out) <= 8749
+    assert report['after'] >= 8749 - 600  # 只少了超限部分加说明余量，不是一整行
+    assert out.count('b') > 4000
+    assert out.endswith('</evolving_profile_memory_route>') or '</evolving_profile_memory_route>' in out
+    assert '</evolving_profile_memory>' in out
+
+
+def test_hard_cap_still_aligns_on_newline_when_the_tail_line_is_short():
+    from lib.host_fit import fit_injection
+    route = '<evolving_profile_memory_route>\nroute\n</evolving_profile_memory_route>'
+    lines = '\n'.join('第%03d行：' % i + 'x' * 60 for i in range(200))
+    big = '<evolving_profile_memory>\n' + lines + '\n</evolving_profile_memory>'
+    out, report = fit_injection(big + '\n' + route, 8000)
+    assert len(out) <= 8000
+    body = out.split('<evolving_profile_memory>\n', 1)[1].split('</evolving_profile_memory>', 1)[0]
+    kept = [line.rstrip('…') for line in body.split('\n') if line.startswith('第')]
+    assert kept and all(len(line) == len(kept[0]) for line in kept)  # 没有半行

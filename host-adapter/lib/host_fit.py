@@ -126,6 +126,7 @@ QUOTE_PREVIEW = 200
 TASK_STATE_VALUE = 160
 NOTE_TAG = 'ep_host_fit_note'
 NOTE_RESERVE = 160
+LINE_BACKOFF_MAX = 240  # 兜底截断时为对齐行尾最多多丢的字符数
 PROTECTED = ('ep_prompt_binding', 'evolving_profile_memory_route', 'evolving_profile_handoff_card')
 _CAPS_PATH = _Path(__file__).resolve().parents[2] / 'config' / 'host-capabilities.v1.json'
 
@@ -402,8 +403,12 @@ class _Fitter:
                 inner = body[open_match.end():-len(close)]
                 keep = max(0, len(inner) - need - 2)
                 cut = inner[:keep]
-                if keep < len(inner) and '\n' in cut:
-                    cut = cut[:cut.rindex('\n')]  # 回退到最近的换行，不切在行中间
+                if keep < len(inner) and '\n' in cut and len(cut) - cut.rindex('\n') <= LINE_BACKOFF_MAX:
+                    # 回退到最近的换行，不切在行中间；但最后一行很长时（整段报告、长原文常是单行）
+                    # 回退会把整行丢掉、截掉的远多于需要的，这时就在行中间截
+                    cut = cut[:cut.rindex('\n')]
+                elif keep < len(inner) and cut.rfind('<') > cut.rfind('>'):
+                    cut = cut[:cut.rindex('<')]  # 不留半个标签
                 trimmed = open_match.group(0) + cut + _close_open_tags(cut) + ('…\n' if keep < len(inner) else '') + close
                 if keep == 0:
                     trimmed = open_match.group(0) + '…' + close
