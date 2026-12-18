@@ -34,6 +34,7 @@ python3 scripts/release-check.py --jobs 3              # 单元测试目录并�
 | `version` | `VERSION`、`CHANGELOG-7.0.md` 版本头、`config/release-manifest.json` 的 `product_version` 三处一致 | 同时改，改完再跑 |
 | `migrations` | 库内 alembic 版本等于仓库 head；落后给"注意"并报告待执行数；库比仓库新或不在链上则不通过 | 只报告，不处理；迁移走第 3 节 |
 | `services` | API、worker、controller、status、console 五个常驻服务响应正常 | 重启后重跑 |
+| `freshness` | 常驻进程与 MCP 适配器已加载最新代码与配置（未生效只是 warn，按输出里的命令让它生效） | 重启服务或宿主重连 MCP 后重跑 |
 | `backup-coverage` | 状态目录里的 7.0 文件都在备份清单，或登记为"有意不备份" | 新增状态先改 `ep7_state_paths.py` |
 
 补充（沿用既有脚本，`release-check` 没有重复包含）：

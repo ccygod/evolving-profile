@@ -567,6 +567,129 @@ class UtilityProjectionTest(unittest.TestCase):
             ep7._utility_modules = original
         self.assertFalse(out["available"])
 
+class UsageAlertTest(unittest.TestCase):
+    NOW = 1_797_600_000.0          # 2026-12-18T12:00:00Z
+
+    def _row(self, minutes_ago, status="ok", tokens=100, caller="events.summarize"):
+        at = ep7._utc(self.NOW - minutes_ago * 60)
+        return json.dumps({"at": at, "caller": caller, "status": status, "total_tokens": tokens})
+
+    def _root(self, tmp, rows, logs=None):
+        root = Path(tmp)
+        write(root / "state/offledger-llm-usage.jsonl", "\n".join(rows) + "\n")
+        for name, (text, age_minutes) in (logs or {}).items():
+            path = root / "logs" / name
+            write(path, text)
+            os.utime(path, (self.NOW - age_minutes * 60, self.NOW - age_minutes * 60))
+        return root
+
+    def test_quiet_day_has_no_alert(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self._root(tmp, [self._row(i) for i in range(30)] + [self._row(5, "error", 0)])
+            out = ep7.usage_alert(root, self.NOW)
+        self.assertEqual((out["level"], out["active"], out["reasons"]), ("none", False, []))
+        self.assertEqual(out["today"]["error_calls"], 1)
+
+    def test_error_tokens_over_a_fifth_warns_with_callers_and_earliest_time(self):
+        rows = [self._row(100, tokens=1000, caller="ok.caller"), self._row(50, "error", 400, "bad.caller"), self._row(20, "error", 300, "bad.caller"),
+                self._row(90, "error", 999, "old.caller")]
+        with tempfile.TemporaryDirectory() as tmp:
+            out = ep7.usage_alert(self._root(tmp, rows), self.NOW)
+        self.assertEqual(out["level"], "warn")
+        self.assertIn("出错词元", out["reasons"][0])
+        self.assertEqual(out["affected_callers"], [{"caller": "bad.caller", "errors": 2}])        # 一小时外的不算受影响调用方
+        self.assertEqual(out["earliest_at"], ep7._utc(self.NOW - 50 * 60))
+        self.assertGreater(out["today"]["error_token_share"], 0.2)
+
+    def test_error_call_share_applies_even_when_errors_record_zero_tokens(self):
+        rows = [self._row(i + 70) for i in range(20)] + [self._row(i + 1, "error", 0, "x") for i in range(10)]
+        with tempfile.TemporaryDirectory() as tmp:
+            out = ep7.usage_alert(self._root(tmp, rows), self.NOW)
+        self.assertEqual(out["level"], "warn")
+        self.assertIn("出错调用", out["reasons"][0])
+        few = [self._row(1, "error", 0), self._row(2)]
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(ep7.usage_alert(self._root(tmp, few), self.NOW)["level"], "none")    # 样本太少不告警
+
+    def test_quota_and_arrears_errors_in_recent_logs_are_critical(self):
+        logs = {"api-shadow.log": (f"{ep7._utc(self.NOW - 600)[:19]}Z request failed: insufficient_user_quota\nnoise\n", 5),
+                "worker.log": ("Arrearage: account overdue\n", 10),
+                "old.log": ("insufficient_user_quota\n", 600)}                 # 超过一小时没写过的日志不扫
+        with tempfile.TemporaryDirectory() as tmp:
+            out = ep7.usage_alert(self._root(tmp, [self._row(3)], logs), self.NOW)
+        self.assertEqual(out["level"], "critical")
+        self.assertEqual({h["log"] for h in out["log_hits"]}, {"api-shadow", "worker"})
+        self.assertEqual(out["earliest_at"], ep7._utc(self.NOW - 600))
+        self.assertIn("欠费类", out["reasons"][0])
+
+    def test_old_lines_in_a_recently_written_log_do_not_count(self):
+        old = ep7._utc(self.NOW - 7200)[:19]
+        logs = {"api-shadow.log": (f"{old}Z insufficient_user_quota\n", 2)}
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(ep7.usage_alert(self._root(tmp, [self._row(3)], logs), self.NOW)["level"], "none")
+
+    def test_traceback_lines_inherit_the_timestamp_of_the_log_line_above(self):
+        def local(minutes_ago):          # 无时区日志时间按本机时区理解
+            import datetime as _dt
+            return _dt.datetime.fromtimestamp(self.NOW - minutes_ago * 60).strftime("%Y-%m-%d %H:%M:%S,123")
+        stale = f"{local(300)} - ERROR - worker - failed\nTraceback...\nerror code: insufficient_user_quota\n"
+        fresh = f"{local(300)} - ERROR - x\nerror code: insufficient_user_quota\n{local(4)} - ERROR - y\nTraceback\nerror code: insufficient_user_quota\n"
+        with tempfile.TemporaryDirectory() as tmp:       # 文件刚写过，但堆栈里的错误是五小时前的
+            self.assertEqual(ep7.usage_alert(self._root(tmp, [self._row(3)], {"w.log": (stale, 1)}), self.NOW)["level"], "none")
+        with tempfile.TemporaryDirectory() as tmp:
+            out = ep7.usage_alert(self._root(tmp, [self._row(3)], {"w.log": (fresh, 1)}), self.NOW)
+        self.assertEqual((out["level"], out["log_hits"][0]["count"]), ("critical", 1))
+
+    def test_consecutive_403_needs_three_hits(self):
+        two = {"a.log": ("HTTP Error 403: Forbidden\nHTTP Error 403: Forbidden\n", 3)}
+        three = {"a.log": ("HTTP Error 403: Forbidden\n" * 3, 3)}
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(ep7.usage_alert(self._root(tmp, [self._row(3)], two), self.NOW)["level"], "none")
+        with tempfile.TemporaryDirectory() as tmp:
+            out = ep7.usage_alert(self._root(tmp, [self._row(3)], three), self.NOW)
+        self.assertEqual((out["level"], out["log_hits"][0]["count"]), ("warn", 3))
+
+    def test_huge_log_is_only_read_from_the_tail(self):
+        big = "x" * 100 + "\n"
+        text = "Arrearage early\n" + big * (ep7.ALERT_LOG_TAIL_BYTES // len(big) + 10)
+        with tempfile.TemporaryDirectory() as tmp:
+            out = ep7.usage_alert(self._root(tmp, [self._row(3)], {"big.log": (text, 2)}), self.NOW)
+        self.assertEqual(out["level"], "none")          # 开头的那行在尾部窗口之外
+
+    def test_missing_files_do_not_crash(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = ep7.usage_alert(Path(tmp), self.NOW)
+        self.assertEqual(out["level"], "none")
+        self.assertFalse(out["usage_file_present"])
+
+
+class FreshnessRouteTest(unittest.TestCase):
+    def tearDown(self):
+        ep7.clear_cache()
+
+    def test_route_registered_and_overview_carries_counts_and_alert(self):
+        self.assertIn("/api/ep7/freshness", ep7.ROUTES)
+        fake = {"checked": 5, "stale": 2, "possible": 1, "pending_hot_reload": 0, "ok": 2, "processes": [], "services_not_running": [], "generated_at": "t"}
+        import process_freshness
+        original = process_freshness.collect
+        process_freshness.collect = lambda **kw: fake
+        self.addCleanup(lambda: setattr(process_freshness, "collect", original))
+        ep7.clear_cache()
+        out = ep7.freshness_projection()
+        self.assertTrue(out["available"])
+        self.assertEqual(out["headline"], "有 2 个进程未加载最新代码或配置")
+        overview = ep7.overview_projection()
+        self.assertEqual(overview["freshness"]["stale_processes"], 2)
+        self.assertIn("level", overview["budget_alert"])
+
+    def test_no_running_processes_is_unavailable_not_an_error(self):
+        import process_freshness
+        original = process_freshness.collect
+        process_freshness.collect = lambda **kw: {"checked": 0, "services_not_running": ["a"]}
+        self.addCleanup(lambda: setattr(process_freshness, "collect", original))
+        self.assertFalse(ep7.freshness_projection()["available"])
+
+
 if __name__ == "__main__":
     unittest.main()
 
@@ -650,7 +773,25 @@ class CorrectionsAndNewStateTests(unittest.TestCase):
         self.assertIsNone(out["last_card"])
         self.assertEqual(out["card_sources"]["session_summaries"], 1)
         self.assertEqual(out["card_sources"]["newest_generated_at"], "2026-12-17T00:00:00+00:00")
-        self.assertIn("audit/handoff-card-receipts.jsonl", out["suggestion"])
+        self.assertIn("回执文件还不存在", out["persisted_reason"])
+        self.assertEqual(out["recent_cards"], [])
+        self.assertEqual(out["receipt_switches"]["EVOLVING_PROFILE_HANDOFF_RECEIPT_BODY"]["value"], "off")
+
+    def test_handoff_reads_recent_receipts_without_body(self):
+        rows = [{"at": f"2026-12-18T00:0{i}:00+00:00", "session_hash": f"h{i}", "host": "claude-code", "found": i != 1,
+                 "source": "episode_v1" if i != 1 else None, "degraded": False, "truncated": False, "chars": 100 + i,
+                 "columns": {"goal": {"count": 1, "chars": 9}}, "body_sha256": "a" * 64, **({"body": "秘密正文"} if i == 2 else {})}
+                for i in range(4)]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write(root / "audit/handoff-card-receipts.jsonl", "\n".join(json.dumps(r) for r in rows) + "\nnot json\n")
+            out = ep7.handoff_projection(root, recent=3)
+        self.assertEqual([c["session_hash"] for c in out["recent_cards"]], ["h3", "h2", "h1"])      # 新的在前
+        self.assertEqual(out["last_card"]["session_hash"], "h3")
+        self.assertTrue(out["recent_cards"][1]["body_stored"])
+        self.assertNotIn("秘密正文", json.dumps(out, ensure_ascii=False))
+        self.assertEqual(out["by_source"], {"episode_v1": 3, "not_found": 1})
+        self.assertIsNone(out["persisted_reason"])
 
     def test_process_journal_counts_pending_and_host_switch(self):
         saved = {k: os.environ.get(k) for k in ("EP_STATUS_CLAUDE_SETTINGS", "EP_STATUS_CODEX_CONFIG", "EP_STATUS_LAUNCHAGENTS_DIR")}

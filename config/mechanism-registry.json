@@ -1950,6 +1950,70 @@
       "verified_basis": "C 统一接线登记"
     },
     {
+      "id": "handoff_receipt",
+      "name": "交接卡回执落盘",
+      "category": "注入路径",
+      "kind": "data_contract",
+      "judgement": "给信息",
+      "compensates": "交接卡生成后即丢弃，没法事后查某次压缩给了模型什么、给了多少、来源是什么",
+      "does": "每次生成交接卡后向 audit/handoff-card-receipts.jsonl 追加一行元数据（时间、会话 id 哈希、宿主、来源、各栏条数与字符数、正文哈希）；失败不影响交接卡",
+      "locations": [
+        {
+          "file": "host-adapter/lib/handoff_entry.py",
+          "symbol": "write_receipt"
+        }
+      ],
+      "switch": {
+        "type": "env",
+        "key": "EVOLVING_PROFILE_HANDOFF_RECEIPT",
+        "off": "设 0 不落盘"
+      },
+      "default_on_tiers": [
+        "strong",
+        "medium",
+        "weak"
+      ],
+      "tier_note": "只记元数据、不改注入内容，各档一致",
+      "origin": "状态服务第三轮报告（交接卡落盘建议）",
+      "last_verified": "2026-12-18",
+      "verified_basis": "初次盘点",
+      "wiring": {
+        "status": "wired",
+        "effect_of_flipping": "关掉后不再写回执，交接卡本身不变",
+        "note": "recall.py 与 session_start.py 两处生成交接卡都经 card_block，回执在 card_block 内统一落盘"
+      }
+    },
+    {
+      "id": "handoff_receipt_body",
+      "name": "交接卡回执带正文",
+      "category": "注入路径",
+      "kind": "data_contract",
+      "judgement": "给信息",
+      "compensates": "回执只存元数据时，查不到某张交接卡的具体正文",
+      "does": "打开后回执里多存一份卡片正文，便于事后复盘某次压缩到底给了什么",
+      "locations": [
+        {
+          "file": "host-adapter/lib/handoff_entry.py",
+          "symbol": "write_receipt"
+        }
+      ],
+      "switch": {
+        "type": "env",
+        "key": "EVOLVING_PROFILE_HANDOFF_RECEIPT_BODY",
+        "off": "默认关；设 1 才存正文"
+      },
+      "default_on_tiers": [],
+      "tier_note": "正文含用户任务内容，默认只落元数据；单人本机，需要复盘时再开",
+      "origin": "状态服务第三轮报告（交接卡落盘建议）",
+      "last_verified": "2026-12-18",
+      "verified_basis": "初次盘点",
+      "wiring": {
+        "status": "wired",
+        "effect_of_flipping": "打开后回执多存卡片正文，文件会变大",
+        "note": "recall.py 与 session_start.py 两处生成交接卡都经 card_block，回执在 card_block 内统一落盘"
+      }
+    },
+    {
       "id": "mcp_attribution_headers",
       "name": "宿主归因请求头与 clientInfo 推宿主",
       "category": "工具入口",
