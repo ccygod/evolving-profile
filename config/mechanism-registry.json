@@ -99,6 +99,14 @@
       {
         "pattern": "^EP_RESEARCH_INVENTORY_UNITS_BACKEND$",
         "reason": "盘点对账的枚举后端选择，随 research_inventory_reconcile 登记"
+      },
+      {
+        "pattern": "^EP_STATUS_CLAUDE_SETTINGS$",
+        "reason": "状态服务读取宿主配置文件位置的路径键（只读），不是机制开关"
+      },
+      {
+        "pattern": "^EP_STATUS_CODEX_CONFIG$",
+        "reason": "状态服务读取宿主配置文件位置的路径键（只读），不是机制开关"
       }
     ]
   },
