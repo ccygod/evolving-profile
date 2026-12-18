@@ -1,7 +1,7 @@
 """过程记忆的"可检索视图"：派生的、可重建的检索候选集，不改原始记录。
 
-背景：过程记忆库约 1.6 万条记录，其中 98% 是 `tool=…; outcome=…`、`Native tool invocation: …`
-这类纯工具回执，没有任何自然语言内容。检索每次都要读 65 MB 的 records.json、逐条规范化、
+背景：过程记忆库的记录里绝大多数是 `tool=…; outcome=…`、`Native tool invocation: …`
+这类纯工具回执，没有任何自然语言内容。检索每次都要读整份（可能数十 MB 的）records.json、逐条规范化、
 逐条分类，噪声既拖慢速度也稀释排序。
 
 做法：
@@ -234,7 +234,7 @@ class SearchView:
 
     # ---- 读取 ----
     def profiles(self) -> dict[str, Any]:
-        """能力画像聚合（原始层的 profiles 字段），随重建一起存进元数据，省得为它读 65 MB。"""
+        """能力画像聚合（原始层的 profiles 字段），随重建一起存进元数据，省得为它读整份大文件。"""
         conn = sqlite3.connect(f"file:{self.path}?mode=ro", uri=True, timeout=30)
         try:
             row = conn.execute("SELECT value FROM meta WHERE key='profiles'").fetchone()

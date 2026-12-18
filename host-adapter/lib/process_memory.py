@@ -522,7 +522,7 @@ class ProcessMemoryStore:
         return record
 
     def _guard_base_readable(self) -> None:
-        """日志写入不读 65 MB 基线，只做廉价检查：基线存在且非空，但开头不是一个 JSON 对象，就拒绝写入。"""
+        """日志写入不读（可能数十 MB 的）基线，只做廉价检查：基线存在且非空，但开头不是一个 JSON 对象，就拒绝写入。"""
         try:
             with self.path.open("rb") as handle:
                 head = handle.read(64).lstrip()
@@ -623,7 +623,7 @@ class ProcessMemoryStore:
 
         One MCP adapter process serves one session, so the last-run time is kept per store path in this process.
         A skipped call returns ``{"episodes": 0, "patterns": 0, "skipped": "rate_limited"}`` and touches nothing, not even a
-        read: a pass costs about 0.5 s on a large store (reading the 65 MB base), and the traces it would have looked at are
+        read: a pass costs about 0.5 s on a large store (reading the whole base file, tens of MB), and the traces it would have looked at are
         still among the latest ``limit`` on the next pass. ``EVOLVING_PROFILE_PROCESS_AUTO_PROMOTE_MIN_INTERVAL`` (seconds,
         default 60, 0 = never skip) sets the interval; the batch/backfill callers keep calling
         ``auto_promote_verified_process`` directly and are not limited.

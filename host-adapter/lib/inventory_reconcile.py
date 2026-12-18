@@ -27,9 +27,9 @@ except ImportError:  # 作为顶层模块加载（测试）
     import coverage_intent  # type: ignore
 
 SWITCH_ENV = "EP_RESEARCH_INVENTORY_RECONCILE"
-DEFAULT_ENABLED = True  # 量出来：dev 154/169 不降、盘点漏项 41.1% 到 26.4%、P90 约 1.3 倍（D8 报告）
+DEFAULT_ENABLED = True  # 按开发集评测定：总命中不降、盘点题漏项明显减少、P90 延迟约 1.3 倍（D8 报告）
 # 默认页的体积与召回折中（MCP 适配器统一接线时按盘点 20 题重放定：实体名清单每个名字约 10 字、贡献大部分额外命中，
-# 记忆行每条约 150 字、贡献少；默认页 40 条 80 字记忆行加 600 个实体名，命中 97/129、宿主可见体积 p50 约为纯语义的 1.4 倍）
+# 记忆行每条约 150 字、贡献少；默认页 40 条 80 字记忆行加 600 个实体名，在命中与宿主可见体积（p50 约为纯语义的 1.4 倍）之间折中）
 UNIT_PAGE = 40             # 默认页最多放多少条记忆行；其余用 coverage.next_offset / page_with 翻页
 PAGE_WITH_LIMIT = 100      # 交给 ep_exhaustive_search 翻页时建议的每页条数
 UNIT_MAX_CHARS = 60000
