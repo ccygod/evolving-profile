@@ -32,6 +32,14 @@ except ImportError:  # 被当作顶层模块直接加载时
     _spec = _ilu.spec_from_file_location("eval_stats", os.path.join(os.path.dirname(os.path.abspath(__file__)), "eval_stats.py"))
     _eval_stats = _ilu.module_from_spec(_spec)
     _spec.loader.exec_module(_eval_stats)
+try:
+    from . import kb_roles as _kb_roles
+except ImportError:  # 被当作顶层模块直接加载时
+    import importlib.util as _ilu
+    import os
+    _spec = _ilu.spec_from_file_location("kb_roles", os.path.join(os.path.dirname(os.path.abspath(__file__)), "kb_roles.py"))
+    _kb_roles = _ilu.module_from_spec(_spec)
+    _spec.loader.exec_module(_kb_roles)
 import fnmatch
 import hashlib
 import json
@@ -89,12 +97,17 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "overrides": [],
     # 治理层开关与阈值（I1–I8、I11），默认值与说明见 lib/kb_governance.py 的 GOV_DEFAULTS；不写这一项等于全部取默认
     "governance": {},
+    # 元认知文档按角色登记（说明书 guide、防退化通则 anti_regression、extra_meta_docs、evidence_docs）。
+    # 不写等于按文档 frontmatter 的 kb_role 与约定自动解析，见 lib/kb_roles.py；`ep kb-roles` 查看结果。
+    "roles": {},
+    # 冷启动挖摩擦（mine-friction.py）：rule_hints 覆盖自动派生的条目线索，strong_terms 补充强词
+    "friction": {},
     # 自动复盘（lib/kb_auto_reflect.py）：摩擦信号攒够后自动起草按条修订、交另一家模型互审、过机械闸门后直接生效，
     # 人只保留撤销。不写这一项等于全部取 DEFAULTS（默认开）；关掉写 {"enabled": false}。
     "auto_reflect": {},
     # 请求类型路由：命中 patterns（“A+B”为组合词）且不含 exclude 时，提示先读 read 里的方法论文档。
     # 例：{"id": "explain", "name": "讲解知识", "patterns": [...], "exclude": [...],
-    #      "read": [{"mount": "ai-training", "path": "...", "section": "..."}], "note": "..."}
+    #      "read": [{"mount": "my-kb", "path": "...", "section": "..."}], "note": "..."}
     "intents": [],
     "retrieval": {
         "backend": "ep",
@@ -137,7 +150,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # 多一条规则会稀释所有旧规则，少一条不会）。独立证据单位 = 同一宿主同一天，一天里纠正十次也只算一次；
         # 分数 = 每个单位里最重那条信号的权重之和（用户纠正 / 显式标记 2，事后改写 1，AI 自检 0.5）。
         # 过线条件：分数 ≥ add_min_score 且跨 ≥ add_min_days 天；或跨 ≥2 个宿主且分数 ≥ cross_host_min_score；
-        # 或补丁标 severity=hard 且有一条锚在用户原话上的信号（硬底线，一次即改）。依据见 kb-20261216-003（信号归因）与 kb-20261216-005（记忆巩固）。
+        # 或补丁标 severity=hard 且有一条锚在用户原话上的信号（硬底线，一次即改）。依据：信号归因与记忆巩固的调研（证据单位按“宿主 × 天”计，单次纠正不立新规）。
         "evidence_gate": {"enabled": True, "add_min_score": 3.0, "add_min_days": 2, "cross_host_min_score": 2.0},
         "rule_budget": 40,  # 每份元认知文档现行条目上限；到顶后新增一条必须同批合并或停用一条。0 = 不限
         "commit_prefix": "kb(review):",
@@ -456,7 +469,7 @@ def _override_for(cfg: dict, mount_id: str, rel: str) -> dict:
 
 
 def _alias_map(cfg: dict) -> dict:
-    """口语别名覆写表：{(mount, path): [别名…]}。存在 EP 配置里，不改原文件（外部库保持只读，kb-20261213-010 第四节）。"""
+    """口语别名覆写表：{(mount, path): [别名…]}。存在 EP 配置里，不改原文件（外部库保持只读）。"""
     out: dict = {}
     for a in cfg.get("aliases") or []:
         if isinstance(a, dict) and a.get("mount") and a.get("path"):
@@ -918,7 +931,7 @@ def search(query: str, mounts: list[str] | None = None, type: str | None = None,
     return result
 
 
-# 过时的文档会被照做并压过事实（kb-20261216-004）；这一句随每次检索和读取返回，不指望调用方记得
+# 过时的文档会被照做并压过事实；这一句随每次检索和读取返回，不指望调用方记得
 CONFLICT_RULE = "与当前代码、文件实测或用户本轮明确指令冲突时，以后者为准，不要照着文档改好的东西；并用 kb_note 记一条 conflict（rules 填这篇的 kb_id，diagnosis=rule_wrong）。"
 
 
@@ -1077,7 +1090,7 @@ def stale_refs() -> dict:
     root = Path(m["path"]).expanduser()
     conn = _db()
     known = {r[0] for r in conn.execute("SELECT kb_id FROM docs WHERE kb_id IS NOT NULL")}
-    rels = [r[0] for d in META_DOCS if d.get("kb_id") for r in conn.execute("SELECT rel FROM docs WHERE kb_id=?", (d["kb_id"],))]
+    rels = [d["path"] for d in meta_docs(cfg) if d.get("revise") == "auto" and d.get("mount") == m["id"] and d.get("path")]
     rels += [x for x in ("AGENTS.md", "CLAUDE.md") if (root / x).is_file()]
     out = []
     for rel in rels:
@@ -1088,7 +1101,7 @@ def stale_refs() -> dict:
             if not any((Path(x["path"]).expanduser() / ref).exists() for x in cfg["mounts"]):  # 可能指向别的挂载库
                 out.append({"doc": rel, "ref": ref, "kind": "path"})
         for kid in sorted(set(KBID_RE.findall(_strip_code(body)) + KBID_RE.findall(body))):
-            if kid not in known and not kid.startswith("kb-meta-0") and re.fullmatch(r"kb-\d{8}-\d{3}", kid):
+            if kid not in known and re.fullmatch(r"kb-\d{8}-\d{3}", kid):
                 out.append({"doc": rel, "ref": kid, "kind": "kb_id"})
     return {"checked_docs": rels, "stale": out}
 
@@ -1342,7 +1355,10 @@ def health(run_commands: bool = False) -> dict:
                 hook = root / ".git/hooks/pre-commit"
                 hook_ok = hook.exists() and os.access(hook, os.X_OK)
                 if m.get("role") == "primary":
-                    item["checks"].append({"label": "pre-commit 护栏已安装", "ok": hook_ok and "pre_commit_guard" in hook.read_text(errors="ignore")})
+                    if hook.exists():
+                        item["checks"].append({"label": "pre-commit 护栏已安装", "ok": hook_ok and "pre_commit_guard" in hook.read_text(errors="ignore")})
+                    else:  # 起步库默认没有提交护栏：可选项，不算故障（EP 的提案流水线自带密钥检测与体检）
+                        item["checks"].append({"label": "pre-commit 护栏（可选）", "ok": None, "detail": "未安装；EP 提案仍会过密钥检测与体检"})
             for d in m.get("readonly_dirs") or []:
                 target = root / d
                 if target.exists():
@@ -1361,8 +1377,9 @@ def health(run_commands: bool = False) -> dict:
                     item["command"] = {"cmd": m["health_cmd"], "exit": -1, "output": str(error)}
         out["mounts"].append(item)
     integ = cfg.get("integrity") or {}
-    marker = integ.get("global_entry_marker") or "个人知识库"
-    for f in integ.get("global_entries") or []:
+    # 全局入口文件里要出现的标记：只在配置了 integrity.global_entry_marker 时检查（新安装没有在宿主全局入口里登记知识库，不算故障）
+    marker = str(integ.get("global_entry_marker") or "")
+    for f in (integ.get("global_entries") or []) if marker else []:
         p = Path(f).expanduser()
         present = p.exists() and marker in p.read_text(encoding="utf-8", errors="ignore")
         out["global_entries"].append({"path": str(p), "exists": p.exists(), "has_marker": present})
@@ -1553,7 +1570,7 @@ def _golden() -> list[dict]:
 
 
 LOW_CONF_VECTOR = 0.35  # 前 5 条最高向量相似度低于此值记为低置信；见 search() 里的标定说明
-REPAIR_WINDOW_S = 300    # 换说法重查：同一宿主 5 分钟内、查询词重合过半、中间没有读文档（kb-20261213-006 第三节）
+REPAIR_WINDOW_S = 300    # 换说法重查：同一宿主 5 分钟内、查询词重合过半、中间没有读文档（小样本检索评测的隐式信号）
 REPAIR_JACCARD = 0.4
 GOLDEN_SPLITS = ("dev", "holdout")
 GOLDEN_STRATA = ("exact", "colloquial", "confusable", "multi")  # 精确词 / 口语零词面 / 跨库易混与新旧干扰 / 跨篇综合
@@ -2223,7 +2240,7 @@ def review_undo(commit: str, host: str = "console") -> dict:
 
 
 # ---------------------------------------------------------------------------
-# 按条补丁（kb-20261213-007）：元认知文档的条目带编号 [g-01]，修订只接受结构化补丁，
+# 按条补丁：元认知文档的条目带编号 [g-01]，修订只接受结构化补丁，
 # 由下面的确定性代码合并，不再整篇重写。核心区用 <!-- core:begin --> / <!-- core:end --> 锁定。
 # ---------------------------------------------------------------------------
 RULE_ENTRY_RE = re.compile(r"^(\s*)(?:[-*]|\d+\.)\s+(?:\*\*)?\[([a-z]{1,3})-(\d{2,3})\](?:\*\*)?\s?")
@@ -3183,9 +3200,10 @@ def propose(title: str, body: str, host: str = "console", target_kb_id: str | No
     # 规则放在动作发生的地方才会被执行（2026-12-14 回放：写在说明书里的规则 6 次都没被打开）。
     # 这两句原本只在说明书 g-09 / g-28 / g-29 里，现在随提案结果一起返回。只提醒、不拦截（r-15：新护栏先只告警）。
     if res.get("ok") and host not in ("console", "test", "auto"):
-        if not _guide_read_recently(host, check_id):
-            res["reminder"] = ("这次提案前没有读《沉淀与提炼说明书》（kb_read kb_id=kb-meta-003）。本条已按原样处理；"
-                               "下一次提案前先读，尤其是“值不值得沉淀”四问和“融合还是新建”。")
+        g = guide_ref()
+        if g and not _guide_read_recently(host, check_id):
+            res["reminder"] = (f"这次提案前没有读《{g['title']}》（{_guide_read_hint(g)}）。本条已按原样处理；"
+                               "下一次提案前先读，尤其是“值不值得沉淀”的判断和“融合还是新建”。")
             audit("write", "propose_without_guide", host=host, path=res.get("path"), check_id=check_id or None)
         res["self_check"] = "交差前自检：这次判断时，说明书有没有没覆盖、说得模糊或与实际冲突的地方？有就用 kb_note 记一条（kind=gap 或 conflict，rules 填条目编号），不要只写在回复里。"
     return res
@@ -3193,16 +3211,46 @@ def propose(title: str, body: str, host: str = "console", target_kb_id: str | No
 
 PROMOTE_WINDOW_DAYS = 90
 PROMOTE_MIN_READS = 2
-GUIDE_KB_ID = "kb-meta-003"
 GUIDE_FRESH_S = 6 * 3600
+
+
+def roles(cfg: dict | None = None) -> dict:
+    """按角色解析元认知文档（说明书、防退化通则、参考库的演进规范、证据文档），见 lib/kb_roles.py。"""
+    return _kb_roles.resolve(cfg or load_config())
+
+
+def meta_docs(cfg: dict | None = None) -> list[dict]:
+    return roles(cfg).get("meta_docs") or []
+
+
+def evidence_docs(cfg: dict | None = None) -> list[dict]:
+    return roles(cfg).get("evidence_docs") or []
+
+
+def guide_ref(cfg: dict | None = None) -> dict | None:
+    """说明书：{mount, kb_id, path, title}；解析不到返回 None（调用方据此不提“先读说明书”或说明缺什么）。"""
+    return roles(cfg).get("guide")
+
+
+def _guide_read_hint(g: dict) -> str:
+    return f"kb_read kb_id={g['kb_id']}" if g.get("kb_id") else f"kb_read path={g['path']} mount={g['mount']}"
+
+
+def _is_guide_read(r: dict, g: dict) -> bool:
+    if g.get("kb_id") and r.get("kb_id") == g["kb_id"]:
+        return True
+    return bool(r.get("path") and r.get("path") == g.get("path") and (not r.get("mount") or r.get("mount") == g.get("mount")))
 
 
 def _guide_read_recently(host: str, check_id: str | None) -> bool:
     """同一轮（check_id）读过说明书，或同一宿主 6 小时内读过，都算读过。"""
+    g = guide_ref()
+    if not g:
+        return True  # 没有说明书时不提醒
     base = re.split(r"[-_]", str(host or ""))[0].lower()
     now = _dt.datetime.now().astimezone()
     for r in reversed(_read_jsonl(AUDIT_PATH, 600)):
-        if r.get("action") != "kb_read" or r.get("kb_id") != GUIDE_KB_ID:
+        if r.get("action") != "kb_read" or not _is_guide_read(r, g):
             continue
         if check_id and r.get("check_id") == check_id:
             return True
@@ -3481,20 +3529,57 @@ def logs_clear(host: str = "console") -> dict:
     return {"ok": True, "backup": None}
 
 
+def _enabled_mounts(cfg: dict) -> list[dict]:
+    return [m for m in cfg.get("mounts") or [] if m.get("enabled", True)]
+
+
+def onboarding() -> dict:
+    """没有任何库时给人和 AI 的起步指引（控制台空状态与 kb_status 共用）。"""
+    return {
+        "what": ("知识库是挂在 EP 上的、你自己的 Markdown 文件夹（Git 版本化）：放方法论、领域长文和规则。"
+                 "AI 干活前用 kb_search / kb_read 查它；你要求沉淀时，AI 用 kb_propose 写进来，自动生效、可撤销。它和 EP 的记忆是分开的。"),
+        "steps": [
+            "选一个空目录作为你的主库（例如 ~/Documents/my-kb）。",
+            "运行初始化命令：生成目录骨架、起步版《沉淀与提炼说明书》和《防退化通则》、git init，并把它登记为主库、建好索引。",
+            "在任意 AI 对话里正常工作；想把某段经验存下来时说“把这个沉淀进知识库”。",
+        ],
+        "init_command": "ep kb-init <目录>",
+        "init_command_alt": "python3 host-adapter/ep-cli.py kb-init <目录> [--lang en]",
+        "after": [
+            "钩子会在相关对话里提醒 AI“库里有相关文档”，由它决定查不查。",
+            "AI 的沉淀提案过密钥检测与体检后自动生效，24 小时内可在控制台撤销；不需要你审核。",
+            "用户纠正、说明书没覆盖、与实际冲突会被记成摩擦信号；攒够后系统自动复盘、按条修订说明书与通则，另一家模型互审，过闸门直接生效，你只保留撤销。",
+            "回归题（检索质量）在每次修订后自动重跑，命中率下降的修订会被撤回。",
+        ],
+    }
+
+
 def status(host: str = "console") -> dict:
     cfg = load_config()
     idx = index_status()
-    inbox = _inbox_items(cfg) if cfg["mounts"] else []
-    return {"schema": SCHEMA, "plane": PLANE, "enabled": cfg.get("enabled", True),
+    empty = not _enabled_mounts(cfg)
+    inbox = _inbox_items(cfg) if not empty else []
+    rl = roles(cfg)
+    g = rl.get("guide")
+    prim_name = (rl.get("primary") or {}).get("name") or "主库"
+    if empty:
+        usage_text = "还没有挂载任何知识库：kb_search / kb_read 不会有结果。让用户运行 `ep kb-init <目录>` 生成起步主库（见 onboarding），之后再查与写。"
+    else:
+        usage_text = (f"查：kb_search / kb_read 覆盖全部挂载库。写：按命中库的归属走——主库（{prim_name}）用 kb_propose，自动生效、可撤销；"
+                      "有自己流程的库（见 ownership）按它的规矩与配套 skill 写回原库。"
+                      + (f"用户明确要求沉淀时先 kb_read 《{g['title']}》（{_guide_read_hint(g)}）。" if g else "主库里还没有说明书（见 roles.missing）。"))
+    return {"schema": SCHEMA, "plane": PLANE, "enabled": cfg.get("enabled", True), "empty": empty,
+            "onboarding": onboarding(),
             "mounts": [{k: v for k, v in mi.items() if k != "excluded_preview"} for mi in idx["mounts"]],
             "inbox_pending": len(inbox), "embedding_model": idx["embedding_model"],
-            "usage": "查：kb_search / kb_read 覆盖全部挂载库。写：按命中库的归属走——个人知识库用 kb_propose，自动生效、可撤销；有自己流程的库（见 ownership）按它的规矩与配套 skill 写回原库。用户明确要求沉淀时先 kb_read 说明书 kb-meta-003。",
+            "usage": usage_text,
+            "roles": rl,
             "ownership": [{"mount": m["id"], "name": m["name"], "role": m.get("role"), "path": m["path"],
                            "write_mode": m.get("write_mode") or "inbox_review", "skill": m.get("skill") or None,
                            "native_search": m.get("native_search") or None, "rules_docs": m.get("rules_docs") or [],
                            "write_note": m.get("write_note") or ""} for m in cfg["mounts"]],
-            "guide": {"kb_id": "kb-meta-003", "path": "meta/沉淀与提炼说明书.md",
-                      "read_first_when": "用户明确要求把内容沉淀 / 提炼 / 整理进 EP 知识库时，动手前先读完"},
+            "guide": ({"kb_id": g.get("kb_id"), "path": g["path"], "mount": g["mount"], "title": g.get("title"),
+                       "read_first_when": "用户明确要求把内容沉淀 / 提炼 / 整理进 EP 知识库时，动手前先读完"} if g else None),
             "governance": _governance_status(cfg)}
 
 
@@ -3782,7 +3867,7 @@ def prompt_activity(check_id: str | None = None, at: str | None = None, minutes:
 
 CORRECTION_RE = re.compile(r"(不对|错了|又是|还是没|你没有?(用|读|查|按)|不应该|我不是这个意思|你忘了|怎么又|没用上|用.{0,6}了吗)")
 REFLECT_RE = re.compile(r"(元认知|飞轮|复盘.{0,8}(知识库|沉淀|提炼|读取)|(优化|改进|迭代).{0,8}(沉淀|提炼|读取|检索).{0,4}(方法|方式|规则|说明))")
-SEDIMENT_RE = re.compile(r"(沉淀|提炼|蒸馏|入库|归档进|(写|存|整理|加|放|记|并)(进|到|入).{0,8}(知识库|经验库|培训资料|wiki))")
+SEDIMENT_RE = re.compile(r"(沉淀|提炼|蒸馏|入库|归档进|(写|存|整理|加|放|记|并)(进|到|入).{0,8}(知识库|经验库|资料库|笔记库|wiki))")
 
 
 CORRECTION_CANDIDATES_PATH = KP_ROOT / "correction-candidates.jsonl"
@@ -3874,6 +3959,9 @@ def hook_probe(prompt: str, check_id: str | None = None, host: str = "hook", bud
     text = str(prompt or "")
     low = text.lower()
     mounts = [m for m in cfg["mounts"] if m.get("enabled", True)]
+    if not mounts:  # 还没有任何库：不注入知识库提示（避免让 AI 去查一个空库）
+        return {"text": "", "triggered": [], "intents": [], "sediment": False, "reflect": False, "starts": [], "empty": True,
+                "latency_ms": int((time.time() - started) * 1000)}
     triggered = []
     for m in mounts:
         hits = []
@@ -3913,9 +4001,13 @@ def hook_probe(prompt: str, check_id: str | None = None, host: str = "hook", bud
             target = "；".join(f"「{m['name']}」：{m.get('write_note')}" for m in own) if own else ""
         else:
             target = ""
-        lines.append("- 本轮像是要沉淀 / 提炼：动手前先 kb_read 读《沉淀与提炼说明书》（kb-meta-003），逐条判断值不值得、融合还是新建；"
-                     + (target if target else "个人知识库内容用 kb_propose 写入，自动生效、可撤销。")
-                     + "没有用户明确要求就不写。交差时按说明书第七节附一句元认知自检；发现“元认知待改进”时用 kb_note 记下（不当场改规则）。")
+        g = guide_ref(cfg)
+        prim = next((m for m in mounts if m.get("role") == "primary"), mounts[0])
+        lines.append("- 本轮像是要沉淀 / 提炼："
+                     + (f"动手前先 kb_read 读《{g['title']}》（{g.get('kb_id') or g['path']}），逐条判断值不值得、融合还是新建；" if g
+                        else "主库里还没有说明书，先按“值不值得、融合还是新建、不写隐私与密钥”自行判断；")
+                     + (target if target else f"主库（{prim.get('name') or prim['id']}）的内容用 kb_propose 写入，自动生效、可撤销。")
+                     + "没有用户明确要求就不写。交差时按说明书附一句元认知自检；发现“元认知待改进”时用 kb_note 记下（不当场改规则）。")
     intents = match_intents(text, cfg)
     for it, hits in intents:
         reads = []
@@ -3929,7 +4021,7 @@ def hook_probe(prompt: str, check_id: str | None = None, host: str = "hook", bud
         lines.append("- 本轮像是用户在纠正你：先就地改正；若暴露的是规则没覆盖、没被调用或与实际冲突，用 kb_note（kind=correction，rules 填涉及的条目编号）记一条，复盘时据此按条修订。")
     reflect = bool(REFLECT_RE.search(text))
     if reflect:
-        lines.append("- 本轮涉及元认知复盘：调用 kb_reflect 拿近 30 天的使用信号，再按说明书第七节对元认知文档提融合修订（附信号证据，不放宽旧门禁，黄金题集不能下降）。"
+        lines.append("- 本轮涉及元认知复盘：调用 kb_reflect 拿近 30 天的使用信号，再按说明书对元认知文档提按条修订（附信号证据，不放宽旧门禁，黄金题集不能下降）。"
                      "平时信号攒够会自动复盘，这次按用户要求立即做；提案直接生效，不需要等人审。")
     if triggered or sediment or reflect or intents:
         audit("probe", "hook_probe", host=host, check_id=check_id or None, triggered=[m["id"] for m, _ in triggered],
@@ -4031,14 +4123,12 @@ def flywheel(days: int = 30) -> dict:
     sd, rd, hk = mr["sediment"], mr["reading"], mr["hook"]
     golden = _read_jsonl(GOLDEN_RESULTS_PATH, 200)
     docs, events = [], []
-    for spec in META_DOCS:
+    rl = mr.get("roles") or roles(cfg)
+    for spec in rl.get("meta_docs") or []:
         mnt = next((m for m in cfg["mounts"] if m["id"] == spec["mount"]), None)
         rel = spec.get("path")
-        if mnt and not rel and spec.get("kb_id"):
-            row = _db().execute("SELECT rel FROM docs WHERE mount=? AND kb_id=?", (mnt["id"], spec["kb_id"])).fetchone()
-            rel = row[0] if row else None
-        info = {"kb_id": spec.get("kb_id"), "mount": spec["mount"], "path": rel, "role": spec["role"], "outline": [],
-                "summary": "", "revisions": []}
+        info = {"kb_id": spec.get("kb_id") or None, "mount": spec["mount"], "path": rel, "role": spec["role"], "key": spec.get("key"),
+                "revise": spec.get("revise"), "outline": [], "summary": "", "revisions": []}
         if mnt and rel:
             fp = Path(mnt["path"]).expanduser() / rel
             if fp.exists():
@@ -4115,7 +4205,7 @@ def flywheel(days: int = 30) -> dict:
     except Exception:
         lag = None
     fr = friction_summary()
-    return {"plane": PLANE, "window_days": days, "phase": phase, "stages": stages, "meta_docs": docs, "suggestions": mr.get("suggestions") or [],
+    return {"plane": PLANE, "window_days": days, "phase": phase, "stages": stages, "meta_docs": docs, "roles": rl, "missing_roles": rl.get("missing") or [], "suggestions": mr.get("suggestions") or [],
             "lag": lag, "friction": fr, "auto_reflect": _auto_reflect_summary(fr),
             "ledger": mr.get("ledger"), "replay": mr.get("replay"),
             "golden_series": [{"at": g.get("at"), "reason": g.get("reason_label") or g.get("reason"), "cases": g.get("cases"), "hit_at_1": g.get("hit_at_1"),
@@ -4156,11 +4246,7 @@ def _dt_min():
     return _dt.datetime.min.replace(tzinfo=_dt.timezone.utc)
 
 
-META_DOCS = [  # 元认知文档登记：怎么防退化、怎么沉淀与读取；领域库的元认知按各自流程修订
-    {"kb_id": "kb-meta-003", "mount": "personal-kb", "role": "怎么沉淀、提炼、读取（本飞轮的主要修订对象）"},
-    {"kb_id": "kb-20261213-004", "mount": "personal-kb", "role": "怎么防止越改越差（修订元认知时的底线）"},
-    {"path": "16_经验库科学演进与防退化规范.md", "mount": "comfyui-kb", "role": "ComfyUI 经验库的演进规范（按 CV skill 流程修订）"},
-]
+# 元认知文档不再在代码里登记：按角色从配置 / frontmatter / 约定解析，见 roles() 与 lib/kb_roles.py。
 
 
 LEDGER_PATH = "meta/规则台账.json"       # 每条元认知条目的类别、出生模型、起源案例（只存标签，计数现算）
@@ -4170,16 +4256,15 @@ RULE_ID_RE = re.compile(r"\[((?:g|r)-\d{2,3})\]")
 
 
 def _meta_doc_rules(cfg: dict) -> dict:
-    """个人知识库两份元认知文档里现行的条目编号 → 所在文档（“历史”区里的旧原文不算）。"""
-    conn = _db()
+    """主库元认知文档（说明书、防退化通则）里现行的条目编号 → 所在文档（“历史”区里的旧原文不算）。"""
     out = {}
-    for d in META_DOCS:
-        if not d.get("kb_id"):  # 只有个人知识库的元认知文档按 kb_id 登记；领域库的按各自流程
+    for d in meta_docs(cfg):
+        if d.get("revise") != "auto" or not d.get("kb_id"):  # 参考库的演进规范按各自流程修订
             continue
-        row = conn.execute("SELECT rel FROM docs WHERE kb_id=?", (d["kb_id"],)).fetchone()
-        if not row:
+        mnt = next((x for x in cfg["mounts"] if x["id"] == d["mount"]), None)
+        if not mnt:
             continue
-        full = Path(_primary(cfg)["path"]).expanduser() / row[0]
+        full = Path(mnt["path"]).expanduser() / d["path"]
         try:
             text = full.read_text(encoding="utf-8").split("\n## 历史", 1)[0]
         except OSError:
@@ -4455,7 +4540,7 @@ def paired_disagree(without_kb: list, with_kb: list) -> bool:
 
 
 def paired_outcome(without_kb: list, with_kb: list) -> dict:
-    """同一个任务不带 / 带知识库的配对结果（kb-20261216-001）。每边按有效运行的多数判对错；
+    """同一个任务不带 / 带知识库的配对结果。每边按有效运行的多数判对错；
     stable = 两边各自的有效运行全部一致且没有无效运行（“稳定做对”比“做对过一次”更能说明问题）。
     任一边没有有效运行或对错打平 → inconclusive。"""
     a, b = _paired_tally(without_kb), _paired_tally(with_kb)
@@ -4516,24 +4601,12 @@ def paired_summary(days: int = PAIRED_WINDOW_DAYS) -> dict:
             "note": "配对回放只比同一任务带与不带知识库的差值；案例只有十来个时不下平均结论，嫌疑文档只是线索，不自动改任何文档。"}
 
 
-FREEZE_MIN_TRIGGERS = 20      # 单库触发少于此数时冻结触发词调参（kb-20261213-009 第四节）
-OBSERVE_MIN_DAYS = 90         # 冷门文档观察期（kb-20261213-010 第五节）
+FREEZE_MIN_TRIGGERS = 20      # 单库触发少于此数时冻结触发词调参（样本太少，调了也测不出好坏）
+OBSERVE_MIN_DAYS = 90         # 冷门文档观察期（冷启动期不淘汰冷门文档）
 OBSERVE_MIN_SEARCHES = 150
 TRIAGE_MIN_DAYS = 180
 TRIAGE_MIN_SEARCHES = 300
-EVIDENCE_DOCS = [
-    {"kb_id": "kb-20261213-006", "topic": "检索评测：小样本统计、黄金题出题、隐式信号、防 Goodhart"},
-    {"kb_id": "kb-20261213-007", "topic": "元认知怎么按条修订而不越改越差"},
-    {"kb_id": "kb-20261213-008", "topic": "自动生效写入还缺哪些护栏"},
-    {"kb_id": "kb-20261213-009", "topic": "路由钩子与“点名未用”的四类根因"},
-    {"kb_id": "kb-20261213-010", "topic": "生命周期、观察期与冷门文档诊断"},
-    {"kb_id": "kb-20261214-003", "topic": "飞轮燃料与信号权重、起源案例配对回放、规则硬化阶梯、换模型时淘汰旧补丁"},
-    {"kb_id": "kb-20261216-001", "topic": "知识库有没有让任务变好：配对回放、负增益优先、单人规模测不出什么"},
-    {"kb_id": "kb-20261216-002", "topic": "二手调研怎么核实：出处存在性、存在不等于支持、假独立"},
-    {"kb_id": "kb-20261216-003", "topic": "摩擦四分诊断、独立证据怎么数、新增规则的证据闸门、有用只认回放、条目预算"},
-    {"kb_id": "kb-20261216-004", "topic": "规则放在哪才会被照做：程序强制、动作发生点、常驻越短越好、仲裁条款"},
-    {"kb_id": "kb-20261216-005", "topic": "情景记忆怎么巩固成知识：部分迁移、结构门槛、常见失真"},
-]
+# 修订依据（证据文档）不再写死：按角色解析，见 evidence_docs() 与 lib/kb_roles.py。
 
 
 def _observation_phase(conn) -> dict:
@@ -4555,7 +4628,7 @@ def _observation_phase(conn) -> dict:
 
 
 def _classify_unused_probes(noisy: list[dict], rows: list[dict]) -> dict:
-    """“钩子点名了但 Agent 没用”按行为代理初分（kb-20261213-009 第三节）：
+    """“钩子点名了但 Agent 没用”按行为代理初分：
     - redundant：点名前 60 分钟内 Agent 已查过 / 读过同一个库 → 合法冗余，不惩罚钩子；
     - missed_lookup：点名后 30 分钟内 Agent 又去查了同一个库 → 疑似 AI 漏查，改提示而不是收紧触发；
     - undetermined：其余，真误报与漏查都有可能，留待样本够了再判。"""
@@ -4596,9 +4669,11 @@ def meta_review(days: int = 30) -> dict:
     proposals = [r for r in rows if r.get("action") == "propose"]
     accepts = [r for r in rows if r.get("action") == "accept"]
     rejects = [r for r in rows if r.get("action") == "reject"]
-    # 2) 是否先读了说明书：提案所在 check_id 有没有读 kb-meta-003
-    guide_reads = {r.get("check_id") for r in rows if r.get("action") == "kb_read" and r.get("kb_id") == "kb-meta-003" and r.get("check_id")}
-    prop_with_cid = [r for r in proposals if r.get("check_id")]
+    # 2) 是否先读了说明书：提案所在 check_id 有没有读说明书（按角色解析；没有说明书时不统计）
+    rl = roles(cfg)
+    g = rl.get("guide")
+    guide_reads = {r.get("check_id") for r in rows if g and r.get("action") == "kb_read" and _is_guide_read(r, g) and r.get("check_id")}
+    prop_with_cid = [r for r in proposals if r.get("check_id")] if g else []
     guide_compliance = (sum(1 for r in prop_with_cid if r["check_id"] in guide_reads) / len(prop_with_cid)) if prop_with_cid else None
     # 3) 读取质量：零结果查询（内容缺口）
     searches = [r for r in rows if r.get("kind") == "search" and agent(r)]
@@ -4633,14 +4708,11 @@ def meta_review(days: int = 30) -> dict:
     trend = [{"at": g.get("at"), "hit_at_1": g.get("hit_at_1"), "mrr": g.get("mrr")} for g in golden[-5:]]
     # 6) 元认知文档本身：存在吗、多久没更新
     metas = []
-    for d in META_DOCS:
+    for d in rl.get("meta_docs") or []:
         m = next((x for x in cfg["mounts"] if x["id"] == d["mount"]), None)
         if not m:
             continue
         rel = d.get("path")
-        if d.get("kb_id"):
-            row = conn.execute("SELECT rel FROM docs WHERE kb_id=?", (d["kb_id"],)).fetchone()
-            rel = row[0] if row else rel
         full = Path(m["path"]).expanduser() / rel if rel else None
         age = int((time.time() - full.stat().st_mtime) / 86400) if full and full.exists() else None
         metas.append({**d, "path": rel, "exists": bool(full and full.exists()), "days_since_change": age})
@@ -4843,14 +4915,20 @@ def meta_review(days: int = 30) -> dict:
         "paired_replay": paired,
         "doc_usage": _gov_signals(days),
         "zero_triage": _gov_zero_triage(days),
-        "evidence_docs": EVIDENCE_DOCS,
-        "how_to_revise": ("据此修订元认知时：先 kb_read 目标文档和《RSI 防退化与跨模型演进通则》（kb-20261213-004），"
+        "roles": rl,
+        "missing_roles": rl.get("missing") or [],
+        "evidence_docs": [{"kb_id": e["kb_id"], "topic": e["topic"]} for e in rl.get("evidence_docs") or []],
+        "how_to_revise": ("据此修订元认知时：先 kb_read 目标文档"
+                          + (f"和《{rl['anti_regression']['title']}》（{rl['anti_regression'].get('kb_id') or rl['anti_regression']['path']}），"
+                             if rl.get("anti_regression") else "（主库里还没有防退化通则，见 missing_roles），")
+                          + 
                           "信号攒够门槛时系统会自动复盘（lib/kb_auto_reflect.py）：自动起草按条补丁、交另一家模型互审、过机械闸门后直接生效，人只保留撤销；"
                           "你在对话里按用户要求复盘时同样直接用 kb_propose 提，不需要等人审，也可以改为让系统立即跑一次（kb-auto-reflect.py run --force，同一套起草、异家族互审、闸门）；"
                           "有起源案例的条目再用 meta-replay.py 做“无补丁 / 有补丁”各 3 次对照；"
-                          "并按议题读 evidence_docs 里对应的调研依据（评测 006、按条修订 007、写入护栏 008、钩子 009、生命周期与冷门 010、燃料回放与硬化 kb-20261214-003、因果度量 kb-20261216-001、调研核实 002、信号归因与证据闸门 003、规则放在哪 004、记忆巩固 005）；"
+                          "并按议题读 evidence_docs 里对应的调研依据（每项带 topic）；"
                           "已编号的元认知文档（[g-..]/[r-..]）只能用 kb_propose 的 ops 按条修订（ADD/NARROW/MERGE/DEPRECATE，每批 ≤3 条；新增要过证据闸门，条目到上限后进一条必须退一条），body 写修订理由，target_kb_id 填目标 kb_id，sources 写明依据的信号；只基于单一信号的修改标为候选、不升格；"
-                          "不放宽已有门禁；改完重跑黄金题集，命中率不得下降。ComfyUI 的 16 号规范按 CV skill 流程修订。"),
+                          "不放宽已有门禁；改完重跑黄金题集，命中率不得下降。"
+                          + "".join(f"《{d['title']}》属于 {d['mount']}，按该库自己的流程修订。" for d in rl.get("meta_docs") or [] if d.get("revise") == "own_process")),
     }
 
 
@@ -4981,6 +5059,126 @@ ACTIONS = {
 }
 
 
+# --------------------------------------------------------------------------- 起步主库（新用户从零开始）
+
+STARTER_DIR = Path(__file__).resolve().parent.parent / "kb-starter"
+STARTER_LANGS = ("zh", "en")
+STARTER_EXCLUDE = [".git/**", ".obsidian/**", "node_modules/**", "**/.DS_Store"]
+
+
+def _starter_files(lang: str) -> list[str]:
+    base = STARTER_DIR / lang
+    return sorted(str(p.relative_to(base)) for p in base.rglob("*") if p.is_file() and p.name != ".DS_Store")
+
+
+def _slug_mount_id(name: str, taken: set) -> str:
+    base = re.sub(r"[^a-z0-9_-]+", "-", name.lower()).strip("-_")[:30]
+    if len(base) < 2 or not re.fullmatch(r"[a-z0-9][a-z0-9_-]{1,40}", base):
+        base = "my-kb"
+    mid, n = base, 2
+    while mid in taken:
+        mid, n = f"{base}-{n}", n + 1
+    return mid
+
+
+def init_starter(path: str, lang: str = "zh", mount_id: str | None = None, name: str | None = None,
+                 host: str = "console", index: bool = True) -> dict:
+    """在指定目录生成起步主库并登记为挂载点。幂等：已有的文件一个不覆盖，只补缺并报告。
+
+    生成：目录骨架（meta/ wiki/ raw/ inbox/）、AGENTS.md、总索引、起步版《沉淀与提炼说明书》与《防退化通则》
+    （frontmatter 带 kb_role，角色解析靠它找到这两份）、git init 与一次提交；配置里登记挂载点（已有主库时登记为参考库），
+    回归题集为空时补起步样例题，最后建一次索引。
+    """
+    if lang not in STARTER_LANGS:
+        return {"ok": False, "error": f"bad_lang:{lang}（只支持 {' / '.join(STARTER_LANGS)}）"}
+    if not str(path or "").strip():
+        return {"ok": False, "error": "path_required:请给出主库目录"}
+    if not (STARTER_DIR / lang).is_dir():
+        return {"ok": False, "error": f"starter_missing:找不到起步模板 {STARTER_DIR / lang}"}
+    target = Path(str(path)).expanduser().resolve()
+    if target == STATE_ROOT.resolve() or STATE_ROOT.resolve() in target.parents:
+        return {"ok": False, "error": "path_inside_state_root:主库不能放在 EP 状态目录里"}
+    if target.exists() and not target.is_dir():
+        return {"ok": False, "error": f"not_a_directory:{target}"}
+    target.mkdir(parents=True, exist_ok=True)
+    created, skipped = [], []
+    for rel in _starter_files(lang):
+        dst = target / rel
+        if dst.exists():
+            skipped.append(rel)
+            continue
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(STARTER_DIR / lang / rel, dst)
+        created.append(rel)
+    git_note = ""
+    if not (target / ".git").exists():
+        res = _git(str(target), "init", "-q")
+        git_note = "git init" if res.returncode == 0 else f"git init 失败：{res.stderr.strip()[:200]}"
+    commit = ""
+    if created and (target / ".git").exists():
+        ident = {}
+        if not _git(str(target), "config", "user.name").stdout.strip():
+            ident = {"GIT_AUTHOR_NAME": "EP", "GIT_AUTHOR_EMAIL": "ep@localhost", "GIT_COMMITTER_NAME": "EP", "GIT_COMMITTER_EMAIL": "ep@localhost"}
+        _git(str(target), "add", "--", *created)
+        res = _git(str(target), "commit", "-q", "-m", "kb(init): starter skeleton (curation guide, anti-regression rules)",
+                   "--", *created, env_extra={**ident, CONTROL_UNLOCK_ENV: "1"})
+        commit = _git(str(target), "rev-parse", "--short", "HEAD").stdout.strip() if res.returncode == 0 else ""
+        if res.returncode != 0:
+            git_note = (git_note + "；" if git_note else "") + f"提交失败：{(res.stdout + res.stderr).strip()[:200]}"
+    cfg = load_config()
+    existing = next((m for m in cfg.get("mounts") or [] if Path(str(m.get("path") or "")).expanduser().resolve() == target), None)
+    config_changed = False
+    if existing:
+        mid = existing["id"]
+    else:
+        taken = {m.get("id") for m in cfg.get("mounts") or []}
+        mid = mount_id or _slug_mount_id(target.name, taken)
+        if mid in taken:
+            return {"ok": False, "error": f"mount_id_taken:{mid}", "created": created, "skipped": skipped}
+        has_primary = any(m.get("role") == "primary" for m in cfg.get("mounts") or [])
+        guide_rel = next((r for r in _starter_files(lang) if r.startswith("meta/") and "kb_role: guide" in (STARTER_DIR / lang / r).read_text(encoding="utf-8", errors="ignore")[:600]), "")
+        mount = {"id": mid, "name": name or target.name, "path": str(target), "role": "reference" if has_primary else "primary",
+                 "enabled": True, "include": ["**/*.md"], "exclude": list(STARTER_EXCLUDE), "readonly_dirs": [], "health_cmd": "",
+                 "rules_docs": [r for r in ("AGENTS.md", guide_rel) if r], "skill": "", "native_search": "",
+                 "write_mode": "inbox_review", "triggers": [], "write_note": ""}
+        res = config_set({"mounts": list(cfg.get("mounts") or []) + [mount]}, host=host)
+        if not res.get("ok"):
+            return {"ok": False, "error": "config_invalid:" + "；".join(res.get("errors") or []), "created": created, "skipped": skipped}
+        config_changed = True
+    golden_added = 0
+    if not _golden():
+        try:
+            cases = json.loads((STARTER_DIR / "golden-starter.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            cases = []
+        for c in cases:
+            if c.get("lang") != lang or not all((target / e).is_file() for e in c.get("expect") or []):
+                continue
+            golden_save(c["query"], [{"mount": mid, "path": e} for e in c["expect"]], note=c.get("note") or "",
+                        split=c.get("split") or "dev", stratum=c.get("stratum") or "")
+            golden_added += 1
+    _kb_roles.clear_cache()
+    idx = None
+    if index:
+        try:
+            idx = index_build(mid)
+        except Exception as error:  # 索引失败不影响建库：下次检索会自动刷新
+            idx = {"error": str(error)}
+    audit("config", "init_starter", host=host, mount=mid, path=str(target), lang=lang, created=len(created), skipped=len(skipped))
+    rl = roles()
+    return {"ok": True, "path": str(target), "mount": mid, "lang": lang, "created": created, "skipped": skipped,
+            "git": git_note or "已是 Git 仓库", "commit": commit or None, "config_changed": config_changed,
+            "golden_added": golden_added, "index": idx, "missing_roles": rl.get("missing") or [],
+            "next": ["在任意 AI 对话里说“把这个沉淀进知识库”，AI 会先读说明书再用 kb_propose 写入（自动生效、可撤销）。",
+                     "控制台「知识库」页可以浏览、搜索、撤销；「飞轮与元认知」页看摩擦信号与自动复盘。",
+                     "想挂更多已有的 Markdown 库，在控制台「知识库 → 设置」里添加参考库。"]}
+
+
+ACTIONS.update({"roles": lambda: roles(), "onboarding": onboarding, "init_starter": init_starter})
+
+NO_MOUNT_HINT = "还没有挂载任何知识库。运行 `ep kb-init <目录>` 生成起步主库，或在控制台「知识库 → 设置」里添加挂载点。"
+
+
 def dispatch(action: str, args: dict | None = None) -> dict:
     fn = ACTIONS.get(action)
     if not fn:
@@ -4990,6 +5188,8 @@ def dispatch(action: str, args: dict | None = None) -> dict:
     except TypeError as error:
         return {"ok": False, "error": f"bad_arguments:{error}"}
     except ValueError as error:
+        if str(error) == "no_mount_configured":  # 空库：给出起步指引，而不是一个让人看不懂的错误
+            return {"ok": False, "error": "no_mount_configured", "empty": True, "hint": NO_MOUNT_HINT}
         return {"ok": False, "error": str(error)}
 
 

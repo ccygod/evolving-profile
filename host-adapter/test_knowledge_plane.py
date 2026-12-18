@@ -17,6 +17,16 @@ def _git(root, *args):
     return subprocess.run(["git", "-c", "core.quotePath=false", "-C", str(root), *args], capture_output=True, text=True, check=True)
 
 
+
+GUIDE_DOC = ("---\nid: kb-meta-801\ntype: rule\nstatus: active\nkb_role: guide\nsources: []\n---\n# 沉淀与提炼说明书\n\n"
+             "- [g-01] 先查现状再决定融合还是新建。\n- [g-02] 不写隐私与密钥。\n")
+
+
+def write_guide(vault):
+    """在测试库里放一份按角色标注的说明书（虚构编号），角色解析靠 frontmatter 的 kb_role 找到它。"""
+    (vault / "meta").mkdir(parents=True, exist_ok=True)
+    (vault / "meta/沉淀与提炼说明书.md").write_text(GUIDE_DOC, encoding="utf-8")
+
 class KnowledgePlaneTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -162,14 +172,18 @@ class KnowledgePlaneTest(unittest.TestCase):
         quiet = self.kp.hook_probe("你好", check_id="c1")
         self.assertEqual(quiet["triggered"], [])
         self.assertIn("EP 知识库", quiet["text"])
+        no_guide = self.kp.hook_probe("把这次讲课方法沉淀到知识库", check_id="c0")
+        self.assertIn("主库里还没有说明书", no_guide["text"])  # 解析不到说明书时不指向不存在的文档
+        write_guide(self.vault)
         hit = self.kp.hook_probe("把这次讲课方法沉淀到知识库", check_id="c2")
         self.assertEqual(hit["triggered"], ["tv"])
         self.assertTrue(hit["sediment"])
         self.assertIn("wiki/讲课方法.md", hit["text"])
-        self.assertIn("kb-meta-003", hit["text"])
+        self.assertIn("kb-meta-801", hit["text"])
         self.assertIn("按库内流程写回", hit["text"])
 
     def test_meta_review_flags_rejects_and_guide_compliance(self):
+        write_guide(self.vault)
         res = self.kp.propose("一条规则", "内容足够长的一条规则正文。", host="claude", check_id="c9")
         self.kp.review_reject(res["path"], reason="与已有文档重复")
         r = self.kp.meta_review(days=30)
@@ -417,7 +431,7 @@ class KnowledgePlaneTest(unittest.TestCase):
     def test_rule_ledger_labels_and_replay_cases(self):
         (self.vault / "meta").mkdir(exist_ok=True)
         (self.vault / "meta/说明书.md").write_text(
-            "---\nid: kb-meta-003\ntype: method\nstatus: active\nsources: []\n---\n# 说明书\n\n- [g-01] 先查再写。\n- [g-38] 讲解前先读调研。\n\n## 历史\n\n- [g-99] 已停用。\n",
+            "---\nid: kb-meta-803\ntype: method\nstatus: active\nsources: []\n---\n# 说明书\n\n- [g-01] 先查再写。\n- [g-38] 讲解前先读调研。\n\n## 历史\n\n- [g-99] 已停用。\n",
             encoding="utf-8")
         _git(self.vault, "add", "-A"); _git(self.vault, "commit", "-qm", "meta")
         self.kp.index_build(full=True, vectors=False)
@@ -535,11 +549,13 @@ class FailureSignalTest(unittest.TestCase):
         self.assertEqual((self.vault / "wiki/讲课方法.md").read_bytes(), before)  # 原文件一个字节不动
 
     def test_propose_reminds_when_guide_not_read(self):
+        self.assertNotIn("reminder", self.kp.propose("新方法零", "没有说明书时不提醒先读说明书的正文。", host="claude", check_id="p0"))
+        write_guide(self.vault)
         r = self.kp.propose("新方法甲", "正文内容足够长的一段说明文字。", host="claude", check_id="p1")
         self.assertTrue(r["ok"], r)
         self.assertIn("没有读《沉淀与提炼说明书》", r["reminder"])
         self.assertIn("kb_note", r["self_check"])
-        self.kp.audit("read", "kb_read", host="claude-desktop", kb_id="kb-meta-003", check_id="p2")
+        self.kp.audit("read", "kb_read", host="claude-desktop", kb_id="kb-meta-801", check_id="p2")
         r2 = self.kp.propose("新方法乙", "另一段足够长的正文说明文字。", host="claude", check_id="p3")
         self.assertNotIn("reminder", r2)  # 同一宿主 6 小时内读过
         self.assertIn("next_step", self.kp.search("经验库退化", record=False))
@@ -813,7 +829,7 @@ class EvidenceGateTest(unittest.TestCase):
         self.assertIn("规则有错或过时", sug)
 
     def test_ledger_reads_replay_verdicts(self):
-        (self.vault / "wiki/元规则.md").write_text("---\nid: kb-meta-003\ntype: rule\nstatus: active\n---\n# 说明书\n\n- [g-01] 甲。\n- [g-02] 乙。\n", encoding="utf-8")
+        (self.vault / "wiki/元规则.md").write_text("---\nid: kb-meta-803\ntype: rule\nstatus: active\n---\n# 说明书\n\n- [g-01] 甲。\n- [g-02] 乙。\n", encoding="utf-8")
         _git(self.vault, "add", "-A"); _git(self.vault, "commit", "-qm", "guide")
         self.kp.index_build(full=True, vectors=False)
         for rid in ("g-01", "g-02"):

@@ -9,6 +9,8 @@
   ep ledger [--action read|stale_refs] [--days N]            知识库规则台账（kb_ledger）
   ep reflect [--days N]                                      知识库反思报告（kb_reflect）
   ep kb-status                                               知识库状态（kb_status）
+  ep kb-roles [--json]                                       只读：按角色解析出的说明书、防退化通则、证据文档与缺什么
+  ep kb-init <目录> [--lang zh|en] [--id ID] [--name 名字]     在空目录生成起步主库并登记（幂等：已有文件不覆盖，只补缺）
   ep surface                                                 当前宿主的工具暴露方式（legacy/both/facade）与来源
   ep tools [--mode legacy|both|facade] [--governed]          列出该暴露方式下的工具与占用估算
   ep kb …          -> kb-governance.py          ep mechanisms … -> mechanism-registry.py
@@ -147,6 +149,49 @@ def cmd_kb_status(ns):
     print(json.dumps(_kb("kb_status", {}), ensure_ascii=False, indent=2, default=str))
 
 
+def cmd_kb_roles(ns):
+    _setup_path()
+    from lib import knowledge_plane as kp
+    rl = kp.roles()
+    if ns.json:
+        print(json.dumps(rl, ensure_ascii=False, indent=2, default=str))
+        return 0
+    prim = rl.get("primary")
+    print(f"主库：{prim['name']}（{prim['id']}）" if prim else "主库：无")
+    for key, label in (("guide", "说明书"), ("anti_regression", "防退化通则")):
+        d = rl.get(key)
+        print(f"{label}：{d['mount']}:{d['path']} {d.get('kb_id') or ''}（来源 {d['source']}）" if d else f"{label}：未解析到")
+    for d in rl.get("meta_docs") or []:
+        if d.get("key") not in ("guide", "anti_regression"):
+            print(f"其他元认知文档：{d['mount']}:{d['path']}（{d['role']}）")
+    print(f"证据文档 {len(rl.get('evidence_docs') or [])} 篇：" + "、".join(e["kb_id"] for e in rl.get("evidence_docs") or []))
+    for m in rl.get("missing") or []:
+        print(f"缺：{m['why']}——{m['fix']}")
+    return 0
+
+
+def cmd_kb_init(ns):
+    _setup_path()
+    from lib import knowledge_plane as kp
+    res = kp.init_starter(ns.path, lang=ns.lang, mount_id=ns.id, name=ns.name, host="cli", index=not ns.no_index)
+    if ns.json:
+        print(json.dumps(res, ensure_ascii=False, indent=2, default=str))
+        return 0 if res.get("ok") else 1
+    if not res.get("ok"):
+        print(f"初始化失败：{res.get('error')}")
+        return 1
+    print(f"主库：{res['path']}（挂载点 {res['mount']}，{'已登记进配置' if res['config_changed'] else '配置里已有，未改'}）")
+    print(f"新建 {len(res['created'])} 个文件，跳过已存在的 {len(res['skipped'])} 个" + (f"：{', '.join(res['skipped'][:8])}" if res["skipped"] else ""))
+    print(f"Git：{res['git']}" + (f"，提交 {res['commit']}" if res.get("commit") else ""))
+    if res.get("golden_added"):
+        print(f"回归题：补了 {res['golden_added']} 道起步样例")
+    for m in res.get("missing_roles") or []:
+        print(f"注意：{m['why']}——{m['fix']}")
+    for line in res.get("next") or []:
+        print(f"下一步：{line}")
+    return 0
+
+
 def cmd_surface(ns):
     _setup_path()
     from lib.tool_facade_surface import resolve_surface
@@ -190,6 +235,12 @@ def build_parser():
     p = sub.add_parser("reflect", help="知识库反思报告（原 kb_reflect）"); p.add_argument("--days", type=int, default=30)
     p.set_defaults(fn=cmd_reflect)
     p = sub.add_parser("kb-status", help="知识库状态（原 kb_status）"); p.set_defaults(fn=cmd_kb_status)
+    p = sub.add_parser("kb-roles", help="只读：按角色解析出的元认知文档"); p.add_argument("--json", action="store_true")
+    p.set_defaults(fn=cmd_kb_roles)
+    p = sub.add_parser("kb-init", help="在空目录生成起步主库并登记为挂载点（幂等）")
+    p.add_argument("path"); p.add_argument("--lang", default="zh", choices=["zh", "en"]); p.add_argument("--id"); p.add_argument("--name")
+    p.add_argument("--no-index", action="store_true", help="先不建索引（下次检索时自动刷新）"); p.add_argument("--json", action="store_true")
+    p.set_defaults(fn=cmd_kb_init)
     p = sub.add_parser("surface", help="当前宿主的工具暴露方式"); p.set_defaults(fn=cmd_surface)
     p = sub.add_parser("tools", help="列出工具与占用估算")
     p.add_argument("--mode", choices=["legacy", "both", "facade"]); p.add_argument("--governed", action="store_true")
@@ -211,8 +262,8 @@ def main(argv=None):
     if not getattr(ns, "fn", None):
         parser.print_help()
         return 0
-    ns.fn(ns)
-    return 0
+    rc = ns.fn(ns)
+    return rc if isinstance(rc, int) else 0
 
 
 if __name__ == "__main__":

@@ -177,7 +177,7 @@ def _sid(*parts) -> str:
 
 def build_session(events) -> dict:
     """把一个文件的归一化事件切成轮次。轮 = 一条真实用户发言 + 其后的助手与工具事件。"""
-    from friction_rules import INJECTED_PREFIX, AUTOMATED_TURN_RE, own_words, _automated
+    from friction_rules import INJECTED_PREFIX, AUTOMATED_TURN_RE, own_words, _automated, is_automated_turn
     turns: list[dict] = []
     pre: list[dict] = []
     session = {"session_id": None, "host": None, "cwd": None, "source": None, "turns": turns}
@@ -189,7 +189,7 @@ def build_session(events) -> dict:
         et = ev.get("event_type")
         if et == "user_message":
             raw = str(ev.get("body") or "")
-            if raw.lstrip().startswith(INJECTED_PREFIX) or AUTOMATED_TURN_RE.match(raw):
+            if is_automated_turn(raw):
                 continue
             words, pasted = own_words(raw)
             if not words:

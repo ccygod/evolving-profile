@@ -238,7 +238,7 @@ def detect_flip_flops(history: dict[str, list[tuple[str, str]]]) -> list[dict]:
 
 
 def git_patch_history(root: Path, rel: str, limit: int = 60) -> dict:
-    """读个人知识库里一份规则文档的提交历史（只读）：补丁提交时间 + 每条规则逐版本的正文。
+    """读主库里一份规则文档的提交历史（只读）：补丁提交时间 + 每条规则逐版本的正文。
     返回 {"commits": [{commit, at, subject}], "versions": {rule: [(at, text)]}}，时间升序。"""
     def git(*a):
         return subprocess.run(["git", "-c", "core.quotePath=false", "-C", str(root), *a], capture_output=True, text=True)

@@ -84,7 +84,7 @@ class CorrectionRuleTest(unittest.TestCase):
     def test_relevance_needs_the_library_named_by_the_user(self):
         self.assertTrue(mf.kb_related("你怎么没查知识库", "跟我说说样例题库"))
         self.assertFalse(mf.kb_related("这个说明书写得不对", "帮我写方案"))                     # 弱词，不在库目录里
-        self.assertTrue(mf.kb_related("这次沉淀得不对", "", "/kb/个人知识库/wiki", ("/kb/个人知识库",)))
+        self.assertTrue(mf.kb_related("这次沉淀得不对", "", "/kb/示例库/wiki", ("/kb/示例库",)))
         self.assertFalse(mf.kb_related("你这知识库怎么还没更新啊", "现在 Foo-9 都出了"))            # 指模型自己的知识
         self.assertFalse(mf.kb_related("不对", "给学生搭一个知识库要多少钱"))                     # 给客户做的产品
 
@@ -146,6 +146,7 @@ class MiningTest(unittest.TestCase):
 
     def test_diagnosis_looks_only_at_request_and_answer(self):
         births = {"g-04": "2026-12-13", "g-07": "2026-12-13", "g-12": "2026-12-13"}
+        mf.set_rule_hints([(["g-04", "g-07", "g-12"], mf.TOPIC_HINTS[0])])  # 条目线索由各库自己的说明书派生，这里用虚构编号
         d = mf.diagnose("查一下知识库里有没有讲 RAG 的", "RAG 是检索增强生成。", "2026-12-14", births)
         self.assertEqual(d["diagnosis"], "not_followed")
         self.assertIn("g-04", d["rules"])
@@ -263,3 +264,30 @@ class WriteTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class AgentEnvelopeTest(unittest.TestCase):
+    """子代理交回报告的信封不是用户发言（整条只有信封的回合不算；信封外的用户原话照常保留）。"""
+
+    def setUp(self):
+        import friction_rules
+        self.fr = friction_rules
+
+    def test_envelope_only_turn_is_automated(self):
+        turn = '<agent-message from="a1b2c3">\n[Subagent hand-back] 不对，你没有读说明书，重来。\n</agent-message>'
+        self.assertTrue(self.fr.is_automated_turn(turn))
+        self.assertEqual(self.fr.own_words(turn)[0], "")
+
+    def test_envelope_with_system_reminder_still_automated(self):
+        turn = '<system-reminder>x</system-reminder>\n<agent-message from="z">不对，重来</agent-message>\n'
+        self.assertTrue(self.fr.is_automated_turn(turn))
+
+    def test_user_words_outside_envelope_kept(self):
+        turn = '<agent-message from="z">报告：已完成。</agent-message>\n不对，你没有按说明书来'
+        self.assertFalse(self.fr.is_automated_turn(turn))
+        words, _ = self.fr.own_words(turn)
+        self.assertIn("不对", words)
+        self.assertNotIn("报告", words)
+
+    def test_plain_user_turn_not_automated(self):
+        self.assertFalse(self.fr.is_automated_turn("不对，你没有读说明书"))

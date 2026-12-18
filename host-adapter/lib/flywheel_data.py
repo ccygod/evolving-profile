@@ -1,7 +1,7 @@
 """飞轮层的只读数据装载：规则台账、现行条目、回放案例、kb_note、回放结果、黄金题。
 
 只用文件读取与 git 只读命令；不打开知识平面的索引库（那个会建表写 WAL），不写任何东西。
-KB 根目录与状态目录由调用方传入，测试里用临时目录。
+KB 根目录与状态目录由调用方传入，测试里用临时目录。元认知文档按角色解析（lib/kb_roles.py），不写死编号。
 """
 from __future__ import annotations
 
@@ -18,14 +18,44 @@ except ImportError:
 LEDGER_REL = "meta/规则台账.json"
 CASES_REL = "meta/回放案例.jsonl"
 NOTES_REL = "meta/元认知待改进.jsonl"
-# 现行元认知文档（与 knowledge_plane.META_DOCS 里个人知识库那两份一致；领域库的另按各自流程）
-META_KB_IDS = ("kb-meta-003", "kb-20261213-004")
+
+
+def _roles_mod():
+    try:
+        from . import kb_roles  # type: ignore
+    except ImportError:
+        import kb_roles  # type: ignore
+    return kb_roles
+
+
+def _read_cfg(state_root: Path) -> dict:
+    try:
+        return json.loads((Path(state_root) / "knowledge-plane" / "config.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def meta_kb_ids(root: Path, cfg: dict | None = None) -> list[str]:
+    """现行元认知文档（主库里会被按条修订的说明书、防退化通则）的编号，按角色解析（见 kb_roles）。
+
+    cfg 的主库就是 root 时用完整配置（含 roles 覆写）；否则只按 root 里的 frontmatter / 约定解析。"""
+    root = Path(root).expanduser().resolve()
+    kr = _roles_mod()
+    use = None
+    if cfg:
+        prim = kr.primary_mount(cfg)
+        if prim and Path(str(prim["path"])).expanduser().resolve() == root:
+            use = cfg
+    use = use or {"mounts": [{"id": "kb", "name": root.name, "path": str(root), "role": "primary", "enabled": True}]}
+    return kr.meta_kb_ids(kr.resolve(use))
 
 
 def kb_root_from_config(state_root: Path) -> Path:
-    cfg = json.loads((Path(state_root) / "knowledge-plane" / "config.json").read_text(encoding="utf-8"))
-    mount = next((m for m in cfg["mounts"] if m.get("id") == "personal-kb"), cfg["mounts"][0])
-    return Path(mount["path"]).expanduser()
+    cfg = _read_cfg(state_root)
+    prim = _roles_mod().primary_mount(cfg) if cfg else None
+    if not prim:
+        raise FileNotFoundError("还没有挂载主库：运行 `ep kb-init <目录>` 生成起步主库，或用 --kb-root 指定")
+    return Path(prim["path"]).expanduser()
 
 
 def load_ledger(root: Path) -> dict:
@@ -35,8 +65,10 @@ def load_ledger(root: Path) -> dict:
         return {}
 
 
-def load_rule_docs(root: Path, kb_ids=META_KB_IDS) -> dict:
-    """{kb_id: {"rel": 相对路径, "rules": {编号: 正文}, "text": 全文}}。"""
+def load_rule_docs(root: Path, kb_ids=None, cfg: dict | None = None) -> dict:
+    """{kb_id: {"rel": 相对路径, "rules": {编号: 正文}, "text": 全文}}。kb_ids 省略时按角色解析主库的元认知文档。"""
+    if kb_ids is None:
+        kb_ids = meta_kb_ids(root, cfg)
     out = {}
     for kid in kb_ids:
         f = find_doc(root, kid)
@@ -70,7 +102,7 @@ def handled_note_ids(root: Path) -> set[str]:
 def load_world(state_root: Path, root: Path | None = None) -> dict:
     state_root = Path(state_root)
     root = Path(root) if root else kb_root_from_config(state_root)
-    docs = load_rule_docs(root)
+    docs = load_rule_docs(root, cfg=_read_cfg(state_root))
     rules = {}
     for kid, d in docs.items():
         for rid, text in d["rules"].items():

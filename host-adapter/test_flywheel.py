@@ -551,9 +551,9 @@ class LedgerIntegrationTest(unittest.TestCase):
         cfg["mounts"] = [{"id": "tv", "name": "tv", "path": str(self.vault), "role": "primary", "enabled": True,
                           "include": ["**/*.md"], "exclude": [], "readonly_dirs": ["raw/"], "health_cmd": ""}]
         cfg["retrieval"]["vector_enabled"] = False
+        cfg["roles"] = {"guide": {"mount": "tv", "kb_id": "kb-meta-901"}}  # 按角色登记（配置优先于约定）
         self.assertTrue(self.kp.config_set(cfg)["ok"])
         self.kp.index_build(full=True, vectors=False)
-        self.kp.META_DOCS[:] = [{"kb_id": "kb-meta-901", "mount": "tv", "role": "测试"}]
 
     def tearDown(self):
         os.environ.pop("EVOLVING_PROFILE_STATE_ROOT", None)

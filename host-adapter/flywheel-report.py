@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """飞轮只读体检（EP 7.0.0 工作流 J）：对真实数据一次算出 J1 J2 J3 J6 J9 J10 J12 J13 的现状。
 
-  flywheel-report.py [--state-root ~/.evolving-profile] [--kb-root 个人知识库路径] [--days 30] [--json] [--out 文件]
+  flywheel-report.py [--state-root ~/.evolving-profile] [--kb-root 主库路径] [--days 30] [--json] [--out 文件]
 
 只读：知识库文件、状态目录、结果信号表（只读方式打开）都不写。输出 JSON（默认摘要，--json 全量）。
 需要模型的部分（J6 的“跳步 / 理由错”、J7 注入体检、J5 换模型）这里只给计划和 token 预估，不调用。
