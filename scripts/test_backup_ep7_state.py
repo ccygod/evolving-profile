@@ -149,3 +149,22 @@ def test_top_level_golden_work_files_are_archived_but_scratch_dir_is_not(tmp_pat
     assert "ep/eval/memory-golden/work/draft.py" not in names
     assert bs.permitted_archive_path("ep/eval/memory-golden/candidates-v9.jsonl")
     assert not bs.permitted_archive_path("ep/eval/memory-golden/work/x.json")
+
+
+def test_core_snapshot_and_flat_dir_do_not_duplicate_an_archive_path(tmp_path):
+    """Regression: a BACKUP_FILES entry frozen into the core snapshot is also hit by the flat-dir pass. The duplicate row
+    made the CAS ingest unlink the staged copy and the second ingest fail (the daily backup exited 1)."""
+    import ep_cas
+    state = tmp_path / "state"
+    make_state(state)
+    core = tmp_path / "core"
+    bs.freeze_core(state, core)
+    key = tmp_path / "key"
+    key.write_text("passphrase-for-test\n")
+    key.chmod(0o600)
+    store = ep_cas.Store(tmp_path / "cas", key)
+    out = tmp_path / "out" / "set.cas-set.enc"
+    bs.build(state, tmp_path / "home", out, tmp_path / "out" / "report.json", core_snapshot=core, cas=store)
+    paths = [r["archive_path"] for r in store.read_set(out)["files"]]
+    assert len(paths) == len(set(paths))
+    assert "ep/eval/memory-golden/" + "golden.jsonl" in paths
