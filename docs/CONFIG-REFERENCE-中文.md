@@ -273,6 +273,9 @@ python3 host-adapter/mechanism-registry.py check     # 找"有开关没登记 / 
 | `EVOLVING_PROFILE_TOOL_SURFACE_CONFIG` | 状态根目录下的 `tool-surface.json` | 按宿主选暴露方式的文件路径，如 `{"default": "legacy", "hosts": {"codex": "both"}}` | — |
 | `EVOLVING_PROFILE_TOOL_ROUTER_MODE` | `auto` | `auto`：内部路由器决定 `ep_find` 查哪几类记忆；`all`：不判别，五类主来源全查 | — |
 | `EVOLVING_PROFILE_POST_COMPACT`、`EVOLVING_PROFILE_COMPACT_SEQ` | 由 Claude 桥接设置 | 压缩后第一次提问时设为 `1` 与递增序号；读路径可据此拼交接卡 | 不设：没有压缩后信号 |
+| `EVOLVING_PROFILE_API_LLM_FALLBACK_BREAKER_FAILURES` | `3` | 备用模型成员（第 1 位起）连续失败多少次后跳过一段冷却时间、到期只放一次探测；地址明显是网页的备用成员永远不调用。主模型不受限 | `0` 关闭熔断，备用成员每次轮到都会被尝试 |
+| `EVOLVING_PROFILE_API_LLM_FALLBACK_BREAKER_COOLDOWN_SECONDS` | `600` | 熔断打开后的第一段暂停时长；探测失败每次翻倍，最长 6 小时 | 熔断开启时才读 |
+| `EVOLVING_PROFILE_BACKUP_CATCHUP_WINDOW_MINUTES` | `1200` | 备份脚本 `catchup` 模式：已有比这更新的完整备份集时直接跳过（不写回执） | 用 `daily` 模式则总是备份 |
 | `EVOLVING_PROFILE_AGENT_NAME` | 未设 | 只用于归因的调用方名称（不触发宿主命名空间绑定） | 归因回落到 `unidentified:<入口名>` |
 | `config/trace-retention.json`（状态根目录，可选） | 内置默认 | 覆盖 `scripts/ep-trace-lifecycle.py` 的保留策略：回执轨迹 180 天后压缩（不删）；评测结果保留；worker 运行归档超过 90 天只列删除候选，加 `--enable-delete` 才放行 | 用默认 |
 | `benchmarks/run_7_0.py` | dry-run | 打印命令、API 开关组合与预估词元；只有同时给 `--execute --budget-tokens N --api-started-with 组合` 才会运行，一次一个组合，对独立的 API 实例 | 不运行 |

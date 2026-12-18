@@ -221,6 +221,8 @@ launchctl print "gui/$(id -u)/com.evolving-profile.backup"
 "$HOME/.evolving-profile/bin/evolving-profile-backup.zsh" daily --dry-run
 ```
 
+The installed schedule runs the script in `catchup` mode at 03:25, 11:25 and 19:25: the first slot makes the daily backup, the later slots exit with `{"status":"not_due"}` (and write no receipt) while a complete set younger than 20 hours exists (`EVOLVING_PROFILE_BACKUP_CATCHUP_WINDOW_MINUTES`, default 1200), so a failed or missed run repairs itself the same day. The health watch reports a failed last run as critical until a later run succeeds.
+
 **Flow layout:** use the chain page's gear → Save layout. Geometry is shared in
 this installation's `config/topology-layout.json` under its state root; the badge
 shows the shared revision. Browser origins/ports do not own separate saved
@@ -507,6 +509,9 @@ Installing files is not the same as the running processes using them: a process 
 3. `GET /api/ep7/handoff` shows the last handoff cards from `audit/handoff-card-receipts.jsonl`: one metadata line per card (time, hashed session id, host, source, item and character counts per column, body hash). `EVOLVING_PROFILE_HANDOFF_RECEIPT=0` stops the receipts; `EVOLVING_PROFILE_HANDOFF_RECEIPT_BODY=1` additionally stores the card text (off by default). An empty list after a compaction means the host adapter still runs code from before the receipts.
 4. The `budget_alert` object on `GET /api/ep7/overview` is warn when errors make up more than 20% of today's usage (by tokens, or by calls when errors record zero tokens), critical when the last hour of the logs shows supplier arrears errors (`insufficient_user_quota`, `Arrearage`), and warn on three or more 403s in a row. It lists the reasons, the earliest time and the affected callers; logs are read from the tail only.
 5. Which processes still need a restart after a deploy: resident services pick up code with `launchctl kickstart -k`; MCP adapters hot-reload code inside their fingerprint and only need the host to reconnect for launch-script, env-file and tool-list changes. The ledger bridge (`v6.ledger_bank_bridge`) is started by the daemon as a fresh subprocess on every cycle, so a fix to it applies on the next cycle without restarting the daemon; only the daemon's own code needs a daemon restart.
+
+6. `python3 scripts/ops-config-check.py` (also the `ops-config` step of `release-check.py` and the `ops_config` check of the 20-minute health watch) is read-only and lists: LaunchAgents of EP whose program, script, working directory or environment path is missing or runs through a dated folder (a clean-up of old dated folders would break them); an API env file that sets a key twice with different values; a model base URL (`EVOLVING_PROFILE_API_LLM_<n>_BASE_URL`, `providers.*.base_url` in the runtime settings) that is a documentation page instead of an API address; repository config that differs from the installed copy; documented keys no code reads; untracked files in the repository; a git author e-mail that carries the host name. Every finding has a suggested fix; the check changes nothing.
+7. Fallback model members: the API disables, at start-up and with an error line, a fallback whose base URL is plainly a web page, and skips a fallback that failed three times in a row for 10 minutes (doubling up to 6 hours, then probes it once). `EVOLVING_PROFILE_API_LLM_FALLBACK_BREAKER_FAILURES` (default 3, `0` turns the breaker off) and `EVOLVING_PROFILE_API_LLM_FALLBACK_BREAKER_COOLDOWN_SECONDS` (default 600) tune it. The primary is never gated.
 
 ### Turning on query rewriting
 
