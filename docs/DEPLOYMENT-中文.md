@@ -434,6 +434,7 @@ EP 统一按 Asia/Shanghai 计日（"今天/本周"、预算日切、注入模�
 
 1. `python3 scripts/release-parity.py` 比较源码目录与运行目录的**文件**。
 2. `python3 scripts/process-freshness.py`（或状态服务 `GET /api/ep7/freshness`；总览里带"有 N 个进程未加载最新代码或配置"的计数）比较**进程**：对每个常驻服务（从 LaunchAgents 的 plist 与启动脚本读，不另写清单）和每个存活的 MCP 适配器，拿进程启动时间去比它加载目录里最新的源文件，以及它的启动脚本、source 进来的环境文件和 plist。进程比其中任何一个老，就列为"未生效"，写明哪个文件、新多久、怎么让它生效：服务用 `launchctl kickstart -k "gui/$(id -u)/<标签>"`，适配器用"宿主重连 MCP"。判断是保守的目录级：标"可能"的是依赖目录有变化但该进程不一定导入。`--strict` 在有未生效进程时退出码为 1；`release-check.py` 把它作为 `freshness` 一步（只给 warn，不判失败）。
+   直接从 git 源码仓（而不是运行副本）运行的服务（v6 守护进程与模型路由）会单独列出，并带当前检出的分支与提交，`process-freshness.py`、`/api/ep7/freshness` 与 `release-parity.py` 都报这一项。**约束：**在那份检出里切分支、合并或改文件，下次重启它们就加载新代码，所以在主工作区切分支前先停这两个服务，或改成从副本运行（这些检查不改 LaunchAgent）。
    MCP 适配器按代码指纹热重载（进程启动时间不变，重载记在 `audit/mcp-adapter-reloads.jsonl`），所以分开判断：指纹范围内的代码是"待热重载"，不用操作；指纹范围外的代码、启动脚本与环境文件（原地重载保留环境）、工具清单相关文件（宿主只在连接时取一次工具清单）要等宿主重连才会生效。
 3. `GET /api/ep7/handoff` 显示最近几张交接卡，数据来自 `audit/handoff-card-receipts.jsonl`：每张卡一行元数据（时间、会话 id 哈希、宿主、来源、各栏条数与字符数、正文哈希）。`EVOLVING_PROFILE_HANDOFF_RECEIPT=0` 停止落盘；`EVOLVING_PROFILE_HANDOFF_RECEIPT_BODY=1` 才额外存卡片正文（默认关）。压缩过之后列表仍为空，说明宿主适配器跑的还是没有回执功能的旧代码。
 4. `GET /api/ep7/overview` 里的 `budget_alert`：出错占今日用量超过两成（按词元；出错调用不记词元时按调用数）时为 warn；最近一小时日志出现供应商欠费类错误（`insufficient_user_quota`、`Arrearage`）或连续 3 次以上 403 时为 critical（403 为 warn）。对象里给出原因、最早出现时间与受影响的调用方；日志只读尾部。
@@ -489,13 +490,13 @@ python3 tools/mark_host_generated_sources.py --rollback <清单> --expect-db <�
 cd events
 python3 backfill_is_automated.py                       # dry-run：按宿主、来源、类别计数，只列事件号
 python3 backfill_is_automated.py --host <宿主> ...     # 限定宿主分步做
-python3 backfill_is_automated.py --apply --expect-db <库名> --manifest <清单文件>
+python3 backfill_is_automated.py --apply --expect-db <库名> [--manifest <清单文件>]   # 默认清单：<状态目录>/corrections/events-flag-<UTC 时间>.jsonl
 python3 backfill_is_automated.py --rollback <清单> --expect-db <库名> --apply
 ```
 
 - **dry-run**：只读会话；写完后再跑一次，`would_flag_total` 应为 0。
 - **清单**：每个事件键、宿主、类别、原值，先落盘再提交；分批事务（`--batch-size` 默认 500），可续跑，写入前对加锁后的行重判，不再命中就跳过。
-- **回退**：`--rollback <清单> --apply` 把原值还回去（只处理仍被标记的行）。
+- **回退**：`--rollback <清单> --apply` 把原值还回去，但只还原清单里记录为由该批从 false 改成 true 的行；清单头里的库名与 schema 必须和当前连接一致，否则工具拒绝执行。清单请放在默认的 `<状态目录>/corrections/`：状态服务读这个目录，`/api/ep7/corrections` 会把这一批列出来；注意这个目录还不在备份清单里，请和其他状态文件一并另行备份。
 - **要重算的下游**：交接卡实时查 `NOT is_automated`，回填后立即生效；`ledger-rollout-sync` 对 WorkBuddy 等宿主按 `NOT is_automated` 重写会话文件，字节变了就覆盖，之后若被留存管线当作新版本读取，留意是否重复入库；工作账本与纪要自己按前缀规则判，无需重算。
 - **做不到的**：Antigravity 的"来源不是 USER_EXPLICIT"规则（来源没存）、Claude Code 的"续接摘要前缀必须紧邻压缩边界"（存量事件没有边界信息，按通用规则标）不可由存量重算。
 
