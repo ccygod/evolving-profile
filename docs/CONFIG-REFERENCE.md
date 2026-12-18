@@ -141,6 +141,30 @@ Batch steps of `guidance/preference_backfill.py` (all dry-run by default, `--app
 | `judge_deterministic_first`, `judge_exclude_executor_family`, `judge_rotation_days`, `judge_candidates` | on, on, 7, `["codex-default"]` | Judge discipline: deterministic checks first, judge from a different family than the executor, rotated periodically | — |
 | `niche_profile_enabled`, `coalition_prune_enabled` | off | Switches only; turning them on does nothing (registry entry `flywheel_j11_switches`, unwired; a notice is printed once) | — |
 
+### 7.1 Automatic reflection (`auto_reflect` section of the knowledge-plane `config.json`; absent keys take their defaults; code in `host-adapter/lib/kb_auto_reflect.py`)
+
+When the open friction signals reach the same threshold the console uses for "time to reflect" (5), the system reflects on its own: one model drafts per-entry revisions of the metacognition documents,
+a model from another family reviews them, and patches that pass the evidence gate, the entry budget, the mechanical check (a veto here), secret detection and the pre-commit check take effect directly;
+the golden set is re-run and a drop reverts the revision automatically. Patches the reviewer or a gate rejects do not take effect and are never handed to a person; their signals stay for next time.
+A person only sees the outcome in the console (Flywheel → automatic reflection log) and can undo with one click.
+Triggering reuses existing entry points, no new scheduled job: `inbox_autoapply` checks on the pre-search freshness check, the console badge poll (`host=auto`) and the nightly refresh (`host=schedule`), and starts `host-adapter/kb-auto-reflect.py run` in the background when due.
+Model calls go through the single entry `call_model` (callers `kb_auto_reflect.draft` / `kb_auto_reflect.review`), picked from the runtime-settings provider chain: the reviewer prefers another family, then the same family at another provider; with only one family available the record says "same-family review".
+
+| Name | Default | What it does | If turned off |
+| --- | --- | --- | --- |
+| `enabled` | **on** | Master switch | No threshold check, no process, no model call; reflecting on request still works |
+| `daily_max_runs` / `min_interval_hours` | 2 / 6 | Real runs per day (failures count) and the minimum gap between runs | — |
+| `daily_token_cap` | 150000 | Daily token cap for this mechanism (draft + review), on top of the global budget guard | — |
+| `backoff_base_hours` / `backoff_max_hours` | 1 / 48 | Back-off after a failure: 1, 2, 4 … hours | — |
+| `retry_unchanged_days` | 7 | When the signals are the same as last time and nothing took effect, wait for new signals or this many days | — |
+| `max_batches_per_run` | 2 | Documents revised per run (one batch each, ≤3 ops per batch) | — |
+| `undo_window_hours` | 168 | How long a revision made by automatic reflection can be undone (ordinary proposals keep `write.undo_window_hours`, 24 h). Longer because nobody checks the console daily; the risk is that `git revert` may conflict once the same document was edited later, in which case the undo fails and says so without touching the file | — |
+| `golden_guard` | on | Revert automatically when the golden set (hit@3 count or MRR) drops after the revision | No regression step (other gates unchanged) |
+| `drafter` / `reviewer` | empty | Optional override `{base_url, model, api_key_env}`; otherwise picked from the runtime-settings provider chain | — |
+| `window_days` / `check_interval_minutes` / `lock_stale_minutes` | 30 / 10 / 90 | Signal window, check throttle, stale-lock age | — |
+
+Commands: `kb-auto-reflect.py run --dry-run` (draft and review, print the patches, write nothing), `kb-auto-reflect.py run [--force]` (real run), `due`, `status`, `models`.
+
 ## 8. Utility loop (`config/utility.json`)
 
 | Name | Default | What it does | If turned off |

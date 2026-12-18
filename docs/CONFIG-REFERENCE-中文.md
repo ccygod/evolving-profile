@@ -141,6 +141,29 @@ python3 host-adapter/mechanism-registry.py check     # 找"有开关没登记 / 
 | `judge_deterministic_first`、`judge_exclude_executor_family`、`judge_rotation_days`、`judge_candidates` | 开、开、7、`["codex-default"]` | 裁判纪律：确定性检查优先，裁判与执行模型不同家族，按周期轮换 | — |
 | `niche_profile_enabled`、`coalition_prune_enabled` | 关 | 只留开关，打开无效果（登记表 `flywheel_j11_switches`，未接线；打开时提示一次） | — |
 
+### 7.1 自动复盘（知识平面 `config.json` 的 `auto_reflect` 段；缺省全取默认，代码在 `host-adapter/lib/kb_auto_reflect.py`）
+
+未处理的摩擦信号达到控制台"该复盘"的同一门槛（5 条）时，系统自动复盘：一家模型起草元认知文档的按条修订，另一家模型互审，
+过证据闸门、条目预算、机械检查（这里按一票否决执行）、密钥检测、提交前体检后直接生效，再跑黄金题集，下降就自动撤销。
+互审驳回或被闸门拦下的补丁不生效、不转人工，对应信号留到下次。人只在控制台「飞轮与元认知 → 自动复盘记录」看结果，可一键撤销。
+触发复用已有入口，不装新的定时任务：`inbox_autoapply` 在检索前的新鲜度检查、控制台角标轮询（`host=auto`）和每晚刷新（`host=schedule`）时顺带检查，到点在后台起 `host-adapter/kb-auto-reflect.py run`。
+模型经统一入口 `call_model` 调用（调用方 `kb_auto_reflect.draft` / `kb_auto_reflect.review`），从运行设置的供应商链里选：互审优先不同家族，其次同家族不同供应商；只有一个家族可用时记录里标"同家族互审"。
+
+| 名字 | 默认 | 作用 | 关掉的后果 |
+| --- | --- | --- | --- |
+| `enabled` | **开** | 总开关 | 不检查门槛、不起进程、不调模型；人主动复盘照常 |
+| `daily_max_runs` / `min_interval_hours` | 2 / 6 | 每天最多正式运行几次（失败也算）、两次之间至少隔多久 | — |
+| `daily_token_cap` | 150000 | 本机制每天的 token 上限（起草 + 互审），与全局预算护栏叠加 | — |
+| `backoff_base_hours` / `backoff_max_hours` | 1 / 48 | 失败后按 1、2、4……小时退避 | — |
+| `retry_unchanged_days` | 7 | 信号与上次相同且上次没有修订生效时，等新信号或这么多天再试 | — |
+| `max_batches_per_run` | 2 | 每次最多改几份文档（每份一批，每批 ≤3 条） | — |
+| `undo_window_hours` | 168 | 自动复盘生效的修订可撤销多久（普通提案仍是 `write.undo_window_hours` 的 24 小时）。放长的理由：人不会每天看控制台；风险是之后同一文档又被改过时 `git revert` 可能冲突，此时撤销会失败并原样提示，不会改坏文件 | — |
+| `golden_guard` | 开 | 生效后黄金题集（前 3 命中数或 MRR）比生效前下降就自动撤销 | 不做这一步回归（其余闸门照旧） |
+| `drafter` / `reviewer` | 空 | 可选覆写 `{base_url, model, api_key_env}`；不写就从运行设置的供应商链里选 | — |
+| `window_days` / `check_interval_minutes` / `lock_stale_minutes` | 30 / 10 / 90 | 信号窗口、检查节流、残留锁判定 | — |
+
+命令：`kb-auto-reflect.py run --dry-run`（走完起草与互审，打印补丁，不写入）、`kb-auto-reflect.py run [--force]`（正式运行）、`due`、`status`、`models`。
+
 ## 8. 效用闭环（`config/utility.json`）
 
 | 名字 | 默认 | 作用 | 关掉的后果 |
