@@ -3155,6 +3155,40 @@
         "effect_of_flipping": "设 0 后备用成员每次轮到都会被尝试，与此前行为相同",
         "note": "地址筛查在启动时只写日志并跳过该成员，随开关一并关闭需另行改配置"
       }
+    },
+    {
+      "id": "api_usage_estimate_missing",
+      "name": "模型应答没有用量时按字符估算（并标记）",
+      "category": "运行与预算",
+      "kind": "product_feature",
+      "judgement": "给信息",
+      "compensates": "部分供应商的应答不带 token 用量，账上记成空，主备用量与每日预算少算",
+      "does": "成功的调用没有输入、输出 token 时，按字符数估算（约每 3 字符 1 token，与脚本侧统一入口同一口径）写进账，并在记录的 metadata 里标 usage_estimated；失败的调用不估算",
+      "locations": [
+        {
+          "file": "api/evolving_profile_api/engine/llm_trace.py",
+          "symbol": "estimate_usage"
+        }
+      ],
+      "switch": {
+        "type": "env",
+        "key": "EVOLVING_PROFILE_API_LLM_ESTIMATE_MISSING_USAGE",
+        "off": "设为 0（或 false/off/no）：回到没有用量就记空，每日预算不计这部分",
+        "related": []
+      },
+      "wiring": {
+        "status": "wired",
+        "effect_of_flipping": "关掉后没有用量字段的成功调用在账上记空（与 7.0 之前相同），主备用量汇总里这类调用的 token 为 0",
+        "note": "默认开；需要 API 进程重启。随附 estimated 标记，汇总里统计 estimated_calls。"
+      },
+      "default_on_tiers": [
+        "weak",
+        "medium",
+        "strong"
+      ],
+      "last_verified": "2026-12-18",
+      "verified_basis": "主备模型 token 用量功能新增，api/tests/test_member_usage_ledger.py 覆盖开与关",
+      "origin": "2026-12-18 用户要求主、备用模型分别显示 token 用量；部分供应商应答不带用量，账上记空会让两边都少算"
     }
   ]
 }
