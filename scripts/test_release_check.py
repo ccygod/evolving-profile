@@ -85,12 +85,26 @@ def test_parity_pass_fail_and_skip(repo):
 
 def test_secrets_reports_paths_only(repo):
     env = FakeEnv(repo)
-    env.responses["scan-release-secrets.py"] = (0, json.dumps({"status": "passed", "scanned_text_files": 12, "findings": []}) + "\nok", "")
+    env.responses["scan-release-secrets.py"] = (0, json.dumps({"status": "passed", "scanned_text_files": 12, "findings": [],
+                                                              "personal_bank_check": "checked"}) + "\nok", "")
     assert rc.step_secrets(env, {})["status"] == "pass"
     env.responses["scan-release-secrets.py"] = (1, json.dumps({"status": "failed", "scanned_text_files": 12,
                                                               "findings": [{"path": "x.py", "line": 3, "reason": "api_key"}]}) + "\nfailed", "")
     out = rc.step_secrets(env, {})
     assert out["status"] == "fail" and out["detail"]["findings"][0] == {"path": "x.py", "line": 3, "reason": "api_key"}
+
+
+def test_secrets_without_personal_bank_check_is_a_warning_not_a_pass(repo):
+    """复审 A1：扫描没查个人库编号时不能报"通过"；扫描子进程拿到的是同一个状态目录。"""
+    env = FakeEnv(repo)
+    env.responses["scan-release-secrets.py"] = (0, json.dumps({"status": "passed", "scanned_text_files": 12, "findings": [],
+                                                              "personal_bank_check": "not_checked"}) + "\nok", "")
+    out = rc.step_secrets(env, {})
+    assert out["status"] == "warn" and "未检查个人库编号" in out["reason"]
+    env.responses["scan-release-secrets.py"] = (0, json.dumps({"status": "passed", "scanned_text_files": 12, "findings": []}), "")
+    assert rc.step_secrets(env, {})["status"] == "warn"  # 旧版扫描输出没有该字段，也不算查过
+    call = [c for c in env.calls if any("scan-release-secrets.py" in x for x in c["cmd"])][-1]
+    assert call["env_extra"]["EVOLVING_PROFILE_STATE_ROOT"] == str(env.state_root)
 
 
 def test_mechanisms_check(repo):

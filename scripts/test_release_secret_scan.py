@@ -126,3 +126,52 @@ def test_extra_private_dir_names_come_from_the_environment(tmp_path,monkeypatch)
     root=setup(tmp_path);monkeypatch.setenv('EP_SCAN_PRIVATE_DIRS','Secret'+'Lab, Other')
     (root/'x.py').write_text('p="/home/me/Projects/'+'Secret'+'Lab/data"\n')
     assert scan(root).returncode!=0
+
+
+# ---- 复审 A1：个人库编号自动从状态目录读取；库编号样式不依赖本机配置也要报 ----
+
+def _scan_py(root, state, extra=None):
+    import json, os, sys
+    env={k:v for k,v in os.environ.items() if k not in ('EP_SCAN_PERSONAL_BANK','EVOLVING_PROFILE_BANK_ID','EVOLVING_PROFILE_GUIDANCE_CONFIG')}
+    env['EVOLVING_PROFILE_STATE_ROOT']=str(state);env.update(extra or {})
+    done=subprocess.run([sys.executable,str(root/'scripts/scan-release-secrets.py'),'--root',str(root)],env=env,text=True,capture_output=True,timeout=30)
+    return json.loads(done.stdout.splitlines()[0]),done
+
+
+def _with_resolver(tmp_path):
+    root=setup(tmp_path);lib=root/'host-adapter/lib';lib.mkdir(parents=True)
+    for name in ('exhaustive_query.py','ep_paths.py','__init__.py'):
+        src=ROOT/'host-adapter/lib'/name
+        if src.exists():shutil.copy2(src,lib/name)
+    return root
+
+
+def test_personal_bank_is_read_from_state_root_when_not_given(tmp_path):
+    import json
+    root=_with_resolver(tmp_path);state=tmp_path/'state';(state/'guidance-v1').mkdir(parents=True)
+    bank='fictionalowner'+'-memory-core-sample'
+    (state/'guidance-v1/guidance-v1.json').write_text(json.dumps({'bank_id':bank}))
+    (root/'adapter.py').write_text('BANK = '+repr(bank)+'\n')
+    (root/'models.py').write_text('MODEL = "'+'fictionalowner'+'-cognition-learning"\n')
+    value,done=_scan_py(root,state)
+    assert value['personal_bank_check']=='checked' and value['personal_bank_source']=='state_root'
+    reasons={(f['path'],f['reason']) for f in value['findings']}
+    assert ('adapter.py','personal_bank') in reasons and ('models.py','personal_bank_owner') in reasons
+    assert bank not in done.stdout and 'fictionalowner' not in done.stdout
+
+
+def test_unconfigured_personal_bank_is_reported_as_not_checked(tmp_path):
+    root=_with_resolver(tmp_path);state=tmp_path/'empty-state';state.mkdir()
+    value,done=_scan_py(root,state)
+    assert value['status']=='passed' and value['personal_bank_check']=='not_checked'
+    assert '未检查个人库编号' in done.stdout
+
+
+def test_bank_id_shape_is_flagged_without_local_configuration(tmp_path):
+    root=_with_resolver(tmp_path);state=tmp_path/'empty-state';state.mkdir()
+    shaped='zhangsanfeng'+'-memory-core-v2-shadow-'+'2026'+'0811'
+    (root/'adapter.py').write_text('BANK = "'+shaped+'"\n')
+    (root/'ok.py').write_text('BANK = "personal-memory"\nDOC = "personal-memory_codex-batch-f45492d5abe8176901512734"\n')
+    value,done=_scan_py(root,state)
+    assert [(f['path'],f['reason']) for f in value['findings']]==[('adapter.py','bank_id_pattern')]
+    assert shaped not in done.stdout

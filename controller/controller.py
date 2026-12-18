@@ -114,12 +114,28 @@ DEFAULT_MENTAL_MODEL_CACHE = STATE_ROOT / "control-plane/mental-model-cache.json
 # vector/LLM operation. It is never an authority source and every row still
 # crosses the normal Controller/Hook admission and time-governance gates.
 DEFAULT_FAST_MEMORY_INDEX = STATE_ROOT / "control-plane/fast-memory-index.sqlite3"
-DEFAULT_FAST_MEMORY_SNAPSHOT = STATE_ROOT / "backups/v2-cutover-20260812T191145/liuzhongyang-memory-core-v2-shadow-20260811.memory_units.jsonl"
+# The fast-recall snapshot path comes from the contract's fastRecall.snapshotPath.
+# Without it the default is derived from the primary bank id at use time (the same
+# resolver as the host adapter: EVOLVING_PROFILE_BANK_ID > guidance-v1.json bank_id);
+# the bank id itself is never written into the code.
+DEFAULT_FAST_MEMORY_SNAPSHOT_DIR = STATE_ROOT / "backups/v2-cutover-20260812T191145"
+
+
+def default_fast_memory_snapshot() -> Path:
+    from lib.exhaustive_query import resolve_bank_id
+    bank = resolve_bank_id(required=False)
+    if not bank:
+        from fast_bank import DEFAULT_SNAPSHOT  # placeholder path; ensure_ready() reports it as unavailable
+        return DEFAULT_SNAPSHOT
+    return DEFAULT_FAST_MEMORY_SNAPSHOT_DIR / f"{bank}.memory_units.jsonl"
 # Direct user policies are a small auditable retrieval sidecar. They are not a
 # second memory bank: each row points to its source Hindsight fact and remains
 # explicitly provisional until independent later evidence upgrades it.
 DEFAULT_DIRECT_POLICY_INDEX = STATE_ROOT / "directive-policy-index.json"
 DIRECT_POLICY_SECTION_MAX_CHARS = 900
+# Learning/explanation mental models are recognised by id suffix ("<owner>-cognition-learning",
+# "ep-user-cognition-learning"); the owner prefix is installation-specific and is not written here.
+COGNITION_MODEL_SUFFIX = "-cognition-learning"
 # Approved aliases are a read-only precision aid for recall.  This registry is
 # not a second memory bank: it only tells the controller that verified names
 # such as "trainer" and "导学复习训练师" refer to the same entity.
@@ -5894,7 +5910,7 @@ def qualify_stable_mental_model(query: str, item: dict[str, Any], *, task_contex
     # The cognition model can contain a generic-looking “冲突与未决项”
     # section.  It remains a learning/teaching framework and must not enter a
     # delivery or acceptance question merely because both mention a boundary.
-    if (str(metadata.get("mental_model_id") or "") == "liuzhongyang-cognition-learning"
+    if (str(metadata.get("mental_model_id") or "").endswith(COGNITION_MODEL_SUFFIX)
             and not any(term in compact_query for term in ("学习", "复习", "背诵", "术语", "知识", "讲解", "教学", "训练", "因果"))):
         return False, {
             "reason": "认知学习模型只用于学习、解释和训练问题；当前交付/验收任务不采用其通用未决项。",
@@ -7055,7 +7071,7 @@ class MemoryQueryController:
         fast_cfg = dict(self.config.get("fastRecall") or {})
         self.fast_recall_enabled = bool(fast_cfg.get("enabled", False))
         self.fast_bank = FastMemoryBank(
-            snapshot_path=Path(str(fast_cfg.get("snapshotPath") or DEFAULT_FAST_MEMORY_SNAPSHOT)).expanduser(),
+            snapshot_path=Path(str(fast_cfg.get("snapshotPath") or default_fast_memory_snapshot())).expanduser(),
             index_path=Path(str(fast_cfg.get("indexPath") or DEFAULT_FAST_MEMORY_INDEX)).expanduser(),
         )
         # Build/open the derived index before accepting the first Hook request.

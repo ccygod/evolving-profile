@@ -19,7 +19,50 @@ from pathlib import Path
 from typing import Any
 
 EVENTS_DIR = Path(os.environ.get("EVOLVING_PROFILE_HOME") or Path.home() / ".evolving-profile") / "events"
-DEFAULT_BANK = os.environ.get("EVOLVING_PROFILE_BANK_ID", "")
+ENV_BANK_ID = "EVOLVING_PROFILE_BANK_ID"
+# 调用方不传 bank_id 时的缺省：只看环境变量，没设时为空串（= 跨全部非测试库扫描，知识库引用核查依赖这一点）。
+# 主库编号的正式取法是下面的 resolve_bank_id()。
+DEFAULT_BANK = os.environ.get(ENV_BANK_ID, "")
+
+
+class BankNotConfigured(RuntimeError):
+    """主库编号既没有环境变量，也没有状态目录里的 guidance-v1 配置。"""
+
+
+def _guidance_config_path() -> Path:
+    explicit = os.environ.get("EVOLVING_PROFILE_GUIDANCE_CONFIG")
+    if explicit:
+        return Path(explicit).expanduser()
+    try:
+        from .ep_paths import state_root  # type: ignore
+    except ImportError:
+        from ep_paths import state_root  # type: ignore
+    return state_root() / "guidance-v1" / "guidance-v1.json"
+
+
+def resolve_bank_id(*, required: bool = True) -> str:
+    """主库编号的唯一解析入口（适配器、控制器、盘点通道共用）。
+
+    顺序：环境变量 EVOLVING_PROFILE_BANK_ID > EVOLVING_PROFILE_GUIDANCE_CONFIG 指向的文件
+    （没设时为 <状态目录>/guidance-v1/guidance-v1.json，状态目录走 lib/ep_paths，调用时读取）的 bank_id。
+    都没有时 required=True 抛 BankNotConfigured（不静默用默认值），required=False 返回空串。
+    """
+    value = str(os.environ.get(ENV_BANK_ID) or "").strip()
+    if value:
+        return value
+    path = _guidance_config_path()
+    try:
+        import json
+        value = str((json.loads(path.read_text(encoding="utf-8")) or {}).get("bank_id") or "").strip()
+    except (OSError, ValueError, AttributeError):
+        value = ""
+    if value:
+        return value
+    if required:
+        raise BankNotConfigured(
+            f"EP 主库编号未配置：请设置环境变量 {ENV_BANK_ID}，"
+            "或在状态目录的 guidance-v1/guidance-v1.json 里写 bank_id")
+    return ""
 DEFAULT_LIMIT = 10
 SECTIONS = ("work_ledger", "memory_units", "summaries", "artifacts")
 _ITEM_TEXT = 200
