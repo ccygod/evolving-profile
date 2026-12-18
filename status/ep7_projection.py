@@ -790,6 +790,149 @@ def budget_projection(root: Path | None = None, days: int = 14) -> dict:
               today_ledger={"day": ledger.get("day"), "tokens": _ledger_total(ledger.get("tokens"))})
 
 
+# --------------------------------------------------------------------------- 用量告警（出错词元、供应商欠费类错误）
+
+ALERT_ERROR_SHARE = 0.2                 # 出错词元（或出错调用）占今日用量超过这个比例就告警
+ALERT_MIN_CALLS = 20                    # 按调用数判断时的最小样本，避免个位数调用凑出高比例
+ALERT_CONSECUTIVE_403 = 3
+ALERT_WINDOW_SECONDS = 3600
+ALERT_USAGE_TAIL_BYTES = 6 * 1024 * 1024
+ALERT_LOG_TAIL_BYTES = 4 * 1024 * 1024
+ALERT_LOG_FILE_CAP = 40
+_QUOTA_ERROR = re.compile(r"insufficient_user_quota|Arrearage", re.I)
+_FORBIDDEN_ERROR = re.compile(r"HTTP Error 403|status(?:_code)?[\"': =]+403\b|\b403 Forbidden|[\"']code[\"']\s*:\s*[\"']?403\b", re.I)
+_LOG_TIME = re.compile(r"(\d{4}-\d\d-\d\d)[T ](\d\d:\d\d:\d\d)(?:[.,]\d+)?(Z|[+-]\d\d:?\d\d)?")
+
+
+def _parse_time(text: str) -> float | None:
+    try:
+        value = dt.datetime.fromisoformat(str(text).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if value.tzinfo is None:
+        value = value.astimezone()          # 没带时区的日志时间按本机时区理解
+    return value.timestamp()
+
+
+def _line_time(line: str) -> float | None:
+    m = _LOG_TIME.search(line[:200])
+    if not m:
+        return None
+    tz = m.group(3) or ""
+    if tz and tz != "Z" and ":" not in tz:
+        tz = tz[:3] + ":" + tz[3:]
+    return _parse_time(f"{m.group(1)}T{m.group(2)}{tz}")
+
+
+def _utc(epoch: float | None) -> str | None:
+    return None if epoch is None else dt.datetime.fromtimestamp(epoch, dt.timezone.utc).isoformat(timespec="seconds")
+
+
+def usage_alert(root: Path | None = None, now: float | None = None) -> dict:
+    """今日出错词元占比、最近一小时日志里的供应商欠费类错误，合成一个显式告警对象。只读，只看文件尾部。
+    level：none / warn / critical。欠费类（insufficient_user_quota、Arrearage）是 critical；出错占比高、连续 403 是 warn。
+    注意：统一入口目前给出错调用记 0 词元，所以按词元算出错占比常为 0；同时按调用数算一遍（样本不少于 20 次）。"""
+    base = root or state_root()
+    now = time.time() if now is None else now
+    day = dt.datetime.fromtimestamp(now, dt.timezone.utc).strftime("%Y-%m-%d")
+    window_start = now - ALERT_WINDOW_SECONDS
+    today = {"day": day, "calls": 0, "tokens": 0, "error_calls": 0, "error_tokens": 0}
+    recent_errors: dict[str, dict] = {}
+    usage = base / "state/offledger-llm-usage.jsonl"
+    reasons, evidence_times = [], []
+    usage_ok = usage.is_file()
+    for line in _tail_text(usage, ALERT_USAGE_TAIL_BYTES).splitlines():
+        try:
+            record = json.loads(line)
+        except ValueError:
+            continue
+        at = str(record.get("at") or "")
+        failed = record.get("status") not in (None, "ok")
+        tokens = int(record.get("total_tokens") or 0)
+        if at[:10] == day:
+            today["calls"] += 1
+            today["tokens"] += tokens
+            if failed:
+                today["error_calls"] += 1
+                today["error_tokens"] += tokens
+        when = _parse_time(at) if failed else None
+        if failed and when is not None and when >= window_start:
+            slot = recent_errors.setdefault(str(record.get("caller") or record.get("scope") or "unknown"), {"errors": 0, "first_at": when})
+            slot["errors"] += 1
+            slot["first_at"] = min(slot["first_at"], when)
+    level = "none"
+    token_share = today["error_tokens"] / today["tokens"] if today["tokens"] else 0.0
+    call_share = today["error_calls"] / today["calls"] if today["calls"] else 0.0
+    if today["error_tokens"] and token_share > ALERT_ERROR_SHARE:
+        reasons.append(f"今日出错词元占 {token_share * 100:.0f}%（{today['error_tokens']} / {today['tokens']}），超过 {ALERT_ERROR_SHARE * 100:.0f}%")
+        level = "warn"
+    elif today["calls"] >= ALERT_MIN_CALLS and call_share > ALERT_ERROR_SHARE:
+        reasons.append(f"今日出错调用占 {call_share * 100:.0f}%（{today['error_calls']} / {today['calls']} 次），超过 {ALERT_ERROR_SHARE * 100:.0f}%")
+        level = "warn"
+    if level == "warn" and recent_errors:
+        evidence_times.append(min(v["first_at"] for v in recent_errors.values()))
+    log_hits: list[dict] = []
+    logs_dir = base / "logs"
+    try:
+        logs = sorted((p for p in logs_dir.glob("*.log") if p.is_file() and p.stat().st_mtime >= window_start),
+                      key=lambda p: -p.stat().st_mtime)[:ALERT_LOG_FILE_CAP]
+    except OSError:
+        logs = []
+    for path in logs:
+        file_time = path.stat().st_mtime
+        counts = {"quota": [0, None], "forbidden": [0, None]}
+        carried = None                 # 堆栈行本身没有时间：沿用它上面最近一条带时间的日志行
+        for line in _tail_text(path, ALERT_LOG_TAIL_BYTES).splitlines():
+            stamp = _line_time(line)
+            if stamp is not None:
+                carried = stamp
+            kind = "quota" if _QUOTA_ERROR.search(line) else "forbidden" if _FORBIDDEN_ERROR.search(line) else None
+            if not kind:
+                continue
+            when = stamp if stamp is not None else carried
+            if when is None:
+                when = file_time           # 上面一直没有带时间的行：只能按文件最后写入时间计
+            if when < window_start:
+                continue
+            counts[kind][0] += 1
+            counts[kind][1] = when if counts[kind][1] is None else min(counts[kind][1], when)
+        for kind, (n, first) in counts.items():
+            if n:
+                log_hits.append({"log": path.stem, "kind": kind, "count": n, "earliest_at": _utc(first)})
+    quota = [h for h in log_hits if h["kind"] == "quota"]
+    forbidden = [h for h in log_hits if h["kind"] == "forbidden" and h["count"] >= ALERT_CONSECUTIVE_403]
+    if quota:
+        reasons.append("最近一小时日志里出现供应商欠费类错误（insufficient_user_quota / Arrearage）：" + "、".join(f"{h['log']} {h['count']} 次" for h in quota))
+        level = "critical"
+    if forbidden:
+        reasons.append(f"最近一小时日志里连续出现 403（至少 {ALERT_CONSECUTIVE_403} 次）：" + "、".join(f"{h['log']} {h['count']} 次" for h in forbidden))
+        level = level if level == "critical" else "warn"
+    for h in quota + forbidden:
+        evidence_times.append(_parse_time(h["earliest_at"]))
+    evidence_times = [t for t in evidence_times if t is not None]
+    callers = [{"caller": c, "errors": v["errors"]} for c, v in sorted(recent_errors.items(), key=lambda kv: -kv[1]["errors"])][:10]
+    return ok(level=level, active=level != "none", reasons=reasons, earliest_at=_utc(min(evidence_times)) if evidence_times else None,
+              affected_callers=callers, log_hits=[h for h in log_hits if h in quota + forbidden],
+              today={**today, "error_token_share": round(token_share, 4), "error_call_share": round(call_share, 4)},
+              window_seconds=ALERT_WINDOW_SECONDS, usage_file_present=usage_ok,
+              note="出错词元占比超过 20%，或最近一小时日志出现欠费类错误（insufficient_user_quota、Arrearage）或连续 403 时告警；日志只读尾部若干兆。")
+
+
+# --------------------------------------------------------------------------- 进程生效（常驻进程是否加载了最新代码与配置）
+
+def freshness_projection() -> dict:
+    """调用 process_freshness（与 scripts/process-freshness.py 同一份逻辑）。只读，不重启任何进程。"""
+    try:
+        import process_freshness  # type: ignore
+    except Exception as error:
+        return unavailable(f"process_freshness 模块不可用：{type(error).__name__}: {str(error)[:120]}")
+    report = process_freshness.collect(state_root=state_root())
+    if not report.get("checked"):
+        return unavailable("没有找到运行中的常驻进程（LaunchAgents 或 launchctl 不可读）", services_not_running=report.get("services_not_running"))
+    return ok(**{k: v for k, v in report.items() if k not in ("schema", "generated_at")}, generated_at=report.get("generated_at"),
+              headline=f"有 {report['stale']} 个进程未加载最新代码或配置" if report["stale"] else "所有进程都已加载最新代码与配置")
+
+
 # --------------------------------------------------------------------------- 效用看板（K9）
 
 # 样本量低于这个数就只给“样本不足”，页面不画占比条
@@ -1352,19 +1495,63 @@ def _front_matter(path: Path, limit: int = 1200) -> dict:
     return out
 
 
-def handoff_projection(root: Path | None = None) -> dict:
-    """压缩后交接卡：卡片是现场生成、没有落盘（host-adapter 的 on_post_compact 把回执丢弃了），所以没有"最近一张卡"可投。
-    能投的是它的来源与开关：纪要文件（卡片从这里确定性生成）有多少、最新一份何时生成，开关当前值。"""
+HANDOFF_RECEIPT_FILE = "handoff-card-receipts.jsonl"
+HANDOFF_TAIL_BYTES = 512 * 1024
+
+
+def _tail_text(path: Path, max_bytes: int) -> str:
+    """文件尾部最多 max_bytes 字节（丢掉被截断的第一行）；文件不存在或读不到返回空串。"""
+    try:
+        size = path.stat().st_size
+        with path.open("rb") as stream:
+            start = max(0, size - max_bytes)
+            stream.seek(start)
+            data = stream.read().decode("utf-8", "replace")
+    except OSError:
+        return ""
+    if start > 0 and "\n" in data:
+        data = data.split("\n", 1)[1]
+    return data
+
+
+def handoff_projection(root: Path | None = None, recent: int = 10) -> dict:
+    """压缩后交接卡：卡片在压缩后首轮现场生成，生成后追加一行元数据回执到 audit/handoff-card-receipts.jsonl（时间、会话哈希、宿主、
+    来源、各栏条数与字符数、正文哈希；正文默认不落盘）。这里读回执尾部，给最近几张卡的元数据；回执文件不存在（还没压缩过、
+    或生成侧还是旧代码、或开关关了）时 persisted_card 为空并说明原因。另给卡片来源（纪要篇数、最新生成时间）与开关当前值。"""
     base = root or state_root()
     summaries = base / "summaries" / "session"
     files = sorted(summaries.rglob("*.md"), key=lambda p: p.stat().st_mtime, reverse=True) if summaries.is_dir() else []
     newest = _front_matter(files[0]) if files else {}
-    switch = _effective(["EVOLVING_PROFILE_POST_COMPACT_HANDOFF"], _env_layers(base, {"EVOLVING_PROFILE_POST_COMPACT_HANDOFF"}),
-                        {"value": "on", "layer": "code_default", "label": "代码默认（on）"})
-    return ok(persisted_card=None, last_card=None,
-              persisted_reason="交接卡在压缩后首轮现场生成并注入，回执（found/source/degraded/chars）生成后即丢弃，没有落盘；状态服务无处可读。",
-              suggestion="最小落盘：在 host-adapter/recall.py 调用 on_post_compact 处，把返回的回执加上 at、session_id 的哈希、host，追加一行到 audit/handoff-card-receipts.jsonl（只存 found、source、degraded、prohibitions、chars，不存卡片正文）。状态服务读到这个文件后即可投影最近一张卡的来源标记。",
-              switch={"name": "EVOLVING_PROFILE_POST_COMPACT_HANDOFF", "effective": switch},
+    names = {"EVOLVING_PROFILE_POST_COMPACT_HANDOFF", "EVOLVING_PROFILE_HANDOFF_RECEIPT", "EVOLVING_PROFILE_HANDOFF_RECEIPT_BODY"}
+    layers = _env_layers(base, names)
+    switches = {n: _effective([n], layers, {"value": d, "layer": "code_default", "label": f"代码默认（{d}）"})
+                for n, d in (("EVOLVING_PROFILE_POST_COMPACT_HANDOFF", "on"), ("EVOLVING_PROFILE_HANDOFF_RECEIPT", "on"),
+                             ("EVOLVING_PROFILE_HANDOFF_RECEIPT_BODY", "off"))}
+    receipt_path = base / "audit" / HANDOFF_RECEIPT_FILE
+    rows = []
+    for line in _tail_text(receipt_path, HANDOFF_TAIL_BYTES).splitlines():
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(row, dict):
+            rows.append(row)
+    cards = []
+    for row in reversed(rows[-recent:]):
+        cards.append({k: row.get(k) for k in ("at", "session_hash", "host", "found", "source", "degraded", "truncated", "chars", "columns", "body_sha256", "error")}
+                     | {"body_stored": "body" in row})        # 正文不经状态服务返回
+    by_source = Counter(str(r.get("source") or ("not_found" if not r.get("found") else "unknown")) for r in rows)
+    if cards:
+        reason = None
+    elif receipt_path.exists():
+        reason = "回执文件存在但里面没有可读的行。"
+    else:
+        reason = "回执文件还不存在：压缩后首轮才会生成并落盘；若压缩过仍没有，说明 host-adapter 里跑的还是没有落盘回执的旧代码（需要装 lib/handoff_entry.py），或回执开关被关。"
+    return ok(persisted_card=cards[0] if cards else None, last_card=cards[0] if cards else None, recent_cards=cards,
+              persisted_reason=reason, receipts_in_tail=len(rows), by_source=dict(by_source),
+              receipt_file={"exists": receipt_path.exists(), "bytes": receipt_path.stat().st_size if receipt_path.exists() else 0, "name": f"audit/{HANDOFF_RECEIPT_FILE}"},
+              switch={"name": "EVOLVING_PROFILE_POST_COMPACT_HANDOFF", "effective": switches["EVOLVING_PROFILE_POST_COMPACT_HANDOFF"]},
+              receipt_switches={n: v for n, v in switches.items() if n != "EVOLVING_PROFILE_POST_COMPACT_HANDOFF"},
               card_sources={"session_summaries": len(files), "newest_generated_at": newest.get("generated_at"), "newest_key": newest.get("key"),
                             "raw_fallback_when_no_summary": str(os.environ.get("EP_HANDOFF_RAW_FALLBACK", "1")).strip().lower() not in {"0", "off", "false", "no"}})
 
@@ -1589,7 +1776,11 @@ def overview_projection() -> dict:
                                                      ("evolution", evolution_projection), ("budget", budget_projection),
                                                      ("utility", utility_projection)))
     latest = next((run for run in reversed(e.get("runs") or []) if run.get("comparable")), None) if e.get("available") else None
-    return ok(version=version_projection(), nodes={
+    alert = cached("usage_alert", usage_alert, 30)
+    fresh = cached("freshness", freshness_projection, 60)
+    return ok(version=version_projection(), budget_alert=alert,
+              freshness={"available": fresh["available"], "stale_processes": fresh.get("stale"), "possible_processes": fresh.get("possible"),
+                         "checked": fresh.get("checked"), "headline": fresh.get("headline"), "detail_route": "/api/ep7/freshness"}, nodes={
         "write": {"available": s["available"], "headline": f"现行 {s['active']} / 总 {s['total']}" if s["available"] else None},
         "supersession": {"available": s["available"], "headline": f"已取代 {s['superseded']} · 冲突 {s['conflicts']} · 待复核 {s['needs_review']}" if s["available"] else None},
         "retrieval": {"available": e["available"], "headline": f"命中率 {latest['overall']['rate'] * 100:.1f}%" if latest and latest.get("overall") else None},
@@ -1617,6 +1808,7 @@ ROUTES = {
     "/api/ep7/evolution": lambda: cached("evolution", evolution_projection, 60),
     "/api/ep7/episodes": lambda: cached("episodes", episode_projection, 120),
     "/api/ep7/budget": lambda: cached("budget", budget_projection),
+    "/api/ep7/freshness": lambda: cached("freshness", freshness_projection, 60),
     "/api/ep7/utility": lambda: cached("utility", utility_projection, 60),
     "/api/ep7/switches": lambda: cached("switches", switches_projection, 60, limit=MAX_BYTES * 6),  # 开关表要给全：一行一个开关，截掉一半会让界面漏开关
     "/api/ep7/handoff": lambda: cached("handoff", handoff_projection, 60),
