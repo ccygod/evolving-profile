@@ -1,7 +1,11 @@
 @import "tailwindcss" source(none);
 @source "../";
 @import "@xyflow/react/dist/style.css";
+@import "./dark-compat.css";
 @plugin "@tailwindcss/typography";
+/* 暗色按 <html class="dark"> 切换（顶栏的明暗按钮），而不是跟随系统偏好：
+   否则系统是浅色、手动选了暗色时，所有 dark: 变体都不生效；反之亦然。 */
+@custom-variant dark (&:where(.dark, .dark *));
 :root {
   --background: #f6f6f4;
   --foreground: #18181b;
@@ -154,9 +158,25 @@
   --tracking-widest: calc(var(--tracking-normal) + 0.1em);
 }
 
+/* 全局基线：Tailwind v4 不再给 `border` 默认色（会落到 currentColor，深色描边很重），
+   这里统一成设计变量里的 --border；表单控件与滚动条跟随明暗配色；键盘焦点统一可见。 */
+@layer base {
+  *, ::before, ::after, ::backdrop, ::file-selector-button {
+    border-color: var(--color-border);
+  }
+  :root { color-scheme: light; }
+  .dark { color-scheme: dark; }
+  :where(a, button, [role="button"], [role="tab"], summary, [tabindex]:not([tabindex="-1"])):focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+  }
+  ::selection { background: color-mix(in oklab, var(--ring) 28%, transparent); }
+}
+
 body {
   font-family: var(--font-sans);
   letter-spacing: var(--tracking-normal);
+  -webkit-font-smoothing: antialiased;
 }
 
 h1, h2, h3, h4, h5, h6 {

@@ -1,0 +1,184 @@
+/* 暗色兼容层（自动生成）：老组件里只写了浅色的柔和底色 / 深色字 / 浅描边（如 bg-sky-50、text-amber-800），
+   切到暗色后会出现白底块或低对比文字。这里在 .dark 下把它们统一映射成半透明底色与浅色字；
+   元素自己写了 dark: 变体的不受影响。新代码请直接写 dark: 变体或用语义色。 */
+@layer utilities {
+  :where(.dark) .bg-white:not([class*="dark:bg-"]), :where(.dark) .bg-white\/70:not([class*="dark:bg-"]), :where(.dark) .bg-white\/80:not([class*="dark:bg-"]), :where(.dark) .bg-white\/60:not([class*="dark:bg-"]) { background-color: var(--card); }
+  :where(.dark) .to-white { --tw-gradient-to: var(--card); }
+  :where(.dark) .text-slate-900:not([class*="dark:text-"]), :where(.dark) .text-gray-900:not([class*="dark:text-"]), :where(.dark) .text-black:not([class*="dark:text-"]) { color: var(--foreground); }
+  :where(.dark) .bg-slate-50:not([class*="dark:bg-"]), :where(.dark) .bg-slate-50\/40:not([class*="dark:bg-"]), :where(.dark) .bg-slate-50\/50:not([class*="dark:bg-"]) { background-color: color-mix(in oklab, #64748b 12%, transparent); }
+  :where(.dark) .bg-slate-100:not([class*="dark:bg-"]) { background-color: color-mix(in oklab, #64748b 18%, transparent); }
+  :where(.dark) .hover\:bg-slate-50:hover:not([class*="dark:bg-"]), :where(.dark) .hover\:bg-slate-100:hover:not([class*="dark:bg-"]) { background-color: color-mix(in oklab, #64748b 22%, transparent); }
+  :where(.dark) .from-slate-50 { --tw-gradient-from: color-mix(in oklab, #64748b 10%, transparent); }
+  :where(.dark) .text-slate-600:not([class*="dark:text-"]) { color: #94a3b8; }
+  :where(.dark) .text-slate-700:not([class*="dark:text-"]), :where(.dark) .text-slate-800:not([class*="dark:text-"]), :where(.dark) .text-slate-900:not([class*="dark:text-"]) { color: #cbd5e1; }
+  :where(.dark) .border-slate-100:not([class*="dark:border-"]), :where(.dark) .border-slate-200:not([class*="dark:border-"]), :where(.dark) .border-slate-300:not([class*="dark:border-"]) { border-color: color-mix(in oklab, #64748b 35%, transparent); }
+  :where(.dark) .ring-slate-200 { --tw-ring-color: color-mix(in oklab, #64748b 35%, transparent); }
+  :where(.dark) .bg-gray-50:not([class*="dark:bg-"]), :where(.dark) .bg-gray-50\/40:not([class*="dark:bg-"]), :where(.dark) .bg-gray-50\/50:not([class*="dark:bg-"]) { background-color: color-mix(in oklab, #6b7280 12%, transparent); }
+  :where(.dark) .bg-gray-100:not([class*="dark:bg-"]) { background-color: color-mix(in oklab, #6b7280 18%, transparent); }
+  :where(.dark) .hover\:bg-gray-50:hover:not([class*="dark:bg-"]), :where(.dark) .hover\:bg-gray-100:hover:not([class*="dark:bg-"]) { background-color: color-mix(in oklab, #6b7280 22%, transparent); }
+  :where(.dark) .from-gray-50 { --tw-gradient-from: color-mix(in oklab, #6b7280 10%, transparent); }
+  :where(.dark) .text-gray-600:not([class*="dark:text-"]) { color: #9ca3af; }
+  :where(.dark) .text-gray-700:not([class*="dark:text-"]), :where(.dark) .text-gray-800:not([class*="dark:text-"]), :where(.dark) .text-gray-900:not([class*="dark:text-"]) { color: #d1d5db; }
+  :where(.dark) .border-gray-100:not([class*="dark:border-"]), :where(.dark) .border-gray-200:not([class*="dark:border-"]), :where(.dark) .border-gray-300:not([class*="dark:border-"]) { border-color: color-mix(in oklab, #6b7280 35%, transparent); }
+  :where(.dark) .ring-gray-200 { --tw-ring-color: color-mix(in oklab, #6b7280 35%, transparent); }
+  :where(.dark) .bg-zinc-50:not([class*="dark:bg-"]), :where(.dark) .bg-zinc-50\/40:not([class*="dark:bg-"]), :where(.dark) .bg-zinc-50\/50:not([class*="dark:bg-"]) { background-color: color-mix(in oklab, #71717a 12%, transparent); }
+  :where(.dark) .bg-zinc-100:not([class*="dark:bg-"]) { background-color: color-mix(in oklab, #71717a 18%, transparent); }
+  :where(.dark) .hover\:bg-zinc-50:hover:not([class*="dark:bg-"]), :where(.dark) .hover\:bg-zinc-100:hover:not([class*="dark:bg-"]) { background-color: color-mix(in oklab, #71717a 22%, transparent); }
+  :where(.dark) .from-zinc-50 { --tw-gradient-from: color-mix(in oklab, #71717a 10%, transparent); }
+  :where(.dark) .text-zinc-600:not([class*="dark:text-"]) { color: #a1a1aa; }
+  :where(.dark) .text-zinc-700:not([class*="dark:text-"]), :where(.dark) .text-zinc-800:not([class*="dark:text-"]), :where(.dark) .text-zinc-900:not([class*="dark:text-"]) { color: #d4d4d8; }
+  :where(.dark) .border-zinc-100:not([class*="dark:border-"]), :where(.dark) .border-zinc-200:not([class*="dark:border-"]), :where(.dark) .border-zinc-300:not([class*="dark:border-"]) { border-color: color-mix(in oklab, #71717a 35%, transparent); }
+  :where(.dark) .ring-zinc-200 { --tw-ring-color: color-mix(in oklab, #71717a 35%, transparent); }
+  :where(.dark) .bg-neutral-50:not([class*="dark:bg-"]), :where(.dark) .bg-neutral-50\/40:not([class*="dark:bg-"]), :where(.dark) .bg-neutral-50\/50:not([class*="dark:bg-"]) { background-color: color-mix(in oklab, #737373 12%, transparent); }
+  :where(.dark) .bg-neutral-100:not([class*="dark:bg-"]) { background-color: color-mix(in oklab, #737373 18%, transparent); }
+  :where(.dark) .hover\:bg-neutral-50:hover:not([class*="dark:bg-"]), :where(.dark) .hover\:bg-neutral-100:hover:not([class*="dark:bg-"]) { background-color: color-mix(in oklab, #737373 22%, transparent); }
+  :where(.dark) .from-neutral-50 { --tw-gradient-from: color-mix(in oklab, #737373 10%, transparent); }
+  :where(.dark) .text-neutral-600:not([class*="dark:text-"]) { color: #a3a3a3; }
+  :where(.dark) .text-neutral-700:not([class*="dark:text-"]), :where(.dark) .text-neutral-800:not([class*="dark:text-"]), :where(.dark) .text-neutral-900:not([class*="dark:text-"]) { color: #d4d4d4; }
+  :where(.dark) .border-neutral-100:not([class*="dark:border-"]), :where(.dark) .border-neutral-200:not([class*="dark:border-"]), :where(.dark) .border-neutral-300:not([class*="dark:border-"]) { border-color: color-mix(in oklab, #737373 35%, transparent); }
+  :where(.dark) .ring-neutral-200 { --tw-ring-color: color-mix(in oklab, #737373 35%, transparent); }
+  :where(.dark) .bg-stone-50:not([class*="dark:bg-"]), :where(.dark) .bg-stone-50\/40:not([class*="dark:bg-"]), :where(.dark) .bg-stone-50\/50:not([class*="dark:bg-"]) { background-color: color-mix(in oklab, #78716c 12%, transparent); }
+  :where(.dark) .bg-stone-100:not([class*="dark:bg-"]) { background-color: color-mix(in oklab, #78716c 18%, transparent); }
+  :where(.dark) .hover\:bg-stone-50:hover:not([class*="dark:bg-"]), :where(.dark) .hover\:bg-stone-100:hover:not([class*="dark:bg-"]) { background-color: color-mix(in oklab, #78716c 22%, transparent); }
+  :where(.dark) .from-stone-50 { --tw-gradient-from: color-mix(in oklab, #78716c 10%, transparent); }
+  :where(.dark) .text-stone-600:not([class*="dark:text-"]) { color: #a8a29e; }
+  :where(.dark) .text-stone-700:not([class*="dark:text-"]), :where(.dark) .text-stone-800:not([class*="dark:text-"]), :where(.dark) .text-stone-900:not([class*="dark:text-"]) { color: #d6d3d1; }
+  :where(.dark) .border-stone-100:not([class*="dark:border-"]), :where(.dark) .border-stone-200:not([class*="dark:border-"]), :where(.dark) .border-stone-300:not([class*="dark:border-"]) { border-color: color-mix(in oklab, #78716c 35%, transparent); }
+  :where(.dark) .ring-stone-200 { --tw-ring-color: color-mix(in oklab, #78716c 35%, transparent); }
+  :where(.dark) .bg-red-50:not([class*="dark:bg-"]), :where(.dark) .bg-red-50\/40:not([class*="dark:bg-"]), :where(.dark) .bg-red-50\/50:not([class*="dark:bg-"]) { background-color: color-mix(in oklab, #ef4444 12%, transparent); }
+  :where(.dark) .bg-red-100:not([class*="dark:bg-"]) { background-color: color-mix(in oklab, #ef4444 18%, transparent); }
+  :where(.dark) .hover\:bg-red-50:hover:not([class*="dark:bg-"]), :where(.dark) .hover\:bg-red-100:hover:not([class*="dark:bg-"]) { background-color: color-mix(in oklab, #ef4444 22%, transparent); }
+  :where(.dark) .from-red-50 { --tw-gradient-from: color-mix(in oklab, #ef4444 10%, transparent); }
+  :where(.dark) .text-red-600:not([class*="dark:text-"]) { color: #f87171; }
+  :where(.dark) .text-red-700:not([class*="dark:text-"]), :where(.dark) .text-red-800:not([class*="dark:text-"]), :where(.dark) .text-red-900:not([class*="dark:text-"]) { color: #fca5a5; }
+  :where(.dark) .border-red-100:not([class*="dark:border-"]), :where(.dark) .border-red-200:not([class*="dark:border-"]), :where(.dark) .border-red-300:not([class*="dark:border-"]) { border-color: color-mix(in oklab, #ef4444 35%, transparent); }
+  :where(.dark) .ring-red-200 { --tw-ring-color: color-mix(in oklab, #ef4444 35%, transparent); }
+  :where(.dark) .bg-orange-50:not([class*="dark:bg-"]), :where(.dark) .bg-orange-50\/40:not([class*="dark:bg-"]), :where(.dark) .bg-orange-50\/50:not([class*="dark:bg-"]) { background-color: color-mix(in oklab, #f97316 12%, transparent); }
+  :where(.dark) .bg-orange-100:not([class*="dark:bg-"]) { background-color: color-mix(in oklab, #f97316 18%, transparent); }
+  :where(.dark) .hover\:bg-orange-50:hover:not([class*="dark:bg-"]), :where(.dark) .hover\:bg-orange-100:hover:not([class*="dark:bg-"]) { background-color: color-mix(in oklab, #f97316 22%, transparent); }
+  :where(.dark) .from-orange-50 { --tw-gradient-from: color-mix(in oklab, #f97316 10%, transparent); }
+  :where(.dark) .text-orange-600:not([class*="dark:text-"]) { color: #fb923c; }
+  :where(.dark) .text-orange-700:not([class*="dark:text-"]), :where(.dark) .text-orange-800:not([class*="dark:text-"]), :where(.dark) .text-orange-900:not([class*="dark:text-"]) { color: #fdba74; }
+  :where(.dark) .border-orange-100:not([class*="dark:border-"]), :where(.dark) .border-orange-200:not([class*="dark:border-"]), :where(.dark) .border-orange-300:not([class*="dark:border-"]) { border-color: color-mix(in oklab, #f97316 35%, transparent); }
+  :where(.dark) .ring-orange-200 { --tw-ring-color: color-mix(in oklab, #f97316 35%, transparent); }
+  :where(.dark) .bg-amber-50:not([class*="dark:bg-"]), :where(.dark) .bg-amber-50\/40:not([class*="dark:bg-"]), :where(.dark) .bg-amber-50\/50:not([class*="dark:bg-"]) { background-color: color-mix(in oklab, #f59e0b 12%, transparent); }
+  :where(.dark) .bg-amber-100:not([class*="dark:bg-"]) { background-color: color-mix(in oklab, #f59e0b 18%, transparent); }
+  :where(.dark) .hover\:bg-amber-50:hover:not([class*="dark:bg-"]), :where(.dark) .hover\:bg-amber-100:hover:not([class*="dark:bg-"]) { background-color: color-mix(in oklab, #f59e0b 22%, transparent); }
+  :where(.dark) .from-amber-50 { --tw-gradient-from: color-mix(in oklab, #f59e0b 10%, transparent); }
+  :where(.dark) .text-amber-600:not([class*="dark:text-"]) { color: #fbbf24; }
+  :where(.dark) .text-amber-700:not([class*="dark:text-"]), :where(.dark) .text-amber-800:not([class*="dark:text-"]), :where(.dark) .text-amber-900:not([class*="dark:text-"]) { color: #fcd34d; }
+  :where(.dark) .border-amber-100:not([class*="dark:border-"]), :where(.dark) .border-amber-200:not([class*="dark:border-"]), :where(.dark) .border-amber-300:not([class*="dark:border-"]) { border-color: color-mix(in oklab, #f59e0b 35%, transparent); }
+  :where(.dark) .ring-amber-200 { --tw-ring-color: color-mix(in oklab, #f59e0b 35%, transparent); }
+  :where(.dark) .bg-yellow-50:not([class*="dark:bg-"]), :where(.dark) .bg-yellow-50\/40:not([class*="dark:bg-"]), :where(.dark) .bg-yellow-50\/50:not([class*="dark:bg-"]) { background-color: color-mix(in oklab, #eab308 12%, transparent); }
+  :where(.dark) .bg-yellow-100:not([class*="dark:bg-"]) { background-color: color-mix(in oklab, #eab308 18%, transparent); }
+  :where(.dark) .hover\:bg-yellow-50:hover:not([class*="dark:bg-"]), :where(.dark) .hover\:bg-yellow-100:hover:not([class*="dark:bg-"]) { background-color: color-mix(in oklab, #eab308 22%, transparent); }
+  :where(.dark) .from-yellow-50 { --tw-gradient-from: color-mix(in oklab, #eab308 10%, transparent); }
+  :where(.dark) .text-yellow-600:not([class*="dark:text-"]) { color: #facc15; }
+  :where(.dark) .text-yellow-700:not([class*="dark:text-"]), :where(.dark) .text-yellow-800:not([class*="dark:text-"]), :where(.dark) .text-yellow-900:not([class*="dark:text-"]) { color: #fde047; }
+  :where(.dark) .border-yellow-100:not([class*="dark:border-"]), :where(.dark) .border-yellow-200:not([class*="dark:border-"]), :where(.dark) .border-yellow-300:not([class*="dark:border-"]) { border-color: color-mix(in oklab, #eab308 35%, transparent); }
+  :where(.dark) .ring-yellow-200 { --tw-ring-color: color-mix(in oklab, #eab308 35%, transparent); }
+  :where(.dark) .bg-lime-50:not([class*="dark:bg-"]), :where(.dark) .bg-lime-50\/40:not([class*="dark:bg-"]), :where(.dark) .bg-lime-50\/50:not([class*="dark:bg-"]) { background-color: color-mix(in oklab, #84cc16 12%, transparent); }
+  :where(.dark) .bg-lime-100:not([class*="dark:bg-"]) { background-color: color-mix(in oklab, #84cc16 18%, transparent); }
+  :where(.dark) .hover\:bg-lime-50:hover:not([class*="dark:bg-"]), :where(.dark) .hover\:bg-lime-100:hover:not([class*="dark:bg-"]) { background-color: color-mix(in oklab, #84cc16 22%, transparent); }
+  :where(.dark) .from-lime-50 { --tw-gradient-from: color-mix(in oklab, #84cc16 10%, transparent); }
+  :where(.dark) .text-lime-600:not([class*="dark:text-"]) { color: #a3e635; }
+  :where(.dark) .text-lime-700:not([class*="dark:text-"]), :where(.dark) .text-lime-800:not([class*="dark:text-"]), :where(.dark) .text-lime-900:not([class*="dark:text-"]) { color: #bef264; }
+  :where(.dark) .border-lime-100:not([class*="dark:border-"]), :where(.dark) .border-lime-200:not([class*="dark:border-"]), :where(.dark) .border-lime-300:not([class*="dark:border-"]) { border-color: color-mix(in oklab, #84cc16 35%, transparent); }
+  :where(.dark) .ring-lime-200 { --tw-ring-color: color-mix(in oklab, #84cc16 35%, transparent); }
+  :where(.dark) .bg-green-50:not([class*="dark:bg-"]), :where(.dark) .bg-green-50\/40:not([class*="dark:bg-"]), :where(.dark) .bg-green-50\/50:not([class*="dark:bg-"]) { background-color: color-mix(in oklab, #22c55e 12%, transparent); }
+  :where(.dark) .bg-green-100:not([class*="dark:bg-"]) { background-color: color-mix(in oklab, #22c55e 18%, transparent); }
+  :where(.dark) .hover\:bg-green-50:hover:not([class*="dark:bg-"]), :where(.dark) .hover\:bg-green-100:hover:not([class*="dark:bg-"]) { background-color: color-mix(in oklab, #22c55e 22%, transparent); }
+  :where(.dark) .from-green-50 { --tw-gradient-from: color-mix(in oklab, #22c55e 10%, transparent); }
+  :where(.dark) .text-green-600:not([class*="dark:text-"]) { color: #4ade80; }
+  :where(.dark) .text-green-700:not([class*="dark:text-"]), :where(.dark) .text-green-800:not([class*="dark:text-"]), :where(.dark) .text-green-900:not([class*="dark:text-"]) { color: #86efac; }
+  :where(.dark) .border-green-100:not([class*="dark:border-"]), :where(.dark) .border-green-200:not([class*="dark:border-"]), :where(.dark) .border-green-300:not([class*="dark:border-"]) { border-color: color-mix(in oklab, #22c55e 35%, transparent); }
+  :where(.dark) .ring-green-200 { --tw-ring-color: color-mix(in oklab, #22c55e 35%, transparent); }
+  :where(.dark) .bg-emerald-50:not([class*="dark:bg-"]), :where(.dark) .bg-emerald-50\/40:not([class*="dark:bg-"]), :where(.dark) .bg-emerald-50\/50:not([class*="dark:bg-"]) { background-color: color-mix(in oklab, #10b981 12%, transparent); }
+  :where(.dark) .bg-emerald-100:not([class*="dark:bg-"]) { background-color: color-mix(in oklab, #10b981 18%, transparent); }
+  :where(.dark) .hover\:bg-emerald-50:hover:not([class*="dark:bg-"]), :where(.dark) .hover\:bg-emerald-100:hover:not([class*="dark:bg-"]) { background-color: color-mix(in oklab, #10b981 22%, transparent); }
+  :where(.dark) .from-emerald-50 { --tw-gradient-from: color-mix(in oklab, #10b981 10%, transparent); }
+  :where(.dark) .text-emerald-600:not([class*="dark:text-"]) { color: #34d399; }
+  :where(.dark) .text-emerald-700:not([class*="dark:text-"]), :where(.dark) .text-emerald-800:not([class*="dark:text-"]), :where(.dark) .text-emerald-900:not([class*="dark:text-"]) { color: #6ee7b7; }
+  :where(.dark) .border-emerald-100:not([class*="dark:border-"]), :where(.dark) .border-emerald-200:not([class*="dark:border-"]), :where(.dark) .border-emerald-300:not([class*="dark:border-"]) { border-color: color-mix(in oklab, #10b981 35%, transparent); }
+  :where(.dark) .ring-emerald-200 { --tw-ring-color: color-mix(in oklab, #10b981 35%, transparent); }
+  :where(.dark) .bg-teal-50:not([class*="dark:bg-"]), :where(.dark) .bg-teal-50\/40:not([class*="dark:bg-"]), :where(.dark) .bg-teal-50\/50:not([class*="dark:bg-"]) { background-color: color-mix(in oklab, #14b8a6 12%, transparent); }
+  :where(.dark) .bg-teal-100:not([class*="dark:bg-"]) { background-color: color-mix(in oklab, #14b8a6 18%, transparent); }
+  :where(.dark) .hover\:bg-teal-50:hover:not([class*="dark:bg-"]), :where(.dark) .hover\:bg-teal-100:hover:not([class*="dark:bg-"]) { background-color: color-mix(in oklab, #14b8a6 22%, transparent); }
+  :where(.dark) .from-teal-50 { --tw-gradient-from: color-mix(in oklab, #14b8a6 10%, transparent); }
+  :where(.dark) .text-teal-600:not([class*="dark:text-"]) { color: #2dd4bf; }
+  :where(.dark) .text-teal-700:not([class*="dark:text-"]), :where(.dark) .text-teal-800:not([class*="dark:text-"]), :where(.dark) .text-teal-900:not([class*="dark:text-"]) { color: #5eead4; }
+  :where(.dark) .border-teal-100:not([class*="dark:border-"]), :where(.dark) .border-teal-200:not([class*="dark:border-"]), :where(.dark) .border-teal-300:not([class*="dark:border-"]) { border-color: color-mix(in oklab, #14b8a6 35%, transparent); }
+  :where(.dark) .ring-teal-200 { --tw-ring-color: color-mix(in oklab, #14b8a6 35%, transparent); }
+  :where(.dark) .bg-cyan-50:not([class*="dark:bg-"]), :where(.dark) .bg-cyan-50\/40:not([class*="dark:bg-"]), :where(.dark) .bg-cyan-50\/50:not([class*="dark:bg-"]) { background-color: color-mix(in oklab, #06b6d4 12%, transparent); }
+  :where(.dark) .bg-cyan-100:not([class*="dark:bg-"]) { background-color: color-mix(in oklab, #06b6d4 18%, transparent); }
+  :where(.dark) .hover\:bg-cyan-50:hover:not([class*="dark:bg-"]), :where(.dark) .hover\:bg-cyan-100:hover:not([class*="dark:bg-"]) { background-color: color-mix(in oklab, #06b6d4 22%, transparent); }
+  :where(.dark) .from-cyan-50 { --tw-gradient-from: color-mix(in oklab, #06b6d4 10%, transparent); }
+  :where(.dark) .text-cyan-600:not([class*="dark:text-"]) { color: #22d3ee; }
+  :where(.dark) .text-cyan-700:not([class*="dark:text-"]), :where(.dark) .text-cyan-800:not([class*="dark:text-"]), :where(.dark) .text-cyan-900:not([class*="dark:text-"]) { color: #67e8f9; }
+  :where(.dark) .border-cyan-100:not([class*="dark:border-"]), :where(.dark) .border-cyan-200:not([class*="dark:border-"]), :where(.dark) .border-cyan-300:not([class*="dark:border-"]) { border-color: color-mix(in oklab, #06b6d4 35%, transparent); }
+  :where(.dark) .ring-cyan-200 { --tw-ring-color: color-mix(in oklab, #06b6d4 35%, transparent); }
+  :where(.dark) .bg-sky-50:not([class*="dark:bg-"]), :where(.dark) .bg-sky-50\/40:not([class*="dark:bg-"]), :where(.dark) .bg-sky-50\/50:not([class*="dark:bg-"]) { background-color: color-mix(in oklab, #0ea5e9 12%, transparent); }
+  :where(.dark) .bg-sky-100:not([class*="dark:bg-"]) { background-color: color-mix(in oklab, #0ea5e9 18%, transparent); }
+  :where(.dark) .hover\:bg-sky-50:hover:not([class*="dark:bg-"]), :where(.dark) .hover\:bg-sky-100:hover:not([class*="dark:bg-"]) { background-color: color-mix(in oklab, #0ea5e9 22%, transparent); }
+  :where(.dark) .from-sky-50 { --tw-gradient-from: color-mix(in oklab, #0ea5e9 10%, transparent); }
+  :where(.dark) .text-sky-600:not([class*="dark:text-"]) { color: #38bdf8; }
+  :where(.dark) .text-sky-700:not([class*="dark:text-"]), :where(.dark) .text-sky-800:not([class*="dark:text-"]), :where(.dark) .text-sky-900:not([class*="dark:text-"]) { color: #7dd3fc; }
+  :where(.dark) .border-sky-100:not([class*="dark:border-"]), :where(.dark) .border-sky-200:not([class*="dark:border-"]), :where(.dark) .border-sky-300:not([class*="dark:border-"]) { border-color: color-mix(in oklab, #0ea5e9 35%, transparent); }
+  :where(.dark) .ring-sky-200 { --tw-ring-color: color-mix(in oklab, #0ea5e9 35%, transparent); }
+  :where(.dark) .bg-blue-50:not([class*="dark:bg-"]), :where(.dark) .bg-blue-50\/40:not([class*="dark:bg-"]), :where(.dark) .bg-blue-50\/50:not([class*="dark:bg-"]) { background-color: color-mix(in oklab, #3b82f6 12%, transparent); }
+  :where(.dark) .bg-blue-100:not([class*="dark:bg-"]) { background-color: color-mix(in oklab, #3b82f6 18%, transparent); }
+  :where(.dark) .hover\:bg-blue-50:hover:not([class*="dark:bg-"]), :where(.dark) .hover\:bg-blue-100:hover:not([class*="dark:bg-"]) { background-color: color-mix(in oklab, #3b82f6 22%, transparent); }
+  :where(.dark) .from-blue-50 { --tw-gradient-from: color-mix(in oklab, #3b82f6 10%, transparent); }
+  :where(.dark) .text-blue-600:not([class*="dark:text-"]) { color: #60a5fa; }
+  :where(.dark) .text-blue-700:not([class*="dark:text-"]), :where(.dark) .text-blue-800:not([class*="dark:text-"]), :where(.dark) .text-blue-900:not([class*="dark:text-"]) { color: #93c5fd; }
+  :where(.dark) .border-blue-100:not([class*="dark:border-"]), :where(.dark) .border-blue-200:not([class*="dark:border-"]), :where(.dark) .border-blue-300:not([class*="dark:border-"]) { border-color: color-mix(in oklab, #3b82f6 35%, transparent); }
+  :where(.dark) .ring-blue-200 { --tw-ring-color: color-mix(in oklab, #3b82f6 35%, transparent); }
+  :where(.dark) .bg-indigo-50:not([class*="dark:bg-"]), :where(.dark) .bg-indigo-50\/40:not([class*="dark:bg-"]), :where(.dark) .bg-indigo-50\/50:not([class*="dark:bg-"]) { background-color: color-mix(in oklab, #6366f1 12%, transparent); }
+  :where(.dark) .bg-indigo-100:not([class*="dark:bg-"]) { background-color: color-mix(in oklab, #6366f1 18%, transparent); }
+  :where(.dark) .hover\:bg-indigo-50:hover:not([class*="dark:bg-"]), :where(.dark) .hover\:bg-indigo-100:hover:not([class*="dark:bg-"]) { background-color: color-mix(in oklab, #6366f1 22%, transparent); }
+  :where(.dark) .from-indigo-50 { --tw-gradient-from: color-mix(in oklab, #6366f1 10%, transparent); }
+  :where(.dark) .text-indigo-600:not([class*="dark:text-"]) { color: #818cf8; }
+  :where(.dark) .text-indigo-700:not([class*="dark:text-"]), :where(.dark) .text-indigo-800:not([class*="dark:text-"]), :where(.dark) .text-indigo-900:not([class*="dark:text-"]) { color: #a5b4fc; }
+  :where(.dark) .border-indigo-100:not([class*="dark:border-"]), :where(.dark) .border-indigo-200:not([class*="dark:border-"]), :where(.dark) .border-indigo-300:not([class*="dark:border-"]) { border-color: color-mix(in oklab, #6366f1 35%, transparent); }
+  :where(.dark) .ring-indigo-200 { --tw-ring-color: color-mix(in oklab, #6366f1 35%, transparent); }
+  :where(.dark) .bg-violet-50:not([class*="dark:bg-"]), :where(.dark) .bg-violet-50\/40:not([class*="dark:bg-"]), :where(.dark) .bg-violet-50\/50:not([class*="dark:bg-"]) { background-color: color-mix(in oklab, #8b5cf6 12%, transparent); }
+  :where(.dark) .bg-violet-100:not([class*="dark:bg-"]) { background-color: color-mix(in oklab, #8b5cf6 18%, transparent); }
+  :where(.dark) .hover\:bg-violet-50:hover:not([class*="dark:bg-"]), :where(.dark) .hover\:bg-violet-100:hover:not([class*="dark:bg-"]) { background-color: color-mix(in oklab, #8b5cf6 22%, transparent); }
+  :where(.dark) .from-violet-50 { --tw-gradient-from: color-mix(in oklab, #8b5cf6 10%, transparent); }
+  :where(.dark) .text-violet-600:not([class*="dark:text-"]) { color: #a78bfa; }
+  :where(.dark) .text-violet-700:not([class*="dark:text-"]), :where(.dark) .text-violet-800:not([class*="dark:text-"]), :where(.dark) .text-violet-900:not([class*="dark:text-"]) { color: #c4b5fd; }
+  :where(.dark) .border-violet-100:not([class*="dark:border-"]), :where(.dark) .border-violet-200:not([class*="dark:border-"]), :where(.dark) .border-violet-300:not([class*="dark:border-"]) { border-color: color-mix(in oklab, #8b5cf6 35%, transparent); }
+  :where(.dark) .ring-violet-200 { --tw-ring-color: color-mix(in oklab, #8b5cf6 35%, transparent); }
+  :where(.dark) .bg-purple-50:not([class*="dark:bg-"]), :where(.dark) .bg-purple-50\/40:not([class*="dark:bg-"]), :where(.dark) .bg-purple-50\/50:not([class*="dark:bg-"]) { background-color: color-mix(in oklab, #a855f7 12%, transparent); }
+  :where(.dark) .bg-purple-100:not([class*="dark:bg-"]) { background-color: color-mix(in oklab, #a855f7 18%, transparent); }
+  :where(.dark) .hover\:bg-purple-50:hover:not([class*="dark:bg-"]), :where(.dark) .hover\:bg-purple-100:hover:not([class*="dark:bg-"]) { background-color: color-mix(in oklab, #a855f7 22%, transparent); }
+  :where(.dark) .from-purple-50 { --tw-gradient-from: color-mix(in oklab, #a855f7 10%, transparent); }
+  :where(.dark) .text-purple-600:not([class*="dark:text-"]) { color: #c084fc; }
+  :where(.dark) .text-purple-700:not([class*="dark:text-"]), :where(.dark) .text-purple-800:not([class*="dark:text-"]), :where(.dark) .text-purple-900:not([class*="dark:text-"]) { color: #d8b4fe; }
+  :where(.dark) .border-purple-100:not([class*="dark:border-"]), :where(.dark) .border-purple-200:not([class*="dark:border-"]), :where(.dark) .border-purple-300:not([class*="dark:border-"]) { border-color: color-mix(in oklab, #a855f7 35%, transparent); }
+  :where(.dark) .ring-purple-200 { --tw-ring-color: color-mix(in oklab, #a855f7 35%, transparent); }
+  :where(.dark) .bg-fuchsia-50:not([class*="dark:bg-"]), :where(.dark) .bg-fuchsia-50\/40:not([class*="dark:bg-"]), :where(.dark) .bg-fuchsia-50\/50:not([class*="dark:bg-"]) { background-color: color-mix(in oklab, #d946ef 12%, transparent); }
+  :where(.dark) .bg-fuchsia-100:not([class*="dark:bg-"]) { background-color: color-mix(in oklab, #d946ef 18%, transparent); }
+  :where(.dark) .hover\:bg-fuchsia-50:hover:not([class*="dark:bg-"]), :where(.dark) .hover\:bg-fuchsia-100:hover:not([class*="dark:bg-"]) { background-color: color-mix(in oklab, #d946ef 22%, transparent); }
+  :where(.dark) .from-fuchsia-50 { --tw-gradient-from: color-mix(in oklab, #d946ef 10%, transparent); }
+  :where(.dark) .text-fuchsia-600:not([class*="dark:text-"]) { color: #e879f9; }
+  :where(.dark) .text-fuchsia-700:not([class*="dark:text-"]), :where(.dark) .text-fuchsia-800:not([class*="dark:text-"]), :where(.dark) .text-fuchsia-900:not([class*="dark:text-"]) { color: #f0abfc; }
+  :where(.dark) .border-fuchsia-100:not([class*="dark:border-"]), :where(.dark) .border-fuchsia-200:not([class*="dark:border-"]), :where(.dark) .border-fuchsia-300:not([class*="dark:border-"]) { border-color: color-mix(in oklab, #d946ef 35%, transparent); }
+  :where(.dark) .ring-fuchsia-200 { --tw-ring-color: color-mix(in oklab, #d946ef 35%, transparent); }
+  :where(.dark) .bg-pink-50:not([class*="dark:bg-"]), :where(.dark) .bg-pink-50\/40:not([class*="dark:bg-"]), :where(.dark) .bg-pink-50\/50:not([class*="dark:bg-"]) { background-color: color-mix(in oklab, #ec4899 12%, transparent); }
+  :where(.dark) .bg-pink-100:not([class*="dark:bg-"]) { background-color: color-mix(in oklab, #ec4899 18%, transparent); }
+  :where(.dark) .hover\:bg-pink-50:hover:not([class*="dark:bg-"]), :where(.dark) .hover\:bg-pink-100:hover:not([class*="dark:bg-"]) { background-color: color-mix(in oklab, #ec4899 22%, transparent); }
+  :where(.dark) .from-pink-50 { --tw-gradient-from: color-mix(in oklab, #ec4899 10%, transparent); }
+  :where(.dark) .text-pink-600:not([class*="dark:text-"]) { color: #f472b6; }
+  :where(.dark) .text-pink-700:not([class*="dark:text-"]), :where(.dark) .text-pink-800:not([class*="dark:text-"]), :where(.dark) .text-pink-900:not([class*="dark:text-"]) { color: #f9a8d4; }
+  :where(.dark) .border-pink-100:not([class*="dark:border-"]), :where(.dark) .border-pink-200:not([class*="dark:border-"]), :where(.dark) .border-pink-300:not([class*="dark:border-"]) { border-color: color-mix(in oklab, #ec4899 35%, transparent); }
+  :where(.dark) .ring-pink-200 { --tw-ring-color: color-mix(in oklab, #ec4899 35%, transparent); }
+  :where(.dark) .bg-rose-50:not([class*="dark:bg-"]), :where(.dark) .bg-rose-50\/40:not([class*="dark:bg-"]), :where(.dark) .bg-rose-50\/50:not([class*="dark:bg-"]) { background-color: color-mix(in oklab, #f43f5e 12%, transparent); }
+  :where(.dark) .bg-rose-100:not([class*="dark:bg-"]) { background-color: color-mix(in oklab, #f43f5e 18%, transparent); }
+  :where(.dark) .hover\:bg-rose-50:hover:not([class*="dark:bg-"]), :where(.dark) .hover\:bg-rose-100:hover:not([class*="dark:bg-"]) { background-color: color-mix(in oklab, #f43f5e 22%, transparent); }
+  :where(.dark) .from-rose-50 { --tw-gradient-from: color-mix(in oklab, #f43f5e 10%, transparent); }
+  :where(.dark) .text-rose-600:not([class*="dark:text-"]) { color: #fb7185; }
+  :where(.dark) .text-rose-700:not([class*="dark:text-"]), :where(.dark) .text-rose-800:not([class*="dark:text-"]), :where(.dark) .text-rose-900:not([class*="dark:text-"]) { color: #fda4af; }
+  :where(.dark) .border-rose-100:not([class*="dark:border-"]), :where(.dark) .border-rose-200:not([class*="dark:border-"]), :where(.dark) .border-rose-300:not([class*="dark:border-"]) { border-color: color-mix(in oklab, #f43f5e 35%, transparent); }
+  :where(.dark) .ring-rose-200 { --tw-ring-color: color-mix(in oklab, #f43f5e 35%, transparent); }
+}
