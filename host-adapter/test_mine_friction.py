@@ -43,7 +43,7 @@ def _plain(path):
 class CorrectionRuleTest(unittest.TestCase):
     def test_explicit_corrections_are_quoted_verbatim(self):
         for text, pattern in [
-            ("你给我讲解黄金题集这个事儿本身的技巧用EP知识库了吗", "kb_asked"),
+            ("你给我讲解样例题库这个事儿本身的窍门用EP知识库了吗", "kb_asked"),
             ("我觉得不应该有这种需要我在终端输入命令才会生效的。它可以都走审核与撤销。", "should_not"),
             ("我说的AI库只是培训资料里的，你别扩大了搞错了", "wrong"),
             ("你根本就没用上啊？你为什么没有用到呢？", "missed"),
@@ -58,7 +58,7 @@ class CorrectionRuleTest(unittest.TestCase):
         for text in [
             "不应该让他强行读吗？",                       # 反问
             "都重做了吗？",                               # 询问进度
-            "可以，那你重写吧这5讲的内容",                 # 采纳建议
+            "行，那你改写一下这3章的内容",                 # 采纳建议
             "是不是这个意思？",                           # 确认理解
             "我刚才说错了，应该是第三章",                   # 用户自己改口
             "豆包说的不对，它把日期搞错了",                 # 批评第三方
@@ -82,10 +82,10 @@ class CorrectionRuleTest(unittest.TestCase):
         self.assertEqual(words, "你这个说得太简单了")
 
     def test_relevance_needs_the_library_named_by_the_user(self):
-        self.assertTrue(mf.kb_related("你怎么没查知识库", "给我讲讲黄金题集"))
+        self.assertTrue(mf.kb_related("你怎么没查知识库", "跟我说说样例题库"))
         self.assertFalse(mf.kb_related("这个说明书写得不对", "帮我写方案"))                     # 弱词，不在库目录里
         self.assertTrue(mf.kb_related("这次沉淀得不对", "", "/kb/个人知识库/wiki", ("/kb/个人知识库",)))
-        self.assertFalse(mf.kb_related("你这知识库还没更新吗", "现在 Kimi K3 都出了"))            # 指模型自己的知识
+        self.assertFalse(mf.kb_related("你这知识库怎么还没更新啊", "现在 Foo-9 都出了"))            # 指模型自己的知识
         self.assertFalse(mf.kb_related("不对", "给学生搭一个知识库要多少钱"))                     # 给客户做的产品
 
 
@@ -103,9 +103,9 @@ class MiningTest(unittest.TestCase):
     def test_three_event_classes_and_skips(self):
         c = self.base / "claude"
         _rollout(c / "rollout-2026-12-13T20-00-00-aaaaaaaa-0000-0000-0000-000000000001.jsonl", "claude", "s1", [
-            ("user", "2026-12-14T04:00:00Z", "黄金题集页写入了，你给我讲讲这个黄金题集是干什么的"),
-            ("assistant", "2026-12-14T04:01:00Z", "抱歉我之前说错了。黄金题集是一组固定考题。"),   # AI 自己道歉不是证据
-            ("user", "2026-12-14T04:05:00Z", "你给我讲解黄金题集这个事儿本身的技巧用EP知识库了吗"),
+            ("user", "2026-12-14T04:00:00Z", "样例页面保存好了，你跟我说说这个样例题库是做什么用的"),
+            ("assistant", "2026-12-14T04:01:00Z", "抱歉我之前说错了。样例题库是一组固定考题。"),   # AI 自己道歉不是证据
+            ("user", "2026-12-14T04:05:00Z", "你给我讲解样例题库这个事儿本身的窍门用EP知识库了吗"),
             ("assistant", "2026-12-14T04:06:00Z", "没有，我现在去读。"),
             ("user", "2026-12-14T04:20:00Z", "知识库里关于检索评测的文档有哪些要点"),
             ("assistant", "2026-12-14T04:21:00Z", "有三点。"),
@@ -123,7 +123,7 @@ class MiningTest(unittest.TestCase):
             ("user", "2026-12-14T04:30:00Z", "知识库里关于检索评测的文档有哪些要点，给我列一下"),  # 04:24 claude 答完后 6 分钟
             ("assistant", "2026-12-14T04:31:00Z", "如下。")])
         _rollout(a / "rollout-2026-12-13T19-00-00-bbbbbbbb-0000-0000-0000-000000000002.jsonl", "antigravity", "s5", [
-            ("user", "2026-12-14T03:59:30Z", "黄金题集页写入了，你给我讲讲这个黄金题集是干什么的，知识库里怎么说"),
+            ("user", "2026-12-14T03:59:30Z", "样例页面保存好了，你跟我说说这个样例题库是做什么用的，知识库里怎么说"),
             ("assistant", "2026-12-14T04:10:00Z", "……")])                                          # 并行发问（对方还没答完）：不算
         events, scan = self._mine({"claude": [c], "antigravity": [a]})
         by_class = {}
@@ -132,7 +132,7 @@ class MiningTest(unittest.TestCase):
         self.assertEqual(scan["skipped"], {"probe_prompt": 1})
         self.assertEqual(len(by_class["correction"]), 1)
         corr = by_class["correction"][0]
-        self.assertEqual(corr["quote"], "你给我讲解黄金题集这个事儿本身的技巧用EP知识库了吗")
+        self.assertEqual(corr["quote"], "你给我讲解样例题库这个事儿本身的窍门用EP知识库了吗")
         self.assertEqual((corr["host"], corr["session"], corr["at"][:10]), ("claude", "s1", "2026-12-13"))  # 按本机时区的日期
         self.assertTrue(corr["ai_apologized_before"])
         self.assertEqual(len(by_class["rephrase"]), 1)
@@ -249,15 +249,15 @@ class WriteTest(unittest.TestCase):
         self.assertEqual((r2["units"], r2["score"]), (2, 4.0))
 
     def test_event_already_noted_before_cold_start_is_recognised(self):
-        old = self.kp.meta_note("讲解黄金题集时既没读评测调研也没读讲解协议，凭记忆讲成术语墙", kind="correction", rules=["g-38"], host="claude",
+        old = self.kp.meta_note("讲解样例题库时既没读评测调研也没读讲解协议，凭记忆讲成术语墙", kind="correction", rules=["g-38"], host="claude",
                                 evidence="用户原话要点：给我讲解这个事儿本身的技巧用 EP 知识库了吗")
         today = self._notes()[0]["at"][:10]
-        e = self._event("f-0000000009", "claude", today + "T10:00:00-08:00", quote="你给我讲解黄金题集这个事儿本身的技巧用EP知识库了吗")
+        e = self._event("f-0000000009", "claude", today + "T10:00:00-08:00", quote="你给我讲解样例题库这个事儿本身的窍门用EP知识库了吗")
         self.assertEqual(mf.already_noted(e, self._notes()), old["id"])
         res = mf.write_confirmed([e], {e["id"]: {"event": e["id"], "verdict": "confirm"}}, self.kp, existing=self._notes())
         self.assertEqual(len(res["skipped_existing"]), 1)
         self.assertEqual(len(self._notes()), 1)
-        other = self._event("f-000000000a", "codex", today + "T10:00:00-08:00", quote="你给我讲解黄金题集这个事儿本身的技巧用EP知识库了吗")
+        other = self._event("f-000000000a", "codex", today + "T10:00:00-08:00", quote="你给我讲解样例题库这个事儿本身的窍门用EP知识库了吗")
         self.assertEqual(mf.already_noted(other, self._notes()), "")   # 另一个宿主上的同一句话是独立证据
 
 
