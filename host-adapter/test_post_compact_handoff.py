@@ -91,3 +91,67 @@ class HandoffTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class ReceiptTests(unittest.TestCase):
+    """回执落盘：默认只存元数据；失败不影响交接卡；测试里不写真实审计目录。"""
+
+    def _env(self, root, **extra):
+        return {'EVOLVING_PROFILE_STATE_ROOT': str(root), 'EVOLVING_PROFILE_HOST_ID': 'unit-host', **extra}
+
+    def _rows(self, root):
+        path = Path(root) / 'audit' / he.RECEIPT_FILE
+        return [__import__('json').loads(x) for x in path.read_text(encoding='utf-8').splitlines()] if path.exists() else []
+
+    def test_metadata_only_by_default(self):
+        with tempfile.TemporaryDirectory() as root:
+            block, receipt = he.card_block('s-secret', env=self._env(root), loader=lambda env: fake_module())
+            self.assertTrue(receipt['found'])
+            row, = self._rows(root)
+            self.assertEqual(row['source'], 'episode_v1')
+            self.assertEqual(row['host'], 'unit-host')
+            self.assertEqual(len(row['session_hash']), 16)
+            self.assertNotIn('s-secret', str(row))
+            self.assertEqual(row['columns']['prohibitions'], {'count': 1, 'chars': len(RULE)})
+            self.assertEqual(row['columns']['goal']['count'], 1)
+            self.assertEqual(row['columns']['decisions'], {'count': 0, 'chars': 0})
+            self.assertEqual(row['chars'], receipt['chars'])
+            import hashlib
+            self.assertEqual(row['body_sha256'], hashlib.sha256(fake_module().render_card(fake_module().handoff_card('x')).encode()).hexdigest())
+            self.assertNotIn('body', row)
+            self.assertNotIn(RULE, str(row))
+
+    def test_body_switch_stores_text(self):
+        with tempfile.TemporaryDirectory() as root:
+            he.card_block('s1', env=self._env(root, EVOLVING_PROFILE_HANDOFF_RECEIPT_BODY='1'), loader=lambda env: fake_module())
+            self.assertIn(RULE, self._rows(root)[0]['body'])
+
+    def test_receipt_switch_off_writes_nothing(self):
+        with tempfile.TemporaryDirectory() as root:
+            block, _ = he.card_block('s1', env=self._env(root, EVOLVING_PROFILE_HANDOFF_RECEIPT='0'), loader=lambda env: fake_module())
+            self.assertIn(RULE, block)
+            self.assertEqual(self._rows(root), [])
+
+    def test_not_found_and_error_also_leave_a_row(self):
+        with tempfile.TemporaryDirectory() as root:
+            he.card_block('s1', env=self._env(root), loader=lambda env: fake_module(found=False))
+            he.card_block('s2', env=self._env(root), loader=lambda env: None)
+            rows = self._rows(root)
+            self.assertEqual([r['found'] for r in rows], [False, False])
+            self.assertEqual(rows[1]['error'], 'events_handoff_unavailable')
+            self.assertEqual(rows[0]['columns'], {})
+
+    def test_handoff_switch_off_leaves_no_row(self):
+        with tempfile.TemporaryDirectory() as root:
+            he.card_block('s1', env=self._env(root, **{he.ENV_SWITCH: 'off'}), loader=lambda env: fake_module())
+            self.assertEqual(self._rows(root), [])
+
+    def test_write_failure_does_not_break_the_card(self):
+        with tempfile.TemporaryDirectory() as root:
+            (Path(root) / 'audit').write_text('a file where the directory should be')
+            block, receipt = he.card_block('s1', env=self._env(root), loader=lambda env: fake_module())
+            self.assertIn(RULE, block)
+            self.assertTrue(receipt['found'])
+
+    def test_plain_dict_env_without_state_root_never_writes(self):
+        self.assertFalse(he.write_receipt('s1', {'enabled': True, 'found': True}, {}, 'x', env={}))
