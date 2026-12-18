@@ -167,3 +167,10 @@ def test_executor_goes_through_budget_entry_with_background_priority():
     ex = ChatExecutor("http://example.invalid/v1", "KEY", "model-x", caller="utility_replay_test", opener=opener)
     out = ex.complete("问")
     assert out == {"text": "答", "tokens": 42} and seen["url"].endswith("/chat/completions") and seen["auth"] == "Bearer KEY"
+
+
+def test_model_module_installs_the_http_identity_so_the_gateway_does_not_reject_default_urllib_agent():
+    import urllib.request
+    from lib import utility_model  # noqa: F401
+    agents = dict(urllib.request._opener.addheaders)  # type: ignore[attr-defined]
+    assert agents.get("User-Agent", "").startswith("evolving-profile/")
