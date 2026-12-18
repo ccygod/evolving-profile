@@ -434,7 +434,10 @@
         "Antigravity"
       ],
       "apps": [
-        "/Applications/Antigravity.app"
+        {
+          "path": "/Applications/Antigravity.app",
+          "bundle_id": null
+        }
       ],
       "source_parser": "antigravity.v1",
       "sources": [

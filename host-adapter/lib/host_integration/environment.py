@@ -66,7 +66,11 @@ def native_environment(*,include_apps=True):
 def _candidate_paths(profile, environment, override):
     home=Path(environment['home']);system=environment['platform'];paths=[]
     if system=='macos':
-        paths.extend(('app',Path(a['path']),a) for a in profile.get('apps',[]))
+        # An app entry is normally {path, bundle_id}; a bare path string is accepted too, and anything
+        # else is skipped, so one malformed profile cannot fail discovery for every host.
+        for a in profile.get('apps',[]):
+            if isinstance(a,str):a={'path':a,'bundle_id':None}
+            if isinstance(a,dict) and isinstance(a.get('path'),str) and a['path']:paths.append(('app',Path(a['path']),a))
     for name in profile.get('executables',[]):
         for root in environment.get('search_roots',[]):
             for suffix in (('.exe','.cmd','.bat','') if system=='windows' else ('',)):
