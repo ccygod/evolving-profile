@@ -213,12 +213,14 @@ export async function GET(request?: Request) {
 
   let dailyTokenBudget: any = {
     ...(runtimeSettings.daily_token_budget ?? RUNTIME_SETTINGS_DEFAULTS.daily_token_budget),
-    today_tokens: 0,
-    today_calls: 0,
-    today_error_tokens: 0,
-    effective_tier: "ok",
-    raw_tier: "ok",
-    bypass_active: false,
+    // 读不到后台预算接口时，用量和档位都是"未知"，不能填 0 / ok 冒充"今天没用、一切正常"。
+    available: false,
+    today_tokens: null,
+    today_calls: null,
+    today_error_tokens: null,
+    effective_tier: null,
+    raw_tier: null,
+    bypass_active: null,
   };
   try {
     const apiBase = String(process.env.EVOLVING_PROFILE_API_URL || "http://127.0.0.1:12088").replace(/\/$/, "");
@@ -227,7 +229,7 @@ export async function GET(request?: Request) {
       cache: "no-store",
     });
     if (budgetRes.ok) {
-      dailyTokenBudget = await budgetRes.json();
+      dailyTokenBudget = { ...(await budgetRes.json()), available: true };
     }
   } catch {
     // Keep safe defaults when dataplane is temporarily unreachable.

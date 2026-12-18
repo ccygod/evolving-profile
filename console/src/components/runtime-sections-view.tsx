@@ -30,6 +30,7 @@ import { modelIdentityMatches } from "@/lib/retrieval-model-identity";
 import {ScenarioCoverageSettings} from "./scenario-coverage-settings";
 import {RuntimeLoadStatus} from "./runtime-load-status";
 import { epDateKey, epLocaleTimeString } from "@/lib/time-zone";
+import { fetchRuntimeState } from "@/lib/runtime-state";
 type Section = "runtime" | "memory" | "models" | "rag" | "providers" | "scenario" | "backup";
 
 type RuntimeState = any;
@@ -63,20 +64,28 @@ export function RuntimeSectionsView({ section }: { section: Section }) {
   const [state, setState] = useState<RuntimeState | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [directoryMessage, setDirectoryMessage] = useState<string | null>(null);
-  const load = useCallback(
-    async () =>
-      setState(
-        await fetch("/api/evolving-profile/runtime", { cache: "no-store" }).then((r) => r.json())
-      ),
-    []
-  );
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const load = useCallback(async () => {
+    setLoadError(null);
+    const result = await fetchRuntimeState();
+    if (result.ok) setState(result.state);
+    else setLoadError(result.reason);
+  }, []);
   useEffect(() => {
     void load();
   }, [load]);
+  if (!state && loadError)
+    return (
+      <div role="alert" className="space-y-3 rounded-lg border border-rose-300 bg-rose-50 p-6 text-sm text-rose-900 dark:border-rose-900 dark:bg-rose-950/40 dark:text-rose-200">
+        <p>{english ? "Could not read the runtime configuration, so nothing is shown rather than guessing." : "读取运行配置失败，为避免显示不准的值，这里什么都不显示。"}</p>
+        <p className="font-mono text-xs">{loadError}</p>
+        <button type="button" className="rounded border border-current px-3 py-1.5 text-xs" onClick={() => void load()}>{english ? "Retry" : "重试"}</button>
+      </div>
+    );
   if (!state)
     return (
-      <div className="rounded-lg border p-6 text-sm text-muted-foreground">
-        {english ? "Loading configuration…" : inlineUiText("正在读取配置…")}
+      <div role="status" className="rounded-lg border p-6 text-sm text-muted-foreground">
+        {english ? "Loading configuration… (this can take several seconds)" : `${inlineUiText("正在读取配置…")}（可能需要几秒）`}
       </div>
     );
 
@@ -1271,7 +1280,18 @@ function hydrateProviders(raw: any) {
     })),
   };
 }
+/** 备用供应商的 Base URL 误填成控制台/文档页面时给出提醒（只提醒，不拦截保存）。 */
+export function looksLikeDocumentationUrl(value: unknown): boolean {
+  const text = String(value ?? "").trim();
+  if (!text) return false;
+  try {
+    const url = new URL(text);
+    return /^(docs?|help|support|console|www)\./i.test(url.hostname) && !/\/(v\d+|compatible-mode|openai)(\/|$)/i.test(url.pathname)
+      || /\/(docs?|get-api-key|api-key|console|model-studio)(\/|$)/i.test(url.pathname) && !/\/(v\d+|compatible-mode)(\/|$)/i.test(url.pathname);
+  } catch { return false; }
+}
 function ProviderPanel({ state }: { state: any }) {
+  const english = !useLocale().startsWith("zh");
   const actionText = useTranslations("actionFeedback");
   const commonText = useTranslations("common");
   const [draft, setDraft] = useState(() => hydrateProviders(state.runtimeSettings.providers));
@@ -1556,6 +1576,11 @@ function ProviderPanel({ state }: { state: any }) {
                   onChange={(e) => update(listIndex, "base_url", e.target.value)}
                   placeholder="https://api.example.com/v1"
                 />
+                {looksLikeDocumentationUrl(value.base_url) && (
+                  <span role="alert" className="block text-[11px] text-amber-700 dark:text-amber-300">
+                    {english ? "This looks like a documentation page, not an API endpoint. Requests to it will fail." : "这个地址看起来是文档页面而不是接口地址，按它发请求会失败。"}
+                  </span>
+                )}
               </label>
               <label className="space-y-1 text-xs">
                 <span>{inlineUiText("API Key")}</span>
@@ -1627,6 +1652,7 @@ function ProviderPanel({ state }: { state: any }) {
   );
 }
 function DailyTokenBudgetCard({ state }: { state: any }) {
+  const english = !useLocale().startsWith("zh");
   const live = state.dailyTokenBudget ?? {};
   const savedCfg = state.runtimeSettings?.daily_token_budget ?? {};
   const [budgetDraft, setBudgetDraft] = useState({
@@ -1651,15 +1677,19 @@ function DailyTokenBudgetCard({ state }: { state: any }) {
   const [savingBudget, setSavingBudget] = useState(false);
   const [budgetMsg, setBudgetMsg] = useState<string | null>(null);
   const todayStr = String(live.local_date || epDateKey() || "");
+  // 接口读不到时（available=false 或字段缺失）用量是"未知"，不是 0。
+  const usageKnown = live.available !== false && live.today_tokens != null && live.effective_tier != null;
   const todayTokens = Number(live.today_tokens ?? 0);
   const todayErrorTokens = Number(live.today_error_tokens ?? 0);
   const todayCalls = Number(live.today_calls ?? 0);
   const hardCap = Math.max(100_000, Number(budgetDraft.hard_cap_tokens || 25_000_000));
   const pct = Math.min(100, Math.round((todayTokens / hardCap) * 100));
   const isBypassedToday = budgetDraft.bypass_date === todayStr;
-  const tier = String(live.effective_tier || "ok");
+  const tier = usageKnown ? String(live.effective_tier) : "unknown";
   const tierBadge =
-    tier === "hard_cap"
+    tier === "unknown"
+      ? { label: english ? "Usage unknown" : "用量未知", cls: "bg-zinc-100 text-zinc-700 border-zinc-300 dark:bg-zinc-800 dark:text-zinc-200 dark:border-zinc-600" }
+      : tier === "hard_cap"
       ? { label: inlineUiText("后台已暂停"), cls: "bg-rose-100 text-rose-800 border-rose-300" }
       : tier === "downgrade"
         ? { label: inlineUiText("已自动降档"), cls: "bg-amber-100 text-amber-800 border-amber-300" }
@@ -1676,7 +1706,8 @@ function DailyTokenBudgetCard({ state }: { state: any }) {
       const response = await fetch("/api/evolving-profile/runtime-settings", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ ...state.runtimeSettings, daily_token_budget: nextDraft }),
+        // 只提交预算这一项：整页状态可能是几分钟前读的，连带提交会把别处刚改的配置覆盖回去。
+        body: JSON.stringify({ daily_token_budget: nextDraft }),
       });
       const body = await response.json();
       if (!response.ok || body.saved === false) {
@@ -1720,14 +1751,22 @@ function DailyTokenBudgetCard({ state }: { state: any }) {
       </div>
       <div className="space-y-1.5">
         <div className="flex flex-wrap justify-between text-xs">
-          <span>
-            {inlineUiText("今日已用")} <strong className="font-mono">{toWan(todayTokens)} 万</strong> /{" "}
-            <span className="font-mono">{toWan(hardCap)} 万</span> tokens
-          </span>
-          <span className="text-muted-foreground font-mono">
-            {inlineUiText("调用")} {todayCalls} {inlineUiText("次")} · {inlineUiText("失败消耗")}{" "}
-            {toWan(todayErrorTokens)} 万
-          </span>
+          {usageKnown ? (
+            <>
+              <span>
+                {inlineUiText("今日已用")} <strong className="font-mono">{toWan(todayTokens)} 万</strong> /{" "}
+                <span className="font-mono">{toWan(hardCap)} 万</span> tokens
+              </span>
+              <span className="text-muted-foreground font-mono">
+                {inlineUiText("调用")} {todayCalls} {inlineUiText("次")} · {inlineUiText("失败消耗")}{" "}
+                {toWan(todayErrorTokens)} 万
+              </span>
+            </>
+          ) : (
+            <span role="status" className="text-amber-700 dark:text-amber-300">
+              {english ? "Today's usage could not be read, so the tier is unknown; thresholds can still be edited." : "读不到后台的今日用量，无法判断是否超线；阈值设置仍可修改。"}
+            </span>
+          )}
         </div>
         <div className="h-2 w-full overflow-hidden rounded-full bg-muted">
           <div
@@ -1738,7 +1777,7 @@ function DailyTokenBudgetCard({ state }: { state: any }) {
                   ? "bg-amber-500"
                   : "bg-emerald-500"
             }`}
-            style={{ width: `${pct}%` }}
+            style={{ width: usageKnown ? `${pct}%` : "0%" }}
           />
         </div>
       </div>
