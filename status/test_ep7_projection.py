@@ -335,7 +335,9 @@ class CapAndRouteTest(unittest.TestCase):
         for path in ep7.ROUTES:
             value = ep7.route(path)
             self.assertIn("available", value, path)
-            self.assertLessEqual(ep7._size(value), ep7.MAX_BYTES, path)
+            # 开关表要给全（一行一个开关），单独放宽；其余接口仍守统一上限
+            limit = ep7.MAX_BYTES * 6 if path == "/api/ep7/switches" else ep7.MAX_BYTES
+            self.assertLessEqual(ep7._size(value), limit, path)
             if not value["available"]:
                 self.assertTrue(value.get("reason"), path)
         self.assertIsNone(ep7.route("/api/ep7/nope"))
