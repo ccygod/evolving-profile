@@ -14,8 +14,8 @@
 
 - **默认开 / 默认关**：指"仓库随附的配置与代码默认值"。你自己的运行配置如果没有对应字段，以代码默认值为准。
 - **数据门**、**影子**、**默认关**：证据不足以证明有效的机制，带开关交付，默认不启用。每节会写明是哪一种。
-- **证据边界**：所有实测数字来自作者本机的单用户环境，样本量很小，不能外推。统一汇总在
-  [证据边界](#证据边界)一节，每节里的数字都在那里有对应说明。
+- **证据边界**：所有实测结论来自作者本机的单用户环境和自建题库，样本量很小，不能外推。本日志只写方向、方法与局限，
+  不列作者本机的绝对条数与分数，汇总说明见[证据边界](#证据边界)一节。
 - 所有开关、环境变量与默认值的完整清单见 [docs/CONFIG-REFERENCE-中文.md](docs/CONFIG-REFERENCE-中文.md)。
 
 ## 按合并补全的变更清单（7.0.0）
@@ -40,8 +40,15 @@
 - **审计与回执路径跟随状态根**：钩子与适配器的审计、回执、任务状态目录改为调用时读 `EVOLVING_PROFILE_STATE_ROOT`，不再写死在家目录下。未设置时行为不变。
 - **前瞻意图与主动记忆接进注入**：到期的前瞻意图作为 `<evolving_profile_due_intents>` 小块注入（最多 3 条、700 字符，每条带原话、依据与来源编号）；宿主上限紧时先缩成一条再整块去掉。开关仍是 `EP_FORWARD_INTENTS`（默认 0）与 `EP_PROACTIVE_MODE`（默认 `off`，`shadow` 只记决策日志、不改注入，`live` 才可能交付），**这两个变量要设在宿主钩子进程的环境里才生效**，只设在纪要调度器里不影响注入。
 - **来源是宿主压缩摘要的记忆带说明句**：候选里标记了 `ep_host_generated_source` 的，说明里追加"来源是宿主压缩摘要，不是用户原话"。
-- **低置信档可按名次分两段**（`EVOLVING_PROFILE_LOW_CONF_TOP_RANK`，默认 0 即关）：设 N 后，检索名次前 N 的低置信候选给正常预览，其余仍给短预览。**没有得出有效结论**（评测时机器负载高，数据不可用），建议保持关闭。
+- **低置信档可按名次分两段**（`EVOLVING_PROFILE_LOW_CONF_TOP_RANK`，默认 0 即关）：设 N 后，检索名次前 N 的低置信候选给正常预览，其余仍给短预览。后来在同一题库上做过对照（N 取 20）：命中没有变化，返回体积多约百分之四，没有收益证据，建议保持关闭。
 - **盘点类提问对账**（`EP_RESEARCH_INVENTORY_RECONCILE`，模块默认开）：对"全部、一共多少、哪些"类提问，在语义检索之外并行跑全量枚举通道与实体清单通道，合并去重，回包带 `coverage`（命中总数、已返回、未返回、下一页参数、未查完的通道）。**还没有接进线上的 `user_research`**（机制登记标为未接线，翻开关无效），目前只有评测运行器（`--bank inventory-v1`、`--inventory-reconcile on|off`）在用；`EP_RESEARCH_INVENTORY_UNITS_BACKEND` 选枚举后端（`fast` 默认，`exhaustive` 走与 `ep_exhaustive_search` 完全相同的实现）。
+- **路由与候选准入第二轮：强路由收紧**（`EVOLVING_PROFILE_COVERAGE_STRICT`，默认开，`0` 回到旧门槛；登记名 `coverage_route_strict`）：只有"枚举词加过往活动词""时间段加盘点动词加对象""一共多少个会话或项目""所有或哪些会话加记忆语境""EP 里所有……"和会话定位问法才给"必须穷举"的强路由，其余命中旧门槛的降为一行弱提示（仍给建议、不带参数示例）；`<uploaded_files>` 加入被转述标签。方法：回放作者本机近一个月的真实提问，对比新旧门槛的强路由数量并人工判断是否真是在要全集。结果方向：强路由数量降到原来的约一成，人工判断的精度由约一成升到八成上下（一个人判、样本很小，不可外推）；代价是边界句有少量召回损失，被降级的仍有弱提示。
+- **钩子候选与主动检索共用相关度判断，并对零重合候选降级**（`EVOLVING_PROFILE_HOOK_RELEVANCE`，默认 `demote`；可选 `annotate` 只标注、`demote_all` 分类器判无关的全降级、`off` 关；登记名 `hook_relevance_annotate`）：钩子侧对已准入候选调用与主动检索同一个相关度分类函数，每个候选的相关度、分数、词面重合数写进回执；"分类器判无关且词面完全没有共同锚点"的候选，预览压到 48 字并加"弱关联"编号、排在后面，**不丢弃**，原文哈希与长度记在回执。共用函数顺带修了一处误判来源：复合词（如带下划线的文件名、英文标识）按整词比对，提问里只写其中一段就对不上，现在拆成子词（`EVOLVING_PROFILE_RELEVANCE_SUBTOKENS`，默认开，`0` 关）。方法：用近几天钩子回执里的候选预览加同轮提问离线重放。结果方向：钩子侧与主动检索的置信标注由大面积分歧变为一致；默认模式只降级很小一部分候选（约百分之五），人工抽样的降级精度约九成；**没有达到"无关候选占比降一半"的预期**。要达到需要打开 `demote_all`，但它会把约三分之一的候选压成短预览、其中约一半其实相关（仍可按编号回读），所以默认不用。
+- **同文折叠**（`EVOLVING_PROFILE_FOLD_SAME_TEXT`，默认开，`0` 回到只留第一条）：规范化空白后正文相同的候选只留一条（置信最高、名次最靠前的，字段与标注保留），其余记 `same_text_count` 与最多 5 个 `same_text_ids`；主动检索侧原本就调用的去重函数默认改走它，钩子侧在打包前对结果与证据各折叠一次，只在返回集合内部折叠。
+- **`full_prompt` 回显加硬上限**（无开关）：钩子侧回执里的提问回显，普通提问最多 200 字符加省略号；被识别为转述内容的整条提问只回显"来源类型加字符数"，用户原话夹在转述里时只回显原话。原来的截断在某次改动后失效，没有定位到具体提交，钩子侧加了兜底。
+- **桥接层说明书标记补丁**（`claude-code/hook_bridge_desktop.py`，在运行目录之外的桥接脚本里生效）：非会话开始事件里没有标记、输出却带整段说明书时，说明这一轮刚整段送达，重新写标记，之后各轮换成替身；标记存版本哈希与轮数；版本变了放行，每隔 12 轮放行一次整段，与适配器送达账本的间隔一致。两层账本不会互相打架：适配器给的一行标记是自闭合标签，桥接层不匹配也不处理；压缩时两层同一事件里一起清。
+- **桥接层补一个模型来源：桌面端自己的会话记录**（`EP_DESKTOP_SESSIONS_DIR` 可改目录，默认是桌面端会话记录的系统默认位置）：Claude 桌面端的提问事件本身不带模型标识，原来只能靠工具事件缓存与转录，大半首轮识别不出；桌面端会话记录在建会话时就写了模型，用会话编号对上即可（只读，目录或格式不对静默跳过）。回放方向：桌面端的模型识别率由很低提到接近全部。
+- **按模型分档投递（`EVOLVING_PROFILE_MODEL_TIER_DELIVERY`）仍默认关**：评估过的结论是"可以开，但条件没齐"。收益只在检索命中上量过（强档在开发集不降、留出集略升，单次结果，差距在噪声范围内；体积约增加一成），没有按模型的终端回答质量对照；强档把路由说法从"必须"改成"建议"，与强路由收紧叠加后强档下几乎没有"必须"级路由，要保留"盘点类必须穷举"需要给强档单独例外（没有做）；桥接层补丁没装时多数模型识别不出、落中档，等于没开。所以保持关闭，原因与解除条件见[已知限制](docs/KNOWN-LIMITATIONS-中文.md)。
 
 ### 写路径
 
@@ -60,6 +67,8 @@
 - **取代会藏掉仍有效内容时降为冲突**（`EVOLVING_PROFILE_API_SUPERSESSION_PARTIAL_COVER_CONFLICT`，默认开）：旧文还写了新文没写的属性（例如"总价加交付日期"对"只改总价"），或旧文明显更长，模型判"取代"时两条都保留并互相标注为冲突，提示词也要求这类情形答"并存"。
 - **取代只指向现行的尾部**：新值本身已被取代时，旧值沿链挂到现行尾部；遇到环、撤回的自指行、循环或超过 50 跳则拒绝写入。在线一轮处理每条事实前重读它的指针，本轮已被取代的跳过。
 - **存量去重保留"何时被再次确认"**：代表条仍取来源权威最高、最早的一条，同权威、另一会话、时间更晚的副本记为"再次确认"（`ep_last_affirmed_at`），判断先后时取较晚者，所以"45→50→改回45"不再被判反；成组键加入标签集合，不同标签作用域不再并成一条。去重批次可整批回退。
+- **首版存量去重已整批回退、按新规则重做**：首版去重批次应用之后，用只读核查工具（`supersession_dup_audit.py`）检查，发现首版成组键不看标签，会把不同标签作用域的副本并成一条（按标签检索副本会查不到），代表条也没有最近一次重申时间。于是把首版批次整批回退，在新代码（成组键含标签集合、记录最近一次重申时间）下重做；重做后被隐藏的重复记忆比首版明显少，因为跨标签的副本不再被并掉。回退与重做都按批进行、可逆，记忆总行数不变，没有物理删除。更早版本里写的"某某条重复记忆被标为取代"已不再成立。
+- **存量取代裁决只对版本号类自动隐藏**：模型裁决给出"取代"时，只有版本号这类有明确先后的取值才真正隐藏旧值；金额、数量等其他取值一律标为冲突、两条都保留，并互相标注。
 - **存量保护统一**：同日顺序不可靠、版本跨度不合理、非版本值只标冲突三道保护提成一处，`--apply adjudicate` 与 `--apply decisions`（外部裁决文件）都走；"同一天"按 Asia/Shanghai 判断；`decisions` 模式用完整正文判断，不再用摘要。
 - **被取代的原始事实不再进归并**：归并候选查询加了生命周期条件，已取代但没归并过的行在任务开始时标为"已归并"并写明原因，回退取代批次时一并还原。
 - **撤回观察的可见性**：`DERIVED_LIFECYCLE_FILTER` 与取代链开关**任一**打开即过滤被撤回的观察。
@@ -115,8 +124,8 @@
 - **工具收敛（第一轮）**：路由器与四个入口（`ep_find` 等）和 `ep` 命令行；`EVOLVING_PROFILE_TOOL_SURFACE_MODE` 默认 `legacy`，对外仍是原有工具，路由默认 `auto`。
 - **第二轮：读路径卫生**（`EVOLVING_PROFILE_FACADE_LIFECYCLE`，默认开，`0` 回到第一轮）：各通道默认隐藏已被取代的记录；盘点通道按 id 只读补查取代链（查不到的标 `lifecycle_unchecked`）；问历史值或显式 `include_superseded` 时旧值放进单独的 `history` 并指向取代者；带 `as_of` 而通道不能原生按时点检索时，按记录时间后过滤；纪要与原文片段标明来源类别，纪要降位并写明"概括，不能代替原文"。这一轮之前，经 `ep_find` 的"状态反转"类问题会把旧值一起返回，主要来自评测读法与盘点通道没有生命周期信息。
 - **第二轮：体积与耗时**：跨通道按 id 去重（保留名次高者，`also_via` 记其他来源）、逐字相同的长预览合并、公共字段提到包头（`EVOLVING_PROFILE_FACADE_COMPACT`，默认开）；每个通道独立时限（`EVOLVING_PROFILE_FACADE_CHANNEL_TIMEOUTS`，默认主通道不限时、辅助通道 4 秒，超时的通道记入 `coverage.timed_out`，整体标 `partial` 并给出补查建议）；每次入口调用除主记录外按通道写子记录（`EVOLVING_PROFILE_FACADE_CHANNEL_LOG`，默认开）。
-- **`ep_write` 并入全部写类工具**：过程草稿、转正、轨迹、过程上下文、过程工作区、复核、评估、发布、能力观察、证据决定、任务状态、操作风险、线程审计，一律用 `kind`（或旧名当 `target`）分流，负载原样转交旧实现；受治理宿主没有对应旧工具授权时返回 `tool_not_authorized`，不放宽权限。`facade` 模式下工具清单只剩四个入口，清单与说明书的占用降到 `legacy` 的约十分之一以下。
-- **验收**：开发集上经 `ep_find` 的命中与直调逐题一致，宿主可见体积小于直调，延迟 P90 在直调的 1.5 倍以内；留出集命中持平。**默认仍是 `legacy`，没有切换**，切换步骤见[部署文档](docs/DEPLOYMENT-中文.md#工具入口切换)。
+- **`ep_write` 并入全部写类工具**：过程草稿、转正、轨迹、过程上下文、过程工作区、复核、评估、发布、能力观察、证据决定、任务状态、操作风险、线程审计，一律用 `kind`（或旧名当 `target`）分流，负载原样转交旧实现；受治理宿主没有对应旧工具授权时返回 `tool_not_authorized`，不放宽权限。`facade` 模式下工具清单只剩四个入口，清单与说明书的占用降到 `legacy` 的约八分之一（受管宿主）到约十分之一（Codex）。
+- **第二轮验收结论**：方法是在同一题库上分别经旧工具直调与经 `ep_find` 跑一遍，逐题对照命中，并比较宿主实际收到的体积与耗时分布（P90）。开发集上经 `ep_find` 的命中与直调逐题一致，宿主可见体积约为直调的四分之三，延迟 P90 在直调的 1.5 倍以内（约 1.4 倍，所以延迟略高）；留出集命中与同期直调持平，体积同样更小，但那次的 P90 超过了 1.5 倍线，当时机器上有别的评测并行、没有在同样负载下复测，不足以下结论；锚点与基线持平。这一轮之前，经 `ep_find` 的"状态反转"类问题返回旧值，查明是评测读法没有补查生命周期（把"没查过"当成"已取代"），不是通道泄漏。**默认仍是 `legacy`，没有切换**：全局说明文件仍写着旧工具名、观察期没有开始、并发压力下主通道偶发空返回而入口没有标成 `partial`，见[已知限制](docs/KNOWN-LIMITATIONS-中文.md)；切换步骤见[部署文档](docs/DEPLOYMENT-中文.md#工具入口切换)。
 
 ### 控制台与状态
 
@@ -125,7 +134,16 @@
 - **新页面「工具用量」**与状态服务接口 `/api/ep7/tool-usage`：合并看（新入口名与旧名合计）与分开看，通道明细（调用、超时、失败、空返回、"空而它路命中"、p50/p90），选错分析（先空后换）。子记录不重复计调用。
 - **开关页显示接线状态**：机制登记表的 `wiring` 并进开关接口（控制台代理兜底）；`unwired` 的行置灰、标"翻了无效"并禁用"复制启用命令"，`partial` 标"部分接线"，新增筛选。
 - **记忆详情标签**：来源等级（优先已存的 `ep_source_authority`，没有时按角色判助手陈述）、宿主压缩摘要、待复核、已被取代（指向新值）、取代了几条旧值、冲突（两条都保留）。列表行没有元数据，所以只在详情里显示。
-- 状态服务需重启、控制台需另行构建并替换才能看到以上改动。三个既有的前端测试失败（两个过时的 provider 测试、一个备用密钥掩码回填缺陷）已修复。
+- **状态服务第三轮的新接口**（需重启状态服务）：
+  - `/api/ep7/version`：发布清单版本与仓库 `VERSION` 是否一致；不一致或缺一项时 `version` 为空，两者原样返回并给出对照；`/api/ep7/overview` 也带版本块。
+  - `/api/ep7/switches` 每行新增 `wiring`（接线状态，直接取自机制登记表，登记表没写的为空、状态记 `unrecorded`，不要当成已接线）与 `effective`（生效值与生效层）。生效层按优先级从高到低：启动脚本字面赋值、检索环境文件、API 环境文件、LaunchAgent 环境变量、脚本里 `${X:-默认}` 形式的默认值、状态服务自己的进程环境（只作参考）；配置型开关再落到部署的配置文件与仓库随附默认，环境变量型开关最后落到登记表里写的默认值。读不到的层标 `unknown` 并让 `certain=false`；脚本里带条件的赋值标 `conditional`；同一层多个 LaunchAgent 取值冲突标 `ambiguous`；各宿主自己进程里的环境变量读不到、不猜。旧字段保留且与新字段不矛盾。控制台里的登记表兜底可以删。
+  - `/api/ep7/handoff`：**交接卡没有落盘**（压缩后交接卡的回执在读路径里被丢弃），所以这里只返回"没有已存卡"与原因、开关生效值、卡片来源（会话纪要份数、最新生成时间、原始事件兜底是否开）和一个最小落盘建议；落盘由生成侧另做。
+  - `/api/ep7/corrections`（存量修正记录）：按批列出取代与去重裁决批次、来源打标批次、过程记忆去重批次，以及状态目录约定位置里的日志与清单文件（行数、批次、可回退行数）；每批标"能否回退"与依据；库只读。操作员把日志或清单放在约定位置（`<状态目录>/corrections/`）以外时读不到。
+  - `/api/ep7/process-journal`：过程记忆增量日志的状态（是否存在、字节数、待提交条数、是否超过压实阈值）与各宿主开关的生效情况（读各宿主配置，读不到标 `unknown`）。
+  - `/api/ep7/budget` 新增：按调用方的每日用量（前 12 名之外并为"其他调用方"）、各调用方占比、走统一入口的记录与更早记录的粗分（按 `priority` 字段有无）、评审类调用方（调用方名含 review、adjudicat、judge、verdict、audit）。以前未记账的评审调用与现在走统一入口的调用无法逐条区分。
+  - `/api/ep7/tool-usage` 新增 `surface_detail`：新写入的记录都带入口面，缺字段的旧记录按旧名对照表推断为 `legacy`，推断不了的标 `unrecorded`，并给出各类占比。
+  - 状态服务从运行目录加载的 6 处 host-adapter 模块统一改走仓库自带的 `host-adapter`（线上部署时两者相同），测试不再依赖运行目录里的代码。
+- **控制台第三轮补充**：交接卡"约束"栏在"进化与约束 → 纪要与交接卡"里有栏目说明（约束与"不许做"的区别、超限时的砍栏顺序）；因为交接卡不存档、状态服务也没有可投影的卡，**没有真实卡片内容的展示**。开关页的 `wiring` 目前由控制台代理从部署的登记表兜底并入，状态服务自己带出后以它为准。控制台新构建的发布目录需要另行切换，现有版本徽标优先用构建时的版本；运行目录里的发布清单若还是旧版本，`/api/version` 与运行态页会继续显示旧版本号，需要把仓库的 `config/release-manifest.json` 装到运行目录。
 
 ### 评测与发版
 
@@ -172,12 +190,12 @@
 
 **已知限制**
 
-- 作者本机自建题库 289 题（开发集 169、留出集 53、库外题 26、锚点 20、陷阱题 21），题目全部取自单个用户的真实历史，
+- 作者本机自建题库按开发集、留出集、库外题、锚点、陷阱题五组划分，题目全部取自单个用户的真实历史，
   不进仓库，也无法替你复现；你需要用自己的数据建题库。
 - 作者没有做"留出集对 Agent 不可见"的隔离：留出集只是单独报分，不是严格盲测。因此开发集分数只作参考，结论以留出集为准，
-  而留出集只有 53 题，置信区间很宽。
-- 变更门禁在作者本机尚未启用：锚点题最近一次线上评测是 17/20（读路径第二轮之后，按新判分规则；按旧规则折算 16/20），仍没有全过，启用即会拒绝所有受保护路径的变更。
-- 评测一次全量不调用模型，但会给线上 API 增加读负载并在审计表里留约 600 行 recall 审计；评测连的是运行中的 API，不是冻结副本；"噪声底"（同一版本连跑两次的翻转率）命令已有，作者本机还没有测过。
+  而留出集只有几十题，置信区间很宽。
+- 变更门禁在作者本机尚未启用：锚点题最近一次线上评测仍有未过的题（读路径第二轮之后按新判分规则有所改善，仍没有全过），启用即会拒绝所有受保护路径的变更。
+- 评测一次全量不调用模型，但会给线上 API 增加读负载并在审计表里留下一批 recall 审计行；评测连的是运行中的 API，不是冻结副本。"噪声底"（同一版本连跑两次的翻转率）命令已有，作者本机测过一次，在读路径确定性的条件下没有翻转，但样本小、区间仍宽。
 
 ## 二、写路径与生命周期（工作流 E）
 
@@ -192,6 +210,7 @@
 - **依赖复核**：上游记忆被取代时，依赖它的衍生记忆标为待复核（不删除）。
 - **归并只追加**：开关打开后，归并产生的观察不再被物理删除，而是改打取代标记；语义去重覆盖前留历史快照，合并方回指保留者。
 - **心智模型分页**：心智模型降为条目化的只读审阅视图，按条目分页，单页上限 1 万字符；刷新时只把相关章节全文交给模型，
+  不再让模型整篇重写。这是为了解决整篇文档超出输入上限导致刷新反复超长、超时的问题。
   不再让模型整篇重写。这是为了解决整篇文档（最大约 10.6 万字符）超出输入上限导致刷新反复超长、超时的问题。
 - **失败旧账清理**：`api/tools/failure_ledger.py`（默认 dry-run）把归并与心智模型刷新的失败记录分类并处理；
   同时修复了"节省模式下输出上限过低，导致单条记忆被永久标为归并失败"的缺陷。
@@ -211,15 +230,18 @@
 - 数据库：取代列在 6.2.3 时是用独立 SQL 加的，7.0 补了迁移 `a7c1d2e3f4b5`，把这些列纳入 alembic 链。它是**幂等**的
   （`IF NOT EXISTS`），已跑过 6.2.3 脚本的库执行它不改变任何东西；降级是空操作。详见[破坏性变更与迁移注意](#破坏性变更与迁移注意)。
 
-**实测与限制**
+**实测与限制（作者本机，只写方向与方法）**
 
-- 作者本机主库用回填工具把 7300 条完全重复的记忆标为"被保留条取代"（`supersession_scope=duplicate`），记忆总行数不变，
-  没有物理删除；可按批回退。重复组 3652 个，保留条优先选来源权威最高、其次最早得知者。
-- 同主体同属性值互斥的候选对约 690–790 对（版本号演进、项目总价改口等是真阳性，但也有大量"同一实体下不同子项的金额"
-  的假阳性）。模型裁决已实现，估算约 37–43 万 token，**需要你自己决定何时执行**；对再筛掉的候选抽样 30 对，其中 1 对其实是真取代、被误筛了。
+- 重复回填：用回填工具把完全重复的记忆标为"被保留条取代"（`supersession_scope=duplicate`），记忆总行数不变，
+  没有物理删除，可按批回退；保留条优先选来源权威最高、其次最早得知者。首版批次应用后经评审发现成组键不看标签、代表条没有最近一次重申时间，
+  已整批回退并按新规则（成组键含标签集合、记录最近一次重申时间）重做，重做后被隐藏的条数比首版明显少，细节见上面的"取代链"一节。
+- 同主体同属性值互斥的候选对（版本号演进、项目总价改口等是真阳性，也有不少"同一实体下不同子项的金额"这类假阳性）数量在数百对量级。
+  模型裁决已实现，成本估算在数十万 token 量级，**需要你自己决定何时执行**；对再筛掉的候选抽样复核，其中有极少数其实是真取代、被误筛了。
+  裁决结果的处理策略：只有版本号这类有明确先后的取值才自动隐藏旧值，其余（金额、数量等）一律标为冲突、两条都保留。
 - 本机主库里没有可靠的"何时为真"字段：很多记忆的时间只在正文里，`mentioned_at` 与事件时间常不一致，所以 `as_of`
   读的是已知时间字段，对缺时间字段的记忆不一定准。
-- 来源权威等级存量映射时，约 6.2 万条被映射为"旧数据·来源未标注"。这意味着绝大多数存量不会因权威比较而被保护或被压制。
+- 来源权威等级存量映射时，绝大多数存量被映射为"旧数据·来源未标注"。这意味着绝大多数存量不会因权威比较而被保护或被压制；
+  分类规则细化之后（见上面"来源权威的分类更细"）这一类会缩小，但不会消失。
 
 ## 三、读路径：标注不拒绝、注入排布、按能力分档（工作流 C）
 
@@ -251,41 +273,31 @@
 
 **怎么回退**：把你运行配置里 `delivery` 段删掉（或把两个 `mode` 改成 `legacy`）即回到 6.2 行为；`legacy` 档逐字节不变，有快照测试守着。
 
-**实测（作者本机、单用户，样本量见[证据边界](#证据边界)）**
+**实测（作者本机、单用户、自建题库；方向与方法，不可外推）**
 
-| 指标 | 改前（legacy） | 改后（annotate） |
-| --- | --- | --- |
-| 出处命中率·开发集（169 题） | 42% | 72%（122/169） |
-| 出处命中率·留出集（53 题） | 49% | 74%（39/53） |
-| 出处命中率·锚点（20 题） | 35% | 75%（15/20） |
-| "检索发现候选却一条不返回"（开发+留出+锚点） | 26 题 | 0 |
-| 返回体积中位数 | 约 4100 字符 | 约 26000 字符 |
-| 读路径端到端延迟 p50（开发集） | 约 1.1 秒 | 约 1.5 秒 |
+方法：同一个库、同一份题库、同一判分口径，先量改前（`legacy`）再量改后（`annotate`）；旧档重跑与基线逐组一致，新档在上线后的全量评测里被再次核对。判分是确定性的（期望出处是否出现在返回候选里），一次全量评测 0 模型 token。
+
+- **出处命中率**：开发集、留出集、锚点三组都明显提升，从四成上下提高到约四分之三；开发集与留出集同向，留出集没有参与调参，没有出现"开发集涨而留出集不涨"的过拟合迹象。
+- **"检索发现候选却一条不返回"**：改前在三组里都有一批题，改后降为 0。
+- **代价（如实写）**：返回体积中位数约为改前的 6 倍（约一万 token 量级）；读路径端到端延迟 p50 约增加三分之一。
 
 **之后几次评测（同一题库、同一口径；单人私有题库，不是公开基准）**
 
-| 阶段 | 开发集（169） | 留出集（53） | 锚点（20） | 返回体积中位（字符） |
-| --- | --- | --- | --- | --- |
-| 基线（6.2 行为，题库入口已修正） | 71 | 26 | 7 | 约 4,100 |
-| annotate 档上线后 | 122 | 39 | 15 | 约 26,000 |
-| 再打开中文全文臂、数值通道、加权融合、精确扫描 | 137 | 43 | 16 | 约 25,500 |
-| 读路径第二轮（紧凑行、分层预览、新判分规则） | 150 | 45 | 17 | 约 15,700 |
+依次是：打开中文全文臂、数值通道、加权融合、精确扫描；读路径第二轮（紧凑行、分层预览、新判分规则）；路由与候选准入第二轮及四入口第二轮合入后。方向是：开发集与留出集的命中继续小幅上升，锚点题有所改善但仍没有全过；每次留出集的变化方向与开发集一致。返回体积中位数在读路径第二轮后降到首版的约六成。
 
-最后一行里有开发集 17 题、留出集 3 题、锚点 1 题是靠新判分规则判过的，按旧规则折算分别是 133、42、16；它和上一行之间线上 API 与库也有别的变化，不能把差全算在第二轮代码上。后两次评测期间机器上有并行评测，延迟数字（p50 约 1.7 秒升到 3.2–4.6 秒）偏高，空闲时没有重测。
-
-- 命中率的口径是"期望出处是否出现在返回的候选里"，不等于"模型答对"。留出集 53 题、锚点 20 题的置信区间很宽
-  （留出集 95% 区间约 0.60–0.84）。
-- **代价要如实写**：返回体积约为原来的 6 倍（约 1 万 token）。第二轮把中位数压到约 15,700 字符（开发集；留出集 15,831、锚点 17,232），**目标 1.2 万字符没有达到**：60 条 × 每条（id、日期、约 100 字正文、结构）加顶层固定字段，下限约 1.1–1.2 万，再往下只能删 id、删时间或减条数，会牺牲可回读性或命中，所以没有做。如果你的上下文很紧，可以在 `delivery.annotate` 里调小 `max_results` 与 `char_budget`；
-  按开发集曲线估算，60 条改 40 条体积约降 1/3，命中率估计从约 75% 降到约 59%（是估算值，没有实跑）。
+- 读路径第二轮这一步里有一小部分题是靠新判分规则判过的（按旧规则折算分数略低），而且它与上一次评测之间线上 API 与库还有别的变化，不能把差全算在第二轮代码上。读路径第二轮前后两次评测期间机器上有并行评测，延迟数字偏高，空闲时没有重测。
+- 命中率的口径是"期望出处是否出现在返回的候选里"，不等于"模型答对"。留出集与锚点样本量小，置信区间很宽（二十个百分点量级），小的差异分不出来。
+- **体积代价要如实写**：第二轮把体积中位数压到首版的约六成，**目标 1.2 万字符没有达到**：60 条 × 每条（id、日期、约 100 字正文、结构）加顶层固定字段，下限约 1.1–1.2 万字符，再往下只能删 id、删时间或减条数，会牺牲可回读性或命中，所以没有做。如果你的上下文很紧，可以在 `delivery.annotate` 里调小 `max_results` 与 `char_budget`；
+  按开发集曲线估算，60 条改 40 条体积约降三分之一，命中率会明显下降（估算值，没有实跑）。
 - **库外题与陷阱题的口径变了**：旧口径把"返回为空"算作正确弃答；annotate 档总会给出低置信候选，所以旧口径下这两组的弃答率
-  从 69% 和 33% 降到 0%。我们新增了"没有高置信候选且包头标明低置信"的新口径，在这个口径下两组仍是 100%，
+  降到 0。我们新增了"没有高置信候选且包头标明低置信"的新口径，在这个口径下两组仍然全部满足，
   但新口径偏宽，只能当作"不得下降"的护栏，不能用来衡量改进。
-- 第一次 annotate 评测里有 2 道带 `as_of` 的开发集时间线题被判"返回了被取代的值"。第二轮查明：这 10 道带 `as_of` 的题（含另外 8 道）含旧值的记忆在库里**都没有被标为取代**，缺的是写路径的取代链，不是读路径出错；判分规则因此改成不判失败、另记 `must_not_unlinked`。这个缺口仍在：带 `must_not` 的 26 道题里 21 道命中该指标。
-- 偏好相关度判断是词面的，可能漏判语义相关的偏好：补了作用范围信号后，1500 份入口回执里判为相关的候选偏好比例是 15.7%→17.2%；人工复核 20 条仍被判无关的，明确该给 5 条、两可 5 条、确实无关 10 条。被判为无关的偏好仍以编号和适用条件出现，可按编号读取，但模型不一定会去读。
+- 第一次 annotate 评测里有少数带 `as_of` 的开发集时间线题被判"返回了被取代的值"。第二轮查明：这类带 `as_of` 的题里含旧值的记忆在库里**都没有被标为取代**，缺的是写路径的取代链，不是读路径出错；判分规则因此改成不判失败、另记 `must_not_unlinked`。这个缺口仍在：带 `must_not` 的题里绝大多数命中该指标。
+- 偏好相关度判断是词面的，可能漏判语义相关的偏好：补了作用范围信号后，回执里判为相关的候选偏好比例略有上升；人工复核仍被判无关的偏好，其中约一半其实应当给或两可，另一半确实无关。被判为无关的偏好仍以编号和适用条件出现，可按编号读取，但模型不一定会去读。
   该机制已登记为 `entry_preference_relevance`，可单独关。
-- 约 94% 的候选被标为低置信，包括命中目标的候选：置信度现在区分度弱，只适合当排序与提示信号，不要当"对/错"。
+- 绝大多数候选被标为低置信，包括命中目标的候选：置信度现在区分度弱，只适合当排序与提示信号，不要当"对/错"。
 - "固定前缀跨轮字节不变"只在数据没变的轮次成立：目录地图里各主题条数随入库实时变化，宿主长度上限也会让地图在"省略/恢复"间切换。
-  在 1170 轮真实注入样本的离线重放里，每轮总字符平均减少约 4.5%。
+  在真实注入样本的离线重放里，每轮总字符平均减少约百分之四五。
 
 ## 四、检索（工作流 D）
 
@@ -306,31 +318,25 @@
 **怎么开 / 回退**：在 API 环境文件里设 `EVOLVING_PROFILE_API_RECALL_CJK_BM25=true` 等（完整清单见
 [docs/CONFIG-REFERENCE-中文.md](docs/CONFIG-REFERENCE-中文.md)），重启 API。删掉变量或设 `false` 即回到原行为。
 
-**实测**
+**实测（方向与方法）**
 
-线上打开这五项后重跑同一题库全量：开发集 122→137/169、留出集 39→43/53、锚点 15→16/20；对朴素基线的净值 +156→+176。这是单人私有题库上的结果，不是公开基准，留出集只有 53 题，区间很宽。
+线上打开这五项后重跑同一题库全量：开发集、留出集、锚点的命中都有所上升，对朴素基线的净值也上升。这是单人私有题库上的结果，不是公开基准，留出集只有几十题，区间很宽。
 
-此前的离线估算（240 题：开发集 167、留出集 53、锚点 20，仅含有出处标注的题），复算各臂名次，看"正确出处是否进融合后前 20 名"：
+此前的离线估算：用线上 API 的 trace 重放，复算各臂名次，看"正确出处是否进融合后前 20 名"，对比"现状（四臂 RRF）"与"全部打开后"；只含有出处标注的题。三组（开发集、留出集、锚点）进前 20 名的题数都明显增加。
 
-| 组 | 现状（四臂 RRF） | 全部打开后 |
-| --- | --- | --- |
-| 开发集（167 题） | 92 | 139 |
-| 留出集（53 题） | 27 | 41 |
-| 锚点（20 题） | 11 | 17 |
-
-- 离线估算基于线上 API 的 trace 重放，口径（前 20 名）与线上评测（出处是否出现在返回候选里）不同，方向一致；调参只看开发集，留出集与锚点单独列出。
-- 数值通道只在 10/240 题里抽到数值，单独命中 7 题，增益很小，但不伤其他题。
-- 精确扫描 vs 近似索引：约 9 万行规模下，每类取 1000 条时近似索引并不更快（p50 0.58 秒对 0.59 秒，p95 1.08 秒对 1.19 秒），
-  精确扫描消除最差情况的漏召（top100 重合最差 0.903 → 1.0）。规模涨到几十万行时需要重测。
-- 中文臂的代价：每题 p50 约 0.13 秒、p95 约 0.62 秒。
-- 仍有 18 道题在所有检索臂里都排在 100 名外或不可见，几乎全是偏好与规则类，问法与记忆措辞差太远；别名扩展帮不上，目前没有任何一题被确证修复，唯一的希望是第二轮的查询改写（要真实模型预算才能测）。
+- 离线估算的口径（前 20 名）与线上评测（出处是否出现在返回候选里）不同，方向一致；调参只看开发集，留出集与锚点单独看。
+- 数值通道只在极少数题里抽到数值，单独命中的更少，增益很小，但不伤其他题。
+- 精确扫描 vs 近似索引：在作者本机的规模（十万行量级）下，每类取 1000 条时近似索引并不更快，p50 与 p95 延迟相当；
+  精确扫描消除最差情况的漏召（近似索引与精确扫描的 top100 重合，最差一次不到全部）。规模涨到几十万行时需要重测。
+- 中文臂的代价：每题增加的耗时在零点几秒量级。
+- 仍有少数题在所有检索臂里都排在 100 名外或不可见，几乎全是偏好与规则类，问法与记忆措辞差太远；别名扩展帮不上，目前没有任何一题被确证修复，唯一的希望是第二轮的查询改写（要真实模型预算才能测）。
 - 时间衰减默认用调用时刻的 `now`，跨天重放分数会漂移；第二轮加了 `scoring_now` 参数可固定。
 
 **检索第二轮（代码已合入，全部默认关闭，效果没有测）**
 
-- **别名挖掘**（`api/tools/mine_entity_aliases.py`，默认 dry-run，`--apply` 写入并带批号可回退）：按声明句式、首字母缩写、拼写变体、中英对照四类证据挖实体别名；作者本机 dry-run 挖到 682 条候选，抽样 30 条判对 28 条；写入阈值默认 0.85。检索侧别名展开（`RECALL_ALIAS_EXPANSION`）在离线对比里净效果为负（被扩展的 27 题里 5 题变好、11 题变差），**建议保持关闭**。
-- **查询改写**（`RECALL_QUERY_REWRITE`）：只在首轮低置信时触发（离线触发率开发集 16.6%、留出集 22.6%、锚点 15.0%），走 API 进程内受预算管控的调用，每次约 270 token，进程内日上限 300 次；任何失败都只是"没有变体"，召回照常。**效果没测**（要真实模型预算）。
-- **截断标注**：`coverage` 增加 `limits` 与 `cut_ids`。实测内部候选池上限与重排上限在 6000 token 预算下从不卡住，真正的截断点是调用方的 token 预算；`RECALL_POOL_FOLLOWS_BUDGET` 让候选池跟随预算，默认关，在 6000 预算下 0/242 题受益。
+- **别名挖掘**（`api/tools/mine_entity_aliases.py`，默认 dry-run，`--apply` 写入并带批号可回退）：按声明句式、首字母缩写、拼写变体、中英对照四类证据挖实体别名；作者本机 dry-run 挖到数百条候选，抽样复核精度很高（九成以上）；写入阈值默认 0.85。检索侧别名展开（`RECALL_ALIAS_EXPANSION`）在离线对比里净效果为负（被扩展的题里变差的多于变好的），**建议保持关闭**。
+- **查询改写**（`RECALL_QUERY_REWRITE`）：只在首轮低置信时触发（离线触发率约一到两成），走 API 进程内受预算管控的调用，每次约 270 token，进程内日上限 300 次；任何失败都只是"没有变体"，召回照常。**效果没测**（要真实模型预算）。
+- **截断标注**：`coverage` 增加 `limits` 与 `cut_ids`。实测内部候选池上限与重排上限在 6000 token 预算下从不卡住，真正的截断点是调用方的 token 预算；`RECALL_POOL_FOLLOWS_BUDGET` 让候选池跟随预算，默认关，在 6000 预算下没有题受益。
 - **嵌入模型校验**（`RECALL_EMBEDDING_GUARD`）：bank 级模型标识戳记加检索前校验，不一致时跳过稠密类检索臂（关键词臂与数值臂照常）；戳记是显式运维动作（`api/tools/stamp_embedding_model.py`，默认只读），召回时绝不自动盖章。写入侧没拦。
 - **充分性与跨层互验信号**（`RECALL_SUFFICIENCY_SIGNAL`、`RECALL_CROSS_LAYER_CHECK`）：只标注，不改结果集；没有标注样本评估。
 - 约 2.3 万行记忆没有向量是**暖层设计**（向量存在暖层表，由中文全文臂覆盖），不是缺陷。
@@ -358,15 +364,14 @@
 
 **怎么回退**：开关都可用环境变量或配置关闭；批处理用 `--rollback <批号>`；关 `review_mode_scored` 即回旧评审提示词。
 
-**实测与限制（作者本机）**
+**实测与限制（作者本机，方向与方法）**
 
-- 存量作用域补齐：223 条里 195 条由确定性规则补齐并已在作者本机写入（批日志可用 `preference_backfill.py --rollback <批号>` 回退）；另 28 条作用域与 51 条待复核需要模型，没有执行。
-- 实测生效偏好 223 条（不是此前估计的 249）；"102 条待复核"实际是 51 条条目 × 2 行审计，要裁决的是 51 条。
-  只有 60/223 条有结构化字段，作用域里领域字段几乎全空（1/223），所以存量清理能补的东西很多。
-- 旧评审规则在一轮 208 条候选里通过 0 条；离线回放显示主因不是证据缺失，而是"全部主张都要两条独立来源支持"的全有或全无规则。
+- 存量作用域补齐：绝大多数由确定性规则补齐并已在作者本机写入（批日志可用 `preference_backfill.py --rollback <批号>` 回退）；少数作用域与一批待复核需要模型，没有执行。
+- 实测生效偏好条数比此前估计的少；"待复核"按行数算要翻倍（每条条目两行审计），要裁决的是条目数。只有少数条目有结构化字段，作用域里领域字段几乎全空，所以存量清理能补的东西很多。
+- 旧评审规则在一轮候选里一条也没通过；离线回放显示主因不是证据缺失，而是"全部主张都要两条独立来源支持"的全有或全无规则。
   新规则能否让合理的候选通过，**要等模型评审真正跑过才知道**，离线回放只能给确定性部分的结论。
-- 回放里 187/208 条的来源记忆没有"谁说的"元数据，新规则把它们交给模型判断，模型判断得准不准**未验证**。
-- 单次误导表达的构造样本（20 条）进入稳定层为 0，但样本是按同一套规则写的，有自证嫌疑。
+- 回放里绝大多数候选的来源记忆没有"谁说的"元数据，新规则把它们交给模型判断，模型判断得准不准**未验证**。
+- 单次误导表达的构造样本进入稳定层的为 0，但样本是按同一套规则写的，有自证嫌疑。
 - 冲突处理的代码与测试齐全，但**尚未接入发布链路**（需要"新候选与已有哪条冲突"的配对判断，要用模型）；
   结果信号表也尚未在发布时自动合入。
 
@@ -386,7 +391,7 @@
 
 **回退**：删除 `governance` 配置项即回默认；已发生的合并或取代用 `kb-governance.py undo <编号>` 还原。
 
-**限制**：三个知识库共 456 篇（作者本机）的只读体检里，易变性标注覆盖率是复核节奏的瓶颈（340 篇没标，全部落到"中"）；
+**限制**：在作者本机三个知识库的只读体检里，易变性标注覆盖率是复核节奏的瓶颈（大半文档没标，全部落到"中"）；
 共读日志太少，"共读簇扩展"（I10）与"索引侧剥离元数据"（I9）只做了调查与设计，没有实现；
 "说明书按触发时机分层"（I12）需要走提案修订控制面文档，没有在代码里做。
 
@@ -405,7 +410,9 @@
 **默认**：`EP_EPISODE_SIX_COLUMN=0`、`EP_FORWARD_INTENTS=0`、`EP_PROACTIVE_MODE=off`、`EP_PROACTIVE_INTERRUPT=0`，全部**关**。
 这些功能的数据库定义文件 `events/ddl/002_forward_intents.sql`、`003_proactive_decisions.sql` 在启用对应功能时才需要执行，本版不要求。
 
-**限制**：存量 200 篇纪要全是旧格式，无法靠规则区分出意图与决策，所以交接卡对存量只能降级；要完整卡需对该会话重生成六栏纪要。
+**限制**：存量纪要全是旧格式，无法靠规则区分出意图与决策，所以交接卡对存量只能降级；要完整卡需对该会话重生成六栏纪要。
+六栏只覆盖 session 层，day / week / project 层仍是旧提示词。提示词质量只能在真实模型上验证，假对象测试只验证结构与校验逻辑。
+主动动作是"影子"功能：没有数据证明它不会过度打扰，启用前应先在影子模式观察。
 六栏只覆盖 session 层，day / week / project 层仍是旧提示词。提示词质量只能在真实模型上验证，假对象测试只验证结构与校验逻辑。
 主动动作是"影子"功能：没有数据证明它不会过度打扰，启用前应先在影子模式观察。
 
@@ -415,19 +422,21 @@
 
 - **`agent_recall` 提速**：同一次调用里，相关度分类按（问题、正文、来源上下文、范围核验）缓存，输出逐字节不变。
   同进程单次耗时由约 10.5 秒降到约 4.2 秒；用 35 个查询逐字节对比结果一致。**默认开**，
+- **`agent_recall` 提速**：同一次调用里，相关度分类按（问题、正文、来源上下文、范围核验）缓存，输出逐字节不变。
+  同进程单次耗时降到原来的四成上下；用一组查询逐字节对比结果一致。**默认开**，
   `EVOLVING_PROFILE_PROCESS_RELEVANCE_MEMO=0` 关闭。
 - 另有 4 个模块**已实现、默认关、尚未接进读写路径**：提炼门槛（至少两次独立实例、有失败到成功的对照、有意外度）、
   按时机加载（成功经验任务开始前加载，排障经验只在对应故障出现时加载）、三层溯源与技能按版本回滚、冲突裁决顺序
   （当前指令 > 安全与遗忘 > 环境真相 > 技能与偏好 > 背景）。
 - 附一个只读审计脚本 `host-adapter/process-memory-audit.py`。
 
-**限制（作者本机的存量审计）**
+**限制（作者本机的存量审计，方向）**
 
-- 存量 648 条整理层与技能层候选里，**没有任何一条**满足全部确定性提炼条件：75 条是单次偶然，573 条有多实例但没有"失败到成功"的独立验证。
+- 存量整理层与技能层候选里，**没有任何一条**满足全部确定性提炼条件：一部分是单次偶然，其余有多实例但没有"失败到成功"的独立验证。
   这是数据采集问题，不是门槛太严；写入侧需要把"同现场的失败回执"和"之后的测试通过回执"绑成一对。
-- 当前可检索的过程记忆里，原始工具回执类噪声有 15102 条，有内容的只有约 850 条（排障经验 662、成功经验 189）。
-- 过程记忆自建评测 40 题（开发 25、留出 11、库外 4）的基线命中是开发集 12/25、留出集 4/11，主要瓶颈是排序而不是召回面
-  （未命中的 20 题里 11 题的出处其实在候选里，只是排在第 9–44 位），这部分没改。
+- 当前可检索的过程记忆里，原始工具回执类噪声占绝大多数，有内容的（排障经验、成功经验）只占很小一部分。
+- 过程记忆自建评测（题量很小，分开发、留出、库外三组）的基线命中偏低，主要瓶颈是排序而不是召回面
+  （未命中的题里多数的出处其实在候选里，只是排在靠后的位置），这部分没改。
 - 向量**没有**按嵌入模型版本分开存放（两个同为 384 维的不同模型会悄悄混用同一列），分表是需要 API 迁移的独立任务，本版没做。
 - 技能治理（拆分、退役、合并）、按（技能，模型）记有效性、跨模型对比蒸馏、并发写暂存只有调查与设计，没有实现。
 
@@ -450,11 +459,11 @@
 `replay_snapshot_enabled`）；会改变行为的开关默认关（`gate_enabled`、`batch_enabled`、`auto_dormant_enabled`、
 `discover_enabled`、`inject_audit_enabled` 等）。配置在知识平面 `config.json` 的 `flywheel` 段。
 
-**限制（作者本机）**
+**限制（作者本机，方向）**
 
-- 53 条现行规则里 46 条是随说明书迁入的"创立条款"，从来没有失败案例；靠回填补不上"可追溯"。可追溯度只有约 0.04（2/53）。
-- 53 条常驻规则里只有 1 条有"去掉会变差"的对照记录。
-- 回放案例只有 5 个，没有任务型案例；每晚全量回放估算约 42–62 万 token，上限估算，没有实跑。
+- 现行规则里绝大多数是随说明书迁入的"创立条款"，从来没有失败案例；靠回填补不上"可追溯"，可追溯度很低。
+- 常驻规则里只有极少数有"去掉会变差"的对照记录。
+- 回放案例很少，没有任务型案例；每晚全量回放的成本估算在几十万 token 量级，是上限估算，没有实跑。
 - 机制登记里 9 项当前没有关闭开关：其中 5 项属安全或数据正确性类，设计上不提供；另外 3 项是按能力分档要切换的措辞类机制（需要接线后才有开关），
   最后 1 项（本地原生记忆访问护栏）只对选择启用的原生会话生效。`check` 在发版前应当没有未登记项。
 - 登记表的首次复验日都是初次盘点，只确认了位置与开关存在，**没有做过"有它/没它"的换代对照**，所以登记不等于验证有效。
@@ -475,12 +484,12 @@
 **默认**：重放默认只 dry-run（`run --execute` 才调模型）；后验采样（K5）、策略路由（K7）、本地仲裁器（K8）**默认关**；
 降级只出清单（`demotion.apply_enabled=false`）。这些功能还**没有接进读路径**（接线说明在配置与报告里，需要你自己决定）。
 
-**限制（作者本机）**
+**限制（作者本机，方向）**
 
-- 回执数据只有 5 天，今晚能选出的重放轮约 11 个，累计到 200 对配对要约 5 周；逐条记忆的信用多数长期是"样本不足"。
+- 回执数据只攒了几天，今晚能选出的重放轮很少，攒到足够配对要几周；逐条记忆的信用多数长期是"样本不足"。
   K5、K7、K8 在单人规模下基本攒不够样本，所以只留开关。
-- 被动版（没有重放，只比较注入与未注入的轮次事后被纠正的比例）：注入轮 7/123（5.7%）对未注入轮 4/113（3.5%），
-  差 +2.2 个百分点，95% 区间 [-3.8, +8.1] **跨过 0**。这是相关而不是因果，现有数据**不能**说记忆让纠正变多或变少。
+- 被动版（没有重放，只比较注入与未注入的轮次事后被纠正的比例）：两组被纠正比例相差不过几个百分点，95% 区间**跨过 0**。
+  这是相关而不是因果，现有数据**不能**说记忆让纠正变多或变少。
 - 重放用的提问文本只有入口回执里最长 600 字的预览，没有会话前文；重放是无工具的单轮对话，不是完整带工具的代理回合。
 
 ## 十一、工具收敛（工作流 T）— 代码已合入，默认不切换
@@ -489,32 +498,28 @@
 
 - **内部路由器** `lib/tool_router.py`：一句话提问，判定查哪几类（事实、偏好、过程经验、知识库、纪要，辅助类目录、个人记录、RAG），事实类用单点、深度、字面还是全量盘点，要不要查全。复用钩子已有的路由信号，不另造一套。规则：调用方显式给的范围、类型、是否查全一律照办；事实类总在内（宁多勿漏）；记忆禁令照遵；主路径**零返回**时才并查邻近路径。已登记为机制 `tool_router`（补的是"模型要预先猜对该调哪个工具"），`EVOLVING_PROFILE_TOOL_ROUTER_MODE=all` 可关（不判别，五类主来源全查）。
 - **四个入口** `ep_find`（找）、`ep_read`（读原文）、`ep_status`（看现状）、`ep_write`（写）：在进程内直接调旧工具的实现，多路并行、单路失败只记进覆盖信息；统一返回结构：结论三档（`hit`/`partial`/`none`）、条目编号（可直接交给 `ep_read`）、置信度、来源等级、时间、生命周期、`coverage`（计划类、实际查询类、逐路 returned/total/truncated/error）、翻页游标；入口层做类型校验，错误统一是"字段 + 期望 + 示例"的调用契约错误。30 个旧工具的功能都有对应写法，逐条参数化测试断言"新入口调到同一个旧实现、返回同一批编号"。
-- **三态暴露** `legacy`（只列旧工具，**仓库默认**）、`both`（新旧都列，旧工具描述前加一行"建议改用 ep_find"）、`facade`（只列四个入口加 13 个未映射的写类工具，旧名仍可调用）。取值顺序：环境变量 `EVOLVING_PROFILE_TOOL_SURFACE_MODE` > `tool-surface.json` 里该宿主的值 > 其 `default` > `legacy`；旧名在任何模式下都照常可调，所以切换期间旧名调用零报错。活动日志新增 `via_alias`、`alias_of`、`tool_surface`、`argument_summary`（只记参数名与类型、长度，不记文本）用来统计旧名用量。
+- **三态暴露** `legacy`（只列旧工具，**仓库默认**）、`both`（新旧都列，旧工具描述前加一行"建议改用 ep_find"）、`facade`（只列四个入口，旧名仍可调用；第二轮把全部写类工具并入 `ep_write` 之后不再另列写类工具）。取值顺序：环境变量 `EVOLVING_PROFILE_TOOL_SURFACE_MODE` > `tool-surface.json` 里该宿主的值 > 其 `default` > `legacy`；旧名在任何模式下都照常可调，所以切换期间旧名调用零报错。活动日志新增 `via_alias`、`alias_of`、`tool_surface`、`argument_summary`（只记参数名与类型、长度，不记文本）用来统计旧名用量。
 - **本机命令行 `ep`**：`find / read / status / route / guide / ledger / reflect / kb-status / surface / tools`，并转调知识库治理、机制登记、模型分档、评测、效用、飞轮、结果信号等脚本；被挪出对外工具清单的低频操作（台账、反思、说明书、路由检查、目录列表）都能在这里用。
-- **占用统计**：受管宿主（30 个工具）工具声明加说明书的 token 数，`legacy` 14,466→`facade` 1,757（分词器实数，约 -87.9%）；Codex（43 个工具）18,788→6,079（-67.6%，`facade` 下仍列 13 个未映射的写类工具）。`both` 是过渡态，比现状多约 16%。复现：`ep tools --mode legacy --governed`、`ep tools --mode facade --governed`。
-- **缺陷修复**：适配器把"task 传成字符串"当内部错误崩溃（盘点里 22 次），现在入口层先校验，按调用契约错误返回（四种坏参数形状有真起适配器进程的回归测试）；活动日志补参数摘要与多个工具的返回数。
+- **占用统计**（第二轮之后，分词器实数）：受管宿主（30 个工具）`legacy` 14,466、`both` 16,899（34 个）、`facade` 1,804（4 个入口），`facade` 约为 `legacy` 的八分之一；Codex（43 个工具）`legacy` 18,788、`both` 21,634（47 个）、`facade` 1,804（4 个），约十分之一。`both` 是过渡态，比现状多约 16%。第一轮的 `facade` 还要另列 13 个未映射的写类工具，占用较大，第二轮并入 `ep_write` 后才降到上面的数。复现：`ep tools --mode legacy --governed`、`ep tools --mode facade --governed`。
+- **缺陷修复**：适配器把"task 传成字符串"当内部错误崩溃（作者本机的活动日志里出现过多次），现在入口层先校验，按调用契约错误返回（四种坏参数形状有真起适配器进程的回归测试）；活动日志补参数摘要与多个工具的返回数。
 
 **默认与开关**：暴露方式默认 `legacy`，**对外仍是原有 30 个工具，名字与参数不变**；新代码装上后不改变你现有的工具清单。要试，写 `tool-surface.json`（如 `{"default": "both"}` 或只给某个宿主）或设环境变量；改配置文件后宿主要开新会话或重连 MCP，环境变量要重启宿主。回退：改回 `legacy`（或删配置）。
 
-**实测（作者本机、单用户私有题库，不是公开基准）**
+**实测（作者本机、单用户私有题库，不是公开基准；只写方向）**
 
-| 指标 | 开发集（169） | 留出集（53，未参与调参） |
-| --- | --- | --- |
-| 路由器选对率（调参前→后） | 81.7%→94.1% | 66.0%→83.0% |
-| 现状：题库里单工具选对率 | 71.0% | 52.8% |
-| 命中：旧工具直调 / 经 `ep_find` | 137/169 / 137/169 | 43/53 / 43/53 |
-| 逐题翻转（修好/弄坏） | 0 / 0 | 0 / 0 |
-| 返回体积中位（字符） | 24,824→29,075（+17%） | 25,339→29,041（+15%） |
-| 耗时中位 / P90 | 3.8→4.0 秒 / 5.8→13.4 秒 | 4.1→4.5 秒 / 6.7→13.7 秒 |
-
-- 调参只看开发集；路由器漏查率开发集 5.9%、留出集 17.0%（主要是不带协作字眼的偏好题和排障说法）。偏好与过程的识别仍是关键词句式，没有用模型分类。
-- 命中不变是预期：事实类总在内，离线评测里"多查一类"只体现为体积与耗时，收益要看线上"选错工具"的样本（模型不再需要预先猜对工具）。耗时 P90 翻倍来自过程类（`agent_recall` 单次中位 10 秒以上，已有提速但仍慢）。
+- 路由器选对率：调参只看开发集；调参后开发集明显提高，留出集（未参与调参）同向提高。"选对率"是路由器判出的类与题目所属类对得上的比例；题库里"现状单工具选对率"是题库记录的调用工具与题目类型对得上的比例，现状在开发集上约七成、留出集约一半，路由器都高于它。
+- 命中：第一轮时经 `ep_find` 的命中与旧工具直调逐题一致、没有翻转；第二轮见上面的验收结论，同样与直调逐题一致。
+- 体积与耗时：第一轮 `ep_find` 的返回体积比直调约大一成多、P90 约翻倍；第二轮靠跨通道去重与紧凑行转为比直调更小，P90 回到直调的 1.5 倍以内。耗时尾部主要来自过程类通道（`agent_recall` 单次耗时长，已有提速但仍慢）。
+- 路由器漏查率：开发集较低，留出集明显更高（主要是不带协作字眼的偏好题和排障说法）。偏好与过程的识别仍是关键词句式，没有用模型分类。
+- 命中不变是预期：事实类总在内，离线评测里"多查一类"只体现为体积与耗时，收益要看线上"选错工具"的样本（模型不再需要预先猜对工具）；状态服务的"工具用量"页与 `/api/ep7/tool-usage` 就是为观察这个收益加的。
 
 **还没做**
 
-- 宿主切换（`both`→`facade`）、把四入口契约接进钩子固定前缀、同步仍写着旧工具名的全局说明文件（`CLAUDE.md`、`AGENTS.md`、钩子注入的使用说明）：都没做，切换前必须做，否则说明和工具清单对不上。
-- `memory-eval.py --via ep_find` 的一行接线没做，对照评测目前只在 `host-adapter/lib/tool_facade_eval.py` 自带的脚本里跑过。
-- 切换前的观察期（`both` 模式下看旧名调用量与 T7 指标）没开始。
+- 宿主切换（`both`→`facade`）、把四入口契约接进钩子固定前缀、同步仍写着旧工具名的全局说明文件（`CLAUDE.md`、`AGENTS.md`、钩子注入的使用说明）：都没做，切换前必须做，否则说明和工具清单对不上。部署文档里附了说明文件的改写草稿。
+- 对照评测用 `memory-eval.py run --via ep_find`（默认 `direct` 直调）；切换前后各跑一次开发集抽查。
+- 切换前的观察期（`both` 模式下看旧名调用量、`wrong_choice`、各通道超时比例）没开始。
+- 并发压力下 `ep_find` 的主通道曾对少数题返回空、既没报错也没标成 `partial`，重跑恢复；是否是后端被压时返回空而不是报错，没有验证，入口应把"主通道空返回且耗时异常"标成 `partial`，这次没做。
+- 盘点通道的补查取代链多一次只读查询，盘点结果很大时的额外耗时没有单独压测；辅助通道 4 秒时限是按作者本机分布定的，并发高时可能更常超时。
 
 ## 十二、运维与可靠性（工作流 A）
 
@@ -531,7 +536,7 @@
 - **偏好发布评审可续跑**（`guidance/publish_observation_guidance.py`、`guidance_worker.py`）：评审结果按候选内容缓存，
   有时间预算、预算触线时保留已付费的评审结果；大运行文件在运行结束后清理。起因是旧评审在预算耗尽后反复整体重建而零产出。
 - **备份**：知识库仓库打成 git bundle 并入日常备份与受保护路径（`scripts/backup-kb-bundles.py`，健康检查会读它的状态文件）。
-- **保留策略**（`scripts/ep-trace-lifecycle.py`）：回执轨迹 180 天后压缩进按日归档（读回逐字节一致才移除原文件，不删）；评测结果全部保留；`worker-runs` 归档 90 天后**只列删除候选**，删除默认关（`--enable-delete` 才放行），受保护路径永不删，每次保留最新 20 份。作者本机的 worker 运行归档是约 10.6 GB、2365 个包，且仍以 0.6–1.2 GB/天的速度增长，所以默认 90 天上限达不到"≤ 2 GB"的目标，建议缩短删除期或设总量上限。
+- **保留策略**（`scripts/ep-trace-lifecycle.py`）：回执轨迹 180 天后压缩进按日归档（读回逐字节一致才移除原文件，不删）；评测结果全部保留；`worker-runs` 归档 90 天后**只列删除候选**，删除默认关（`--enable-delete` 才放行），受保护路径永不删，每次保留最新 20 份。作者本机的 worker 运行归档体量很大且仍在逐日增长，所以默认 90 天上限达不到总量目标，建议缩短删除期或设总量上限。
 - 写入失败的持久化重试与重放（`EVOLVING_PROFILE_RETAIN_FAILED_QUEUE`，默认开，`scripts/retain_failed_queue.py`）已并入，见上面的合并清单。
 
 ## 十三、宿主适配与归因（工作流 C6 / A6 / U）
@@ -545,10 +550,10 @@
 - **探针** `python3 -m lib.host_integration.probes`：每宿主生成可复现的合成钩子输入命令，`verify` 按暗号核对回执里的宿主、模型、来源；默认只打印命令，探针工作区加合成标记，不进记忆库。逐宿主验证需要人在该宿主里发一句话，本版没有逐个验过。
 - **客户端同步**：`evolving-client` 的 OpenAPI 规范可由 API 代码导出（`evolving-client/scripts/export-openapi.py`），重新生成后新增 `include_superseded`、`as_of`、`coverage` 与心智模型分页的类型。
 
-**限制（作者本机）**
+**限制（作者本机，方向）**
 
-- 近 14 天 Claude 转录里 1685 次 EP 注入，有 207 次（12%）超过 1 万字符被宿主落盘，模型只看见前 2KB 预览，预览里没有路由护栏；近 30 天 706 次压缩里 348 次（49%）四步压缩用完仍超限。针对性的有序降级在单独的分支里，**不在本版里**。
-- MCP 调用记录里仍有约 29% 的 `unknown`，多半是评测与探针进程，没有逐条证实。
+- 在作者本机量过：约一成的 EP 注入超过宿主 1 万字符上限被落盘，模型只看见前 2KB 预览，预览里没有路由护栏；压缩事件里约一半用完四步压缩仍超限。针对性的有序降级（`EVOLVING_PROFILE_HOST_FIT_DEGRADE`）后来已在统一接线里合入（见"读路径"），这组数据是合入之前量的，合入后没有重测。
+- MCP 调用记录里仍有相当一部分 `unknown`，多半是评测与探针进程，没有逐条证实。
 - 豆包、Antigravity、Trae 的宿主脚本在仓库之外，改动无法随版本发布。
 
 ## 十四、发版工具与证明（工作流 L）
@@ -602,26 +607,27 @@
 
 ## 证据边界
 
-**这是什么证据**：全部实测数字来自作者本机的**单用户**环境和作者**自建的**题库，没有第三方复现，也没有跨用户样本。
-题库 289 题取自同一个人的真实历史，其中开发集 169、留出集 53、库外题 26、锚点 20、陷阱题 21；题目含个人信息，不进仓库。
+**这是什么证据**：全部实测结论来自作者本机的**单用户**环境和作者**自建的**题库，没有第三方复现，也没有跨用户样本。
+题库取自同一个人的真实历史，分开发集、留出集、库外题、锚点、陷阱题五组；题目含个人信息，不进仓库。本日志不列绝对分数、条数与各组题量，只写方向与方法。
 
 **可以相对放心的**：
 
 - 读路径"标注不拒绝"改造前后的出处命中率与"发现候选却不返回"的变化。两次评测用同一个库、同一份题库，旧档重跑结果与基线逐组一致，
-  新档数字在上线后的全量评测里被再次核对（开发集 122/169、留出集 39/53、锚点 15/20）。之后打开检索开关（137/169、43/53、16/20）与读路径第二轮（150/169、45/53、17/20，其中一部分靠新判分规则）各有一次全量评测，期间线上 API 与库还有别的变化。
+  新档数字在上线后的全量评测里被再次核对；之后打开检索开关、读路径第二轮、路由与准入第二轮、四入口第二轮各有全量评测，期间线上 API 与库还有别的变化，部分提升来自修正后的判分规则。
   但留出集与锚点样本量小，区间很宽；开发集上定的参数（首页 60 条）只在开发集上调过，留出集没参与调参但也不是盲测。
-- 评测一次全量不调用模型（0 模型 token），约 25 分钟。
-- 7300 条重复记忆打取代标记的操作可回退，记忆总行数不变。
+- 评测一次全量不调用模型（0 模型 token），耗时约半小时。
+- 存量重复记忆打取代标记的操作可回退，记忆总行数不变；首版批次已按评审结论整批回退并按新规则重做。
 
 **需要打折看的**：
 
 - 检索侧的"前 20 名题数"是**离线估算**；线上全量评测的口径不同（出处是否出现在返回候选里），方向一致但数字不能互相换算。
-- 命中率衡量的是"出处是否在返回里"，不是"模型答对"。评测运行器会输出"相对朴素基线的净值"，但每次评测都输出这个数（作者本机约 +108 到 +192 题，是系统独对减基线独对），但基线很弱（命中率约 7%），净值大不代表相对强基线也大，本日志不据此下结论。
+- 命中率衡量的是"出处是否在返回里"，不是"模型答对"。评测运行器会输出"相对朴素基线的净值"，但基线很弱，净值大不代表相对强基线也大，本日志不据此下结论。
 - 库外与陷阱题的旧口径"弃答率"在 annotate 档下降为 0，新口径偏宽，只能当护栏。
-- 效用闭环没有任何有效的因果数据：重放累计 0 对；被动版区间跨 0。
+- 效用闭环没有任何有效的因果数据：重放还没有累计出配对；被动版区间跨 0。
 - 工具收敛的"选对率"是路由器判出的类与题目所属类对得上的比例，题库里的"现状单工具选对率"是题库记录的调用工具与题目类型对得上的比例，两者都不等于"模型最终答对"。
+- 路由与准入第二轮里强路由精度、降级精度都是一个人逐条判断、样本很小；"无关候选占比"没有达到预期降幅。
 - 没有任何公开基准分数；单人私有题库上的数字不能当作与其他系统的比较。
-- 过程记忆、偏好治理、知识库治理里的百分比多来自规则或回放的"确定性部分"，模型环节没有验证。
+- 过程记忆、偏好治理、知识库治理里的比例多来自规则或回放的"确定性部分"，模型环节没有验证。
 
 **带开关交付、默认关、数据不足以证明有效的机制**：中文全文臂、数值通道、加权融合、精确扫描（检索）；取代链与归并只追加、心智模型条目化（写路径，
 本机已按需开启但代码默认关）；分项评审、治理视图字段、硬谓词、补偿规则隔离（偏好）；路由、去重、复核节奏、矛盾扫描（知识库）；
@@ -632,19 +638,19 @@
 
 **EP 7.0.0** (`VERSION`, the README badge and the release manifest read 7.0.0), `2026-12-18`, baseline EP 6.2.11. Theme: build the ruler first, then use it to change the read and write paths, then register every mechanism that "makes decisions for the model" so it can be switched off, compared and retired. Full detail is in the Chinese text above; this is the faithful short form.
 
-- **Evaluation foundation.** A memory-side eval runner (`host-adapter/memory-eval.py`) runs a question bank through the real read path plus a naive raw-text baseline, reports per group (dev, holdout, out-of-bank, anchor, trap), uses deterministic scoring only (zero model tokens per full run), re-runs only discordant questions up to 3 times, and adds a statistics library (Wilson, McNemar, sequential e-value, three-state verdict). Per-turn retrieval receipts, an outcome-signal table and an opt-in commit gate are included. Only a synthetic fixture ships; the author's 289-question bank (169 dev, 53 holdout, 26 out-of-bank, 20 anchor, 21 trap) is private. Holdout is reported separately but is not blind.
-- **Write path and lifecycle.** Supersession chain (`include_superseded`, `as_of`), source-authority levels with taint inheritance, re-import guard, dependency review, append-only consolidation, paged mental models (≤ 10,000 characters per page), failure-ledger cleanup. One switch (`EVOLVING_PROFILE_API_MEMORY_SUPERSESSION_ENABLED`) covers most of it; **off by default in code**. On the author's machine 7,300 exact-duplicate memories were marked superseded (no physical deletion, reversible by batch). A migration `a7c1d2e3f4b5` brings the supersession columns into the alembic chain; it is idempotent.
-- **Read path.** "Annotate, don't reject": low-relevance candidates are kept, ranked after high-confidence ones, and carry confidence, source level, time, downgrade reason and supersession/conflict notes. Only superseded values, verbatim duplicates and permission/scope denials are filtered. Shipped config defaults to `annotate`; a config without a `delivery` section stays on `legacy`. Author's machine (single user): source-hit rate dev 42% → 72% (122/169), holdout 49% → 74% (39/53), anchors 35% → 75% (15/20); "candidates found but none returned" 26 → 0 questions; median payload ~4,100 → ~26,000 characters (a real cost; a second round with compact rows and shorter low-confidence previews brought it to ~15,700, still above the 12,000 target); p50 latency up by ~0.4 s. Later full runs on the same bank: 137/169, 43/53, 16/20 after the retrieval switches, then 150/169, 45/53, 17/20 after the second read-path round (part of that gain comes from a corrected scoring rule for time-dated questions). The old "empty reply = correct abstention" metric no longer applies in annotate mode.
-- **Retrieval.** CJK-aware keyword arm, typed-value arm, weighted fusion, exact semantic scan, stable ordering, coverage report. All off by default except stable ordering. Switched on in the author's environment, the full run moved source-hit from 122 to 137 of 169 (dev), 39 to 43 of 53 (holdout) and 15 to 16 of 20 (anchors); an earlier offline estimate of the top-20 count went from 92 to 139 (dev) and 27 to 41 (holdout). A second retrieval round (alias mining, query rewriting, embedding-model check, sufficiency and cross-layer signals) ships off and is unmeasured.
+- **Evaluation foundation.** A memory-side eval runner (`host-adapter/memory-eval.py`) runs a question bank through the real read path plus a naive raw-text baseline, reports per group (dev, holdout, out-of-bank, anchor, trap), uses deterministic scoring only (zero model tokens per full run), re-runs only discordant questions up to 3 times, and adds a statistics library (Wilson, McNemar, sequential e-value, three-state verdict). Per-turn retrieval receipts, an outcome-signal table and an opt-in commit gate are included. Only a synthetic fixture ships; the author's question bank is private. Holdout is reported separately but is not blind.
+- **Write path and lifecycle.** Supersession chain (`include_superseded`, `as_of`), source-authority levels with taint inheritance, re-import guard, dependency review, append-only consolidation, paged mental models (≤ 10,000 characters per page), failure-ledger cleanup. One switch (`EVOLVING_PROFILE_API_MEMORY_SUPERSESSION_ENABLED`) covers most of it; **off by default in code**. On the author's machine exact-duplicate memories were marked superseded (no physical deletion, reversible by batch); the first batches were later rolled back as a whole and redone under new rules (the grouping key now includes the tag scope and the latest re-affirmation time is recorded), which hides far fewer rows. Backlog adjudication hides an old value automatically only for version-style values; other values are marked as conflicts and both rows stay. A migration `a7c1d2e3f4b5` brings the supersession columns into the alembic chain; it is idempotent.
+- **Read path.** "Annotate, don't reject": low-relevance candidates are kept, ranked after high-confidence ones, and carry confidence, source level, time, downgrade reason and supersession/conflict notes. Only superseded values, verbatim duplicates and permission/scope denials are filtered. Shipped config defaults to `annotate`; a config without a `delivery` section stays on `legacy`. Author's machine (single user, self-built bank, not extrapolable): the source-hit rate on dev, holdout and anchors rose from roughly four in ten to about three in four, and "candidates found but none returned" fell to zero; the cost is a median payload several times larger (about 6× the old one, a second round with compact rows and shorter low-confidence previews brought it to about 60% of the first annotate version, still above the 12,000-character target) and a p50 latency about one third higher. Later full runs on the same bank (retrieval switches, read-path round two, routing and admission round two, facade round two) kept moving dev and holdout the same way; part of that gain comes from a corrected scoring rule for time-dated questions. The old "empty reply = correct abstention" metric no longer applies in annotate mode. **Routing and admission, round two:** strict coverage routing (`EVOLVING_PROFILE_COVERAGE_STRICT`, default on) so only real inventory or time-window questions get the "must exhaustively search" hint; hook candidates share the active-retrieval relevance classifier and zero-overlap candidates are demoted, not dropped (`EVOLVING_PROFILE_HOOK_RELEVANCE`, default `demote`; `RELEVANCE_SUBTOKENS` default on); same-text folding (`EVOLVING_PROFILE_FOLD_SAME_TEXT`, default on); a hard cap on the `full_prompt` echo; an instruction-marker patch and a model source (the desktop app's own session records, `EP_DESKTOP_SESSIONS_DIR`) in the bridge. The share of irrelevant candidates did **not** drop by the hoped-for half: the safe default demotes only a few percent; the aggressive `demote_all` mode demotes about a third of candidates, about half of them actually relevant, so it stays off. Model-tier delivery stays off by default (no per-model answer-quality comparison; the strong tier turns "must" routing into "advise"; without the bridge patch most models are unidentified).
+- **Retrieval.** CJK-aware keyword arm, typed-value arm, weighted fusion, exact semantic scan, stable ordering, coverage report. All off by default except stable ordering. Switched on in the author's environment, the full run raised source-hit on dev, holdout and anchors; an earlier offline estimate of the top-20 count rose clearly as well. A second retrieval round (alias mining, query rewriting, embedding-model check, sufficiency and cross-layer signals) ships off and is unmeasured.
 - **Preference governance.** Scored review, three write guards, scope/tier/dimension fields, assistant-compensation isolation, backfill tool. Mostly default off; whether the scored review actually raises the pass rate is untested until a model review has run.
 - **Knowledge-base governance.** Four-branch routing with an undoable merge ledger, duplicate-proposal rejection, dependency/drift/zero-result reports, review cadence. Read-only reports on; routing and rejection off.
 - **Episode summaries and handoff.** Six-column summaries, entry-level increments, deterministic time parsing, structured handoff cards; forward intents and proactive actions are shadow-only. All off.
-- **Process memory.** `agent_recall` ~2.5× faster with byte-identical output (on). Distillation gate, load policy, layering and conflict order are implemented but off and not wired in. The author's stored candidates contain none that meets the gate (a data-collection gap).
+- **Process memory.** `agent_recall` roughly 2.5× faster with byte-identical output (on). Distillation gate, load policy, layering and conflict order are implemented but off and not wired in. The author's stored candidates contain none that meets the gate (a data-collection gap).
 - **Flywheel and mechanism registry.** 81 registered mechanisms with the model shortcoming each compensates for, switch, review date and sunset; rule cards; frozen-snapshot replay; mechanical veto. Registration is not validation: no on/off comparison has been run yet.
-- **Utility loop.** Nightly paired replay, blind judging, root-cause triage, five-level credits, a dashboard. Rank sampling, policy routing and the local arbiter are off. So far there are zero replay pairs, and the passive comparison (corrected-after-injection 5.7% vs 3.5%) has an interval that spans zero: it shows no effect either way.
-- **Tool convergence: code merged, not switched on.** Four entry points (`ep_find`, `ep_read`, `ep_status`, `ep_write`), an internal router, a `ep` command line and a three-state exposure setting (`legacy` default, `both`, `facade`) ship here; the exposed tool list stays the original 30 tools unless a deployment changes it, and old names keep working in every mode. In `facade` mode the tool list plus instructions shrink from 14,466 to 1,757 tokens on a managed host. On the author's bank, `ep_find` returned exactly the same hits as the old tools (137/169 dev, 43/53 holdout, no flips) with 15–18% more payload and a longer worst-case latency. Host cut-over and the global instruction files that still name the old tools are not done.
+- **Utility loop.** Nightly paired replay, blind judging, root-cause triage, five-level credits, a dashboard. Rank sampling, policy routing and the local arbiter are off. So far there are no replay pairs, and the passive comparison (corrected-after-injection rates with and without injection differ by a few points) has an interval that spans zero: it shows no effect either way.
+- **Tool convergence: code merged, not switched on.** Four entry points (`ep_find`, `ep_read`, `ep_status`, `ep_write`), an internal router, a `ep` command line and a three-state exposure setting (`legacy` default, `both`, `facade`) ship here; the exposed tool list stays the original 30 tools unless a deployment changes it, and old names keep working in every mode. After round two, `ep_write` absorbs every write tool and `facade` lists only the four entry points: the tool list plus instructions shrink from 14,466 to 1,804 tokens on a managed host (18,788 to 1,804 on Codex). On the author's bank, `ep_find` returns the same hits as the old tools question by question, with a payload about three quarters of the direct call and a P90 latency within 1.5× (about 1.4×); on the holdout the hits tie with the same-period direct run and one latency measurement ran above the line while other evaluations were running. The default stays `legacy`: the global instruction files that still name the old tools, the observation period under `both`, and occasional empty primary-channel replies under load that are not yet flagged `partial` are all outstanding.
 - **Hosts and release tooling.** Machine-readable host capability matrix, host/model attribution (request-header call sites not wired), a post-compaction signal from the Claude bridge, per-host probes, a config contract with a migration script; `release-check`, a rollback-plan generator, an injection-chain probe, backup coverage for the new state, a retention policy and a reproducible public-benchmark runner. **No public benchmark score is included**; the runner has not been executed (about 8.9M tokens for three switch combinations, an estimate).
 - **Operations.** One model-call entry (`call_model`) with budget check, backoff and foreground priority, guarded by a test; unified Asia/Shanghai day boundaries; host attribution fixes; resumable preference publication review; knowledge-base git bundles in the backup.
-- **Closure rounds after the first merge.** Supersession-chain review fixes (re-import guard now also sees superseded rows, partial-cover supersession becomes a conflict, chain-tail attach with cycle refusal, duplicate groups keep a re-affirmation time and split by tag, consolidation skips superseded facts, write tools require `--expect-db`, rollback restores conflict reasons and validity); source-authority classification from text and source signals; host-generated user-role entries flagged `is_automated` across adapters and a role-aware ledger bridge; read-path fixes (instruction block de-duplicated after compaction, host-fit ledger and hard-cap repairs, stricter date-window detection, quoted content only a weak hint, state-root aware audit paths, forward intents and proactive actions wired into injection behind hook-side variables); the review-endpoint call moved onto the unified model entry with usage mapping; a wiring status (`wired`/`partial`/`unwired`) on every registry entry with one-time notices for switches that do nothing; inventory reconciliation for enumeration questions (module ready, not yet wired into `user_research`); facade round 2 (lifecycle hygiene, cross-channel de-duplication, per-channel time limits, `ep_write` absorbs every write tool, default still `legacy`); console round 3 (version from the build, generated-client call sites, tool-usage page, wiring and provenance labels). New tools: `supersession_dup_audit.py`, `events/backfill_is_automated.py`, `scripts/install-eval-gate-hook.py`.
+- **Closure rounds after the first merge.** Supersession-chain review fixes (re-import guard now also sees superseded rows, partial-cover supersession becomes a conflict, chain-tail attach with cycle refusal, duplicate groups keep a re-affirmation time and split by tag, consolidation skips superseded facts, write tools require `--expect-db`, rollback restores conflict reasons and validity); source-authority classification from text and source signals; host-generated user-role entries flagged `is_automated` across adapters and a role-aware ledger bridge; read-path fixes (instruction block de-duplicated after compaction, host-fit ledger and hard-cap repairs, stricter date-window detection, quoted content only a weak hint, state-root aware audit paths, forward intents and proactive actions wired into injection behind hook-side variables); the review-endpoint call moved onto the unified model entry with usage mapping; a wiring status (`wired`/`partial`/`unwired`) on every registry entry with one-time notices for switches that do nothing; inventory reconciliation for enumeration questions (module ready, not yet wired into `user_research`); facade round 2 (lifecycle hygiene, cross-channel de-duplication, per-channel time limits, `ep_write` absorbs every write tool, default still `legacy`); routing and admission round 2 (see Read path); status service round 3 (`/api/ep7/version`, wiring and effective layer per switch, handoff, corrections, process-journal and budget views, tool-surface detail); console round 3 (version from the build, generated-client call sites, tool-usage page, wiring and provenance labels). New tools: `supersession_dup_audit.py`, `events/backfill_is_automated.py`, `scripts/install-eval-gate-hook.py`.
 - **Migration notes.** New config files and a `delivery` section in `recall-policy.json`; new environment variables; migrations `a7c1d2e3f4b5` and `b8d2e4f6a1c3` (both idempotent, recommended); two optional DDL files only when the matching feature is enabled. Everything new sits behind a switch.
-- **Evidence boundary.** All numbers come from one user's machine and a self-built question bank; no third-party reproduction. Hit rate measures "the expected source appears in the returned candidates", not "the model answered correctly".
+- **Evidence boundary.** All findings come from one user's machine and a self-built question bank; no third-party reproduction; this log gives directions and methods, not the author's absolute scores or counts. Hit rate measures "the expected source appears in the returned candidates", not "the model answered correctly".

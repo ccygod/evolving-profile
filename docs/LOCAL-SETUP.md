@@ -14,6 +14,10 @@ Use a new source checkout with Python 3.11+, `uv`, Node.js **20.9+** and npm:
 ./scripts/install-ep51.sh --mode local --no-launch
 ```
 
+The script file keeps its historical name (`install-ep51.sh`; some of its
+usage and preflight messages still say "EP 5.1"). The version printed in its final
+build summary is read from the repository's `VERSION` file (7.0.0 for this release).
+
 The installer installs base dependencies, builds the workspace client SDK before
 the Console, packages the production Console and records a launch manifest. It
 creates `.env` only when absent. **It does not start services, create a database,
@@ -90,7 +94,7 @@ Only register one intended EP controller entry, not duplicate legacy aliases.
 Historical EP2.1 rollback-drill tests require separately supplied
 `EP_LEGACY_ROLLBACK_SCRIPT` and `EP_LEGACY_ROLLBACK_BASELINE`. They are optional
 external integration assets, not this release's installer. Without them the two
-historical cases are explicitly skipped; current EP5.1 installer/rollback tests
+historical cases are explicitly skipped; the current installer/rollback tests
 do not depend on an author's private backup. Do not point a drill at production.
 
 ## Upgrade and rollback / 升级、失败与回退

@@ -437,7 +437,7 @@ EP 统一按 Asia/Shanghai 计日（"今天/本周"、预算日切、注入模�
 1. **上线代码**：同步 host-adapter 的 `lib/tool_facade*.py` 与 `evolving_profile_controller_mcp.py`（适配器靠代码指纹热重载）、`config/mechanism-registry.json`；先跑 `python3 scripts/release-parity.py`。要看新的"工具用量"数据，还要同步并重启状态服务，并另行构建、替换控制台。
 2. **第一步（某宿主 → `both`）**：把该宿主设为 `both`，新开一个会话。验证：`python3 host-adapter/ep-cli.py tools --mode both` 列出新旧合计的工具；在会话里各调一次 `ep_find`、`ep_read` 和一个旧名；活动日志里出现主记录加 `facade_channel` 子记录，旧名调用行带 `via_alias`；控制台"工具用量"页合并与通道两栏有数。
 3. **观察一到两天**：看状态服务 `/api/ep7/tool-usage`（或控制台"工具用量"页）里的选错分析（先空后换）、各通道的超时比例（辅助通道超时率高于 5% 就把 `EVOLVING_PROFILE_FACADE_CHANNEL_TIMEOUTS` 的 `aux` 调到 6）、空返回。并发压力大时主通道偶发空返回而入口没有标 `partial`，观察时留意。
-4. **第二步（该宿主 → `facade`）**：验证同上，工具清单只剩四个入口加仍未映射的写类工具（`ep_write` 已并入全部写类工具，所以清单里基本只有四个）；跑一次开发集 `memory-eval.py run --via ep_find` 抽查。
+4. **第二步（该宿主 → `facade`）**：验证同上，工具清单只剩四个入口（`ep_write` 已并入全部写类工具）；跑一次开发集 `memory-eval.py run --via ep_find` 抽查。
 5. **第三步起**：按宿主逐个重复 2–4。受治理宿主的写权限仍以旧工具授权为准：没有授权的写类工具经 `ep_write` 调用会返回 `tool_not_authorized`，不放宽。
 6. **同步说明文件**：某个宿主进入 `facade` 之后，再把它读的全局说明文件（`CLAUDE.md`、`AGENTS.md`）里写着旧工具名的 EP 段落改成四入口的写法（每次调用带本轮 Hook 给的 `check_id`；返回 `outcome=partial` 时按 `next` 补查一次或如实说明覆盖不足）；钩子注入的使用说明在 `both`/`facade` 下会自动换成简短的四入口契约。
 7. **回退**：把该宿主改回 `legacy`（或删掉配置/环境变量），新开会话；`facade` 想退到过渡态就改 `both`。说明文件改过的要恢复原文。回退不涉及数据。
