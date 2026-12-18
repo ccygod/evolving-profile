@@ -175,6 +175,27 @@ async def test_unit_that_moved_or_vanished_is_skipped_and_apply_needs_the_right_
 
 
 @pytest.mark.asyncio
+async def test_resume_under_a_new_batch_id_is_fully_rolled_back(world, pg0_db_url, tmp_path):
+    """Review B5: a resume line carries a new batch id; rollback compares each row with its own line's batch."""
+    conn, ids, lst = world
+    db = await conn.fetchval("select current_database()")
+    manifest = tmp_path / "m.jsonl"
+    common = ["--list", str(lst), "--apply", "--expect-db", db, "--manifest", str(manifest), "--batch-size", "2"]
+    first = await tool.run(args(pg0_db_url, None, tmp_path, *common, "--max-batches", "1", "--batch-id", "fictional-batch-1"))
+    second = await tool.run(args(pg0_db_url, None, tmp_path, *common, "--batch-id", "fictional-batch-2"))
+    assert first["units_marked_this_run"] + second["units_marked_this_run"] == 6
+    lines = [json.loads(ln) for ln in manifest.read_text().splitlines()]
+    assert {ln["batch_id"] for ln in lines if ln["type"] == "unit"} == {"fictional-batch-1", "fictional-batch-2"}
+    dry = await tool.run(args(pg0_db_url, None, tmp_path, "--rollback", str(manifest)))
+    assert dry["would_restore"] == 6 and dry.get("not_marked_by_this_batch", 0) == 0
+    done = await tool.run(args(pg0_db_url, None, tmp_path, "--rollback", str(manifest), "--apply", "--expect-db", db))
+    assert done["restored"] == 6
+    assert await conn.fetchval("SELECT count(*) FROM memory_units WHERE bank_id=$1 AND metadata ? 'ep_host_generated_source'", BANK) == 0
+    log = [json.loads(ln) for ln in Path(done["rollback_log"]).read_text().splitlines()]
+    assert {r["batch_id"] for r in log} == {"fictional-batch-1", "fictional-batch-2"}
+
+
+@pytest.mark.asyncio
 async def test_rollback_leaves_rows_changed_by_another_batch(world, pg0_db_url, tmp_path):
     conn, ids, lst = world
     db = await conn.fetchval("select current_database()")
