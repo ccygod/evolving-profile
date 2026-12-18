@@ -9,6 +9,7 @@ import json
 import os
 import urllib.request
 
+from . import http_identity  # noqa: F401  (默认 User-Agent；网关会以 403/1010 拒绝 Python-urllib)
 from .llm_entry import BACKGROUND, BudgetPaused, call_model, chat_completions_url  # noqa: F401
 
 EX_TEMPFAIL = 75

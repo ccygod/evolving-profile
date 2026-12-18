@@ -118,3 +118,17 @@ def test_uncertain_is_undetermined_and_unscored_for_passive_clues():
     assert RC.gate_delta(-1, {"cause": RC.MEMORY}, measured=False)[0] == -1
     assert RC.gate_delta(1, r, measured=False)[0] == 1
     assert RC.classify(memory_texts=[], answer_text="x")["cause"] == RC.UNDETERMINED
+
+
+def test_background_is_rendered_without_saying_which_side_used_it_and_reaches_the_judge_prompt():
+    seen = []
+
+    def fn(prompt):
+        seen.append(prompt)
+        return json.dumps({"reason": "按有用程度", "score_a": 6, "score_b": 6})
+
+    bg = J.render_background(["虚构背景一", "", "虚构背景二"])
+    assert "虚构背景一" in bg and "虚构背景二" in bg and "带记忆" not in bg and "不带记忆" not in bg
+    make_judge(fn).judge("问题", "甲", "乙", bg)
+    assert all("虚构背景一" in p for p in seen) and len(seen) == 2
+    assert J.render_background([]) == "" and J.render_background(None) == ""

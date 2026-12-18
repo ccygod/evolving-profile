@@ -36,9 +36,21 @@ def coding_outcome_inputs(runs: list[dict]) -> tuple[list, list]:
 JUDGE_TEMPLATE = (
     "你是一名严格、公正的评审。下面是用户的提问和两个回答（A 与 B）。请只依据回答对提问的实际帮助来评判，"
     "不要因为回答更长、更有礼貌或排在前面而加分。\n\n"
+    "{background}"
     "【用户的提问】\n{question}\n\n【回答 A】\n{a}\n\n【回答 B】\n{b}\n\n"
     "请只输出一个 JSON 对象，键的顺序必须是：先 \"reason\"（先写评判理由，三句话以内），"
     "再 \"score_a\"、\"score_b\"（1 到 10 的整数）。不要输出其他内容。")
+
+
+BACKGROUND_TEMPLATE = (
+    "【用户的已知背景（两位回答者可能依据其中的部分内容，也可能一无所知；背景内的事实可信，"
+    "回答里与背景相符的具体细节不算编造，与背景相悖的才算错）】\n{items}\n\n")
+
+
+def render_background(memory_texts: list[str] | None, *, limit: int = 8, chars: int = 400) -> str:
+    """把本轮送达的记忆正文作为裁判的背景材料（不标明哪一边用了它们，盲评仍成立）。没有则返回空串。"""
+    rows = [str(t).strip().replace("\n", " ")[:chars] for t in (memory_texts or []) if str(t or "").strip()][:limit]
+    return BACKGROUND_TEMPLATE.format(items="\n".join(f"- {r}" for r in rows)) if rows else ""
 
 
 def parse_judgement(raw: str) -> dict | None:
@@ -76,20 +88,20 @@ class BlindJudge:
         self.judge_fn, self.swap, self.margin = judge_fn, bool(swap_positions), int(margin)
         self.judge_family, self.exec_family = jf, ef
 
-    def _round(self, question: str, a: str, b: str) -> dict | None:
-        parsed = parse_judgement(self.judge_fn(JUDGE_TEMPLATE.format(question=question, a=a, b=b)))
+    def _round(self, question: str, a: str, b: str, background: str = "") -> dict | None:
+        parsed = parse_judgement(self.judge_fn(JUDGE_TEMPLATE.format(question=question, a=a, b=b, background=background)))
         if parsed is None:
             return None
         diff = parsed["score_a"] - parsed["score_b"]
         winner = "A" if diff >= self.margin else "B" if -diff >= self.margin else "tie"
         return {**parsed, "winner": winner}
 
-    def judge(self, question: str, answer_with: str, answer_without: str) -> dict:
+    def judge(self, question: str, answer_with: str, answer_without: str, background: str = "") -> dict:
         """verdict: with / without / tie / None（有一轮作废）。两轮不一致 → tie 且 consistent=False。"""
-        r1 = self._round(question, answer_with, answer_without)  # A=带记忆
+        r1 = self._round(question, answer_with, answer_without, background)  # A=带记忆
         rounds = [r1]
         if self.swap:
-            rounds.append(self._round(question, answer_without, answer_with))  # A=不带
+            rounds.append(self._round(question, answer_without, answer_with, background))  # A=不带
         if any(r is None for r in rounds):
             return {"verdict": None, "consistent": None, "rounds": rounds}
         picks = []

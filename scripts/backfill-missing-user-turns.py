@@ -54,6 +54,15 @@ def load_client_class():
     return HindsightClient
 
 
+def load_retention_policy():
+    root = _first_dir(REPO / "host-adapter", STATE / "runtime" / "host-adapter")
+    if root is None:
+        raise SystemExit("找不到 host-adapter/lib/retention_policy.py")
+    sys.path.insert(0, str(root))
+    from lib import retention_policy  # noqa: E402
+    return retention_policy
+
+
 def digest(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
@@ -65,8 +74,9 @@ def select(manifest: list[dict], scope: str) -> list[dict]:
     return chosen
 
 
-def build_documents(entries: list[dict], projects_dir: Path, converter) -> tuple[list[dict], list[dict]]:
+def build_documents(entries: list[dict], projects_dir: Path, converter, policy_module=None) -> tuple[list[dict], list[dict]]:
     """返回 (文档列表, 跳过的条目及原因)。文档里含原文，只用于提交，不打印。"""
+    policy_module = policy_module or load_retention_policy()
     by_session: dict[str, list[dict]] = {}
     for item in entries:
         by_session.setdefault(item["session_id"], []).append(item)
@@ -93,7 +103,21 @@ def build_documents(entries: list[dict], projects_dir: Path, converter) -> tuple
                     break
                 if len(replies) < MAX_ASSISTANT_MESSAGES:
                     replies.append({"role": "assistant", "content": reply[:MAX_ASSISTANT_CHARS], "timestamp": ts})
-            turns.append((item, [{"role": "user", "content": text, "timestamp": messages[index][2]}] + replies))
+            turn = [{"role": "user", "content": text, "timestamp": messages[index][2]}] + replies
+            # API 的写入闸门要求每条消息带 write_policy 与 source_record；缺了整份会被拒，
+            # 且没有 role_quote_v1 就不会做来源角色核验。字段形态与正常留存路径一致。
+            policy = policy_module.turn_write_policy(turn)
+            if policy.get("knowledge_allowed") is not True:
+                skipped.append({"session_id": sid, "sha256_12": item["sha256_12"], "reason": "write_policy_prohibited"})
+                continue
+            for msg in turn:
+                msg["source_record"] = {
+                    "transcript_path": files[0], "session_id": sid, "recorded_at": msg.get("timestamp"),
+                    "time_semantics": "host_recorded_time_not_claim_valid_time",
+                    "actor_identity": "host_role_only; human_or_agent_initiator_not_independently_verified",
+                }
+                msg["write_policy"] = policy
+            turns.append((item, turn))
         if not turns:
             continue
         content = json.dumps([m for _, t in turns for m in t], ensure_ascii=False)
@@ -109,7 +133,7 @@ def build_documents(entries: list[dict], projects_dir: Path, converter) -> tuple
 
 def metadata_for(doc: dict, batch_id: str) -> dict:
     return {"source": SOURCE, "backfill": "true", "backfill_batch": batch_id, "session_ids": doc["session_id"],
-            "origin_agent": "claude-desktop", "retention_write_policy": "per_turn_v1", "source_attribution_required": "true",
+            "origin_agent": "claude-desktop", "retention_write_policy": "per_turn_v1", "source_attribution_required": "role_quote_v1",
             "retained_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "estimated_tokens": str(doc["estimated_tokens"])}
 
 
@@ -155,7 +179,7 @@ def revert(manifest_path: Path, client, apply: bool) -> dict:
     return {"deleted": done}
 
 
-def main(argv=None, client_factory=None, converter=None) -> int:
+def main(argv=None, client_factory=None, converter=None, policy_module=None) -> int:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--manifest", type=Path)
     p.add_argument("--projects-dir", type=Path, default=Path.home() / ".claude" / "projects")
@@ -174,7 +198,7 @@ def main(argv=None, client_factory=None, converter=None) -> int:
         p.error("需要 --manifest")
     converter = converter or load_converter()
     entries = select(json.loads(args.manifest.read_text(encoding="utf-8")), args.scope)
-    documents, skipped = build_documents(entries, args.projects_dir, converter)
+    documents, skipped = build_documents(entries, args.projects_dir, converter, policy_module)
     report = {"mode": "apply" if args.apply else "dry-run", "scope": args.scope, "manifest_entries": len(entries),
               "documents": [public_view(d) for d in documents], "skipped": skipped,
               "total_chars": sum(d["chars"] for d in documents),

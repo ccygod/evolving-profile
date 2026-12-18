@@ -42,6 +42,7 @@ def run_pack(pack_dir: Path, executor, cfg: dict, *, token_cap: int, log=print) 
     pack_dir = Path(pack_dir)
     used = calls = 0
     status = "done"
+    failed: list[dict] = []
     try:
         for task in S.load_pack(pack_dir):
             if task.get("needs_sandbox"):
@@ -49,14 +50,23 @@ def run_pack(pack_dir: Path, executor, cfg: dict, *, token_cap: int, log=print) 
             result = S.load_result(pack_dir, task["task_id"]) or {"task_id": task["task_id"], "runs": [], "extra_arms": []}
             arms = list(task["arms"]) + list(result.get("extra_arms") or [])
             target = int(task["runs_max"]) if result.get("escalate") else int(task["runs_initial"])
+            task_failed = False
             for arm in arms:
+                if task_failed:
+                    break
                 have = len(_runs_for(result, arm["arm"]))
                 for idx in range(have, target):
                     if used >= token_cap:
                         status = "capped"
                         break
                     prompt = S.render_arm_prompt(task, arm)
-                    out = executor.complete(prompt)
+                    try:
+                        out = executor.complete(prompt)
+                    except (OSError, ValueError) as error:  # 超时、网关 4xx/5xx、返回体不是 JSON：这一轮跳过，其余照跑
+                        failed.append({"task_id": task["task_id"], "error": type(error).__name__})
+                        log(f"跳过任务 {task['task_id']}：{type(error).__name__}")
+                        task_failed = True
+                        break
                     result["runs"].append({"arm": arm["arm"], "run": idx, "answer": out["text"], "tokens": out["tokens"],
                                            "at": _dt.datetime.now(_dt.timezone.utc).isoformat(timespec="seconds")})
                     used += out["tokens"]
@@ -70,8 +80,9 @@ def run_pack(pack_dir: Path, executor, cfg: dict, *, token_cap: int, log=print) 
         status = "paused"
         log(f"预算触线，保存断点退出：{error}")
     (pack_dir / "checkpoint.json").write_text(json.dumps(
-        {"status": status, "tokens": used, "calls": calls, "at": _dt.datetime.now(_dt.timezone.utc).isoformat()}), encoding="utf-8")
-    return {"status": status, "tokens": used, "calls": calls}
+        {"status": status, "tokens": used, "calls": calls, "failed_tasks": failed,
+         "at": _dt.datetime.now(_dt.timezone.utc).isoformat()}), encoding="utf-8")
+    return {"status": status, "tokens": used, "calls": calls, "failed_tasks": failed}
 
 
 def default_rootcause(task: dict, result: dict) -> dict:
@@ -89,7 +100,8 @@ def _pair_outcome(task: dict, with_runs: list[dict], without_runs: list[dict], j
         return S.paired_outcome(wo, w), "deterministic"
     if judge is None:
         return {"outcome": "inconclusive", "stable": False, "votes": {}}, "judge"
-    verdicts = [judge.judge(task["prompt"], a["answer"], b["answer"])["verdict"]
+    background = J.render_background([m.get("text") for m in task.get("memories") or []])
+    verdicts = [judge.judge(task["prompt"], a["answer"], b["answer"], background)["verdict"]
                 for a, b in zip(with_runs, without_runs)]
     return J.dialog_outcome(verdicts), "judge"
 

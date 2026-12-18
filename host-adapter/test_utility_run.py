@@ -167,3 +167,24 @@ def test_executor_goes_through_budget_entry_with_background_priority():
     ex = ChatExecutor("http://example.invalid/v1", "KEY", "model-x", caller="utility_replay_test", opener=opener)
     out = ex.complete("问")
     assert out == {"text": "答", "tokens": 42} and seen["url"].endswith("/chat/completions") and seen["auth"] == "Bearer KEY"
+
+
+def test_model_module_installs_the_http_identity_so_the_gateway_does_not_reject_default_urllib_agent():
+    import urllib.request
+    from lib import utility_model  # noqa: F401
+    agents = dict(urllib.request._opener.addheaders)  # type: ignore[attr-defined]
+    assert agents.get("User-Agent", "").startswith("evolving-profile/")
+
+
+def test_a_failing_task_is_skipped_and_the_rest_still_run(tmp_path):
+    tasks, pack = pack_of(tmp_path, n=3)
+
+    class Flaky(FakeExec):
+        def complete(self, prompt):
+            if self.calls == 0:
+                self.calls += 1
+                raise TimeoutError("gateway hung")
+            return super().complete(prompt)
+
+    res = R.run_pack(pack, Flaky(), CFG, token_cap=10 ** 6, log=lambda *_: None)
+    assert res["status"] == "done" and len(res["failed_tasks"]) == 1 and res["calls"] == 4
