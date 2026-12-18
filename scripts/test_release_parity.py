@@ -1,5 +1,7 @@
 """release-parity: single-file pairs are compared like module files."""
 import importlib.util
+import json
+import sys
 from pathlib import Path
 
 spec = importlib.util.spec_from_file_location("release_parity", Path(__file__).with_name("release-parity.py"))
@@ -19,3 +21,19 @@ def test_file_pairs_report_identical_sanitised_and_code_differences(tmp_path, mo
     files = report["modules"]["(files)"]
     assert (files["identical"], files["sanitised"], files["code"]) == (1, 1, ["scripts/c.py"])
     assert report["unaccepted"] == [{"file": "scripts/c.py", "kind": "code"}]
+
+
+def test_report_names_services_that_run_straight_from_a_source_checkout(monkeypatch, capsys, tmp_path):
+    """复审 B8：对齐检查要把"v6 守护进程与模型路由直接从源码仓运行"这件事连同分支与提交报出来（信息项，不改退出码）。"""
+    cfg = tmp_path / "cfg.json"
+    cfg.write_text("{}", encoding="utf-8")
+    monkeypatch.setenv("EP_RELEASE_PARITY_CONFIG", str(cfg))
+    fake = [{"name": "v6-daemon", "pid": 1, "root": "~/src", "branch": "feat-x", "commit": "abc1234", "dirty": False}]
+    monkeypatch.setattr(rp, "source_checkout_services", lambda: fake)
+    monkeypatch.setattr(sys, "argv", ["release-parity.py"])
+    assert rp.main() == 0
+    out = capsys.readouterr().out
+    assert "v6-daemon" in out and "feat-x" in out and "abc1234" in out
+    monkeypatch.setattr(sys, "argv", ["release-parity.py", "--json"])
+    rp.main()
+    assert json.loads(capsys.readouterr().out)["source_checkout_services"] == fake

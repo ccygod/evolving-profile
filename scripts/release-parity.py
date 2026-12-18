@@ -131,6 +131,21 @@ def compare(config: dict) -> dict:
     return report
 
 
+def source_checkout_services() -> list:
+    """Resident services whose code is loaded straight from a git checkout instead of the installed runtime copy
+    (the v6 daemon and model router run from the source repo): switching branches or merging in that checkout
+    changes what they load on their next restart. Informational; empty when the process check is unavailable."""
+    try:
+        sys.path.insert(0, str(ROOT / "status"))
+        import process_freshness  # type: ignore
+        return process_freshness.collect().get("source_checkout_services", [])
+    except Exception:  # noqa: BLE001
+        return []
+    finally:
+        if sys.path and sys.path[0] == str(ROOT / "status"):
+            sys.path.pop(0)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--json", action="store_true")
@@ -142,6 +157,7 @@ def main() -> int:
         print(f"release parity: config unavailable ({type(exc).__name__}); see the module docstring", file=sys.stderr)
         return 2
     report = compare(config)
+    report["source_checkout_services"] = source_checkout_services()
     if args.json:
         print(json.dumps(report, ensure_ascii=False, indent=1))
     else:
@@ -152,6 +168,9 @@ def main() -> int:
             print(f"  UNACCEPTED {item['kind']:9s} {item['file']}")
         for item in report["syntax_errors"]:
             print(f"  SYNTAX     {item['side']:9s} {item['file']} ({item['error']})")
+        for s in report["source_checkout_services"]:
+            print(f"  RUNS FROM SOURCE CHECKOUT {s['name']} (pid {s['pid']}): {s['root']} @ {s.get('branch')} {s.get('commit')}"
+                  + (" (uncommitted changes)" if s.get("dirty") else "") + " - switch branches only after stopping it")
         problems = []
         if report["unaccepted"]:
             problems.append(f"{len(report['unaccepted'])} unaccepted difference(s)")
