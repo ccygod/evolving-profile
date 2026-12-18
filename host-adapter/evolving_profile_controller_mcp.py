@@ -33,6 +33,7 @@ from evidence_gap import record_decision
 from task_state import TaskStateStore
 from lib.context_summary import read_context_index, BUDGETS
 from lib.ep_paths import audit_root as _ep_audit_root, state_root as _ep_state_root
+from lib.exhaustive_query import resolve_bank_id, BankNotConfigured
 from lib.scenario_episodes import revalidate_persisted_episode_source
 from lib.scenario_source import read_session_source
 from lib.scenario_gate import decide_scenario_summary
@@ -48,7 +49,17 @@ from lib.personal_records import search as search_personal_record_index
 from runtime_settings import load_runtime_settings, module_enabled, route_policy
 
 CONTROLLER = os.environ.get("EVOLVING_PROFILE_CONTROLLER_URL", "http://127.0.0.1:12079")
-BANK = "liuzhongyang-memory-core-v2-shadow-20260811"
+# 主库编号不写进代码：导入时按 lib/exhaustive_query.resolve_bank_id() 解析（环境变量 EVOLVING_PROFILE_BANK_ID >
+# 状态目录 guidance-v1/guidance-v1.json 的 bank_id）。解析不到时 BANK 为 None，用到它的工具调用由 _bank()
+# 抛出明确错误，不静默打到一个不存在的库；测试与评测可直接给 BANK 赋值覆盖。
+BANK = resolve_bank_id(required=False) or None
+
+
+def _bank() -> str:
+    if BANK:
+        return BANK
+    value = resolve_bank_id(required=True)  # 导入后才补上配置时在这里取到；仍没有就抛 BankNotConfigured
+    return value
 VERSION = "5.1.0-dev-memory-quality"
 ADAPTER_BUILD_SHA256 = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
 CURRENT_TOOL_CALL = None
@@ -703,6 +714,18 @@ def _capture_mode() -> str:
     return value if value in {'async', 'after_reply', 'before_reply'} else default
 
 
+def _capture_audit(event: str, **fields) -> None:
+    """捕获通道的审计行（复审三级 8）：只记事件、数量与原因类别，不记轨迹正文。写不进去就算了，不影响宿主。"""
+    try:
+        root = _ep_audit_root()
+        root.mkdir(parents=True, exist_ok=True)
+        row = {'at': datetime.datetime.now(datetime.timezone.utc).isoformat(), 'event': event, 'pid': os.getpid(), **fields}
+        with (root / 'mcp-trajectory-capture.jsonl').open('a', encoding='utf-8') as stream:
+            stream.write(json.dumps(row, ensure_ascii=False) + '\n')
+    except Exception:
+        pass
+
+
 def _capture_worker(queue_):
     while True:
         item = queue_.get()
@@ -711,8 +734,9 @@ def _capture_worker(queue_):
                 return
             fn, args, kwargs = item
             fn(*args, **kwargs)
-        except Exception:
-            pass
+        except Exception as error:
+            _capture_audit('capture_failed', count=1, error_type=type(error).__name__,
+                           tool=str(kwargs.get('tool') or (args[0] if args and isinstance(args[0], str) else ''))[:80])
         finally:
             queue_.task_done()
 
@@ -748,6 +772,9 @@ def drain_trajectory_captures(timeout: float | None = None) -> bool:
     deadline = time.monotonic() + max(0.0, timeout)
     while queue_.unfinished_tasks:
         if time.monotonic() >= deadline:
+            # 退出前还没写完的轨迹会随进程丢失：记一行数量与原因（不含正文）
+            _capture_audit('drain_timeout', pending=int(queue_.unfinished_tasks), timeout_s=timeout,
+                           reason='process_exit_before_capture_finished')
             return False
         time.sleep(0.02)
     return True
@@ -2286,7 +2313,7 @@ def official_json(path,body=None,timeout=15):
 def guidance_value(args):
     if args:raise ValueError('read_preference takes no arguments; use returned scopes to judge applicability')
     from profile_view import load_view
-    try:view=load_view(BANK,get=lambda path:official_json(path,timeout=0.8))
+    try:view=load_view(_bank(),get=lambda path:official_json(path,timeout=0.8))
     except Exception as error:
         return {'mode':'reviewed_guidance_view','status':'view_unavailable','entries':[],
             'scope':'reviewed_source_backed_view_not_all_preferences','error_type':type(error).__name__}
@@ -2333,7 +2360,7 @@ def catalog_result(operation,args):
     catalog_module=importlib.reload(catalog_module)
     TopicCatalog=catalog_module.TopicCatalog
     catalog=TopicCatalog(TOPIC_CATALOG_PATH)
-    prefix=f'/v1/default/banks/{urllib.parse.quote(BANK,safe="")}/knowledge-base'
+    prefix=f'/v1/default/banks/{urllib.parse.quote(_bank(),safe="")}/knowledge-base'
     if operation=='catalog_list':
         limit=int(args.get('limit') or 30);entity_rows=catalog.list(limit);official_available=True
         try:official_rows=[redact_unreviewed_page(row) for row in official_json(prefix+'/tree').get('roots') or []]
@@ -2433,7 +2460,7 @@ def read_context_summary(args):
         if context_type!='session' or anchor_turn or len(matches)!=1 or args.get('episode_id'):
             raise ValueError('coverage_requires_exact_session_scope')
         row=matches[0]
-        if not row.get('bank_id') or row.get('bank_id')!=BANK or str(row.get('status','')).endswith('_protected'):
+        if not row.get('bank_id') or row.get('bank_id')!=_bank() or str(row.get('status','')).endswith('_protected'):
             raise ValueError('coverage_scope_or_permission_unverified')
         from lib.scenario_coverage_read import read_coverage_view
         from lib.scenario_coverage_contract import coverage_permission,validate_settings
@@ -2901,7 +2928,7 @@ def research(args,page=False):
     if page:
         return _research_semantic(args,True)
     from lib import inventory_reconcile
-    return inventory_reconcile.research_with_inventory(args,_research_semantic,bank_id=BANK)
+    return inventory_reconcile.research_with_inventory(args,_research_semantic,bank_id=_bank())
 
 
 research._inventory_wrapped=True  # 评测运行器等外层再包 research_with_inventory 时不重复对账
@@ -2914,10 +2941,10 @@ def _research_semantic(args,page=False):
     root=_research_root()
     policy = resolve_min_relevance(load_runtime_settings(), 'user_memory', args.get('minimum_relevance'))
     if page:
-        result=read_page(BANK,args.get('research_id'),args.get('offset'),official_json,root,relevance_policy=policy)
+        result=read_page(_bank(),args.get('research_id'),args.get('offset'),official_json,root,relevance_policy=policy)
     else:
         mode=recall_delivery.resolve_delivery_mode();defaults=_delivery_defaults(mode)
-        result=search(BANK,args.get('query'),official_json,root,facets=args.get('facets'),budget='high',max_tokens=defaults['max_tokens'],page_size=defaults['max_results'],relevance_policy=policy,
+        result=search(_bank(),args.get('query'),official_json,root,facets=args.get('facets'),budget='high',max_tokens=defaults['max_tokens'],page_size=defaults['max_results'],relevance_policy=policy,
             delivery_mode=mode,**_lifecycle_args(args))
         result['guidance_view']=guidance_value({})
     result['scenario_followup']=scenario_followup(result)
@@ -2939,11 +2966,11 @@ def evidence_recall(args):
     if args.get('force_deep'):
         if args.get('facets') is not None:
             raise ValueError('deep discovery takes one complete query; use ordinary recall for explicit facets')
-        result=discover(BANK,args.get('query'),official_json,root,relevance_policy=policy)
+        result=discover(_bank(),args.get('query'),official_json,root,relevance_policy=policy)
     else:
         if args.get('bank_alias','personal')!='personal':raise ValueError('unauthorized bank alias')
         mode=recall_delivery.resolve_delivery_mode();defaults=_delivery_defaults(mode)
-        result=search(BANK,args.get('query'),official_json,root,facets=args.get('facets'),
+        result=search(_bank(),args.get('query'),official_json,root,facets=args.get('facets'),
             budget=args.get('budget','high'),max_tokens=args.get('max_tokens',defaults['max_tokens']),types=(args.get('types') or None),
             temporal_window=args.get('temporal_window'),prefer_observations=args.get('prefer_observations',False),page_size=args.get('max_results',defaults['max_results']),relevance_policy=policy,
             delivery_mode=mode,**_lifecycle_args(args))
@@ -2982,7 +3009,7 @@ def find_sources(args):
         raise ValueError('limit must be 1..20 source spans per page; use next_cursor for more, not a larger limit')
     # Local provenance is not part of the upstream search API contract.
     body={k:v for k,v in args.items() if k!='check_id'};body.setdefault('match','any')
-    result=official_json('/v1/default/banks/'+urllib.parse.quote(BANK,safe='')+'/sources/search',body,timeout=15)
+    result=official_json('/v1/default/banks/'+urllib.parse.quote(_bank(),safe='')+'/sources/search',body,timeout=15)
     result['adapter_version']=VERSION
     result['source_search_id']=uuid.uuid4().hex
     result['query_completion']='partial_scan_continue_cursor' if result.get('next_cursor') else 'literal_query_exhausted_only'
@@ -3015,7 +3042,7 @@ def read_source(args):
             raise ValueError("source_response_exceeds_transport_budget")
         return json.loads(payload)
     try:
-        memory = get(f'/v1/default/banks/{urllib.parse.quote(BANK, safe="")}/memories/{mid}')
+        memory = get(f'/v1/default/banks/{urllib.parse.quote(_bank(), safe="")}/memories/{mid}')
     except urllib.error.HTTPError as exc:
         if exc.code == 404:
             value = {
@@ -3047,13 +3074,13 @@ def read_source(args):
     if (scope == 'chunk' and cid) or (scope == 'document' and did):
         try:
             if scope == 'document':
-                record = get(f'/v1/default/banks/{urllib.parse.quote(BANK,safe="")}/documents/{urllib.parse.quote(did,safe="")}')
-                if record.get('bank_id') != BANK or record.get('id') != did:
+                record = get(f'/v1/default/banks/{urllib.parse.quote(_bank(),safe="")}/documents/{urllib.parse.quote(did,safe="")}')
+                if record.get('bank_id') != _bank() or record.get('id') != did:
                     raise ValueError('source_identity_mismatch')
                 text = record.get('original_text')
             else:
                 record = get('/v1/default/chunks/' + urllib.parse.quote(cid, safe=''))
-                if record.get('bank_id') != BANK or record.get('document_id') != did or record.get('chunk_id') != cid:
+                if record.get('bank_id') != _bank() or record.get('document_id') != did or record.get('chunk_id') != cid:
                     raise ValueError('source_identity_mismatch')
                 text = record.get('chunk_text')
         except urllib.error.HTTPError as exc:
@@ -3084,7 +3111,7 @@ def governed_recall(args):
         raise ValueError("query is required")
     max_tokens = min(6000, max(200, int(args.get("max_tokens") or 1800)))
     body = {"query": query, "max_tokens": max_tokens, "budget": str(args.get("budget") or "high")}
-    path = f"/v1/default/banks/{urllib.parse.quote(BANK, safe='')}/memories/recall"
+    path = f"/v1/default/banks/{urllib.parse.quote(_bank(), safe='')}/memories/recall"
     headers = {
         "Content-Type": "application/json",
         "X-Memory-Role": "codex",
@@ -3156,7 +3183,7 @@ def _exhaustive_search_value(args):
         entity_category=args.get('entity_category'), time_mode=str(args.get('time_mode') or 'either'),
         group_by=str(args.get('group_by') or 'project'), limit=int(args.get('limit') or 10),
         offset=int(args.get('offset') or 0), include_summaries=bool(args.get('include_summaries', True)),
-        match_mode=str(args.get('match_mode') or 'any'), bank_id=BANK,
+        match_mode=str(args.get('match_mode') or 'any'), bank_id=_bank(),
         include_all_banks=bool(args.get('include_all_banks', False)), sections=args.get('sections') or None,
         group_limit=int(args.get('group_limit') or 30), max_output_chars=int(args.get('max_output_chars') or 24000),
     )
@@ -3176,7 +3203,7 @@ def _chunk_read_value(args):
         if error.code == 404:
             return {'status': 'not_found', 'chunk_id': cid}
         raise
-    if record.get('bank_id') != BANK or record.get('chunk_id') != cid:
+    if record.get('bank_id') != _bank() or record.get('chunk_id') != cid:
         raise ValueError('source_identity_mismatch')
     text = mask_text(str(record.get('chunk_text') or ''))
     end = min(len(text), offset + limit)

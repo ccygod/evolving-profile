@@ -191,16 +191,22 @@ def step_parity(env: Env, opts):
 
 def step_secrets(env: Env, opts):
     t = time.monotonic()
-    code, out, err = env.run([env.python, str(env.repo / "scripts" / "scan-release-secrets.py"), "--root", str(env.repo)])
+    # 扫描按同一状态目录解析个人库编号（没显式设 EP_SCAN_PERSONAL_BANK 时）
+    code, out, err = env.run([env.python, str(env.repo / "scripts" / "scan-release-secrets.py"), "--root", str(env.repo)],
+                             env_extra={"EVOLVING_PROFILE_STATE_ROOT": str(env.state_root)})
     first = (out.splitlines() or [""])[0]
     try:
         report = json.loads(first)
     except ValueError:
         return result("secrets", "fail", f"无法解析扫描输出（退出码 {code}）", {"stderr": err[:200]}, t)
     findings = report.get("findings") or []
-    detail = {"scanned_text_files": report.get("scanned_text_files"), "findings": findings[:20]}
+    detail = {"scanned_text_files": report.get("scanned_text_files"), "findings": findings[:20],
+              "personal_bank_check": report.get("personal_bank_check")}
     if findings or report.get("status") != "passed":
         return result("secrets", "fail", f"{len(findings)} 处命中（只列路径与类别，不列内容）", detail, t)
+    if report.get("personal_bank_check") != "checked":
+        return result("secrets", "warn", f"扫描 {report.get('scanned_text_files')} 个文本文件无命中，但未检查个人库编号"
+                      "（没有 EP_SCAN_PERSONAL_BANK，也读不到状态目录 guidance-v1.json 的 bank_id）", detail, t)
     return result("secrets", "pass", f"扫描 {report.get('scanned_text_files')} 个文本文件，无命中", detail, t)
 
 

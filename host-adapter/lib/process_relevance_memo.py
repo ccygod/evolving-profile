@@ -1,6 +1,6 @@
 """过程记忆检索的相关度分类记忆化（只做提速，不改任何判定结果）。
 
-背景：过程记忆库有约 1.6 万条记录，但正文去重后只有约 1 千种。`classify_candidate` 是
+背景：过程记忆库的记录多，但正文去重后种类少得多（大多是重复的工具回执）。`classify_candidate` 是
 纯函数，只读 query、main_query、记录正文（_CONTENT_FIELDS 拼接）以及记录里的
 `source_context`、`scope_verification`、`primary_context` 三个字段（其中 primary_context
 仅在 scope_verification 非空时参与判定）。守门测试会扫描上游源码，读到别的记录键就报错。同一次检索里这些输入

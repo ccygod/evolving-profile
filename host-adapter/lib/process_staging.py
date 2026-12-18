@@ -5,7 +5,7 @@
 两个遗留风险本轮已补：
 1. 写入前没有 fsync，断电可能留下空文件；而读取遇到解析失败会退回"空库"，下一次写入就把整库覆盖成一条。
    -> _write 现在先 fsync 再替换；写路径读取遇到"非空却解析失败"改为抛 process_memory_store_unreadable。
-2. 每次写都重写 65 MB，批量写入互相排队。
+2. 每次写都重写整份大文件，批量写入互相排队。
    -> 本模块提供可选的暂存日志：stage() 只往 `<库>.staging.jsonl` 追加一行（短锁、fsync），
    commit() 一次性并入；同一 batch_id 的暂存可在并入前整批撤销，并入后按批标记弃用（不删除）。
    默认不接入现有写路径（开关 EVOLVING_PROFILE_PROCESS_STAGED_WRITES 供调度者决定接入处）。

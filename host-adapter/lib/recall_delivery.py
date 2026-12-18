@@ -299,6 +299,28 @@ def fold_same_text(rows: list[dict]) -> tuple[list[dict], list[str]]:
     return [row for i, row in enumerate(out) if i not in drop], folded_ids
 
 
+def same_text_note(row: dict) -> str:
+    """折叠后保留条上的"另有 N 条同文"短句（钩子注入只渲染正文，字段到不了模型面前，所以写进正文）。"""
+    count = int(row.get("same_text_count") or 0) if isinstance(row, dict) else 0
+    if count <= 0:
+        return ""
+    ids = [str(i) for i in (row.get("same_text_ids") or []) if str(i)]
+    return f"（另有 {count} 条同文" + (f"：{'、'.join(ids)}" + ("等" if count > len(ids) else "") if ids else "") + "）"
+
+
+def fold_same_text_for_hook(rows: list[dict]) -> tuple[list[dict], list[str]]:
+    """钩子侧的同文折叠：与 fold_same_text 相同，另把"另有 N 条同文"接在保留条的正文后面。"""
+    kept, folded = fold_same_text(rows)
+    for row in kept:
+        note = same_text_note(row)
+        if note:
+            for key in ("text", "content"):
+                if isinstance(row.get(key), str) and row[key] and not row[key].endswith(note):
+                    row[key] = row[key] + note
+                    break
+    return kept, folded
+
+
 def dedupe_verbatim(rows: list[dict]) -> tuple[list[dict], list[str]]:
     """逐字重复只留一条（硬过滤三类之一）。默认走同文折叠（留置信最高的并记副本编号）；开关关掉回到只留第一条。"""
     if fold_same_text_enabled():

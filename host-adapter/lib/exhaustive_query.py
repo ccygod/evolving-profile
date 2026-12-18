@@ -19,7 +19,50 @@ from pathlib import Path
 from typing import Any
 
 EVENTS_DIR = Path(os.environ.get("EVOLVING_PROFILE_HOME") or Path.home() / ".evolving-profile") / "events"
-DEFAULT_BANK = os.environ.get("EVOLVING_PROFILE_BANK_ID", "")
+ENV_BANK_ID = "EVOLVING_PROFILE_BANK_ID"
+# 调用方不传 bank_id 时的缺省：只看环境变量，没设时为空串（= 跨全部非测试库扫描，知识库引用核查依赖这一点）。
+# 主库编号的正式取法是下面的 resolve_bank_id()。
+DEFAULT_BANK = os.environ.get(ENV_BANK_ID, "")
+
+
+class BankNotConfigured(RuntimeError):
+    """主库编号既没有环境变量，也没有状态目录里的 guidance-v1 配置。"""
+
+
+def _guidance_config_path() -> Path:
+    explicit = os.environ.get("EVOLVING_PROFILE_GUIDANCE_CONFIG")
+    if explicit:
+        return Path(explicit).expanduser()
+    try:
+        from .ep_paths import state_root  # type: ignore
+    except ImportError:
+        from ep_paths import state_root  # type: ignore
+    return state_root() / "guidance-v1" / "guidance-v1.json"
+
+
+def resolve_bank_id(*, required: bool = True) -> str:
+    """主库编号的唯一解析入口（适配器、控制器、盘点通道共用）。
+
+    顺序：环境变量 EVOLVING_PROFILE_BANK_ID > EVOLVING_PROFILE_GUIDANCE_CONFIG 指向的文件
+    （没设时为 <状态目录>/guidance-v1/guidance-v1.json，状态目录走 lib/ep_paths，调用时读取）的 bank_id。
+    都没有时 required=True 抛 BankNotConfigured（不静默用默认值），required=False 返回空串。
+    """
+    value = str(os.environ.get(ENV_BANK_ID) or "").strip()
+    if value:
+        return value
+    path = _guidance_config_path()
+    try:
+        import json
+        value = str((json.loads(path.read_text(encoding="utf-8")) or {}).get("bank_id") or "").strip()
+    except (OSError, ValueError, AttributeError):
+        value = ""
+    if value:
+        return value
+    if required:
+        raise BankNotConfigured(
+            f"EP 主库编号未配置：请设置环境变量 {ENV_BANK_ID}，"
+            "或在状态目录的 guidance-v1/guidance-v1.json 里写 bank_id")
+    return ""
 DEFAULT_LIMIT = 10
 SECTIONS = ("work_ledger", "memory_units", "summaries", "artifacts")
 _ITEM_TEXT = 200
@@ -108,6 +151,12 @@ def _parse_date(value: str | None, *, end_of_day: bool = False) -> dt.datetime |
     return parsed
 
 
+def like_pattern(term: str) -> str:
+    """ILIKE 的"包含"模式：先转义 \\、%、_（PostgreSQL LIKE 默认转义符是反斜杠），字面的百分号与下划线不再当通配符。"""
+    escaped = str(term).replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return f"%{escaped}%"
+
+
 def _keyword_clause(columns: list[str], keywords: list[str], *, cjk_vector_col: str | None = None, match_mode: str = "any") -> tuple[str, list[Any]]:
     cleaned = [k.strip() for k in (keywords or []) if isinstance(k, str) and k.strip()]
     if not cleaned:
@@ -119,13 +168,27 @@ def _keyword_clause(columns: list[str], keywords: list[str], *, cjk_vector_col: 
         if cjk_vector_col and len(kw) >= 2:
             sub_ors.append(f"{cjk_vector_col} @@ plainto_tsquery('simple', %s)")
             params.append(kw)
-        like = f"%{kw}%"
+        like = like_pattern(kw)
         for col in columns:
             sub_ors.append(f"COALESCE({col}, '') ILIKE %s")
             params.append(like)
         parts.append("(" + " OR ".join(sub_ors) + ")")
     joiner = " AND " if str(match_mode or "any").lower() == "all" else " OR "
     return "(" + joiner.join(parts) + ")", params
+
+
+# memory_units 分区的时间列与排序：ep_exhaustive_search 与盘点通道（inventory_reconcile.sql_units_page）共用，
+# 两边同一匹配子句、同一排序，盘点 coverage.next_offset 可直接交给 ep_exhaustive_search 续读。
+MU_TIME_COLS = {
+    "occurred": "COALESCE(mu.occurred_start, mu.event_date)",
+    "mentioned": "mu.mentioned_at",
+    "either": "COALESCE(mu.event_date, mu.occurred_start, mu.mentioned_at, mu.created_at)",
+}
+
+
+def mu_order_by(time_col: str) -> str:
+    """时间倒序加唯一次排序键 mu.id：同一时间值的多行（主库约一半的行共享时间值）在翻页时顺序确定，不漏不重。"""
+    return f"{time_col} DESC NULLS LAST, mu.id"
 
 
 def _has_table(cur, schema: str, table: str) -> bool:
@@ -227,7 +290,7 @@ def exhaustive_search(
                 " OR EXISTS (SELECT 1 FROM ep_events.summaries s WHERE s.level = 'session'"
                 " AND s.key = w.host || ':' || w.session_id AND array_to_string(s.project_keys, ',') ILIKE %s))"
             )
-            plike = f"%{project.strip()}%"
+            plike = like_pattern(project.strip())
             wl_params.extend([plike, plike, plike])
         kw_sql, kw_params = _keyword_clause(
             ["w.user_request", "w.final_answer", "w.project_key", "w.summary_line"], kw_list, match_mode=match_mode
@@ -316,7 +379,7 @@ def exhaustive_search(
             FROM ep_events.work_ledger w
             {wl_join}
             WHERE {wl_cond}
-            ORDER BY w.started_at DESC NULLS LAST, w.turn_seq DESC
+            ORDER BY w.started_at DESC NULLS LAST, w.turn_seq DESC, w.host, w.session_id
             LIMIT %s OFFSET %s
             """,
             [_ITEM_TEXT, _ITEM_TEXT] + wl_params + [wl_items_sql_limit, offset],
@@ -336,11 +399,7 @@ def exhaustive_search(
         ]
 
         # 2. Exhaustive scan on public.memory_units (with idx_memory_units_cjk_v1 + optional entity_category)
-        time_col = {
-            "occurred": "COALESCE(mu.occurred_start, mu.event_date)",
-            "mentioned": "mu.mentioned_at",
-            "either": "COALESCE(mu.event_date, mu.occurred_start, mu.mentioned_at, mu.created_at)",
-        }[time_mode]
+        time_col = MU_TIME_COLS[time_mode]
 
         _TEST_BANK_REGEX = r"^(test[_-]|pool-test-|md-|maint-|mmcron-|mmscope-|recon-|wh-retain-)"
         if bank_id and not include_all_banks:
@@ -368,7 +427,7 @@ def exhaustive_search(
             mu_params.append(list(fact_types))
         if project and project.strip():
             mu_where.append("(COALESCE(mu.context,'') ILIKE %s OR COALESCE(mu.text,'') ILIKE %s)")
-            plike = f"%{project.strip()}%"
+            plike = like_pattern(project.strip())
             mu_params.extend([plike, plike])
         mu_kw_sql, mu_kw_params = _keyword_clause(
             ["mu.text", "mu.context"], kw_list, cjk_vector_col="mu.search_vector_cjk_v1", match_mode=match_mode
@@ -424,7 +483,7 @@ def exhaustive_search(
                    mu.bank_id
             FROM public.memory_units mu
             WHERE {mu_cond}
-            ORDER BY {time_col} DESC NULLS LAST
+            ORDER BY {mu_order_by(time_col)}
             LIMIT %s OFFSET %s
             """,
             [_ITEM_TEXT] + mu_params + [limit if "memory_units" in wanted else 0, offset],
@@ -458,7 +517,7 @@ def exhaustive_search(
                 sm_params.append(t_end)
             if project and project.strip():
                 sm_where.append("array_to_string(project_keys, ',') ILIKE %s")
-                sm_params.append(f"%{project.strip()}%")
+                sm_params.append(like_pattern(project.strip()))
             if kw_list or family:
                 # Summaries have no text column; keep the ones whose sessions the
                 # keyword/host-filtered ledger actually matched.
@@ -483,7 +542,7 @@ def exhaustive_search(
                        project_keys
                 FROM ep_events.summaries
                 WHERE {' AND '.join(sm_where)}
-                ORDER BY period_end DESC NULLS LAST
+                ORDER BY period_end DESC NULLS LAST, level, key
                 LIMIT %s OFFSET %s
                 """,
                 sm_params + [limit if "summaries" in wanted else 0, offset],
@@ -518,7 +577,7 @@ def exhaustive_search(
                 art_params.append(t_end)
             if project and project.strip():
                 art_where.append("(COALESCE(project_key, '') ILIKE %s OR file_path ILIKE %s)")
-                plike = f"%{project.strip()}%"
+                plike = like_pattern(project.strip())
                 art_params.extend([plike, plike])
             art_kw_sql, art_kw_params = _keyword_clause(
                 ["file_name", "file_path", "snippet"], kw_list, match_mode=match_mode
@@ -535,7 +594,7 @@ def exhaustive_search(
                        (mentioned_at AT TIME ZONE 'Asia/Shanghai')::text
                 FROM ep_events.artifacts
                 WHERE {' AND '.join(art_where)}
-                ORDER BY mentioned_at DESC NULLS LAST
+                ORDER BY mentioned_at DESC NULLS LAST, id
                 LIMIT %s OFFSET %s
                 """,
                 art_params + [limit if "artifacts" in wanted else 0, offset],

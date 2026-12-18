@@ -19,7 +19,7 @@ REMINDER = "<system-reminder>\n虚构提醒\n</system-reminder>\n"
 
 def make_projects(tmp_path, text=USER):
     folder = tmp_path / "projects" / "-some-project"
-    folder.mkdir(parents=True)
+    folder.mkdir(parents=True, exist_ok=True)
     rows = [
         {"type": "user", "timestamp": TS, "message": {"role": "user", "content": REMINDER + text}},
         {"type": "assistant", "timestamp": "2026-11-20T08:00:05.000Z", "message": {"role": "assistant", "content": [{"type": "text", "text": "已改短"}]}},
@@ -40,16 +40,29 @@ def make_manifest(tmp_path, sha=None, chars=None):
 
 
 class FakeClient:
-    def __init__(self):
-        self.calls, self.requests = [], []
+    """假接口：retain 存文档（含 retain_params.metadata），GET 不存在时 404，DELETE 删除。"""
+
+    def __init__(self, docs=None):
+        self.calls, self.requests, self.docs = [], [], dict(docs or {})
 
     def retain(self, **kwargs):
         self.calls.append(kwargs)
+        self.docs[kwargs["document_id"]] = {"id": kwargs["document_id"], "retain_params": {"metadata": kwargs["metadata"]}}
         return {"success": True, "operation_id": "op-1"}
 
     def _request(self, method, path, body=None, timeout=0):
         self.requests.append((method, path))
+        doc_id = path.rsplit("/", 1)[-1]
+        if method == "GET":
+            if doc_id not in self.docs:
+                raise RuntimeError("HTTP 404 from fake: not found")
+            return self.docs[doc_id]
+        if method == "DELETE":
+            self.docs.pop(doc_id, None)
         return {}
+
+    def writes(self):
+        return [r for r in self.requests if r[0] != "GET"]
 
 
 def run(args, client=None, capsys=None):
@@ -82,9 +95,11 @@ def test_apply_submits_one_document_per_session_with_source_marker_and_writes_re
     assert [m["role"] for m in messages] == ["user", "assistant"] and messages[0]["content"] == USER  # 提醒块已剥
     assert all(m["write_policy"]["knowledge_allowed"] is True and m["write_policy"]["version"] == 1 for m in messages)
     assert all(m["source_record"]["session_id"] == SID for m in messages)
-    manifest = json.loads(Path(out["submitted"]["manifest_path"]).read_text())
-    assert manifest["bank_id"] == "test-bank" and manifest["documents"][0]["document_id"] == call["document_id"]
-    assert "content" not in manifest["documents"][0]
+    lines = [json.loads(ln) for ln in Path(out["submitted"]["manifest_path"]).read_text().splitlines()]
+    assert lines[0]["type"] == "header" and lines[0]["bank_id"] == "test-bank"
+    docs = [ln for ln in lines if ln["type"] == "document"]
+    assert docs[0]["document_id"] == call["document_id"] and docs[0]["preexisting"] is False
+    assert all("content" not in ln for ln in lines)
     assert oct(Path(out["submitted"]["manifest_path"]).stat().st_mode & 0o777) == "0o600"
 
 
@@ -114,10 +129,67 @@ def test_revert_is_dry_run_by_default_then_deletes_listed_documents_only(tmp_pat
                   "--bank-id", "test-bank", "--out-dir", str(tmp_path / "out"), "--apply"], client, capsys)
     path = out["submitted"]["manifest_path"]
     _, plan = run(["--revert", path], client, capsys)
-    assert plan["would_delete"] == [out["documents"][0]["document_id"]] and not client.requests
+    assert plan["would_delete"] == [out["documents"][0]["document_id"]] and not client.writes()
     _, done = run(["--revert", path, "--apply"], client, capsys)
-    assert done["deleted"] == plan["would_delete"] and [m for m, _ in client.requests] == ["DELETE"]
-    assert "test-bank" in client.requests[0][1]
+    assert done["deleted"] == plan["would_delete"] and [m for m, _ in client.writes()] == ["DELETE"]
+    assert "test-bank" in client.writes()[0][1]
+    log = [json.loads(ln) for ln in Path(done["revert_log"]).read_text().splitlines()]
+    assert [(r["type"], r["document_id"]) for r in log] == [("deleted", plan["would_delete"][0])]
+
+
+def _apply(tmp_path, client, capsys):
+    return run(["--manifest", str(make_manifest(tmp_path)), "--projects-dir", str(make_projects(tmp_path)),
+                "--bank-id", "test-bank", "--out-dir", str(tmp_path / "out"), "--apply"], client, capsys)
+
+
+def test_preexisting_document_is_not_overwritten_and_never_deleted(tmp_path, capsys):
+    """复审 B9：文档号是确定的；此前已存在的文档不提交（不覆盖），撤回也拒删并报告。"""
+    probe = FakeClient()
+    _, dry = run(["--manifest", str(make_manifest(tmp_path)), "--projects-dir", str(make_projects(tmp_path))], probe, capsys)
+    doc_id = dry["documents"][0]["document_id"]
+    client = FakeClient({doc_id: {"id": doc_id, "retain_params": {"metadata": {"source": "earlier"}}}})
+    code, out = _apply(tmp_path, client, capsys)
+    assert not client.calls and code == 1
+    row = out["submitted"]["documents"][0]
+    assert row["preexisting"] is True and row["skipped"] == "document_already_exists"
+    _, done = run(["--revert", out["submitted"]["manifest_path"], "--apply"], client, capsys)
+    assert done["deleted"] == [] and done["refused"][0]["reason"] == "preexisting_before_this_batch"
+    assert doc_id in client.docs and not client.writes()
+
+
+def test_revert_refuses_a_document_now_owned_by_another_batch(tmp_path, capsys):
+    client = FakeClient()
+    _, out = _apply(tmp_path, client, capsys)
+    doc_id = out["documents"][0]["document_id"]
+    client.docs[doc_id]["retain_params"]["metadata"]["backfill_batch"] = "backfill-other"
+    _, plan = run(["--revert", out["submitted"]["manifest_path"]], client, capsys)
+    assert plan["would_delete"] == [] and plan["refused"] == [{"document_id": doc_id, "reason": "not_this_batch", "document_batch": "backfill-other"}]
+
+
+def test_manifest_lines_are_appended_before_and_after_each_submit(tmp_path, capsys):
+    """中途崩溃也能撤：提交前已落 pending 行，读清单时没有结果行的 pending 也列入撤回范围。"""
+    class Crash(FakeClient):
+        def retain(self, **kwargs):
+            super().retain(**kwargs)
+            raise KeyboardInterrupt  # 模拟提交后进程被杀，结果行没写上
+    client = Crash()
+    with pytest.raises(KeyboardInterrupt):
+        _apply(tmp_path, client, capsys)
+    capsys.readouterr()
+    [path] = list((tmp_path / "out").glob("*.jsonl"))
+    assert [json.loads(ln)["type"] for ln in path.read_text().splitlines()] == ["header", "pending"]
+    _, plan = run(["--revert", str(path)], client, capsys)
+    assert plan["would_delete"] == list(client.docs)
+
+
+def test_legacy_v1_manifest_still_reverts_with_batch_check(tmp_path, capsys):
+    client = FakeClient({"doc-1": {"id": "doc-1", "retain_params": {"metadata": {"backfill_batch": "backfill-1"}}},
+                         "doc-2": {"id": "doc-2", "retain_params": {"metadata": {"source": "other"}}}})
+    path = tmp_path / "old.json"
+    path.write_text(json.dumps({"schema": "ep.backfill_revert.v1", "batch_id": "backfill-1", "bank_id": "test-bank",
+                                "documents": [{"document_id": "doc-1", "ok": True}, {"document_id": "doc-2", "ok": True}]}, indent=2))
+    _, done = run(["--revert", str(path), "--apply"], client, capsys)
+    assert done["deleted"] == ["doc-1"] and done["refused"][0]["document_id"] == "doc-2" and "doc-2" in client.docs
 
 
 def test_explicit_no_memory_instruction_in_the_turn_is_skipped_and_apply_refuses(tmp_path, capsys):

@@ -130,3 +130,33 @@ def test_activity_rows_carry_model_family(mcp, tmp_path, monkeypatch):
     assert mcp._model_family({'model': 'bound-model'}, {}) == 'bound-model'
     assert mcp._model_family({}, {'model_family': 'arg-model'}) == 'arg-model'
     assert mcp._model_family(None, None) == 'unknown'
+
+
+def _capture_audit_rows(tmp_path):
+    path = tmp_path / '.evolving-profile/audit/mcp-trajectory-capture.jsonl'
+    return [json.loads(line) for line in path.read_text(encoding='utf-8').splitlines()] if path.exists() else []
+
+
+def test_failed_background_capture_leaves_an_audit_line_without_content(mcp, tmp_path, monkeypatch):
+    """复审三级 8：后台捕获吞掉的异常记一行（数量与原因类别），不含轨迹正文。"""
+    def boom(*args, **kwargs):
+        raise ValueError('虚构的轨迹正文不应出现在审计里')
+    monkeypatch.setattr(mcp, 'capture_tool_trajectory', boom)
+    mcp._enqueue_capture('read_source', {'query': '虚构参数'})
+    assert mcp.drain_trajectory_captures(5)
+    rows = [r for r in _capture_audit_rows(tmp_path) if r['event'] == 'capture_failed']
+    assert len(rows) == 1 and rows[0]['count'] == 1 and rows[0]['error_type'] == 'ValueError' and rows[0]['tool'] == 'read_source'
+    assert '虚构' not in json.dumps(rows, ensure_ascii=False)
+
+
+def test_drain_timeout_records_how_many_captures_were_left(mcp, tmp_path, monkeypatch):
+    import threading
+    gate = threading.Event()
+    monkeypatch.setattr(mcp, 'capture_tool_trajectory', lambda *a, **k: gate.wait(5))
+    mcp._enqueue_capture('read_source', {})
+    mcp._enqueue_capture('read_source', {})
+    assert mcp.drain_trajectory_captures(0.05) is False
+    gate.set()
+    rows = [r for r in _capture_audit_rows(tmp_path) if r['event'] == 'drain_timeout']
+    assert len(rows) == 1 and rows[0]['pending'] == 2 and rows[0]['reason'] == 'process_exit_before_capture_finished'
+    assert mcp.drain_trajectory_captures(5)

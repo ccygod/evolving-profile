@@ -144,3 +144,36 @@ def test_units_backend_dispatch(monkeypatch):
     out = ir.exhaustive_units("b", ["甲"], offset=7, search_fn=fake_exhaustive)
     assert out["total_matched"] == 9
     assert seen["slow"]["sections"] == ["memory_units"] and seen["slow"]["offset"] == 7 and seen["slow"]["include_summaries"] is False
+
+
+def test_failed_supersede_check_is_not_reported_as_checked():
+    """复审 B2：取代检查失败时，枚举行照给但逐行标未核对，coverage 不再写已隐藏取代、不算完成。"""
+    def boom(ids):
+        raise RuntimeError("db down")
+    out = ir.research_with_inventory(
+        {"query": "我接触过哪些学校"}, lambda a: reply([sem_row(1, "甲校")]), bank_id="b", env=ON,
+        units_fn=lambda **kw: units_page(3, 3), entity_fn=lambda **kw: {"total": 0, "names": []},
+        superseded_fn=boom, count_fn_factory=lambda bank: (lambda term: 10))
+    value = value_of(out)
+    cov = value["coverage"]
+    unit = [c for c in cov["channels"] if c["name"] == "memory_units"][0]
+    assert cov["superseded_hidden"] is False and cov["superseded_status"] == "unknown"
+    assert unit["complete"] is False and unit["error"].startswith("supersede_check_failed")
+    assert "memory_units" in cov["channels_incomplete"] and "取代检查失败" in cov["note"]
+    enumerated = [m for m in value["memories"] if str(m["id"]).startswith("u-")]
+    assert len(enumerated) == 3 and all(m["lifecycle"] == [ir.SUPERSEDE_UNKNOWN_NOTE] for m in enumerated)
+    # 检查成功时照旧
+    out, _ = run("我接触过哪些学校", units=units_page(3, 3))
+    cov = value_of(out)["coverage"]
+    assert cov["superseded_hidden"] is True and "superseded_status" not in cov
+
+
+def test_semantic_compaction_is_declared_in_coverage():
+    """复审 B10：语义行被压成首句时 coverage 如实说明，并提示用 read_source 回读。"""
+    long = "第一句。" + "很长的正文" * 100
+    out, _ = run("我接触过哪些学校", semantic_rows=[sem_row(1, long), sem_row(2, "乙校")], units=units_page(0, 0))
+    cov = value_of(out)["coverage"]
+    assert cov["semantic_compacted"] == 1 and "read_source" in cov["note"] and "首句" in cov["note"]
+    out, _ = run("我接触过哪些学校", units=units_page(0, 0))
+    cov = value_of(out)["coverage"]
+    assert cov["semantic_compacted"] == 0

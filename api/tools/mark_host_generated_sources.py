@@ -677,7 +677,10 @@ async def rollback(conn, args, db: str) -> dict:
                     stats["missing"] += 1
                     continue
                 meta = meta_dict(row["metadata"])
-                if meta.get(META_BATCH) != batch_id:
+                # each unit line carries the batch id it was written under (a resume may run under a new one);
+                # compare against that, not only the header batch (review B5)
+                row_batch = units[uid].get("batch_id") or batch_id
+                if meta.get(META_BATCH) != row_batch:
                     stats["not_marked_by_this_batch"] += 1
                     continue
                 prior = units[uid]["prior"]
@@ -685,7 +688,7 @@ async def rollback(conn, args, db: str) -> dict:
                 stats["would_restore" if not args.apply else "restored"] += 1
                 if args.apply:
                     # what the row holds right now goes to the log first, so the undo itself can be traced
-                    _append_manifest(log_path, [{"type": "rolled_back", "unit_id": uid, "batch_id": batch_id, "kind": units[uid].get("kind"),
+                    _append_manifest(log_path, [{"type": "rolled_back", "unit_id": uid, "batch_id": row_batch, "kind": units[uid].get("kind"),
                                                  "was": {k: {"present": k in meta, "value": meta.get(k)} for k in WRITTEN_KEYS}}])
                     await conn.execute(
                         "UPDATE memory_units SET metadata = (metadata - $2::text[]) || $3::jsonb WHERE id = $1::uuid",

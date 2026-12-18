@@ -80,7 +80,7 @@ CLASSIFY = [
     ("你能不能顺便看看日志", False, None),
     ("可不可以先不合并", False, None),
     ("是不是不要动配置文件", False, None),
-    ("你不能一次派更多子智能体吗", False, None),
+    ("你不能一次多开几个窗口吗", False, None),
     ("不要动线上数据库", True, None),                      # 句末问号：疑问
     ("别动线上数据库好不好", False, None),
     ("为什么不要提交这个文件", False, None),
@@ -121,7 +121,7 @@ def test_classify_clause_table(text, question, expected):
 
 def test_raw_card_questions_are_not_prohibitions_and_caps_go_to_constraints():
     events = [ev(1, "user_message", "要不要先跑一下测试？你能不能顺便看看日志"),
-              ev(2, "user_message", "你不能一次派更多子智能体吗。别超过 6 个。不要动线上数据库")]
+              ev(2, "user_message", "你不能一次多开几个窗口吗。别超过 6 个。不要动线上数据库")]
     c = ho.build_raw_card(events, "k")
     assert c["prohibitions"] == ["不要动线上数据库"]
     assert c["constraints"] == ["别超过 6 个"]

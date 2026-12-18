@@ -178,3 +178,29 @@ class FoldSameTextTests(unittest.TestCase):
         self.assertEqual(len(fold_same_text(rows)[0]), 2)
         src = self.rows(); fold_same_text(src)
         self.assertNotIn("same_text_count", src[0])
+
+
+class SameTextReachesTheModelTests(unittest.TestCase):
+    """复审 B4：折叠注释要到模型面前——紧凑投影保留字段，钩子注入把"另有 N 条同文"写进正文。"""
+
+    def test_compact_projection_keeps_fold_fields(self):
+        from lib.host_projection import _memory
+        row = {"id": "b", "text": "同一句话", "same_text_count": 2, "same_text_ids": ["a", "d"], "_rank": 3}
+        out = _memory(row)
+        self.assertEqual(out["same_text_count"], 2)
+        self.assertEqual(out["same_text_ids"], ["a", "d"])
+        self.assertNotIn("same_text_count", _memory({"id": "c", "text": "不同"}))
+
+    def test_hook_fold_renders_copy_note_in_text(self):
+        from lib.recall_delivery import fold_same_text_for_hook
+        kept, folded = fold_same_text_for_hook(FoldSameTextTests().rows())
+        self.assertEqual(sorted(folded), ["a", "d"])
+        self.assertTrue(kept[0]["text"].endswith("（另有 2 条同文：a、d）") or kept[0]["text"].endswith("（另有 2 条同文：d、a）"))
+        self.assertEqual(kept[1]["text"], "不同")
+        rows = [{"id": str(i), "text": "x", "confidence": "low", "_rank": i} for i in range(9)]
+        kept, _ = fold_same_text_for_hook(rows)
+        self.assertTrue(kept[0]["text"].startswith("x（另有 8 条同文：") and kept[0]["text"].endswith("等）"))
+
+    def test_hook_uses_the_rendering_fold(self):
+        src = (Path(__file__).resolve().parent / "recall.py").read_text(encoding="utf-8")
+        self.assertIn("fold_same_text_for_hook as fold_same_text", src)

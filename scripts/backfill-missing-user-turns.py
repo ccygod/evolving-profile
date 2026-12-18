@@ -7,7 +7,8 @@
 
   默认只打印"将提交什么"（会话、条数、字符数、内容哈希、词元估算），不打印任何原文，也不写任何东西。
   --apply          才真正提交，并把可用于撤回的清单写到 --out-dir（默认状态目录下 backfill-missing-turns/）。
-  --revert 清单    按撤回清单删除这些文档（同样默认只演示，--apply 才执行）。
+  --revert 清单    按撤回清单删除这些文档（同样默认只演示，--apply 才执行）；删前逐份核对文档确属本批次，
+                   此前已存在或被别的批次覆盖的拒删并报告；每份结果逐行记到 <清单>.reverted.jsonl。
   --scope confirmed|upper   confirmed=确认缺失（真用户原话且同会话文档里没找到）；
                             upper=再加不超过 10 字的短消息，是上限。
 
@@ -145,38 +146,138 @@ def default_bank() -> str:
     return json.loads((STATE / "guidance-v1" / "guidance-v1.json").read_text(encoding="utf-8"))["bank_id"]
 
 
+def _doc_path(bank_id: str, doc_id: str) -> str:
+    import urllib.parse
+    return f"/v1/default/banks/{urllib.parse.quote(bank_id, safe='')}/documents/{urllib.parse.quote(doc_id, safe='')}"
+
+
+def fetch_document(client, bank_id: str, doc_id: str):
+    """只读查文档：不存在返回 None；其他错误抛出（调用方当作"无法确认"处理）。"""
+    try:
+        return client._request("GET", _doc_path(bank_id, doc_id), timeout=15)
+    except RuntimeError as exc:
+        if "HTTP 404" in str(exc):
+            return None
+        raise
+
+
+def document_batch(record) -> str | None:
+    """文档上记的补录批次号（retain 的 metadata 落在 retain_params.metadata；也兼容 document_metadata）。"""
+    if not isinstance(record, dict):
+        return None
+    for meta in ((record.get("retain_params") or {}).get("metadata"), record.get("document_metadata")):
+        if isinstance(meta, dict) and meta.get("backfill_batch"):
+            return str(meta["backfill_batch"])
+    return None
+
+
+def _append(path: Path, rows: list[dict]) -> None:
+    new = not path.exists()
+    with path.open("a", encoding="utf-8") as fh:
+        for row in rows:
+            fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+        fh.flush()
+        os.fsync(fh.fileno())
+    if new:
+        path.chmod(0o600)
+
+
 def submit(documents, client, bank_id, out_dir: Path) -> dict:
+    """逐份提交。撤回清单先写表头，每份提交前后各追加一行（中途失败也留得下已提交的部分）。
+    提交前只读查文档是否已存在：已存在的不提交（覆盖会丢掉原内容且撤回时无法区分），记为 preexisting。"""
     batch_id = "backfill-" + time.strftime("%Y%m%d%H%M%S", time.gmtime())
+    out_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    path = out_dir / f"{batch_id}.jsonl"
+    _append(path, [{"type": "header", "schema": "ep.backfill_revert.v2", "batch_id": batch_id, "bank_id": bank_id}])
     results = []
     for doc in documents:
+        row = public_view(doc)
         try:
-            response = client.retain(bank_id=bank_id, content=doc["content"], document_id=doc["document_id"],
-                                     context="补录：旧版转换器漏记的用户原话及所在轮助手回复，来源会话 " + doc["session_id"],
-                                     metadata=metadata_for(doc, batch_id), observation_scopes="shared", timeout=30)
-            results.append({**public_view(doc), "ok": bool(response.get("success")), "operation_id": response.get("operation_id")})
-        except Exception as exc:  # noqa: BLE001 - 单份失败不影响其余，报告里留下类型
-            results.append({**public_view(doc), "ok": False, "error": type(exc).__name__})
-    out_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-    manifest = {"schema": "ep.backfill_revert.v1", "batch_id": batch_id, "bank_id": bank_id, "documents": results}
-    path = out_dir / f"{batch_id}.json"
-    path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
-    path.chmod(0o600)
-    manifest["manifest_path"] = str(path)
-    return manifest
+            existing = fetch_document(client, bank_id, doc["document_id"])
+        except Exception as exc:  # noqa: BLE001
+            row.update(ok=False, preexisting=None, error="existence_check_failed:" + type(exc).__name__)
+        else:
+            if existing is not None:
+                row.update(ok=False, preexisting=True, skipped="document_already_exists", existing_batch=document_batch(existing))
+            else:
+                _append(path, [{"type": "pending", "document_id": doc["document_id"], "batch_id": batch_id}])
+                try:
+                    response = client.retain(bank_id=bank_id, content=doc["content"], document_id=doc["document_id"],
+                                             context="补录：旧版转换器漏记的用户原话及所在轮助手回复，来源会话 " + doc["session_id"],
+                                             metadata=metadata_for(doc, batch_id), observation_scopes="shared", timeout=30)
+                    row.update(ok=bool(response.get("success")), preexisting=False, operation_id=response.get("operation_id"))
+                except Exception as exc:  # noqa: BLE001 - 单份失败不影响其余，报告里留下类型
+                    row.update(ok=False, preexisting=False, error=type(exc).__name__)
+        _append(path, [{"type": "document", "batch_id": batch_id, **row}])
+        results.append(row)
+    return {"schema": "ep.backfill_revert.v2", "batch_id": batch_id, "bank_id": bank_id, "documents": results,
+            "manifest_path": str(path)}
+
+
+def read_revert_manifest(path: Path) -> dict:
+    """v2 是逐行追加的 jsonl；v1 是整份 json（旧清单照样能撤）。pending 行没有后续 document 行的也列入（提交结果未知）。"""
+    text = path.read_text(encoding="utf-8")
+    if text.lstrip().startswith("{") and "\n{" not in text.strip():
+        manifest = json.loads(text)
+        return {"batch_id": manifest["batch_id"], "bank_id": manifest["bank_id"],
+                "documents": [d for d in manifest["documents"] if d.get("ok")]}
+    header, docs, pending = {}, {}, {}
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        rec = json.loads(line)
+        if rec.get("type") == "header":
+            header = rec
+        elif rec.get("type") == "pending":
+            pending[rec["document_id"]] = rec
+        elif rec.get("type") == "document":
+            docs[rec["document_id"]] = rec
+            pending.pop(rec["document_id"], None)
+    chosen = [d for d in docs.values() if d.get("ok") or (d.get("preexisting") is False and d.get("error"))]
+    chosen += [{"document_id": k, "result_unknown": True} for k in pending]
+    return {"batch_id": header.get("batch_id"), "bank_id": header.get("bank_id"), "documents": chosen,
+            "refused_preexisting": [d["document_id"] for d in docs.values() if d.get("preexisting")]}
 
 
 def revert(manifest_path: Path, client, apply: bool) -> dict:
-    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    ids = [d["document_id"] for d in manifest["documents"] if d.get("ok")]
+    """按清单撤回。删之前逐份只读核对：文档上的补录批次号必须是本批次，否则拒删并报告（文档此前已存在、
+    被别的批次覆盖、或已不存在）。每份的处理结果逐行写到 <清单>.reverted.jsonl。"""
+    manifest = read_revert_manifest(manifest_path)
+    batch_id, bank_id = manifest["batch_id"], manifest["bank_id"]
+    if not batch_id or not bank_id:
+        raise SystemExit("撤回清单缺表头（batch_id / bank_id），无法核对批次")
+    log_path = Path(str(manifest_path) + ".reverted.jsonl")
+    plan, refused, deleted = [], [], []
+    refused += [{"document_id": d, "reason": "preexisting_before_this_batch"} for d in manifest.get("refused_preexisting") or []]
+    for doc in manifest["documents"]:
+        doc_id = doc["document_id"]
+        try:
+            record = fetch_document(client, bank_id, doc_id)
+        except Exception as exc:  # noqa: BLE001
+            refused.append({"document_id": doc_id, "reason": "check_failed:" + type(exc).__name__})
+            continue
+        if record is None:
+            refused.append({"document_id": doc_id, "reason": "not_found"})
+            continue
+        found = document_batch(record)
+        if found != batch_id:
+            refused.append({"document_id": doc_id, "reason": "not_this_batch", "document_batch": found})
+            continue
+        plan.append(doc_id)
     if not apply:
-        return {"would_delete": ids, "bank_id": manifest["bank_id"]}
-    import urllib.parse
-    done = []
-    for doc_id in ids:
-        path = f"/v1/default/banks/{urllib.parse.quote(manifest['bank_id'], safe='')}/documents/{urllib.parse.quote(doc_id, safe='')}"
-        client._request("DELETE", path, timeout=30)
-        done.append(doc_id)
-    return {"deleted": done}
+        return {"would_delete": plan, "refused": refused, "bank_id": bank_id, "batch_id": batch_id}
+    for item in refused:
+        _append(log_path, [{"type": "refused", "batch_id": batch_id, **item}])
+    for doc_id in plan:
+        try:
+            client._request("DELETE", _doc_path(bank_id, doc_id), timeout=30)
+        except Exception as exc:  # noqa: BLE001
+            _append(log_path, [{"type": "delete_failed", "batch_id": batch_id, "document_id": doc_id, "error": type(exc).__name__}])
+            continue
+        _append(log_path, [{"type": "deleted", "batch_id": batch_id, "document_id": doc_id,
+                            "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}])
+        deleted.append(doc_id)
+    return {"deleted": deleted, "refused": refused, "revert_log": str(log_path)}
 
 
 def main(argv=None, client_factory=None, converter=None, policy_module=None) -> int:
