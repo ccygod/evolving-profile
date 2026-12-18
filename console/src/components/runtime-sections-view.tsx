@@ -29,6 +29,7 @@ import { normalizeRecallPolicy } from "@/lib/recall-policy";
 import { modelIdentityMatches } from "@/lib/retrieval-model-identity";
 import {ScenarioCoverageSettings} from "./scenario-coverage-settings";
 import {RuntimeLoadStatus} from "./runtime-load-status";
+import { epDateKey, epLocaleTimeString } from "@/lib/time-zone";
 type Section = "runtime" | "memory" | "models" | "rag" | "providers" | "scenario" | "backup";
 
 type RuntimeState = any;
@@ -936,7 +937,7 @@ function RetrievalModelsPanel({ state, setState }: any) {
                     {jevResult.checked_at && (
                       <span>
                         {jevText("checkedAt", {
-                          time: new Date(jevResult.checked_at).toLocaleTimeString(locale),
+                          time: epLocaleTimeString(jevResult.checked_at, locale),
                         })}
                       </span>
                     )}
@@ -1635,7 +1636,7 @@ function DailyTokenBudgetCard({ state }: { state: any }) {
   }, [state.runtimeSettings?.daily_token_budget]);
   const [savingBudget, setSavingBudget] = useState(false);
   const [budgetMsg, setBudgetMsg] = useState<string | null>(null);
-  const todayStr = String(live.local_date || new Date().toISOString().slice(0, 10));
+  const todayStr = String(live.local_date || epDateKey() || "");
   const todayTokens = Number(live.today_tokens ?? 0);
   const todayErrorTokens = Number(live.today_error_tokens ?? 0);
   const todayCalls = Number(live.today_calls ?? 0);

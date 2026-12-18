@@ -51,6 +51,7 @@ import {
 import type { TooltipContentProps } from "recharts";
 
 import { inlineUiText } from "@/lib/inline-i18n";
+import { EP_TIME_ZONE } from "@/lib/time-zone";
 import { loadGuidanceStats, type OptionalGuidanceStats } from "@/lib/optional-guidance-stats";
 interface BankStats {
   bank_id: string;
@@ -235,21 +236,22 @@ function parseBucketIso(iso: string): Date {
 function formatBucketLabel(iso: string, trunc: string, locale: string): string {
   const d = parseBucketIso(iso);
   if (trunc === "day") {
-    return d.toLocaleDateString(locale, { month: "short", day: "numeric" });
+    return d.toLocaleDateString(locale, { month: "short", day: "numeric", timeZone: EP_TIME_ZONE });
   }
-  return d.toLocaleTimeString(locale, { hour: "2-digit", minute: "2-digit" });
+  return d.toLocaleTimeString(locale, { hour: "2-digit", minute: "2-digit", timeZone: EP_TIME_ZONE });
 }
 
 function formatBucketTooltip(iso: string, trunc: string, locale: string): string {
   const d = parseBucketIso(iso);
   if (trunc === "day") {
-    return d.toLocaleDateString(locale, { weekday: "short", month: "short", day: "numeric" });
+    return d.toLocaleDateString(locale, { weekday: "short", month: "short", day: "numeric", timeZone: EP_TIME_ZONE });
   }
   return d.toLocaleString(locale, {
     month: "short",
     day: "numeric",
     hour: "2-digit",
     minute: "2-digit",
+    timeZone: EP_TIME_ZONE,
   });
 }
 

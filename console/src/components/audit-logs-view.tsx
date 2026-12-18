@@ -26,6 +26,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { RefreshCw, ChevronLeft, ChevronRight } from "lucide-react";
+import { epLocaleDateString, epLocaleString, epLocaleTimeString } from "@/lib/time-zone";
 import { LineChart, Line, XAxis, Tooltip, ResponsiveContainer } from "recharts";
 
 type TranslateFn = (key: string) => string;
@@ -87,22 +88,15 @@ function formatDuration(startedAt: string | null, endedAt: string | null): strin
 function formatDateTime(ts: string | null): string {
   if (!ts) return "—";
   const date = new Date(ts);
-  return date.toLocaleString(undefined, {
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-  });
+  return epLocaleString(date);
 }
 
 function formatChartLabel(ts: string, trunc: string): string {
   const date = new Date(ts);
   if (trunc === "hour") {
-    return date.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
+    return epLocaleTimeString(date, undefined, { hour: "2-digit", minute: "2-digit" });
   }
-  return date.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+  return epLocaleDateString(date, undefined, { month: "short", day: "numeric" });
 }
 
 function TransportBadge({ transport }: { transport: string }) {

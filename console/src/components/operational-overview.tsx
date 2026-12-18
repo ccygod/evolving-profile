@@ -17,6 +17,7 @@ import { dismissOperationalDisplay, operationalDismissalStorageKey, parseOperati
 import { acknowledgeOperationalLane, isOperationalLaneAcknowledged, operationalAcknowledgementStorageKey, parseOperationalAcknowledgements, reconcileOperationalAcknowledgements, type OperationalAcknowledgements } from "@/lib/operational-overview";
 
 import { inlineUiText } from "@/lib/inline-i18n";
+import { epLocaleString } from "@/lib/time-zone";
 type Overview = {
   overall: "healthy" | "warning" | "critical" | "unknown";
   generatedAt: string;
@@ -122,7 +123,7 @@ const DOT_TONE = { healthy: "bg-emerald-500", warning: "bg-amber-500", critical:
 function time(value: string | null | undefined, locale = "en") {
   if (!value) return inlineUiText("时间未记录");
   const parsed = Date.parse(value);
-  return Number.isFinite(parsed) ? new Date(parsed).toLocaleString(locale.startsWith("zh") ? locale : "en-US", { hour12: false }) : inlineUiText("时间无效");
+  return Number.isFinite(parsed) ? epLocaleString(parsed, locale.startsWith("zh") ? locale : "en-US", { year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "2-digit", second: "2-digit", hour12: false }) : inlineUiText("时间无效");
 }
 
 function operationalText(value: unknown, english: boolean): string {

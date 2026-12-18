@@ -40,6 +40,7 @@ import {
   Code,
   Ban,
 } from "lucide-react";
+import { epLocaleString } from "@/lib/time-zone";
 
 interface Operation {
   id: string;
@@ -261,7 +262,7 @@ export function BankOperationsView() {
       return (
         <div
           className="flex items-center gap-1.5 text-[11px] text-muted-foreground whitespace-nowrap"
-          title={`${stageLabel}${progress.at ? ` — ${new Date(progress.at).toLocaleString()}` : ""}`}
+          title={`${stageLabel}${progress.at ? ` — ${epLocaleString(progress.at)}` : ""}`}
         >
           {pct !== null && (
             <span className="h-1 w-14 shrink-0 rounded-full bg-muted overflow-hidden">
@@ -299,7 +300,7 @@ export function BankOperationsView() {
         {progress.at && (
           <div
             className="flex items-center gap-1 text-[10px] text-muted-foreground/80"
-            title={new Date(progress.at).toLocaleString()}
+            title={epLocaleString(progress.at)}
           >
             <Clock className="w-2.5 h-2.5" />
             <span>
@@ -588,11 +589,11 @@ export function BankOperationsView() {
                         {formatOperationType(op.task_type)}
                       </TableCell>
                       <TableCell className="text-sm text-muted-foreground">
-                        {new Date(op.created_at).toLocaleString()}
+                        {epLocaleString(op.created_at)}
                       </TableCell>
                       <TableCell
                         className="text-sm text-muted-foreground"
-                        title={op.updated_at ? new Date(op.updated_at).toLocaleString() : undefined}
+                        title={op.updated_at ? epLocaleString(op.updated_at) : undefined}
                       >
                         {op.updated_at ? formatHeartbeat(op.updated_at) : "—"}
                       </TableCell>
@@ -728,7 +729,7 @@ export function BankOperationsView() {
                       </div>
                       <div className="mt-1 text-sm">
                         {selectedOperation.created_at
-                          ? new Date(selectedOperation.created_at).toLocaleString()
+                          ? epLocaleString(selectedOperation.created_at)
                           : t("notAvailable")}
                       </div>
                     </div>
@@ -738,7 +739,7 @@ export function BankOperationsView() {
                       </div>
                       <div className="mt-1 text-sm">
                         {selectedOperation.updated_at
-                          ? new Date(selectedOperation.updated_at).toLocaleString()
+                          ? epLocaleString(selectedOperation.updated_at)
                           : t("notAvailable")}
                       </div>
                     </div>
@@ -748,7 +749,7 @@ export function BankOperationsView() {
                           {t("field.completed")}
                         </div>
                         <div className="mt-1 text-sm">
-                          {new Date(selectedOperation.completed_at).toLocaleString()}
+                          {epLocaleString(selectedOperation.completed_at)}
                         </div>
                       </div>
                     )}

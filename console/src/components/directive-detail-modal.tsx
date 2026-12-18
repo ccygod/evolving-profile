@@ -9,6 +9,7 @@ import { VisuallyHidden } from "@radix-ui/react-visually-hidden";
 import { Loader2 } from "lucide-react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
+import { formatAbsoluteDateTime } from "@/lib/relative-time";
 
 interface Directive {
   id: string;
@@ -26,18 +27,7 @@ interface DirectiveDetailModalProps {
   onClose: () => void;
 }
 
-const formatDateTime = (dateStr: string) => {
-  const date = new Date(dateStr);
-  return `${date.toLocaleDateString("en-US", {
-    month: "short",
-    day: "numeric",
-    year: "numeric",
-  })} at ${date.toLocaleTimeString("en-US", {
-    hour: "2-digit",
-    minute: "2-digit",
-    hour12: false,
-  })}`;
-};
+const formatDateTime = (dateStr: string) => formatAbsoluteDateTime(dateStr);
 
 export function DirectiveDetailModal({ directiveId, onClose }: DirectiveDetailModalProps) {
   const t = useTranslations("directiveDetailModal");
