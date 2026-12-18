@@ -100,7 +100,8 @@ def _pair_outcome(task: dict, with_runs: list[dict], without_runs: list[dict], j
         return S.paired_outcome(wo, w), "deterministic"
     if judge is None:
         return {"outcome": "inconclusive", "stable": False, "votes": {}}, "judge"
-    verdicts = [judge.judge(task["prompt"], a["answer"], b["answer"])["verdict"]
+    background = J.render_background([m.get("text") for m in task.get("memories") or []])
+    verdicts = [judge.judge(task["prompt"], a["answer"], b["answer"], background)["verdict"]
                 for a, b in zip(with_runs, without_runs)]
     return J.dialog_outcome(verdicts), "judge"
 
