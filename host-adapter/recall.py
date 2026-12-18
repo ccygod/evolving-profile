@@ -3021,6 +3021,23 @@ def main():
         capture_result = ham_emit("UserPromptSubmit", hook_input, "user_request", "turn", raw_prompt, occurrence_id=hook_invocation_id)
         if capture_result.get('capture_durable') is False:
             print('[Evolving Profile] capture failed: ' + str(capture_result.get('error', 'unknown')), file=sys.stderr)
+    # A delegated agent's report relayed by the host as a user-role turn is model
+    # output: it must not become the recall query or the task objective (it ran
+    # deep recall on report text, timed out the hook and was labeled user_direct).
+    # Ingress still records the turn, labeled agent_generated, so it stays countable.
+    # The first turn after compaction keeps the old path so the handoff card is still delivered.
+    from lib.content import is_relayed_agent_message, skip_relayed_agent_messages
+    from lib.handoff_entry import post_compact_signal as _post_compact_signal
+    if (skip_relayed_agent_messages() and is_relayed_agent_message(raw_prompt)
+            and not _post_compact_signal(hook_input, source="")):
+        if not is_shadow_replay():
+            _relay_origin = 'test_probe' if hook_input.get('memory_prompt_origin') == 'test_probe' else 'agent_generated'
+            record_prompt_ingress(config, raw_prompt, str(hook_input.get("session_id") or "unknown"), str(hook_input.get('cwd') or ''),
+                turn_id=hook_input.get('turn_id'), hook_invocation_id=hook_invocation_id, prompt_origin=_relay_origin,
+                transcript_path=hook_input.get('transcript_path'), model=hook_input.get('model'),
+                model_provider=hook_input.get('model_provider'), task_id=hook_input.get('task_id'))
+        debug_log(config, "Relayed agent message (not user-authored), skipping recall")
+        return
     from lib.input_origin import memory_query_text
     prompt = memory_query_text(extract_user_request(raw_prompt))
     if not prompt:

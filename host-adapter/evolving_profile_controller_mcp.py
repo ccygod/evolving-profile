@@ -2409,6 +2409,18 @@ def read_context_summary(args):
     disabled = runtime_disabled('scenario_summary', 'retrieve')
     if disabled: return disabled
     context_type = str(args.get('scenario_type') or args.get('context_type') or '').strip()
+    if not context_type:
+        # Hosts that do not enforce the schema's required field send only the locator
+        # that search_scenario_summary returned (session:<uuid> / project:<key>); its
+        # prefix already names the type, so infer it instead of failing the call.
+        locator = str(args.get('scenario_id') or args.get('context_id') or '').strip()
+        prefix = locator.split(':', 1)[0].casefold() if ':' in locator else ''
+        if prefix in ('session', 'project'):
+            context_type = prefix
+        elif args.get('session_id') and not args.get('project_key'):
+            context_type = 'session'
+        elif args.get('project_key') and not args.get('session_id'):
+            context_type = 'project'
     if context_type not in BUDGETS:
         raise ValueError('context_type must be session or project')
     tier = str(args.get('tier') or 'compact').strip()

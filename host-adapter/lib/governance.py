@@ -1392,6 +1392,8 @@ def record_semantic_lifecycle_events(messages: list[dict], config: dict) -> int:
             continue
         if text.startswith("<heartbeat>") or text.startswith("<evolving_profile_midtask_journal>"):
             continue
+        if config.get("semanticDirectiveUserAuthoredOnly", True) and not directive_text_is_user_authored(text):
+            continue
         kind, scope, authority = _classify_user_utterance(text)
         if kind == "ordinary":
             continue
@@ -1412,6 +1414,28 @@ def record_semantic_lifecycle_events(messages: list[dict], config: dict) -> int:
             for row in rows:
                 handle.write(json.dumps(row, ensure_ascii=False) + "\n")
     return len(rows)
+
+
+# Ledger rows written before the writer learned to skip them: tool results, host
+# notifications and externally authored content that arrived in a user-role
+# message. They are not the user's words and must never be injected as a
+# "direct user rule". The row stays in the append-only ledger for audit.
+_NOT_USER_AUTHORED_PREFIX = re.compile(
+    r"^\s*(?:\[tool_(?:result|use)\b|<(?:subagent_notification|task-notification|agent-message|"
+    r"scheduled-task|hook_prompt|skill|persisted-output|local-command-caveat|local-command-stdout|"
+    r"artifact-content-authored-by-others|codex_delegation)\b)",
+    re.I,
+)
+
+
+def directive_text_is_user_authored(text: str) -> bool:
+    value = str(text or "")
+    while True:
+        match = re.match(r"\s*<system-reminder>[\s\S]*?</system-reminder>", value)
+        if not match:
+            break
+        value = value[match.end():]
+    return bool(value.strip()) and not _NOT_USER_AUTHORED_PREFIX.match(value)
 
 
 def semantic_directive_authority_results(query: str, config: dict) -> list[dict]:
@@ -1447,6 +1471,8 @@ def semantic_directive_authority_results(query: str, config: dict) -> list[dict]
         except ValueError:
             continue
         if row.get("status") != "active" or row.get("kind") not in {"correction", "direct_rule"}:
+            continue
+        if config.get("semanticDirectiveUserAuthoredOnly", True) and not directive_text_is_user_authored(row.get("text")):
             continue
         if '[TRAINER_TRANSACTION_CONTEXT]' in str(row.get('text') or ''):
             clean=_user_surface_text(row['text'])
