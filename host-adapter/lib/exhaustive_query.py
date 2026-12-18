@@ -151,6 +151,12 @@ def _parse_date(value: str | None, *, end_of_day: bool = False) -> dt.datetime |
     return parsed
 
 
+def like_pattern(term: str) -> str:
+    """ILIKE 的"包含"模式：先转义 \\、%、_（PostgreSQL LIKE 默认转义符是反斜杠），字面的百分号与下划线不再当通配符。"""
+    escaped = str(term).replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return f"%{escaped}%"
+
+
 def _keyword_clause(columns: list[str], keywords: list[str], *, cjk_vector_col: str | None = None, match_mode: str = "any") -> tuple[str, list[Any]]:
     cleaned = [k.strip() for k in (keywords or []) if isinstance(k, str) and k.strip()]
     if not cleaned:
@@ -162,7 +168,7 @@ def _keyword_clause(columns: list[str], keywords: list[str], *, cjk_vector_col: 
         if cjk_vector_col and len(kw) >= 2:
             sub_ors.append(f"{cjk_vector_col} @@ plainto_tsquery('simple', %s)")
             params.append(kw)
-        like = f"%{kw}%"
+        like = like_pattern(kw)
         for col in columns:
             sub_ors.append(f"COALESCE({col}, '') ILIKE %s")
             params.append(like)
@@ -284,7 +290,7 @@ def exhaustive_search(
                 " OR EXISTS (SELECT 1 FROM ep_events.summaries s WHERE s.level = 'session'"
                 " AND s.key = w.host || ':' || w.session_id AND array_to_string(s.project_keys, ',') ILIKE %s))"
             )
-            plike = f"%{project.strip()}%"
+            plike = like_pattern(project.strip())
             wl_params.extend([plike, plike, plike])
         kw_sql, kw_params = _keyword_clause(
             ["w.user_request", "w.final_answer", "w.project_key", "w.summary_line"], kw_list, match_mode=match_mode
@@ -421,7 +427,7 @@ def exhaustive_search(
             mu_params.append(list(fact_types))
         if project and project.strip():
             mu_where.append("(COALESCE(mu.context,'') ILIKE %s OR COALESCE(mu.text,'') ILIKE %s)")
-            plike = f"%{project.strip()}%"
+            plike = like_pattern(project.strip())
             mu_params.extend([plike, plike])
         mu_kw_sql, mu_kw_params = _keyword_clause(
             ["mu.text", "mu.context"], kw_list, cjk_vector_col="mu.search_vector_cjk_v1", match_mode=match_mode
@@ -511,7 +517,7 @@ def exhaustive_search(
                 sm_params.append(t_end)
             if project and project.strip():
                 sm_where.append("array_to_string(project_keys, ',') ILIKE %s")
-                sm_params.append(f"%{project.strip()}%")
+                sm_params.append(like_pattern(project.strip()))
             if kw_list or family:
                 # Summaries have no text column; keep the ones whose sessions the
                 # keyword/host-filtered ledger actually matched.
@@ -571,7 +577,7 @@ def exhaustive_search(
                 art_params.append(t_end)
             if project and project.strip():
                 art_where.append("(COALESCE(project_key, '') ILIKE %s OR file_path ILIKE %s)")
-                plike = f"%{project.strip()}%"
+                plike = like_pattern(project.strip())
                 art_params.extend([plike, plike])
             art_kw_sql, art_kw_params = _keyword_clause(
                 ["file_name", "file_path", "snippet"], kw_list, match_mode=match_mode

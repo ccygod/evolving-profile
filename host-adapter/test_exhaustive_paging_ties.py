@@ -129,3 +129,18 @@ def test_paging_with_tied_timestamps_has_no_gaps_or_repeats(tie_db):
         mixed.extend(i["id"] for i in got["items"])
         offset = got["next_offset"]
     assert mixed == _page_ids(inv, 10)
+
+
+def test_like_pattern_escapes_wildcards():
+    """复审三级 7：字面的 % 与 _ 不再当通配符。"""
+    assert eq.like_pattern("50%_a") == "%50\\%\\_a%"
+    assert eq.like_pattern("a\\b") == "%a\\\\b%"
+
+
+def test_literal_wildcards_do_not_match_everything(tie_db):
+    bank, _ = tie_db
+    assert ir.sql_units_page(bank, ["%"], limit=50)["total_matched"] == 0
+    assert ir.sql_units_page(bank, ["对象_"], limit=50)["total_matched"] == 0
+    assert ir.sql_count_term(bank)("%") == 0
+    assert ir.sql_entity_rollup(bank, ["_"], [], False)["total"] == 0
+    assert ir.sql_units_page(bank, ["虚构对象甲"], limit=50)["total_matched"] == 37

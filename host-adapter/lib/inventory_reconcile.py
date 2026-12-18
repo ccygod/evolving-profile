@@ -125,6 +125,14 @@ def _connect():
     return conn
 
 
+def _like(term: str) -> str:
+    try:
+        from .exhaustive_query import like_pattern  # type: ignore
+    except ImportError:
+        from exhaustive_query import like_pattern  # type: ignore
+    return like_pattern(term)
+
+
 def sql_count_term(bank_id: str) -> Callable[[str], int]:
     conn = _connect()
     cache: dict[str, int] = {}
@@ -133,7 +141,7 @@ def sql_count_term(bank_id: str) -> Callable[[str], int]:
         if term not in cache:
             with conn.cursor() as cur:
                 cur.execute("SELECT COUNT(*) FROM public.memory_units WHERE bank_id=%s AND superseded_by_id IS NULL "
-                            "AND text ILIKE %s", (bank_id, f"%{term}%"))
+                            "AND text ILIKE %s", (bank_id, _like(term)))
                 cache[term] = int(cur.fetchone()[0])
         return cache[term]
 
@@ -144,7 +152,7 @@ def sql_count_term(bank_id: str) -> Callable[[str], int]:
 def sql_entity_rollup(bank_id: str, terms: list[str], categories: list[str], include_superseded: bool,
                       limit: int = ENTITY_LIMIT) -> dict:
     """与对象词共现的实体名（按出现的记忆条数排序）。total 是满足条件的实体总数。"""
-    like = [f"%{t}%" for t in terms]
+    like = [_like(t) for t in terms]
     cond = " OR ".join(["mu.text ILIKE %s"] * len(like))
     where = "mu.bank_id = %s AND (" + cond + ")"
     params: list[Any] = [bank_id, *like]
