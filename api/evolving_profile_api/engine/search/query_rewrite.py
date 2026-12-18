@@ -206,12 +206,15 @@ def merge_arm_lists(
     ``mode="max"``: scores share a scale (dense cosine similarity) — keep each memory's best.
     ``mode="rrf"``: scores do not (keyword rank, graph activation, value rank) — sum 1/(k+rank)
     over the lists; the sum is written back to ``score_attr`` so every later sort sees one scale.
-    Ties break by id. Truncated to ``limit`` (0 = keep all).
+    Ties break toward rows the original query had (by its rank), then by id. Truncated to ``limit``
+    (0 = keep all).
 
     ``base_weight`` scales the original query's votes in ``rrf`` mode. With the default 1.0 every
     variant counts as much as the original, so three variants that agree can push the original
     query's own top hit out of the response. Callers pass the number of variant lists so that the
-    original query weighs as much as all variants together.
+    original query weighs as much as all variants together. When ``base_weight`` is above 1 the
+    original query's first hit is also pinned to the first place (a tie or a close vote count must
+    not push it down: the rewrite is there to add candidates, not to replace the user's own best hit).
     """
     lists = [lst for lst in [base, *extras] if lst]
     if not lists:
@@ -232,7 +235,13 @@ def merge_arm_lists(
             for rank, item in enumerate(lst, start=1):
                 votes[item.id] = votes.get(item.id, 0.0) + weight / (RRF_K + rank)
                 keep.setdefault(item.id, item)
-        merged = sorted(keep.values(), key=lambda r: (-votes[r.id], r.id))
+        base_rank = {item.id: rank for rank, item in enumerate(base or [])}
+        merged = sorted(keep.values(), key=lambda r: (-votes[r.id], base_rank.get(r.id, len(base_rank) + 1), r.id))
+        if base and base_weight > 1.0 and merged[0].id != base[0].id:
+            top_hit = next(item for item in merged if item.id == base[0].id)
+            merged.remove(top_hit)
+            merged.insert(0, top_hit)
+            votes[top_hit.id] = max(votes[top_hit.id], votes[merged[1].id])  # written-back scores stay consistent with the order
         for item in merged:
             setattr(item, score_attr, votes[item.id])
     return merged[:limit] if limit > 0 else merged

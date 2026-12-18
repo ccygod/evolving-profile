@@ -307,6 +307,29 @@ def test_merge_arm_lists_base_weight_keeps_original_top_hit():
     assert weighted[0].id == "a" and {m.id for m in weighted} == {"a", "b", "c", "d"}
 
 
+def test_merge_arm_lists_original_top_hit_stays_first_whatever_the_id_order():
+    """复审 B1：平票时不能靠 id 排序碰运气；原查询首条（id 排在最后的 z）必须仍是第一。"""
+    base = [_r("z", bm25_score=9.0), _r("y", bm25_score=8.0)]
+    extra = [[_r("c", bm25_score=0.2), _r("d", bm25_score=0.1)], [_r("c", bm25_score=0.3), _r("d", bm25_score=0.1)]]
+    merged = qr.merge_arm_lists(base, extra, "bm25_score", "rrf", 0, base_weight=2.0)
+    assert merged[0].id == "z"
+    assert merged[0].bm25_score >= merged[1].bm25_score  # 写回的分数与顺序一致，后面的排序不会把它挤下去
+
+
+def test_merge_arm_lists_two_variants_agreeing_on_another_top_hit_cannot_displace_the_original():
+    base = [_r("z", bm25_score=9.0), _r("c", bm25_score=8.0)]
+    extra = [[_r("c", bm25_score=0.2), _r("z", bm25_score=0.1)], [_r("c", bm25_score=0.3), _r("z", bm25_score=0.1)]]
+    merged = qr.merge_arm_lists(base, extra, "bm25_score", "rrf", 0, base_weight=2.0)
+    assert [m.id for m in merged][0] == "z"
+    # 平票以外的名次仍按票数：其余结果顺序不受钉住影响
+    assert {m.id for m in merged} == {"z", "c"}
+
+
+def test_merge_arm_lists_tie_prefers_rows_the_original_query_had():
+    tied = qr.merge_arm_lists([_r("m", bm25_score=1.0)], [[_r("a", bm25_score=1.0)]], "bm25_score", "rrf", 0, base_weight=1.0)
+    assert [m.id for m in tied] == ["m", "a"]  # 票数相同：原查询的行在前，哪怕 id 更大
+
+
 # --------------------------------------------------------------------------- D6 / D7
 
 
