@@ -1235,10 +1235,23 @@ def switches_projection(root: Path | None = None, registry: dict | None = None) 
     wanted = set()
     for mech in registry.get("mechanisms", []):
         sw = mech.get("switch") or {}
-        wanted.update(n for n in ([sw.get("key")] + list(sw.get("aliases") or [])) if n and _ENV_NAME.match(str(n)))
+        wanted.update(n for n in ([sw.get("key")] + list(sw.get("aliases") or []) + list(sw.get("related") or [])) if n and _ENV_NAME.match(str(n)))
     layers = _env_layers(root, wanted)
     order = {key: i for i, key in enumerate(LAYER_ORDER)}
     sources = [(l["label"], l["values"]) for l in sorted(layers, key=lambda l: order.get(l["id"], 99)) if l["status"] == "read" and l["id"] not in ("launch_script", "launch_script_default")]
+    def related_rows() -> list[dict]:
+        """相关但独立的键：各自带当前值与生效值，不参与本行开关的取值（复审 A2）。非环境变量名只列名。"""
+        out = []
+        for name in switch.get("related") or []:
+            item = {"name": name, "current": None, "is_set": False, "source": None, "effective": None}
+            if _ENV_NAME.match(str(name)):
+                hit = next(((label, values[name]) for label, values in sources if name in values), None)
+                if hit:
+                    item["current"], item["source"], item["is_set"] = _safe_value(name, hit[1]), hit[0], True
+                item["effective"] = _effective([name], layers, None)
+            out.append(item)
+        return out
+
     rows = []
     for mech in registry.get("mechanisms", []):
         switch = mech.get("switch") or {}
@@ -1249,6 +1262,7 @@ def switches_projection(root: Path | None = None, registry: dict | None = None) 
                "source": None, "aliases": [], "how_off": switch.get("off"), "note": switch.get("note") or switch.get("planned"),
                "does": mech.get("does"), "compensates": mech.get("compensates"), "restart": None, "enable_value": None,
                "wiring": _wiring(mech), "wiring_status": (mech.get("wiring") or {}).get("status") or "unrecorded", "effective": None}
+        row["related"] = related_rows()
         names = [switch.get("key")] if switch.get("key") else []
         if kind == "env":
             names += [a for a in (switch.get("aliases") or []) if _ENV_NAME.match(str(a))]

@@ -227,5 +227,23 @@ def test_wiring_status_values_and_the_partly_wired_switches_say_what_is_missing(
     assert by_id["process_conflict_order"]["wiring"]["status"] == "wired"  # MCP 适配器统一接线后
     assert by_id["process_trust_routing"]["wiring"]["status"] == "wired"
     assert by_id["forward_intents"]["wiring"]["status"] == "wired" and by_id["proactive_four_tier"]["wiring"]["status"] == "wired"
-    group = by_id["api_recall_retrieval_switches"]["switch"]["aliases"]
+    group = by_id["api_recall_retrieval_switches"]["switch"]["related"]
     assert not any(a.endswith(("SUFFICIENCY_SIGNAL", "CROSS_LAYER_CHECK")) for a in group)
+
+
+def test_aliases_are_synonyms_and_related_keys_are_listed_separately():
+    """复审 A2：aliases 只放同一开关的同义名；相关但独立的键放 related，两者都算已登记。"""
+    by_id = {m["id"]: m for m in REG["mechanisms"]}
+    group = by_id["api_recall_retrieval_switches"]["switch"]
+    assert not group.get("aliases")
+    assert "EVOLVING_PROFILE_API_RECALL_EMBEDDING_GUARD" in group["related"]
+    assert by_id["lexical_relevance_gate"]["switch"]["aliases"] == ["EVOLVING_PROFILE_RECALL_DELIVERY_MODE"]
+    keys = mr.registered_keys(REG)
+    assert "EVOLVING_PROFILE_API_RECALL_EMBEDDING_GUARD" in keys
+    for m in REG["mechanisms"]:
+        sw = m.get("switch") or {}
+        assert not set(sw.get("aliases") or []) & set(sw.get("related") or []), m["id"]
+    # 同义名必须是同一开关的另一个名字：EP_PREF_<名> 系列与配置键的环境变量覆盖才是；别家的开关不得混进来
+    for m in REG["mechanisms"]:
+        for a in (m.get("switch") or {}).get("aliases") or []:
+            assert a.startswith(("EP_PREF_", "EVOLVING_PROFILE_RECALL_DELIVERY_MODE", "EVOLVING_PROFILE_INJECTION_MODE")), (m["id"], a)

@@ -356,10 +356,10 @@ class CapAndRouteTest(unittest.TestCase):
 
 REGISTRY = {"mechanisms": [
     {"id": "m_env", "name": "环境开关", "category": "写入", "kind": "model_workaround", "does": "做某事", "compensates": "弱模型会乱写",
-     "switch": {"type": "env", "key": "EP_TEST_FLAG_MODE", "off": "关（默认关）", "aliases": ["EP_TEST_FLAG_ALIAS", "some.config.key"]}},
+     "switch": {"type": "env", "key": "EP_TEST_FLAG_MODE", "off": "关（默认关）", "aliases": ["EP_TEST_FLAG_ALIAS"], "related": ["EP_TEST_RELATED", "some.config.key"]}},
     {"id": "m_secret", "name": "名字像密钥", "category": "写入", "kind": "data_contract", "switch": {"type": "env", "key": "EP_TEST_API_KEY", "off": "删掉"}},
     {"id": "m_cfg", "name": "配置开关", "category": "读路径", "kind": "safety_invariant",
-     "switch": {"type": "config", "file": "config/sample.json", "key": "deliver.mode", "off": "annotate", "aliases": ["EP_TEST_CFG_ENV"]}},
+     "switch": {"type": "config", "file": "config/sample.json", "key": "deliver.mode", "off": "annotate", "aliases": ["EP_TEST_CFG_ENV"], "related": ["other.config.key", "EP_TEST_CFG_RELATED"]}},
     {"id": "m_obj", "name": "取值是对象", "category": "读路径", "kind": "resource_limit", "switch": {"type": "config", "file": "config/sample.json", "key": "deliver"}},
     {"id": "m_code", "name": "代码常量", "category": "读路径", "kind": "resource_limit", "switch": {"type": "code", "file": "x.py", "marker": "MAX_X", "off": "改常量"}},
     {"id": "m_none", "name": "未接线", "category": "读路径", "kind": "product_feature", "switch": {"type": "none", "planned": "以后加"}},
@@ -397,8 +397,27 @@ class SwitchesProjectionTest(unittest.TestCase):
         self.assertTrue(rows["m_env"]["is_set"])
         self.assertEqual(rows["m_env"]["source"], "API 环境文件")
         self.assertEqual(rows["m_env"]["default"], "关")
-        self.assertEqual(rows["m_env"]["aliases"], ["EP_TEST_FLAG_ALIAS"])  # 非环境变量名的别名不当环境变量读
+        self.assertEqual(rows["m_env"]["aliases"], ["EP_TEST_FLAG_ALIAS"])
         self.assertNotIn("不能出现", json.dumps(out, ensure_ascii=False))
+
+    def test_related_keys_never_decide_the_switch_value(self):
+        """复审 A2：相关参数（related）不是同义名，它设了不能让本开关显示为开；它自己单独带生效值。"""
+        write(self.root / "profiles/evolving-profile-api.env", "EP_TEST_RELATED=true\nEP_TEST_CFG_RELATED=7\n")
+        _, rows = self.rows()
+        env_row = rows["m_env"]
+        self.assertFalse(env_row["is_set"])
+        self.assertIsNone(env_row["current"])
+        self.assertNotEqual(env_row["effective"]["layer"], "api_env_file")
+        self.assertNotIn("name_in_use", env_row)
+        rel = {r["name"]: r for r in env_row["related"]}
+        self.assertEqual(rel["EP_TEST_RELATED"]["current"], "true")
+        self.assertTrue(rel["EP_TEST_RELATED"]["is_set"])
+        self.assertEqual(rel["EP_TEST_RELATED"]["effective"]["value"], "true")
+        self.assertIsNone(rel["some.config.key"]["current"])  # 非环境变量名只列名，不当环境变量读
+        self.assertEqual(rows["m_cfg"]["env_override"], ["EP_TEST_CFG_ENV"])
+        self.assertFalse(rows["m_cfg"]["is_set"] and rows["m_cfg"]["source"].startswith("环境变量"))
+        self.assertEqual({r["name"] for r in rows["m_cfg"]["related"]}, {"other.config.key", "EP_TEST_CFG_RELATED"})
+        self.assertEqual(rows["m_secret"]["related"], [])
 
     def test_unset_switch_reports_unset_not_error(self):
         _, rows = self.rows()
