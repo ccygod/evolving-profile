@@ -128,7 +128,27 @@ def compare(config: dict) -> dict:
             report["unaccepted"].append({"file": rel, "kind": kind})
     if config.get("file_pairs"):
         report["modules"]["(files)"] = files
+    report["installed_only_scripts"] = installed_only_scripts(config)
     return report
+
+
+def installed_only_scripts(config: dict) -> list[str]:
+    """Scripts that run from the installation (default: <state>/bin) but have no counterpart in the repository's
+    scripts/ and are not in file_pairs: invisible to the pairs above, so a fix there would never reach a release.
+    Informational: list the ones that are meant to stay local under "installed_only_accepted"."""
+    dirs = config.get("installed_script_dirs") or {"scripts": str(Path.home() / ".evolving-profile" / "bin")}
+    paired = {Path(v).expanduser().name for v in (config.get("file_pairs") or {}).values()}
+    accepted = set(config.get("installed_only_accepted") or ())
+    out = []
+    for module, live_dir in dirs.items():
+        live = Path(live_dir).expanduser()
+        if not live.is_dir():
+            continue
+        for name, path in sorted(_files(live).items()):
+            if "/" in name or name in paired or f"{module}/{name}" in accepted or (ROOT / module / name).exists():
+                continue
+            out.append(f"{module}/{name}")
+    return out
 
 
 def source_checkout_services() -> list:
@@ -171,6 +191,9 @@ def main() -> int:
         for s in report["source_checkout_services"]:
             print(f"  RUNS FROM SOURCE CHECKOUT {s['name']} (pid {s['pid']}): {s['root']} @ {s.get('branch')} {s.get('commit')}"
                   + (" (uncommitted changes)" if s.get("dirty") else "") + " - switch branches only after stopping it")
+        if report.get("installed_only_scripts"):
+            print(f"  INSTALLED ONLY (no repo copy, not compared): {len(report['installed_only_scripts'])} script(s): "
+                  + ", ".join(report["installed_only_scripts"][:12]) + (" ..." if len(report["installed_only_scripts"]) > 12 else ""))
         problems = []
         if report["unaccepted"]:
             problems.append(f"{len(report['unaccepted'])} unaccepted difference(s)")
