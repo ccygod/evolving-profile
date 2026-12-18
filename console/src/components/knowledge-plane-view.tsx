@@ -361,8 +361,8 @@ export function KnowledgePlaneView() {
         className={`relative inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg px-3 py-2 text-xs font-medium ${tab === key ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:bg-accent hover:text-foreground"}`}>
         <Icon className="h-3.5 w-3.5" />{label}{key === "review" && pending > 0 && <span data-testid="kb-review-badge" title={`${pending} 条提案等你审核`}
           className="absolute -right-1 -top-1 grid h-[18px] min-w-[18px] place-items-center rounded-full bg-red-500 px-1 text-[10px] font-semibold leading-none text-white shadow ring-2 ring-card">{pending}</span>}
-        {key === "flywheel" && friction?.ripe && <span data-testid="kb-friction-badge" title={`攒了 ${friction.count} 条没处理的摩擦信号（纠正、缺口、生效后被改写），该复盘了`}
-          className="absolute -right-1 -top-1 grid h-[18px] min-w-[18px] place-items-center rounded-full bg-red-500 px-1 text-[10px] font-semibold leading-none text-white shadow ring-2 ring-card">{friction.count}</span>}
+        {key === "flywheel" && friction?.ripe && <span data-testid="kb-friction-badge" title={`攒了 ${friction.count} 条没处理的摩擦信号。${(pendingPoll.data as Json)?.auto_reflect?.text ?? "系统会自动复盘，不需要你操作。"}`}
+          className="absolute -right-1 -top-1 grid h-[18px] min-w-[18px] place-items-center rounded-full bg-amber-500 px-1 text-[10px] font-semibold leading-none text-white shadow ring-2 ring-card">{friction.count}</span>}
       </button>)}
     </nav>
     {status.error && <ErrorBox error={`知识平面后端不可用：${status.error}`} retry={status.reload} />}
@@ -941,9 +941,9 @@ function ReviewTab({ onChanged }: { onChanged: () => void }) {
       </div>)}</div> : <Empty>没有被拦下的提案：Agent 的提案都已自动生效</Empty>}
     </Section>
     <section className="grid gap-4 xl:grid-cols-2">
-      <Section title="最近生效（可撤销）" hint="自动生效和手动采纳的提交都在这里；24 小时内可一键撤销（git revert），撤销过的提案不会再自动生效。">
+      <Section title="最近生效（可撤销）" hint="自动生效和手动采纳的提交都在这里；24 小时内可一键撤销（git revert；自动复盘的修订 7 天），撤销过的提案不会再自动生效。">
         {data.recent_actions.length ? <ul className="space-y-2 text-sm">{data.recent_actions.map((r: Json) => <li key={r.commit} className="flex items-center justify-between gap-2 rounded border p-2">
-          <div className="min-w-0"><CommitLink mount={reviewMount} commit={r.commit} /> <span className="text-xs text-muted-foreground">{fmtTime(r.at)}</span>{r.kind === "config" && <> <Badge tone="warn">配置</Badge></>}<div className="truncate">{r.message}</div>
+          <div className="min-w-0"><CommitLink mount={reviewMount} commit={r.commit} /> <span className="text-xs text-muted-foreground">{fmtTime(r.at)}</span>{r.kind === "config" && <> <Badge tone="warn">配置</Badge></>}{r.auto_reflect && <> <Badge tone="info">自动复盘</Badge></>}<div className="truncate">{r.message}</div>
             {(r.explain || r.rationale) && <details className="mt-1 text-xs"><summary className="cursor-pointer text-primary">采纳时的讲解与理由</summary>
               <div className="mt-1 rounded border p-2">{r.explain ? <Markdown text={r.explain} /> : <p className="whitespace-pre-wrap">{r.rationale}</p>}</div></details>}</div>
           {r.undoable ? <ActionButton variant="outline" size="sm" successLabel="已撤销" onAction={() => act("review_undo", { commit: r.commit }, "已撤销")}>撤销</ActionButton> : <Badge>超出撤销窗口</Badge>}
@@ -1083,7 +1083,7 @@ function MetaFlywheel({ goSearch }: { goSearch: (q: string) => void }) {
   if (error) return <ErrorBox error={error} retry={reload} />;
   if (loading && !data) return <Loading />;
   const sd = data.sediment, rd = data.reading, hk = data.hook;
-  return <Section title="当前信号与修订建议 · 近 30 天" hint="每次沉淀和读取都在用元认知（说明书、防退化通则、各库演进规范）；这些信号用来回头改进它。Agent 在你要求复盘时调用 kb_reflect 拿到同一份数据。"
+  return <Section title="当前信号与修订建议 · 近 30 天" hint="每次沉淀和读取都在用元认知（说明书、防退化通则、各库演进规范）；这些信号用来回头改进它。信号攒够后系统自动复盘；你主动要求复盘时，Agent 调用 kb_reflect 拿到同一份数据。"
     actions={<ActionButton variant="outline" size="sm" onAction={reload}>刷新</ActionButton>} testId="kb-meta-flywheel">
     <div className="grid gap-3 md:grid-cols-4">
       <Stat label="提案 / 采纳 / 拒绝" value={`${sd.proposals} / ${sd.accepted} / ${sd.rejected}`} onClick={() => nav.logs({ kind: "write" })} action="看流水" />
@@ -1475,11 +1475,111 @@ const STAGE_COLORS: Record<string, string> = { use: "border-sky-300 bg-sky-50", 
 const GATES: { when: string; items: string[] }[] = [
   { when: "写之前", items: ["只在用户明确要求沉淀时动手", "先读《沉淀与提炼说明书》，过“值不值得写”四问", "先查现状，决定融合已有文档还是新建", "单一来源只标草稿，不直接升为正式"] },
   { when: "写的时候", items: ["密钥 / 隐私检测", "提交前体检：必填字段、ID 唯一、零断链", "原始资料目录只读，任何修改都拦下", "融合修订稿不得短于原文 60%（防整篇被冲掉）"] },
-  { when: "写之后", items: ["每次生效都是一个 Git 提交", "24 小时内可一键撤销", "撤销过的提案不再被自动采纳"] },
-  { when: "改方法时", items: ["修订元认知文档必须附使用信号证据", "只有一条信号支撑的修改只作候选", "已有门禁只能收紧，不能放宽", "改完重跑回归题，成绩不得下降"] },
+  { when: "写之后", items: ["每次生效都是一个 Git 提交", "24 小时内可一键撤销（自动复盘的修订 7 天）", "撤销过的提案不再被自动采纳"] },
+  { when: "改方法时", items: ["信号攒够后自动复盘：一家模型起草、另一家模型互审", "修订元认知文档必须附使用信号证据，新增条目要过证据闸门", "已有门禁只能收紧，不能放宽", "改完重跑回归题，成绩下降自动撤销"] },
 ];
 
 const FRICTION_LABELS: Record<string, string> = { correction: "用户纠正", user_marker: "你亲口标记", gap: "没覆盖", conflict: "与实际冲突", post_edit: "生效后被改写" };
+
+// ---------------------------------------------------------------- 自动复盘（lib/kb_auto_reflect.py）：只陈述做了什么，人只保留撤销
+
+const AR_RUN_STATUS: Record<string, string> = { applied: "已生效", rejected: "无修订生效", nothing: "无需修订", failed: "失败", skipped: "未运行", would_apply: "试运行", settled: "已结案", would_settle: "试运行：结案" };
+// 每条被考察信号的终局（kb_auto_reflect.OUTCOMES）
+export const AR_OUTCOME: Record<string, [string, "ok" | "warn" | "bad" | "info"]> = {
+  revised: ["据此修订", "ok"], closed: ["关闭", "info"], deferred: ["暂缓", "warn"], open: ["仍未处理", "bad"],
+};
+const DIAGNOSIS_LABELS: Record<string, string> = { not_rule: "不是规则或内容的问题", rule_missing: "已有内容覆盖", rule_wrong: "已改对", not_followed: "规则已在，属没照做" };
+const AR_BATCH_STATUS: Record<string, [string, "ok" | "warn" | "bad" | "info"]> = {
+  applied: ["已生效", "ok"], review_rejected: ["互审驳回，未生效", "warn"], gate_rejected: ["机械闸门拦下，未生效", "warn"],
+  golden_reverted: ["回归题下降，已自动撤销", "bad"], blocked: ["自动生效被拦下，已撤回", "warn"], propose_failed: ["提交失败，未生效", "bad"],
+  review_failed: ["互审模型不可用，未生效", "warn"], would_apply: ["试运行：会生效", "info"],
+};
+
+export function frictionKinds(friction: Json): string {
+  return Object.entries(friction?.by_kind || {}).map(([k, n]) => `${FRICTION_LABELS[k] ?? k} ${n}`).join("、");
+}
+
+export function autoReflectHeadline(friction: Json, ar: Json): string {
+  const parts: string[] = [];
+  if (friction?.count) parts.push(`攒了 ${friction.count} 条没处理的摩擦信号（${frictionKinds(friction)}）。`);
+  if (friction?.deferred) parts.push(`另有 ${friction.deferred} 条证据不足、暂缓中（不计入门槛，到期或出现指向同一条目的新信号时重新计入）。`);
+  if (ar?.next?.text) parts.push(ar.next.text);
+  const last = ar?.last_run;
+  if (last) {
+    const applied = (last.batches || []).filter((b: Json) => b.status === "applied").length;
+    const other = (last.batches || []).length - applied;
+    parts.push(`上次自动复盘 ${fmtTime(last.at)}：${AR_RUN_STATUS[last.status] ?? last.status}${(last.batches || []).length ? `（生效 ${applied} 批，未生效 ${other} 批）` : last.reason ? `（${last.reason}）` : ""}。`);
+    const oc = last.outcome_counts;
+    if (oc && (oc.revised || oc.closed || oc.deferred || oc.open))
+      parts.push(`这次考察的信号：修订 ${oc.revised || 0}、关闭 ${oc.closed || 0}、暂缓 ${oc.deferred || 0}${oc.open ? `、互审不同意仍未处理 ${oc.open}` : ""}。`);
+  }
+  if (ar?.applied_open) parts.push(`有 ${ar.applied_open} 批自动修订还在撤销窗口内，可在下方一键撤销。`);
+  return parts.join("");
+}
+
+export function AutoReflectPanel({ friction, ar, onUndo, onCommit }: { friction: Json; ar: Json; onUndo?: (commit: string) => Promise<void>; onCommit?: (commit: string) => void }) {
+  if (!ar) return null;
+  const runs: Json[] = ar.runs || [];
+  const days = Math.round((ar.undo_window_hours || 168) / 24);
+  return <div className="space-y-3" data-testid="kb-auto-reflect">
+    {(friction?.ripe || runs.length > 0 || ar.next?.state !== "waiting_signals") && <div data-testid="kb-friction-banner" className="rounded-xl border border-sky-200 bg-sky-50 p-3 text-sm text-sky-900">
+      {autoReflectHeadline(friction, ar)}</div>}
+    {runs.length > 0 && <Section title="自动复盘记录" testId="kb-auto-reflect-runs"
+      hint={`信号攒够后系统自动起草修订（元认知文档按条改，客户交流、方法论这类内容文档按处融合），交另一家模型互审，过证据闸门、机械检查和回归题后直接生效，不需要你审核。每条信号都有终局：据此修订、关闭或暂缓，关闭与暂缓同样要过互审。修订与结案都在 ${days} 天内可一键撤销，撤销后信号重新打开。`}>
+      <ol className="space-y-2 text-sm">{runs.map((r) => <li key={r.id} className="rounded-lg border p-3">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="font-medium">{fmtTime(r.at)}</span>
+          <Badge tone={r.status === "applied" ? "ok" : r.status === "failed" ? "bad" : "info"}>{AR_RUN_STATUS[r.status] ?? r.status}</Badge>
+          <span className="text-xs text-muted-foreground">依据 {r.signal_count} 条信号{r.trigger ? ` · 触发：${r.trigger === "schedule" ? "每晚刷新" : r.trigger === "auto" ? "使用时检查" : r.trigger}` : ""}{r.tokens?.total ? ` · ${r.tokens.total} token` : ""}</span>
+          {r.drafter && <span className="text-xs text-muted-foreground">起草 {r.drafter.model}{r.reviewer ? ` → 互审 ${r.reviewer.model}` : ""}</span>}
+          {r.pairing?.same_family && <Badge tone="warn">同家族互审</Badge>}
+        </div>
+        {r.reason && !(r.batches || []).length && <div className="mt-1 text-xs text-muted-foreground">{r.reason}</div>}
+        {(r.dispositions || []).length > 0 && <DispositionList r={r} onUndo={onUndo} />}
+        {!(r.dispositions || []).length && (r.skipped_notes || []).length > 0 && <details className="mt-1 text-xs"><summary className="cursor-pointer text-muted-foreground">起草模型判定暂不处理的信号 {r.skipped_notes.length} 条（留到有新证据时再看）</summary>
+          <ul className="mt-1 space-y-0.5">{r.skipped_notes.map((x: Json, i: number) => <li key={i}><code className="text-[11px]">{x.note}</code> {x.why}</li>)}</ul></details>}
+        {(r.batches || []).map((b: Json, i: number) => { const [label, tone] = AR_BATCH_STATUS[b.status] ?? [b.status, "info"]; return <div key={i} className="mt-2 rounded border bg-muted/20 p-2 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="min-w-0"><Badge tone={tone}>{label}</Badge> <span className="font-medium">{b.title}</span> <code className="text-[11px]">{b.target_kb_id}</code> <span className="text-muted-foreground">{b.summary}</span></div>
+            {b.commit && (b.undone ? <Badge>已撤销</Badge> : b.undoable && onUndo
+              ? <ActionButton variant="outline" size="sm" successLabel="已撤销" onAction={() => onUndo(b.commit)}>撤销</ActionButton>
+              : b.status === "applied" ? <Badge>超出撤销窗口</Badge> : null)}
+          </div>
+          {b.review && <div className="mt-1">互审（{b.review.by?.model ?? "—"}）：{b.review.verdict === "approve" ? "通过" : "驳回"} —— {b.review.reason}</div>}
+          {b.reason && <div className="mt-1 text-muted-foreground">{b.reason}</div>}
+          {b.checks && <div className="mt-1 text-muted-foreground">闸门：证据 {b.checks.evidence?.basis === "not_required" ? "不需要（收窄、合并、停用）" : b.checks.evidence?.basis === "content_g39" ? `${b.checks.evidence?.score} 分（内容融合需 ≥2 分且有外部锚点）` : b.checks.evidence?.basis ?? "—"}；机械检查 {b.checks.mechanical?.ok ? "通过" : "未通过"}；{b.checks.length ? `正文 ${b.checks.length.join(" → ")} 字` : `条目 ${(b.checks.live_rules || []).join(" → ")}`}
+            {b.golden?.before && b.golden?.after ? `；回归题 前3命中 ${b.golden.before.hit_at_3_count} → ${b.golden.after.hit_at_3_count}` : ""}</div>}
+          {(b.sources || []).length > 0 && <div className="mt-1 text-muted-foreground">依据信号：{(b.sources || []).map((s: string) => s.replace(/^note:/, "")).join("、")}</div>}
+          {b.commit && onCommit && <button type="button" className="mt-1 text-primary hover:underline" onClick={() => onCommit(b.commit)}>看这次改了什么 →</button>}
+        </div>; })}
+      </li>)}</ol>
+    </Section>}
+  </div>;
+}
+export function DispositionList({ r, onUndo }: { r: Json; onUndo?: (commit: string) => Promise<void> }) {
+  const items: Json[] = r.dispositions || [];
+  return <details className="mt-2 text-xs" open={items.length <= 8} data-testid="kb-auto-reflect-dispositions">
+    <summary className="cursor-pointer text-muted-foreground">每条信号的终局（{items.length} 条）</summary>
+    <div className="mt-1 flex flex-wrap items-center justify-between gap-2">
+      <span className="text-muted-foreground">关闭与暂缓写在一次结案提交里{r.disposition_commit ? `（${r.disposition_commit}）` : ""}；撤销它，这些信号一并恢复打开。</span>
+      {r.disposition_commit && (r.disposition_undone ? <Badge>结案已撤销</Badge> : r.disposition_undoable && onUndo
+        ? <ActionButton variant="outline" size="sm" successLabel="已撤销" onAction={() => onUndo(r.disposition_commit)}>撤销这次结案</ActionButton>
+        : <Badge>超出撤销窗口</Badge>)}
+    </div>
+    <ul className="mt-1 space-y-1">{items.map((d: Json) => { const [label, tone] = AR_OUTCOME[d.outcome] ?? [d.outcome, "info"]; return <li key={d.note} className="rounded border bg-muted/10 p-1.5">
+      <div className="flex flex-wrap items-center gap-1.5">
+        <code className="text-[11px]">{d.note}</code><Badge tone={tone}>{label}</Badge>
+        {d.diagnosis && <span className="text-muted-foreground">{DIAGNOSIS_LABELS[d.diagnosis] ?? d.diagnosis}</span>}
+        {d.outcome === "open" && d.proposed && <span className="text-muted-foreground">（起草判{AR_OUTCOME[d.proposed]?.[0] ?? d.proposed}，互审不同意，下次再议）</span>}
+        {d.outcome === "deferred" && d.until && <span className="text-muted-foreground">到 {fmtTime(d.until)} 重新计入</span>}
+        {d.reopened && <Badge>已随撤销恢复打开</Badge>}
+      </div>
+      <div className="mt-0.5">{d.reason}</div>
+      {d.covered_by?.quote && <div className="mt-0.5 text-muted-foreground">已覆盖：<code className="text-[11px]">{d.covered_by.kb_id}</code>「{d.covered_by.quote}」</div>}
+      {d.review && d.outcome !== "revised" && <div className="mt-0.5 text-muted-foreground">互审：{d.review.verdict === "agree" ? "同意" : "不同意"} —— {d.review.reason}</div>}
+    </li>; })}</ul>
+  </details>;
+}
 const LAG_KEYS: [string, string, (v: number) => string][] = [
   ["recurrence", "", (v) => `${Math.round(v * 100)}%`],
   ["interventions_per_10", " 次", (v) => String(v)],
@@ -1529,9 +1629,9 @@ function FlywheelTab({ goSearch, openDoc }: { goSearch: (q: string) => void; ope
       <div className="mt-2 text-center text-xs text-muted-foreground">↺ ④ 验证通过后，新方法进入下一轮 ① 使用</div>
     </section>
 
-    {data.friction?.ripe && <div data-testid="kb-friction-banner" className="rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-800">
-      攒了 <b>{data.friction.count}</b> 条没处理的摩擦信号（{Object.entries(data.friction.by_kind || {}).map(([k, n]) => `${FRICTION_LABELS[k] ?? k} ${n}`).join("、")}），够做一次复盘了：
-      在任意 AI 对话里说“复盘一下知识库”，它会调 kb_reflect 汇总后按条提修订，补丁再交给另一家模型审。</div>}
+    <AutoReflectPanel friction={data.friction} ar={data.auto_reflect}
+      onUndo={async (commit) => { try { await kpPost("review_undo", { commit }); toast.success(`已撤销 ${commit}`); notifyKbPendingChanged(); await reload(); } catch (e) { toast.error(e instanceof Error ? e.message.slice(0, 400) : String(e)); throw e; } }}
+      onCommit={(commit) => nav.commit(primaryMountOf(nav), commit)} />
     {data.lag && <Section title="飞轮在变好吗：三个滞后指标" hint={`近 ${data.lag.window_days} 天。样本少于 5 时只显示计数，不给比率。这三个数按月看趋势，单次波动不说明问题。`}>
       <div className="grid gap-3 md:grid-cols-3" data-testid="kb-lag-metrics">{LAG_KEYS.map(([k, unit, fmt]) => { const m = data.lag[k]; return <div key={k} className="rounded-lg border p-3">
         <div className="text-xs text-muted-foreground">{m.label}<span className="ml-1">（{m.better === "lower" ? "越低越好" : "越高越好"}）</span></div>
@@ -1587,7 +1687,7 @@ function FlywheelTab({ goSearch, openDoc }: { goSearch: (q: string) => void; ope
             {e.kind === "method" && e.ref && <button type="button" className="text-primary hover:underline" onClick={() => nav.commit(e.mount || primaryMountOf(nav), e.ref)}>看这次修订改了什么 →</button>}
             {e.kind === "proposal" && <button type="button" className="text-primary hover:underline" onClick={() => nav.goTab("review")}>去审核与撤销 →</button>}
             {e.kind === "verify" && <button type="button" className="text-primary hover:underline" onClick={() => nav.goTab("quality")}>看逐题成绩 →</button>}
-            {e.kind === "signal" && <span className="text-muted-foreground">信号编号 {e.ref}；说“复盘一下知识库”时会被汇总处理</span>}
+            {e.kind === "signal" && <span className="text-muted-foreground">信号编号 {e.ref}；攒够门槛后系统自动复盘时会被汇总处理</span>}
           </div>}
         </li>)}</ol>
       </Section>
