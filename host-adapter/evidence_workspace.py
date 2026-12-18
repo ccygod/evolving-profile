@@ -249,6 +249,9 @@ def _beijing_window(window):
     return out
 
 
+REWRITE_TIME_BUDGET_SECONDS=30  # 小于上游请求超时（40 秒）：改写预计会让总耗时越过它时 API 跳过改写
+
+
 def search(bank,query,api,root=None,facets=None,budget='high',max_tokens=4096,page_size=8,types=None,temporal_window=None,prefer_observations=False,relevance_policy=None,
            include_superseded=False,as_of=None,delivery_mode='legacy'):
     """Bounded official candidate retrieval; no local semantic veto or answer generation.
@@ -297,6 +300,10 @@ def search(bank,query,api,root=None,facets=None,budget='high',max_tokens=4096,pa
             # 取代链与时点读取：只在调用方明确要求时才进请求体，缺省请求与之前逐字节相同。
             if include_superseded:body['include_superseded']=True
             if as_of:body['as_of']=as_of
+            # 主动检索（user_recall / user_research / ep_find 都走本函数）选入 API 的低置信查询改写；钩子侧不走这里，不带该字段。
+            # EP_RECALL_ALLOW_QUERY_REWRITE=0 关掉（评测成对对比用）；API 全局开关没开时该字段无效果。
+            if os.environ.get('EP_RECALL_ALLOW_QUERY_REWRITE','1')!='0':
+                body['allow_query_rewrite']=True;body['time_budget_seconds']=REWRITE_TIME_BUDGET_SECONDS
             response=api('/v1/default/banks/'+urllib.parse.quote(bank,safe='')+'/memories/recall',body,timeout=40)
             rows=response.get('results')
             if not isinstance(rows,list):raise ValueError('malformed official recall response')

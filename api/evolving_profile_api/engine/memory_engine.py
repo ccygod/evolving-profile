@@ -6213,6 +6213,8 @@ class MemoryEngine(MemoryEngineInterface):
         include_superseded: bool = False,
         as_of: datetime | None = None,
         scoring_now: datetime | None = None,
+        allow_query_rewrite: bool = False,
+        time_budget_seconds: float | None = None,
     ) -> RecallResultModel:
         """
         Recall memories using N*4-way parallel retrieval (N fact types × 4 retrieval methods).
@@ -6439,6 +6441,8 @@ class MemoryEngine(MemoryEngineInterface):
                                 enable_temporal_retrieval=enable_temporal_retrieval,
                                 enable_graph_retrieval=enable_graph_retrieval,
                                 scoring_now=scoring_now,
+                                allow_query_rewrite=allow_query_rewrite,
+                                time_budget_seconds=time_budget_seconds,
                             )
                         finally:
                             if lifecycle_token is not None:
@@ -6593,6 +6597,8 @@ class MemoryEngine(MemoryEngineInterface):
         enable_temporal_retrieval: bool = True,
         enable_graph_retrieval: bool = True,
         scoring_now: datetime | None = None,
+        allow_query_rewrite: bool = False,
+        time_budget_seconds: float | None = None,
     ) -> RecallResultModel:
         """
         Search implementation with modular retrieval and reranking.
@@ -6768,11 +6774,13 @@ class MemoryEngine(MemoryEngineInterface):
                         enable_temporal_retrieval=retrieval_temporal,
                         enable_graph_retrieval=retrieval_graph,
                     )
-                    if (
-                        getattr(m3_cfg, "recall_query_rewrite", False)
-                        and reranking != "interleave"
-                        and guard_token is None
+                    if getattr(m3_cfg, "recall_query_rewrite", False) and (
+                        reranking == "interleave" or guard_token is not None
                     ):
+                        m3_signals["query_rewrite"] = {"triggered": False, "skipped_reason": "not_applicable"}
+                    elif getattr(m3_cfg, "recall_query_rewrite", False) and not allow_query_rewrite:
+                        m3_signals["query_rewrite"] = {"triggered": False, "skipped_reason": "not_opted_in"}
+                    elif getattr(m3_cfg, "recall_query_rewrite", False):
                         m3_signals["query_rewrite"] = await self._apply_query_rewrite(
                             pool=budgeted_pool,
                             multi_result=multi_result,
@@ -6794,6 +6802,8 @@ class MemoryEngine(MemoryEngineInterface):
                                 enable_graph_retrieval=retrieval_graph,
                             ),
                             config=m3_cfg,
+                            elapsed_seconds=time.time() - recall_start,
+                            time_budget_seconds=time_budget_seconds,
                         )
                     parallel_duration = time.time() - parallel_start
             finally:
@@ -8163,6 +8173,8 @@ class MemoryEngine(MemoryEngineInterface):
         question_date,
         retrieval_kwargs: dict[str, Any],
         config,
+        elapsed_seconds: float = 0.0,
+        time_budget_seconds: float | None = None,
     ) -> dict[str, Any]:
         """D9: when the first round looks weak, retrieve with 2-3 model-written variants and merge.
 
@@ -8186,8 +8198,17 @@ class MemoryEngine(MemoryEngineInterface):
             min_agreement=config.recall_query_rewrite_min_agreement,
             min_candidates=config.recall_query_rewrite_min_candidates,
         )
-        info: dict[str, Any] = {"decision": decision.as_dict()}
+        info: dict[str, Any] = {"decision": decision.as_dict(), "triggered": False}
         if not decision.trigger:
+            info["skipped_reason"] = "not_low_confidence"
+            return info
+        budget = time_budget_seconds if time_budget_seconds is not None else config.recall_query_rewrite_time_budget
+        if budget and budget > 0 and elapsed_seconds + config.recall_query_rewrite_expected_seconds > budget:
+            info.update(
+                skipped_reason="over_time_budget",
+                elapsed_seconds=round(elapsed_seconds, 3),
+                time_budget_seconds=budget,
+            )
             return info
         outcome = await rewrite_query(
             self._llm_config,
@@ -8198,6 +8219,9 @@ class MemoryEngine(MemoryEngineInterface):
         )
         info.update(status=outcome.status, variants=outcome.variants, seconds=round(outcome.seconds, 3), tokens=outcome.tokens)
         if not outcome.variants:
+            info["skipped_reason"] = {"over_daily_cap": "over_daily_cap", "timeout": "timeout"}.get(
+                outcome.status, outcome.status
+            )
             return info
         try:
             vectors = await embedding_utils.generate_embeddings_batch(self.embeddings, outcome.variants, input_type="query")
@@ -8214,6 +8238,7 @@ class MemoryEngine(MemoryEngineInterface):
         except Exception:
             logger.warning("[RECALL] query-rewrite retrieval failed", exc_info=True)
             info["status"] = "retrieval_error"
+            info["skipped_reason"] = "retrieval_error"
             return info
         good = [r for r in runs if not isinstance(r, BaseException)]
         info["variants_retrieved"] = len(good)
@@ -8234,6 +8259,7 @@ class MemoryEngine(MemoryEngineInterface):
                     item.value_rank = rank
         after = {x.id for ft in fact_types if (r := multi_result.results_by_fact_type.get(ft)) for lst in (r.semantic, r.bm25, r.graph, r.temporal or [], r.value) for x in lst}
         info["new_candidates"] = len(after - before)
+        info["triggered"] = True
         return info
 
     async def _cross_layer_labels(self, backend, bank_id: str, memory_facts: list, top_k: int = 10) -> dict[str, Any]:

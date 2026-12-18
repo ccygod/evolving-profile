@@ -38,7 +38,8 @@ def test_legacy_output_is_byte_identical_to_pre_m2_snapshot(tmp_path, explicit):
     dump = lambda v: json.dumps(v, ensure_ascii=False, indent=1, sort_keys=True)  # noqa: E731
     assert dump(case.stable(value)) == dump(SNAPSHOT["search"])
     assert dump(case.stable(project("user_recall", value))) == dump(SNAPSHOT["projected"])
-    assert bodies == SNAPSHOT["recall_bodies"]
+    # 主动检索请求现在多两个字段（选入查询改写与时间预算），其余与快照逐字节一致
+    assert [{k: v for k, v in b.items() if k not in ("allow_query_rewrite", "time_budget_seconds")} for b in bodies] == SNAPSHOT["recall_bodies"]
     assert "include_superseded" not in bodies[0] and "as_of" not in bodies[0]
 
 
@@ -159,6 +160,23 @@ def test_lifecycle_arguments_reach_the_upstream_body(tmp_path):
     assert bodies[0]["include_superseded"] is True and bodies[0]["as_of"] == "2026-11-01T00:00:00+08:00"
     _, bodies = _run(tmp_path, delivery_mode="legacy", include_superseded=True)
     assert bodies[0]["include_superseded"] is True
+
+
+def test_active_search_opts_in_to_query_rewrite_and_env_turns_it_off(tmp_path, monkeypatch):
+    monkeypatch.delenv("EP_RECALL_ALLOW_QUERY_REWRITE", raising=False)
+    _, bodies = _run(tmp_path, delivery_mode="annotate")
+    assert bodies[0]["allow_query_rewrite"] is True and 0 < bodies[0]["time_budget_seconds"] <= 40
+    monkeypatch.setenv("EP_RECALL_ALLOW_QUERY_REWRITE", "0")
+    _, bodies = _run(tmp_path, delivery_mode="annotate")
+    assert "allow_query_rewrite" not in bodies[0] and "time_budget_seconds" not in bodies[0]
+
+
+def test_hook_client_recall_body_never_carries_rewrite_fields():
+    import inspect
+
+    from lib import client
+
+    assert "allow_query_rewrite" not in inspect.getsource(client)
 
 
 def test_annotate_pages_continue_with_read_page(tmp_path):

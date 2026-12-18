@@ -4429,6 +4429,18 @@ export type RecallRequest = {
      */
     temporal_window?: TemporalWindow | null;
     /**
+     * Allow Query Rewrite
+     *
+     * Opt this request in to low-confidence query rewriting (a model call that adds about 5 seconds when it fires). It only has an effect when the server-wide rewrite switch is on; callers with a tight deadline (hooks) leave it false. `signals.query_rewrite` says whether it fired.
+     */
+    allow_query_rewrite?: boolean;
+    /**
+     * Time Budget Seconds
+     *
+     * Total time the caller can wait for this recall. Query rewrite is skipped when the time already spent plus its expected cost would exceed this. Unset uses the server-side cap.
+     */
+    time_budget_seconds?: number | null;
+    /**
      * Include Superseded
      *
      * With the memory-supersession feature on, memories replaced by a later value are hidden by default; set true to include them (for 'what was it before' / 'when did it change'). Each result's metadata says what it superseded or was superseded by (`ep_supersedes`, `ep_superseded_by`, `ep_superseded_at`).

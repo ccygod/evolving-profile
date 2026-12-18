@@ -14734,6 +14734,26 @@
             ],
             "description": "Window for the temporal retrieval arm, supplied instead of extracting dates from `query`. Set this when you already know the range you mean — a date picker, or an agent that resolved 'last quarter' itself — and recall will skip parsing the query text for dates. **This ranks, it does not filter**: the temporal arm surfaces memories whose own dates (`mentioned_at`, `occurred_start`, `occurred_end`) fall inside the window so they rank higher, while the semantic, keyword and graph arms are unaffected — so memories dated outside the window are still returned. Ignored when the bank has temporal retrieval disabled."
           },
+          "allow_query_rewrite": {
+            "type": "boolean",
+            "title": "Allow Query Rewrite",
+            "description": "Opt this request in to low-confidence query rewriting (a model call that adds about 5 seconds when it fires). It only has an effect when the server-wide rewrite switch is on; callers with a tight deadline (hooks) leave it false. `signals.query_rewrite` says whether it fired.",
+            "default": false
+          },
+          "time_budget_seconds": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 600.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Time Budget Seconds",
+            "description": "Total time the caller can wait for this recall. Query rewrite is skipped when the time already spent plus its expected cost would exceed this. Unset uses the server-side cap."
+          },
           "include_superseded": {
             "type": "boolean",
             "title": "Include Superseded",

@@ -427,6 +427,19 @@ class RecallRequest(BaseModel):
         "while the semantic, keyword and graph arms are unaffected — so memories dated outside the window "
         "are still returned. Ignored when the bank has temporal retrieval disabled.",
     )
+    allow_query_rewrite: bool = Field(
+        default=False,
+        description="Opt this request in to low-confidence query rewriting (a model call that adds about "
+        "5 seconds when it fires). It only has an effect when the server-wide rewrite switch is on; "
+        "callers with a tight deadline (hooks) leave it false. `signals.query_rewrite` says whether it fired.",
+    )
+    time_budget_seconds: float | None = Field(
+        default=None,
+        ge=0,
+        le=600,
+        description="Total time the caller can wait for this recall. Query rewrite is skipped when the time "
+        "already spent plus its expected cost would exceed this. Unset uses the server-side cap.",
+    )
     include_superseded: bool = Field(
         default=False,
         description="With the memory-supersession feature on, memories replaced by a later value are hidden by "
@@ -5119,6 +5132,8 @@ def _register_routes(app: FastAPI):
                         temporal_window=request.temporal_window,
                         include_superseded=request.include_superseded,
                         as_of=request.as_of,
+                        allow_query_rewrite=request.allow_query_rewrite,
+                        time_budget_seconds=request.time_budget_seconds,
                     ),
                     operation="recall",
                     bank_id=bank_id,
