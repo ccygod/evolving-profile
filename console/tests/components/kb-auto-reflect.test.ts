@@ -55,6 +55,34 @@ describe("knowledge base auto reflect panel", () => {
     expect(html).toContain("已撤销");
   });
 
+  it("shows every signal's outcome with reasons and lets the settlement be undone", () => {
+    const settled = { ...run, status: "settled", batches: [], disposition_commit: "def5678", disposition_undoable: true, disposition_undone: false,
+      outcome_counts: { revised: 1, closed: 1, deferred: 1, open: 1 },
+      dispositions: [
+        { note: "n-00000001", outcome: "revised", reason: "据此修订《收窄查重条目》" },
+        { note: "n-00000002", outcome: "closed", diagnosis: "not_rule", reason: "一次性需求", review: { verdict: "agree", reason: "同意" } },
+        { note: "n-00000003", outcome: "deferred", reason: "只有 AI 自检，缺外部证据", until: "2027-01-01T00:00:00+08:00", review: { verdict: "agree", reason: "成立" } },
+        { note: "n-00000004", outcome: "open", proposed: "deferred", reason: "起草没给判定", review: { verdict: "disagree", reason: "这是用户纠正，够修订" } },
+      ] };
+    const a2 = { ...ar, runs: [settled], last_run: settled };
+    const html = renderToStaticMarkup(createElement(AutoReflectPanel, { friction: { ...friction, deferred: 3 }, ar: a2, onUndo: async () => undefined }));
+    expect(html).toContain("每条信号的终局（4 条）");
+    expect(html).toContain("据此修订");
+    expect(html).toContain("不是规则或内容的问题");
+    expect(html).toContain("暂缓");
+    expect(html).toContain("互审不同意，下次再议");
+    expect(html).toContain("这是用户纠正，够修订");
+    expect(html).toContain("撤销这次结案");
+    expect(html).toContain("已结案");
+    const text = autoReflectHeadline({ ...friction, deferred: 3 }, a2);
+    expect(text).toContain("另有 3 条证据不足、暂缓中");
+    expect(text).toContain("修订 1、关闭 1、暂缓 1、互审不同意仍未处理 1");
+    const undone = { ...settled, disposition_undone: true, dispositions: [{ ...settled.dispositions[1], reopened: true }] };
+    const html2 = renderToStaticMarkup(createElement(AutoReflectPanel, { friction, ar: { ...ar, runs: [undone], last_run: undone } }));
+    expect(html2).toContain("结案已撤销");
+    expect(html2).toContain("已随撤销恢复打开");
+  });
+
   it("no longer tells the user to say anything in a chat", () => {
     const source = readFileSync(join(__dirname, "../../src/components/knowledge-plane-view.tsx"), "utf8");
     expect(source).not.toContain("在任意 AI 对话里说");
