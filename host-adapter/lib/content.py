@@ -136,6 +136,32 @@ _CLAUDE_HOST_EVENT = re.compile(
 )
 
 
+# Claude Desktop delivers a delegated agent's final report (and messages from
+# other Claude sessions) through UserPromptSubmit as a user-role turn wrapped in
+# ``<agent-message from="...">``. The envelope says the text is model output,
+# not the user's words. Only a turn that is nothing but complete envelopes
+# (after leading system reminders) counts; any text outside them stays user text.
+_CLAUDE_AGENT_RELAY = re.compile(
+    r"^\s*(?:Another Claude session sent a message:\s*)?"
+    r"(?:<agent-message\b[^>]*>[\s\S]*?</agent-message>\s*)+$"
+)
+RELAYED_AGENT_MESSAGE_SWITCH = "EVOLVING_PROFILE_SKIP_RELAYED_AGENT_MESSAGES"
+
+
+def is_relayed_agent_message(content: str) -> bool:
+    """True when a prompt is only a host-relayed agent message (no user-authored text)."""
+    value = str(content or "")
+    while (match := _CLAUDE_LEADING_REMINDER.match(value)):
+        value = value[match.end():]
+    return bool(value.strip()) and bool(_CLAUDE_AGENT_RELAY.match(value))
+
+
+def skip_relayed_agent_messages(env=None) -> bool:
+    """Switch (default on): relayed agent messages do not run user-memory recall."""
+    env = os.environ if env is None else env
+    return str(env.get(RELAYED_AGENT_MESSAGE_SWITCH) or "on").strip().casefold() not in ("0", "off", "false", "no")
+
+
 def strip_claude_host_envelopes(content: str) -> str:
     """Drop Claude-host text that arrives in the user turn but the user never wrote.
 

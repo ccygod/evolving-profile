@@ -3044,6 +3044,44 @@
         "effect_of_flipping": "关掉后同文副本各占一条",
         "note": "钩子注入与主动检索两侧都生效"
       }
+    },
+    {
+      "id": "relayed_agent_message_skip",
+      "name": "宿主转交的子代理报告不当用户提问",
+      "category": "读路径",
+      "locations": [
+        {
+          "file": "host-adapter/lib/content.py",
+          "symbol": "is_relayed_agent_message"
+        },
+        {
+          "file": "host-adapter/recall.py",
+          "symbol": "main"
+        }
+      ],
+      "does": "整条只有 <agent-message> 信封（子代理交回报告、其他会话来信）的 UserPromptSubmit 不跑召回与入口指导，入口记录标为 agent_generated；压缩后首轮照旧走原路径以送交接卡",
+      "compensates": "宿主把模型输出当用户回合送进钩子：报告全文被当检索词跑深度召回（8～41 秒、零结果、钩子超时），并被记成用户原话",
+      "kind": "data_contract",
+      "judgement": "固定流程",
+      "switch": {
+        "type": "env",
+        "key": "EVOLVING_PROFILE_SKIP_RELAYED_AGENT_MESSAGES",
+        "off": "off"
+      },
+      "default_on_tiers": [
+        "strong",
+        "medium",
+        "weak"
+      ],
+      "tier_note": "与宿主模型无关；宿主不再把子代理报告当用户回合送进钩子后可下线",
+      "origin": "读取路径体检 2026-12-18",
+      "last_verified": "2026-12-18",
+      "verified_basis": "近 7 天入口记录与钩子超时回执",
+      "wiring": {
+        "status": "wired",
+        "effect_of_flipping": "关掉后子代理报告重新被当用户提问检索",
+        "note": "只影响 UserPromptSubmit 钩子"
+      }
     }
   ]
 }
