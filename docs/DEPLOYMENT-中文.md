@@ -428,6 +428,16 @@ EP 统一按 Asia/Shanghai 计日（"今天/本周"、预算日切、注入模�
 - **恢复演练。** `api/tools/backup_drill.py` 在**测试**库里建一个临时 schema，经与管理命令同一份代码备份、恢复，再逐字段比对。它要求 `--expect-db` 等于所连的库，并拒绝看起来像生产库的名字。改了表清单之后用 `--tables covered` 跑一次。
 - **恢复之后重建派生物**：过程记忆检索视图（`process-search-view.py build`）与知识库索引；它们不在备份里。
 
+## 上线后检查
+
+装好文件不等于运行中的进程用上了它：进程在启动时一次性读入代码、环境变量与工具清单。每次上线后跑下面几项（全部只读，不重启任何东西）：
+
+1. `python3 scripts/release-parity.py` 比较源码目录与运行目录的**文件**。
+2. `python3 scripts/process-freshness.py`（或状态服务 `GET /api/ep7/freshness`；总览里带"有 N 个进程未加载最新代码或配置"的计数）比较**进程**：对每个常驻服务（从 LaunchAgents 的 plist 与启动脚本读，不另写清单）和每个存活的 MCP 适配器，拿进程启动时间去比它加载目录里最新的源文件，以及它的启动脚本、source 进来的环境文件和 plist。进程比其中任何一个老，就列为"未生效"，写明哪个文件、新多久、怎么让它生效：服务用 `launchctl kickstart -k "gui/$(id -u)/<标签>"`，适配器用"宿主重连 MCP"。判断是保守的目录级：标"可能"的是依赖目录有变化但该进程不一定导入。`--strict` 在有未生效进程时退出码为 1；`release-check.py` 把它作为 `freshness` 一步（只给 warn，不判失败）。
+   MCP 适配器按代码指纹热重载（进程启动时间不变，重载记在 `audit/mcp-adapter-reloads.jsonl`），所以分开判断：指纹范围内的代码是"待热重载"，不用操作；指纹范围外的代码、启动脚本与环境文件（原地重载保留环境）、工具清单相关文件（宿主只在连接时取一次工具清单）要等宿主重连才会生效。
+3. `GET /api/ep7/handoff` 显示最近几张交接卡，数据来自 `audit/handoff-card-receipts.jsonl`：每张卡一行元数据（时间、会话 id 哈希、宿主、来源、各栏条数与字符数、正文哈希）。`EVOLVING_PROFILE_HANDOFF_RECEIPT=0` 停止落盘；`EVOLVING_PROFILE_HANDOFF_RECEIPT_BODY=1` 才额外存卡片正文（默认关）。压缩过之后列表仍为空，说明宿主适配器跑的还是没有回执功能的旧代码。
+4. `GET /api/ep7/overview` 里的 `budget_alert`：出错占今日用量超过两成（按词元；出错调用不记词元时按调用数）时为 warn；最近一小时日志出现供应商欠费类错误（`insufficient_user_quota`、`Arrearage`）或连续 3 次以上 403 时为 critical（403 为 warn）。对象里给出原因、最早出现时间与受影响的调用方；日志只读尾部。
+
 ## 工具入口切换
 
 四个入口（`ep_find`、`ep_read`、`ep_status`、`ep_write`）与旧工具并存，由"暴露方式"决定宿主看到哪份工具清单：`legacy`（只列旧工具，**仓库默认**）、`both`（新旧都列，旧工具描述前加一行改用提示）、`facade`（只列四个入口）。旧名在任何模式下都照常可调，所以切换期间旧名调用零报错。取值优先级：环境变量 `EVOLVING_PROFILE_TOOL_SURFACE_MODE` > 状态目录里 `tool-surface.json`（路径可用 `EVOLVING_PROFILE_TOOL_SURFACE_CONFIG` 改）里该宿主的值 > 其 `default` > `legacy`；写错的值回落 `legacy`。配置文件形如 `{"default": "legacy", "hosts": {"某宿主": "both"}}`；改配置文件后宿主要开新会话或重连 MCP，环境变量要重启宿主。
