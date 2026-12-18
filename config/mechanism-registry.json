@@ -2190,11 +2190,17 @@
         "type": "env",
         "key": "EVOLVING_PROFILE_API_RECALL_QUERY_REWRITE",
         "aliases": [
+          "EP_RECALL_ALLOW_QUERY_REWRITE",
           "EVOLVING_PROFILE_API_RECALL_ALIAS_EXPANSION",
           "EVOLVING_PROFILE_API_RECALL_POOL_FOLLOWS_BUDGET",
           "EVOLVING_PROFILE_API_RECALL_EMBEDDING_GUARD"
         ],
         "off": "默认全关"
+      },
+      "wiring": {
+        "status": "wired",
+        "effect_of_flipping": "查询改写（EVOLVING_PROFILE_API_RECALL_QUERY_REWRITE）翻开后只影响选入的调用方：召回请求带 allow_query_rewrite=true 才会改写，目前只有主动检索（user_recall、user_research、ep_find，经 host-adapter/evidence_workspace.py 的 search）带；钩子侧注入召回不带，开关开着也零触发、延迟不变。选入的请求里约一成半低置信的题会多约 5 秒（命中净收益，见 log/模型试跑甲报告.md）。回包 signals.query_rewrite 标 triggered 与 skipped_reason（not_opted_in、not_low_confidence、over_daily_cap、timeout、over_time_budget 等）。其余别名扩展、候选池、嵌入校验三项仍对所有调用方生效",
+        "note": "已接线。改写自带总时限保护：请求可带 time_budget_seconds（主动检索带 30），缺省用 EVOLVING_PROFILE_API_RECALL_QUERY_REWRITE_TIME_BUDGET（默认 20 秒）；已用时间加 EVOLVING_PROFILE_API_RECALL_QUERY_REWRITE_EXPECTED_SECONDS（默认 5 秒）超出预算就不触发。评测运行器 memory-eval.py 用 --query-rewrite on|off（环境变量 EP_RECALL_ALLOW_QUERY_REWRITE，缺省开）做成对对比。需要 API 进程重启才读到开关"
       },
       "default_on_tiers": [],
       "tier_note": "检索质量类，不随宿主模型档",
