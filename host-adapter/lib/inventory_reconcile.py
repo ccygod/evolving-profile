@@ -37,6 +37,7 @@ ENTITY_LIMIT = 600         # 实体清单最多多少个名字
 COMPACT_CHARS = 80         # 枚举行的首句上限
 OUTPUT_BUDGET_CHARS = 20000  # 枚举追加部分（记忆行加实体清单）的字符上限；调用方可用 max_output_chars 收紧
 SEMANTIC_COMPACT_CHARS = 200
+SUPERSEDE_UNKNOWN_NOTE = "取代状态未核对（取代检查失败），可能是已被取代的旧值"
 MIN_TERM_MATCHES = 3       # 对象词在库里命中少于这个数，换成更短的片段再试
 CHANNEL_TIMEOUT = 45
 
@@ -261,7 +262,9 @@ def compact_semantic_row(row: dict, index: int, limit: int = SEMANTIC_COMPACT_CH
 def build_coverage(*, terms: list[str], categories: list[str], semantic_returned: int, semantic_discovered: Any,
                    units: dict | None, units_error: str | None, hidden_superseded: int, units_added: int,
                    units_overlap: int, entities: dict | None, entities_error: str | None,
-                   include_superseded: bool, page_limit: int) -> dict:
+                   include_superseded: bool, page_limit: int, supersede_error: str | None = None) -> dict:
+    """supersede_error：取代检查失败时的原因。此时枚举行照样给（宁多勿漏），但逐行标"取代状态未核对"，
+    通道标 error 与未完成，顶层 superseded_hidden=false、superseded_status=unknown，不带"已核对"标记送出。"""
     channels = []
     incomplete = []
     next_offset = None
@@ -270,10 +273,16 @@ def build_coverage(*, terms: list[str], categories: list[str], semantic_returned
         returned = int(units.get("returned") or 0)
         nxt = units.get("next_offset")
         complete = nxt is None
-        channels.append({"name": "memory_units", "implementation": "ep_exhaustive_search", "terms": terms, "total_matched": total,
-                         "fetched": returned, "hidden_superseded": hidden_superseded, "added_to_result": units_added,
-                         "already_in_semantic": units_overlap, "complete": complete,
-                         "next_offset": nxt})
+        channel = {"name": "memory_units", "implementation": "ep_exhaustive_search", "terms": terms, "total_matched": total,
+                   "fetched": returned, "hidden_superseded": hidden_superseded, "added_to_result": units_added,
+                   "already_in_semantic": units_overlap, "complete": complete and not supersede_error,
+                   "next_offset": nxt}
+        if supersede_error:
+            channel["error"] = supersede_error
+            channel["superseded_status"] = "unknown"
+        channels.append(channel)
+        if supersede_error and complete:
+            incomplete.append("memory_units")
         if not complete:
             incomplete.append("memory_units")
             next_offset = nxt
@@ -303,9 +312,12 @@ def build_coverage(*, terms: list[str], categories: list[str], semantic_returned
         "channels": channels,
         "channels_incomplete": incomplete,
         "semantic": {"returned": semantic_returned, "discovered": semantic_discovered},
-        "superseded_hidden": (not include_superseded),
+        "superseded_hidden": (not include_superseded) and not supersede_error,
+        **({"superseded_status": "unknown"} if supersede_error and not include_superseded else {}),
         "note": "total_matched 是对象词在记忆库里的字面命中总数；semantic 只是语义 Top-K，不能单独当作已查全。"
-                "实体清单只列与对象词共现的名称，需要出处时按名称用 find_sources 或 read_source 回读。",
+                "实体清单只列与对象词共现的名称，需要出处时按名称用 find_sources 或 read_source 回读。"
+                + ("取代检查失败：枚举行里可能混有已被取代的旧值（逐行标了\"取代状态未核对\"），"
+                   "用作现行结论前按 id 用 read_source 核对。" if supersede_error else ""),
     }
 
 
@@ -328,6 +340,7 @@ def reconcile_value(question: str, value: dict, *, bank_id: str, include_superse
     categories = entity_categories(question)
     units = entities = None
     units_error = entities_error = None
+    supersede_error = None
     hidden = added = overlap = 0
     rows = list(semantic)
     if terms:
@@ -348,8 +361,8 @@ def reconcile_value(question: str, value: dict, *, bank_id: str, include_superse
         if not include_superseded and items:
             try:
                 gone = (superseded_fn or sql_superseded_ids)([str(i.get("id")) for i in items if i.get("id")])
-            except Exception as error:  # noqa: BLE001
-                units_error = f"supersede_check_failed:{type(error).__name__}"
+            except Exception as error:  # noqa: BLE001 — 不拖垮结果，但不能当作已核对
+                supersede_error = f"supersede_check_failed:{type(error).__name__}"
         consumed = 0
         for item in items:
             uid = str(item.get("id") or "")
@@ -365,6 +378,8 @@ def reconcile_value(question: str, value: dict, *, bank_id: str, include_superse
             day = _day(item.get("effective_at") or item.get("mentioned_at"))
             # 枚举行只给编号、日期与首句（日期已写进 text；时间、类型字段宿主投影后每行多约 50 字，不重复给）
             row = {"id": uid, "text": compact_line(len(rows) + 1, day, item.get("text"), COMPACT_CHARS)}
+            if supersede_error:
+                row["lifecycle"] = [SUPERSEDE_UNKNOWN_NOTE]
             cost = len(row["id"]) + len(row["text"]) + 20
             if used + cost > budget:
                 break
@@ -393,7 +408,7 @@ def reconcile_value(question: str, value: dict, *, bank_id: str, include_superse
         terms=terms, categories=categories, semantic_returned=len(semantic),
         semantic_discovered=value.get("raw_discovered_reference_count"), units=units, units_error=units_error,
         hidden_superseded=hidden, units_added=added, units_overlap=overlap, entities=entities, entities_error=entities_error,
-        include_superseded=include_superseded, page_limit=PAGE_WITH_LIMIT)
+        include_superseded=include_superseded, page_limit=PAGE_WITH_LIMIT, supersede_error=supersede_error)
     value["inventory_reconcile"] = True
     return value
 
