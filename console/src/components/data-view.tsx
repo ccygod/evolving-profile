@@ -1,7 +1,10 @@
 "use client";
 
 import { useState, useEffect, useRef, useMemo, useCallback } from "react";
-import { useTranslations } from "next-intl";
+import { useLocale, useTranslations } from "next-intl";
+import { memoryProvenanceBadges, type ProvenanceBadge } from "@/lib/memory-provenance";
+import { ProvenanceBadges } from "./memory-provenance-badges";
+import { pickText } from "@/lib/ui-text";
 import { client } from "@/lib/api";
 import { useBank } from "@/lib/bank-context";
 import { Button } from "@/components/ui/button";
@@ -51,6 +54,9 @@ import { TagFilterInput } from "./tag-filter-input";
 import { ObservationScopeFilter, ObservationScope } from "./observation-scope-filter";
 import { ScatterChart, Plus, FileText } from "lucide-react";
 
+/** 日期按页面语言显示（<html lang> 由路由写入），不再固定成英文格式。 */
+const pageLocale = () => (typeof document !== "undefined" && document.documentElement.lang) || "en-US";
+
 type FactType = "world" | "experience" | "observation";
 type ViewMode = "graph" | "table" | "timeline" | "constellation";
 
@@ -93,6 +99,8 @@ export function DataView({
   const t = useTranslations("dataView");
   const tAddDoc = useTranslations("addDocument");
   const { currentBank } = useBank();
+  const locale = useLocale();
+  const tx = pickText(locale);
   const [viewMode, setViewMode] = useState<ViewMode>("constellation");
   const [compactMode, setCompactMode] = useState(compact);
   const [data, setData] = useState<any>(null);
@@ -110,6 +118,8 @@ export function DataView({
   // Table view: toggle between live facts (graph-fed) and invalidated facts (archive).
   const [showInvalidated, setShowInvalidated] = useState(false);
   const [invalidatedRows, setInvalidatedRows] = useState<any[]>([]);
+  // 表格行的来源与生命周期标签：图接口的行不带元数据，表格视图下再按同样条件取一次列表接口，按 id 对上。
+  const [provenanceById, setProvenanceById] = useState<Record<string, ProvenanceBadge[]>>({});
   const itemsPerPage = 100;
 
   // Fetch limit state - how many memories to load from the API
@@ -136,6 +146,10 @@ export function DataView({
   const [showLabels, setShowLabels] = useState(true);
   const [maxNodes, setMaxNodes] = useState<number | undefined>(undefined);
   const [showControlPanel, setShowControlPanel] = useState(true);
+  // 窄屏（侧栏 + 右侧面板会把星座图挤到很窄）默认收起右侧面板，点边上的箭头可再展开。
+  useEffect(() => {
+    if (typeof window !== "undefined" && window.innerWidth < 1200) setShowControlPanel(false);
+  }, []);
   const [visibleLinkTypes, setVisibleLinkTypes] = useState<Set<string>>(
     new Set(["semantic", "temporal", "entity", "causal"])
   );
@@ -223,6 +237,31 @@ export function DataView({
       loadInvalidated();
     }
   }, [showInvalidated, viewMode, loadInvalidated]);
+
+  useEffect(() => {
+    const rows: Array<{ id: string }> = data?.table_rows ?? [];
+    if (viewMode !== "table" || showInvalidated || !currentBank || !rows.length) return;
+    let alive = true;
+    client
+      .listMemories(currentBank, { type: factType, limit: rows.length, q: searchQuery || undefined, documentId })
+      .then((resp: any) => {
+        if (!alive) return;
+        const map: Record<string, ProvenanceBadge[]> = {};
+        for (const item of resp?.items ?? []) {
+          const badges = memoryProvenanceBadges(item, tx);
+          if (badges.length) map[item.id] = badges;
+        }
+        setProvenanceById(map);
+      })
+      .catch(() => {
+        if (alive) setProvenanceById({});
+      });
+    return () => {
+      alive = false;
+    };
+    // tx 随 locale 变化；data 变化即重新对齐
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [viewMode, showInvalidated, currentBank, factType, data, documentId, locale]);
 
   // Table rows: live rows are graph-fed (filtered server-side); invalidated rows
   // come from the archive via list.
@@ -725,7 +764,7 @@ export function DataView({
               <div className="flex items-center gap-2 bg-muted rounded-lg p-1">
                 <button
                   onClick={() => setViewMode("constellation")}
-                  className={`px-3 py-1.5 rounded-md text-sm font-medium transition-all flex items-center gap-1.5 ${
+                  className={`px-3 py-1.5 rounded-md text-sm font-medium whitespace-nowrap transition-all flex items-center gap-1.5 ${
                     viewMode === "constellation"
                       ? "bg-background text-foreground shadow-sm"
                       : "text-muted-foreground hover:text-foreground"
@@ -736,7 +775,7 @@ export function DataView({
                 </button>
                 <button
                   onClick={() => setViewMode("graph")}
-                  className={`px-3 py-1.5 rounded-md text-sm font-medium transition-all flex items-center gap-1.5 ${
+                  className={`px-3 py-1.5 rounded-md text-sm font-medium whitespace-nowrap transition-all flex items-center gap-1.5 ${
                     viewMode === "graph"
                       ? "bg-background text-foreground shadow-sm"
                       : "text-muted-foreground hover:text-foreground"
@@ -747,7 +786,7 @@ export function DataView({
                 </button>
                 <button
                   onClick={() => setViewMode("table")}
-                  className={`px-3 py-1.5 rounded-md text-sm font-medium transition-all flex items-center gap-1.5 ${
+                  className={`px-3 py-1.5 rounded-md text-sm font-medium whitespace-nowrap transition-all flex items-center gap-1.5 ${
                     viewMode === "table"
                       ? "bg-background text-foreground shadow-sm"
                       : "text-muted-foreground hover:text-foreground"
@@ -758,7 +797,7 @@ export function DataView({
                 </button>
                 <button
                   onClick={() => setViewMode("timeline")}
-                  className={`px-3 py-1.5 rounded-md text-sm font-medium transition-all flex items-center gap-1.5 ${
+                  className={`px-3 py-1.5 rounded-md text-sm font-medium whitespace-nowrap transition-all flex items-center gap-1.5 ${
                     viewMode === "timeline"
                       ? "bg-background text-foreground shadow-sm"
                       : "text-muted-foreground hover:text-foreground"
@@ -1243,14 +1282,14 @@ export function DataView({
                             <TableBody>
                               {paginatedRows.map((row: any, idx: number) => {
                                 const occurredDisplay = row.occurred_start
-                                  ? new Date(row.occurred_start).toLocaleDateString("en-US", {
+                                  ? new Date(row.occurred_start).toLocaleDateString(locale, {
                                       month: "short",
                                       day: "numeric",
                                       year: "numeric",
                                     })
                                   : null;
                                 const mentionedDisplay = row.mentioned_at
-                                  ? new Date(row.mentioned_at).toLocaleDateString("en-US", {
+                                  ? new Date(row.mentioned_at).toLocaleDateString(locale, {
                                       month: "short",
                                       day: "numeric",
                                       year: "numeric",
@@ -1272,6 +1311,12 @@ export function DataView({
                                           {row.context}
                                         </div>
                                       )}
+                                      <ProvenanceBadges
+                                        badges={showInvalidated ? memoryProvenanceBadges(row, tx) : (provenanceById[row.id] ?? [])}
+                                        size="xs"
+                                        className="mt-1"
+                                        testId="memory-row-provenance"
+                                      />
                                     </TableCell>
                                     <TableCell className="py-2">
                                       {row.entities ? (
@@ -1305,7 +1350,7 @@ export function DataView({
                                             .map((tag: string, i: number) => (
                                               <span
                                                 key={i}
-                                                className="text-[10px] px-1.5 py-0.5 rounded-md bg-amber-500/10 text-amber-700 border border-amber-500/20 font-medium font-mono"
+                                                className="text-[10px] px-1.5 py-0.5 rounded-md bg-amber-500/10 text-amber-700 dark:text-amber-300 border border-amber-500/20 font-medium font-mono"
                                               >
                                                 #{tag}
                                               </span>
@@ -1501,13 +1546,13 @@ function TimelineView({
         case "year":
           return key;
         case "month":
-          return date.toLocaleDateString("en-US", { year: "numeric", month: "short" });
+          return date.toLocaleDateString(pageLocale(), { year: "numeric", month: "short" });
         case "week":
           const endOfWeek = new Date(date);
           endOfWeek.setDate(date.getDate() + 6);
-          return `${date.toLocaleDateString("en-US", { month: "short", day: "numeric" })} - ${endOfWeek.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })}`;
+          return `${date.toLocaleDateString(pageLocale(), { month: "short", day: "numeric" })} - ${endOfWeek.toLocaleDateString(pageLocale(), { month: "short", day: "numeric", year: "numeric" })}`;
         case "day":
-          return date.toLocaleDateString("en-US", {
+          return date.toLocaleDateString(pageLocale(), {
             weekday: "short",
             month: "short",
             day: "numeric",
@@ -1593,7 +1638,7 @@ function TimelineView({
 
   const formatDateTime = (dateStr: string) => {
     const date = new Date(dateStr);
-    const dateFormatted = date.toLocaleDateString("en-US", { month: "short", day: "numeric" });
+    const dateFormatted = date.toLocaleDateString(pageLocale(), { month: "short", day: "numeric" });
     const timeFormatted = date.toLocaleTimeString("en-US", {
       hour: "2-digit",
       minute: "2-digit",
@@ -1621,8 +1666,8 @@ function TimelineView({
               ` ${t("timelineWithoutDates", { count: itemsWithoutDates.length })}`}
             {dateRange && (
               <span className="ml-2 text-foreground">
-                ({dateRange.first.toLocaleDateString("en-US", { month: "short", year: "numeric" })}{" "}
-                → {dateRange.last.toLocaleDateString("en-US", { month: "short", year: "numeric" })})
+                ({dateRange.first.toLocaleDateString(pageLocale(), { month: "short", year: "numeric" })}{" "}
+                → {dateRange.last.toLocaleDateString(pageLocale(), { month: "short", year: "numeric" })})
               </span>
             )}
           </div>

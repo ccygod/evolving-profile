@@ -23,6 +23,8 @@ import { ActionButton } from "@/components/ui/action-button";
 import { ObservationHistoryView, type HistoryEntry } from "@/components/observation-history-view";
 import { InvalidateMemoryDialog } from "@/components/invalidate-memory-dialog";
 import { memoryProvenanceBadges } from "@/lib/memory-provenance";
+import { ProvenanceBadges } from "@/components/memory-provenance-badges";
+import { useTx } from "@/lib/ui-text";
 import { EditMemoryForm, type EditMemoryFields } from "@/components/edit-memory-form";
 
 interface SourceMemory {
@@ -58,27 +60,10 @@ interface MemoryDetail {
   source_memories?: SourceMemory[];
 }
 
-const BADGE_TONES: Record<string, string> = {
-  neutral: "bg-muted text-foreground",
-  info: "bg-sky-500/10 text-sky-700 dark:text-sky-300",
-  warn: "bg-amber-500/10 text-amber-700 dark:text-amber-400",
-  muted: "bg-muted text-muted-foreground",
-};
-
 /** 来源等级、宿主压缩摘要、已被取代 / 冲突（两条都保留）等标签；数据来自记忆元数据。 */
 function MemoryProvenanceRow({ memory }: { memory: MemoryDetail }) {
-  const badges = memoryProvenanceBadges(memory);
-  if (!badges.length) return null;
-  return (
-    <div className="mt-2 flex flex-wrap gap-1.5" data-testid="memory-provenance" data-i18n-ignore="true">
-      {badges.map((badge) => (
-        <span key={badge.key} title={badge.hint} data-badge={badge.key}
-          className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${BADGE_TONES[badge.tone] ?? BADGE_TONES.neutral}`}>
-          {badge.label}
-        </span>
-      ))}
-    </div>
-  );
+  const tx = useTx();
+  return <ProvenanceBadges badges={memoryProvenanceBadges(memory, tx)} className="mt-2 gap-1.5" />;
 }
 
 interface MemoryDetailModalProps {

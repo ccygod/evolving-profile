@@ -27,7 +27,7 @@ export function LanguageSwitcher() {
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <Button variant="ghost" size="icon" title={t("changeLanguage")}>
+        <Button variant="ghost" size="icon" title={t("changeLanguage")} aria-label={t("changeLanguage")}>
           <Globe className="h-4 w-4" />
         </Button>
       </DropdownMenuTrigger>

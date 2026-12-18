@@ -409,13 +409,13 @@ export default function BankPage() {
                     }
                     <button
                       onClick={() => handleBankConfigTabChange("memory")}
-                      className={`relative whitespace-nowrap px-3 py-3 text-sm font-semibold ${bankConfigTab === "memory" ? "text-primary" : "text-muted-foreground hover:text-foreground"}`}
+                      className={`relative whitespace-nowrap px-3 py-3 text-sm font-semibold transition-colors sm:px-6 ${bankConfigTab === "memory" ? "text-primary after:absolute after:inset-x-0 after:bottom-0 after:h-0.5 after:bg-primary" : "text-muted-foreground hover:text-foreground"}`}
                     >
                       {locale.startsWith("zh") ? inlineUiText("EP 记忆") : "EP Memory"}
                     </button>
                     <button
                       onClick={() => handleBankConfigTabChange("models")}
-                      className={`relative whitespace-nowrap px-3 py-3 text-sm font-semibold ${bankConfigTab === "models" ? "text-primary" : "text-muted-foreground hover:text-foreground"}`}
+                      className={`relative whitespace-nowrap px-3 py-3 text-sm font-semibold transition-colors sm:px-6 ${bankConfigTab === "models" ? "text-primary after:absolute after:inset-x-0 after:bottom-0 after:h-0.5 after:bg-primary" : "text-muted-foreground hover:text-foreground"}`}
                     >
                       {locale.startsWith("zh")
                         ? inlineUiText("检索与判断模型")
@@ -423,13 +423,13 @@ export default function BankPage() {
                     </button>
                     <button
                       onClick={() => handleBankConfigTabChange("rag")}
-                      className={`relative whitespace-nowrap px-3 py-3 text-sm font-semibold ${bankConfigTab === "rag" ? "text-primary" : "text-muted-foreground hover:text-foreground"}`}
+                      className={`relative whitespace-nowrap px-3 py-3 text-sm font-semibold transition-colors sm:px-6 ${bankConfigTab === "rag" ? "text-primary after:absolute after:inset-x-0 after:bottom-0 after:h-0.5 after:bg-primary" : "text-muted-foreground hover:text-foreground"}`}
                     >
                       {locale.startsWith("zh") ? inlineUiText("外部 RAG") : "External RAG"}
                     </button>
                     <button
                       onClick={() => handleBankConfigTabChange("providers")}
-                      className={`relative whitespace-nowrap px-3 py-3 text-sm font-semibold ${bankConfigTab === "providers" ? "text-primary" : "text-muted-foreground hover:text-foreground"}`}
+                      className={`relative whitespace-nowrap px-3 py-3 text-sm font-semibold transition-colors sm:px-6 ${bankConfigTab === "providers" ? "text-primary after:absolute after:inset-x-0 after:bottom-0 after:h-0.5 after:bg-primary" : "text-muted-foreground hover:text-foreground"}`}
                     >
                       {locale.startsWith("zh")
                         ? inlineUiText("主供应商与备用供应商")
@@ -437,19 +437,19 @@ export default function BankPage() {
                     </button>
                     <button
                       onClick={() => handleBankConfigTabChange("host-integrations")}
-                      className={`relative whitespace-nowrap px-3 py-3 text-sm font-semibold ${bankConfigTab === "host-integrations" ? "text-primary" : "text-muted-foreground hover:text-foreground"}`}
+                      className={`relative whitespace-nowrap px-3 py-3 text-sm font-semibold transition-colors sm:px-6 ${bankConfigTab === "host-integrations" ? "text-primary after:absolute after:inset-x-0 after:bottom-0 after:h-0.5 after:bg-primary" : "text-muted-foreground hover:text-foreground"}`}
                     >
                       {tHosts("title")}
                     </button>
                     <button
                       onClick={() => handleBankConfigTabChange("scenario")}
-                      className={`relative whitespace-nowrap px-3 py-3 text-sm font-semibold ${bankConfigTab === "scenario" ? "text-primary" : "text-muted-foreground hover:text-foreground"}`}
+                      className={`relative whitespace-nowrap px-3 py-3 text-sm font-semibold transition-colors sm:px-6 ${bankConfigTab === "scenario" ? "text-primary after:absolute after:inset-x-0 after:bottom-0 after:h-0.5 after:bg-primary" : "text-muted-foreground hover:text-foreground"}`}
                     >
                       {locale.startsWith("zh") ? inlineUiText("情景摘要") : "Scenario summaries"}
                     </button>
                     <button
                       onClick={() => handleBankConfigTabChange("backup")}
-                      className={`relative whitespace-nowrap px-3 py-3 text-sm font-semibold ${bankConfigTab === "backup" ? "text-primary" : "text-muted-foreground hover:text-foreground"}`}
+                      className={`relative whitespace-nowrap px-3 py-3 text-sm font-semibold transition-colors sm:px-6 ${bankConfigTab === "backup" ? "text-primary after:absolute after:inset-x-0 after:bottom-0 after:h-0.5 after:bg-primary" : "text-muted-foreground hover:text-foreground"}`}
                     >
                       {locale.startsWith("zh") ? inlineUiText("备份") : "Backup"}
                     </button>
