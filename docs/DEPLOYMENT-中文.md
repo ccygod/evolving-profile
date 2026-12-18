@@ -438,6 +438,19 @@ EP 统一按 Asia/Shanghai 计日（"今天/本周"、预算日切、注入模�
    MCP 适配器按代码指纹热重载（进程启动时间不变，重载记在 `audit/mcp-adapter-reloads.jsonl`），所以分开判断：指纹范围内的代码是"待热重载"，不用操作；指纹范围外的代码、启动脚本与环境文件（原地重载保留环境）、工具清单相关文件（宿主只在连接时取一次工具清单）要等宿主重连才会生效。
 3. `GET /api/ep7/handoff` 显示最近几张交接卡，数据来自 `audit/handoff-card-receipts.jsonl`：每张卡一行元数据（时间、会话 id 哈希、宿主、来源、各栏条数与字符数、正文哈希）。`EVOLVING_PROFILE_HANDOFF_RECEIPT=0` 停止落盘；`EVOLVING_PROFILE_HANDOFF_RECEIPT_BODY=1` 才额外存卡片正文（默认关）。压缩过之后列表仍为空，说明宿主适配器跑的还是没有回执功能的旧代码。
 4. `GET /api/ep7/overview` 里的 `budget_alert`：出错占今日用量超过两成（按词元；出错调用不记词元时按调用数）时为 warn；最近一小时日志出现供应商欠费类错误（`insufficient_user_quota`、`Arrearage`）或连续 3 次以上 403 时为 critical（403 为 warn）。对象里给出原因、最早出现时间与受影响的调用方；日志只读尾部。
+5. 部署后哪些进程还要重启：常驻服务用 `launchctl kickstart -k` 加载新代码；MCP 适配器按指纹热重载指纹内的代码，启动脚本、环境文件与工具清单的改动才需要宿主重连。账本桥接（`v6.ledger_bank_bridge`）由守护进程每个周期另起一个新子进程运行，所以它的修复在下一个周期自动生效，不用重启守护进程；只有守护进程自己的代码才需要重启守护进程。
+
+### 打开查询改写
+
+要在 API 环境文件里加三行才会生效：`EVOLVING_PROFILE_API_RECALL_QUERY_REWRITE=true`、`EVOLVING_PROFILE_API_RECALL_QUERY_REWRITE_DAILY_CALLS=<上限>`、`EVOLVING_PROFILE_API_RECALL_QUERY_REWRITE_EXPECTED_SECONDS=<秒数>`，然后重启 API。它是"全局开关加请求选入"：主动检索（`user_recall`、`user_research`、`ep_find`）经 MCP 适配器带上 `allow_query_rewrite=true` 与 30 秒预算，所以更新前启动的适配器进程不带这个字段，等于不改写；钩子侧注入永远不带。验证：经 `user_recall` 问一个含糊的问题，看 API 回包里的 `signals.query_rewrite.triggered`；钩子注入的召回只会出现 `not_opted_in`。回退：删掉这三行（或把开关设为 false）并重启 API；客户端设 `EP_RECALL_ALLOW_QUERY_REWRITE=0` 可以不选入。
+
+### 知识库自动复盘
+
+文件装好后默认就开（知识平面配置里的 `auto_reflect.enabled`），不用重启、也不新增定时任务：控制台角标轮询、检索前的新鲜度检查与每晚刷新都会检查门槛，到点在后台起一个脱离父进程的进程。运行设置的供应商链里至少要有两个可用模型。常用命令（在 `host-adapter/` 下）：`kb-auto-reflect.py models`（看会用哪个起草、哪个互审）、`kb-auto-reflect.py run --dry-run`（起草加互审并打印补丁，不写入；会花词元）、`kb-auto-reflect.py run --force --trigger manual`（立刻真跑一次）、`kb-auto-reflect.py status`。结果在控制台「飞轮与元认知 → 自动复盘记录」，每批和每次结案各有撤销按钮（7 天）。关掉它：知识平面配置写 `"auto_reflect": {"enabled": false}`。要看到新页面需要重新构建并替换控制台；Python 侧改动在下次起进程时加载。
+
+### 替换控制台构建
+
+控制台构建按编号并排放在运行目录下的发布目录里。切换：把控制台 LaunchAgent 的 `WorkingDirectory` 改成新目录里的 `standalone` 文件夹（启动参数是相对的 `server.js`），再把这个 agent 卸载并重新加载，用 `/api/version` 确认；回退就改回上一个目录再来一遍。
 
 ## 工具入口切换
 

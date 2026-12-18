@@ -330,6 +330,10 @@ python3 host-adapter/mechanism-registry.py check     # 找"有开关没登记 / 
 | `admissionContractMode`（`recall.py` 读的配置键） | `shadow` | 候选准入契约：`legacy`、`shadow`（只记录不生效）、`enforce` | `legacy` |
 | `max_candidates`（`guidance_entry.py`） | 6 | 注入给出的偏好候选上限（上限 20） | 调大 |
 | `defaults.recall_policy.advanced.adaptive_enabled`（`config/recall-policy.json`） | true | 结果为空或太窄时，给出允许的放宽检索路径提示 | `false` |
+| `EVOLVING_PROFILE_BANK_ID` | 未设 | host-adapter、控制器与盘点通道使用的主库编号。解析顺序：本变量，其次 `EVOLVING_PROFILE_GUIDANCE_CONFIG` 指向文件里的 `bank_id`，再其次状态目录下 `guidance-v1/guidance-v1.json` 的 `bank_id`。都没有时，需要主库的工具调用报明确错误，不再使用默认值（知识库引用核查沿用的旧 `DEFAULT_BANK` 语义不变） | 显式设置，或提供 guidance 配置 |
+| `EVOLVING_PROFILE_GUIDANCE_CONFIG` | 未设（= 状态目录下 `guidance-v1/guidance-v1.json`） | 没设 `EVOLVING_PROFILE_BANK_ID` 时，从这个 guidance 配置文件里读 `bank_id` | — |
+| `EP_SCAN_PERSONAL_BANK`（`scripts/scan-release-secrets.py`） | 未设（= 按适配器的方式去读） | 发版扫描在仓库里查找的主库编号；没设时扫描自己从状态目录读，并另外标出"名字-memory-…-日期"形的通用库编号。读不到编号时打印"未检查个人库编号"，`release-check.py` 记警告 | — |
+| `EVOLVING_PROFILE_API_RECALL_QUERY_REWRITE`、`..._DAILY_CALLS`、`..._EXPECTED_SECONDS` | 关、300、5 | 让查询改写在线上生效的三行 API 环境文件配置（语义见上面第 3 节）：全局开关、按进程计的每日调用上限、时限保护预留的额外秒数。只有主动检索选入，钩子侧注入永远不改写。预计秒数建议设成你在被触发的题上实测的额外耗时（默认值在机器忙时略乐观）。要重启 API 才读到 | 删掉这几行或把开关设为 false，再重启 API |
 
 回执轨迹、登记表条目统计的口径：登记表条目数按 `host-adapter/mechanism-registry.py list --json` 的条数算；"带下线条件"指有到期日（`model_workaround` 类的 90 天复验），不等于有关闭开关。
 
