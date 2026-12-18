@@ -191,13 +191,13 @@ def sql_units_page(bank_id: str, terms: list[str], *, offset: int = 0, limit: in
     只跑这一个分区：整支工具要多扫工作台账与摘要，单次 6–17 秒，盘点包装里放不起。offset 与整支工具逐条一致，
     所以 coverage.next_offset 可直接交给 ep_exhaustive_search 翻页。已取代的行在这里不剔除（剔除在合并时做，计数不乱）。"""
     try:
-        from .exhaustive_query import _keyword_clause  # type: ignore
+        from .exhaustive_query import _keyword_clause, MU_TIME_COLS, mu_order_by  # type: ignore
     except ImportError:
-        from exhaustive_query import _keyword_clause  # type: ignore
+        from exhaustive_query import _keyword_clause, MU_TIME_COLS, mu_order_by  # type: ignore
     kw_sql, kw_params = _keyword_clause(["mu.text", "mu.context"], terms, cjk_vector_col="mu.search_vector_cjk_v1", match_mode=match_mode)
     where = "mu.bank_id = %s" + (" AND " + kw_sql if kw_sql else "")
     params: list[Any] = [bank_id, *kw_params]
-    time_col = "COALESCE(mu.event_date, mu.occurred_start, mu.mentioned_at, mu.created_at)"
+    time_col = MU_TIME_COLS["either"]
     limit = max(1, min(int(limit), 200))
     offset = max(0, int(offset))
     conn = _connect()
@@ -208,7 +208,7 @@ def sql_units_page(bank_id: str, terms: list[str], *, offset: int = 0, limit: in
             cur.execute(
                 f"SELECT mu.id::text, mu.fact_type, ({time_col} AT TIME ZONE 'Asia/Shanghai')::text, "
                 f"(mu.mentioned_at AT TIME ZONE 'Asia/Shanghai')::text, LEFT(mu.text, %s) "
-                f"FROM public.memory_units mu WHERE {where} ORDER BY {time_col} DESC NULLS LAST LIMIT %s OFFSET %s",
+                f"FROM public.memory_units mu WHERE {where} ORDER BY {mu_order_by(time_col)} LIMIT %s OFFSET %s",
                 [_ITEM_TEXT] + params + [limit, offset])
             items = [{"id": r[0], "fact_type": r[1], "effective_at": r[2], "mentioned_at": r[3], "text": r[4]} for r in cur.fetchall()]
     finally:

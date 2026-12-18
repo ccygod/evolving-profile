@@ -171,6 +171,20 @@ def _keyword_clause(columns: list[str], keywords: list[str], *, cjk_vector_col: 
     return "(" + joiner.join(parts) + ")", params
 
 
+# memory_units 分区的时间列与排序：ep_exhaustive_search 与盘点通道（inventory_reconcile.sql_units_page）共用，
+# 两边同一匹配子句、同一排序，盘点 coverage.next_offset 可直接交给 ep_exhaustive_search 续读。
+MU_TIME_COLS = {
+    "occurred": "COALESCE(mu.occurred_start, mu.event_date)",
+    "mentioned": "mu.mentioned_at",
+    "either": "COALESCE(mu.event_date, mu.occurred_start, mu.mentioned_at, mu.created_at)",
+}
+
+
+def mu_order_by(time_col: str) -> str:
+    """时间倒序加唯一次排序键 mu.id：同一时间值的多行（主库约一半的行共享时间值）在翻页时顺序确定，不漏不重。"""
+    return f"{time_col} DESC NULLS LAST, mu.id"
+
+
 def _has_table(cur, schema: str, table: str) -> bool:
     cur.execute(
         "SELECT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema=%s AND table_name=%s)",
@@ -359,7 +373,7 @@ def exhaustive_search(
             FROM ep_events.work_ledger w
             {wl_join}
             WHERE {wl_cond}
-            ORDER BY w.started_at DESC NULLS LAST, w.turn_seq DESC
+            ORDER BY w.started_at DESC NULLS LAST, w.turn_seq DESC, w.host, w.session_id
             LIMIT %s OFFSET %s
             """,
             [_ITEM_TEXT, _ITEM_TEXT] + wl_params + [wl_items_sql_limit, offset],
@@ -379,11 +393,7 @@ def exhaustive_search(
         ]
 
         # 2. Exhaustive scan on public.memory_units (with idx_memory_units_cjk_v1 + optional entity_category)
-        time_col = {
-            "occurred": "COALESCE(mu.occurred_start, mu.event_date)",
-            "mentioned": "mu.mentioned_at",
-            "either": "COALESCE(mu.event_date, mu.occurred_start, mu.mentioned_at, mu.created_at)",
-        }[time_mode]
+        time_col = MU_TIME_COLS[time_mode]
 
         _TEST_BANK_REGEX = r"^(test[_-]|pool-test-|md-|maint-|mmcron-|mmscope-|recon-|wh-retain-)"
         if bank_id and not include_all_banks:
@@ -467,7 +477,7 @@ def exhaustive_search(
                    mu.bank_id
             FROM public.memory_units mu
             WHERE {mu_cond}
-            ORDER BY {time_col} DESC NULLS LAST
+            ORDER BY {mu_order_by(time_col)}
             LIMIT %s OFFSET %s
             """,
             [_ITEM_TEXT] + mu_params + [limit if "memory_units" in wanted else 0, offset],
@@ -526,7 +536,7 @@ def exhaustive_search(
                        project_keys
                 FROM ep_events.summaries
                 WHERE {' AND '.join(sm_where)}
-                ORDER BY period_end DESC NULLS LAST
+                ORDER BY period_end DESC NULLS LAST, level, key
                 LIMIT %s OFFSET %s
                 """,
                 sm_params + [limit if "summaries" in wanted else 0, offset],
@@ -578,7 +588,7 @@ def exhaustive_search(
                        (mentioned_at AT TIME ZONE 'Asia/Shanghai')::text
                 FROM ep_events.artifacts
                 WHERE {' AND '.join(art_where)}
-                ORDER BY mentioned_at DESC NULLS LAST
+                ORDER BY mentioned_at DESC NULLS LAST, id
                 LIMIT %s OFFSET %s
                 """,
                 art_params + [limit if "artifacts" in wanted else 0, offset],
