@@ -35,9 +35,11 @@ describe("ui-text helpers", () => {
     expect(formatCount(undefined)).toBe("—");
   });
 
-  it("formats ISO time as YYYY-MM-DD HH:mm and leaves unparsable values alone", () => {
-    expect(formatDateTime("2026-12-18T03:13:00")).toBe("2026-12-18 03:13");
-    expect(formatDateTime("2026-12-18T03:13:09", true)).toBe("2026-12-18 03:13:09");
+  it("formats ISO time as Shanghai YYYY-MM-DD HH:mm and leaves unparsable values alone", () => {
+    expect(formatDateTime("2026-12-18T03:13:00+08:00")).toBe("2026-12-18 03:13");
+    expect(formatDateTime("2026-12-17T19:13:09Z", true)).toBe("2026-12-18 03:13:09");
+    // 没带时区的串按 UTC 理解，和接口约定一致
+    expect(formatDateTime("2026-12-18T03:13:00")).toBe("2026-12-18 11:13");
     expect(formatDateTime("not a date")).toBe("not a date");
     expect(formatDateTime(null)).toBe("—");
   });

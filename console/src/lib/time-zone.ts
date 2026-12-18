@@ -11,7 +11,9 @@ type DateInput = string | number | Date | null | undefined;
 
 export function toEpDate(value: DateInput): Date | null {
   if (value == null || value === "") return null;
-  const date = value instanceof Date ? value : new Date(value);
+  // 没带时区的 ISO 串按 UTC 理解（接口约定；浏览器默认会把它当成本地时间，在非东八区会错位）。
+  const raw = typeof value === "string" && /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(:\d{2}(\.\d+)?)?$/.test(value.trim()) ? `${value.trim().replace(" ", "T")}Z` : value;
+  const date = raw instanceof Date ? raw : new Date(raw);
   return Number.isNaN(date.getTime()) ? null : date;
 }
 

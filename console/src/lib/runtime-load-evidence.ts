@@ -4,6 +4,17 @@ export function summarizeRuntimeLoad(input:any,now=Date.now()) {
  const disk=digest(input?.installed_mcp_sha256)?input.installed_mcp_sha256:null;
  const consoleDisk=typeof input?.console_disk_build_id==='string'?input.console_disk_build_id:null;
  const events:any[]=[];const seen=new Set<string>();
+ // 另算一份"任何绑定状态的 MCP 调用"：宿主绑定没证实（unattested）的调用不能算作"已绑定回复"，
+ // 但它们确实说明适配器进程在跑、跑的是哪一版。只当活动线索展示，不影响上面的判定。
+ const activitySeen=new Set<string>();const activity:Array<{at:string,hash:string}>=[];
+ for(const e of Array.isArray(input?.events)?input.events:[]) {
+  const at=Date.parse(e?.at);const id=e?.tool_call_id;
+  if(!digest(e?.adapter_build_sha256)||!Number.isFinite(at)||at>now+5000||typeof id!=='string'||!id||activitySeen.has(id))continue;
+  activitySeen.add(id);activity.push({at:e.at,hash:e.adapter_build_sha256});
+ }
+ const recentActivity=activity.filter(e=>now-Date.parse(e.at)<=15*60*1000);
+ const activityHashes=new Set(recentActivity.map(e=>e.hash));
+ const latestActivity=activity.reduce<string|null>((best,e)=>!best||Date.parse(e.at)>Date.parse(best)?e.at:best,null);
  for(const e of Array.isArray(input?.events)?input.events:[]) {
   const at=Date.parse(e?.at);
   if(!digest(e?.adapter_build_sha256)||!Number.isFinite(at)||at>now+5000||e.binding_state!=='prompt_bound'
@@ -28,6 +39,8 @@ export function summarizeRuntimeLoad(input:any,now=Date.now()) {
    console_disk_build_id:typeof input?.console_disk_build_id==='string'?input.console_disk_build_id:null,
    console_running_build_status:consoleRunning,console_running_build_id:probe?.build_id || null,
    console_runtime_probe_at:probe?.at || null,console_client_build_status:'not_measured',
+   recent_activity_count:recentActivity.length,latest_activity_at:latestActivity,
+   recent_activity_matches_disk:!disk||!recentActivity.length?null:activityHashes.size===1&&activityHashes.has(disk),
    mcp_status,mcp_activity_state,observed_reply_count:recent.length,latest_observation_at:events[0]?.at || null,
    observations:events.slice(0,8),configuration_applied:'not_measured',all_connections_verified:false};
 }
