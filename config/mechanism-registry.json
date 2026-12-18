@@ -3044,6 +3044,44 @@
         "effect_of_flipping": "关掉后同文副本各占一条",
         "note": "钩子注入与主动检索两侧都生效"
       }
+    },
+    {
+      "id": "llm_fallback_breaker",
+      "name": "备用模型成员熔断与地址筛查",
+      "category": "模型调用",
+      "locations": [
+        {
+          "file": "api/evolving_profile_api/engine/multi_llm.py",
+          "symbol": "_FallbackBreaker"
+        },
+        {
+          "file": "api/evolving_profile_api/engine/multi_llm.py",
+          "symbol": "endpoint_problem"
+        }
+      ],
+      "does": "备用模型成员地址明显是网页时启动即停用并写错误日志；连续失败三次的备用成员暂停一段时间（逐次翻倍，到期放一次探测），主模型永不受限",
+      "compensates": "填错地址或失效的备用成员每次被轮到都先失败一次再换下一个，白耗一次往返且只留一行警告",
+      "kind": "resource_limit",
+      "judgement": "限制",
+      "switch": {
+        "type": "env",
+        "key": "EVOLVING_PROFILE_API_LLM_FALLBACK_BREAKER_FAILURES",
+        "off": "0"
+      },
+      "default_on_tiers": [
+        "strong",
+        "medium",
+        "weak"
+      ],
+      "tier_note": "与宿主模型无关，作用于 API 侧供应商链",
+      "origin": "运维体检 2026-12-18",
+      "last_verified": "2026-12-18",
+      "verified_basis": "单元测试",
+      "wiring": {
+        "status": "wired",
+        "effect_of_flipping": "设 0 后备用成员每次轮到都会被尝试，与此前行为相同",
+        "note": "地址筛查在启动时只写日志并跳过该成员，随开关一并关闭需另行改配置"
+      }
     }
   ]
 }
