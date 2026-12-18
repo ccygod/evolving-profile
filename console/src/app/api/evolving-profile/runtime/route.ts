@@ -14,6 +14,7 @@ import { normalizeJevJudge } from "@/lib/jev-provider";
 import { parseModelEnvironment, resolveEffectiveEmbedding, maskRetrievalModels } from "@/lib/retrieval-model-identity";
 import {normalizeCoverageSettings} from "@/lib/scenario-coverage";
 import {readRuntimeLoadEvidence,writeConsoleRuntimeProbe} from "@/lib/runtime-load-evidence.server";
+import { resolveHostSourceRoot } from "@/lib/host-source-root";
 
 const ENV_PATH = EP_API_ENV;
 const PROFILE_PATH = epStatePath("codex.json");
@@ -85,7 +86,8 @@ async function serviceState(url: string) {
 
 async function readHostCatalog() {
   try {
-    const sourceRoot = process.env.EVOLVING_PROFILE_HOST_SOURCE_ROOT ?? path.resolve(process.cwd(), "..");
+    const sourceRoot = resolveHostSourceRoot("registry").root;
+    if (!sourceRoot) return { revision: null, profiles: [], status: "source_missing" as const };
     const registry = JSON.parse(await readFile(path.join(sourceRoot, "config", "host-integrations.v1.json"), "utf8"));
     const profiles = Array.isArray(registry?.profiles) ? registry.profiles.map((profile: any) => ({
       id: String(profile.id),
@@ -94,9 +96,9 @@ async function readHostCatalog() {
       transports: profile.transports ?? [],
       source_parser: profile.source_parser ?? null,
     })) : [];
-    return { revision: registry?.revision ?? null, profiles };
+    return { revision: registry?.revision ?? null, profiles, status: "ready" as const };
   } catch {
-    return { revision: null, profiles: [] };
+    return { revision: null, profiles: [], status: "unreadable" as const };
   }
 }
 
@@ -252,9 +254,10 @@ export async function GET(request?: Request) {
       hosts: hostCatalog.profiles.map((profile: any) => profile.labels?.["zh-CN"] ?? profile.labels?.en ?? profile.id),
       profiles: hostCatalog.profiles,
       revision: hostCatalog.revision,
+      catalogStatus: hostCatalog.status,
       hookStages: ["SessionStart", "UserPromptSubmit", "PostToolUse", "PreCompact", "Stop"],
       mcpServer: "evolving-profile-controller-mcp",
-      entry: "get_preference",
+      entry: "user_preference",
     },
     behavior: {
       guidance: "入口指导检查只选择已有多维度偏好与融合心智模型，不创建长期模型。",

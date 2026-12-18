@@ -1218,7 +1218,9 @@ function RuntimeOverview({ state }: { state: any }) {
             <Route className="h-4 w-4" />
             {inlineUiText("宿主接入")}
           </div>
-          <p className="mt-3 text-xs">{state.hostIntegration.hosts.join(" · ")}</p>
+          {(state.hostIntegration?.hosts ?? []).length > 0
+            ? <p className="mt-3 text-xs">{state.hostIntegration.hosts.join(" · ")}</p>
+            : <p role="status" className="mt-3 text-xs text-amber-700 dark:text-amber-300">{inlineUiText("宿主清单未读取到（注册表文件缺失或无法解析），不代表没有接入的宿主。")}</p>}
           <p className="mt-2 text-xs text-muted-foreground">
             {inlineUiText("入口：")}
             {state.hostIntegration.entry} · MCP：{state.hostIntegration.mcpServer}

@@ -2,6 +2,7 @@ import {open,readFile,stat,mkdir,writeFile} from 'node:fs/promises';
 import {createHash} from 'node:crypto';
 import path from 'node:path';
 import {summarizeRuntimeLoad} from './runtime-load-evidence';
+import {resolveHostSourceRoot} from './host-source-root';
 
 async function bounded(file:string,max:number) {
  const handle=await open(file,'r');try {const info=await handle.stat();if(info.size>max)throw new Error('read_limit');
@@ -24,10 +25,10 @@ export async function writeConsoleRuntimeProbe(root:string,consoleRoot=process.c
 }
 export async function readRuntimeLoadEvidence(root:string,consoleRoot=process.cwd()){
  const config=path.join(root,'config/runtime-settings.json');
- const hostSourceRoot=process.env.EVOLVING_PROFILE_HOST_SOURCE_ROOT || path.join(root,'runtime');
- const installedMcpEntry=path.join(hostSourceRoot,'host-adapter/evolving_profile_controller_mcp.py');
+ const hostSourceRoot=resolveHostSourceRoot('adapter',{stateRoot:root}).root;
+ const installedMcpEntry=hostSourceRoot?path.join(hostSourceRoot,'host-adapter/evolving_profile_controller_mcp.py'):null;
  const [saved,installed,events,modified,build,consoleProbe,probe]=await Promise.all([
-  digest(config),digest(installedMcpEntry),
+  digest(config),installedMcpEntry?digest(installedMcpEntry):Promise.resolve(null),
   tail(path.join(root,'audit/mcp-tool-activity.jsonl')),
   stat(config).then(s=>s.mtime.toISOString()).catch(()=>null),
   readFile(path.join(consoleRoot,'.next/BUILD_ID'),'utf8').then(s=>s.trim()).catch(()=>null),
