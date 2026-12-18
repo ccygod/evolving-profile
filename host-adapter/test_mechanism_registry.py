@@ -209,7 +209,9 @@ def test_unwired_switches_are_labelled_with_a_reason():
     unwired = {m["id"]: m for m in REG["mechanisms"] if (m.get("wiring") or {}).get("status") == "unwired"}
     noticed = {"kb_cadence", "utility_k5", "utility_k7", "utility_k8", "flywheel_j11_switches", "process_staged_writes"}
     assert noticed <= set(unwired)
-    assert {"api_recall_sufficiency_signal", "api_recall_cross_layer_check"} <= set(unwired)
+    by_id = {m["id"]: m for m in REG["mechanisms"]}
+    # MCP 适配器统一接线后 MCP 侧已消费 signals，钩子侧（recall.py）仍未接：partial
+    assert {by_id[k]["wiring"]["status"] for k in ("api_recall_sufficiency_signal", "api_recall_cross_layer_check")} == {"partial"}
     for mid, m in unwired.items():
         assert m["wiring"].get("effect_of_flipping") and m["wiring"].get("note"), mid
         if mid in noticed:
@@ -222,8 +224,8 @@ def test_wiring_status_values_and_the_partly_wired_switches_say_what_is_missing(
         if "wiring" in m:
             assert m["wiring"]["status"] in {"unwired", "partial", "wired"}, m["id"]
             assert m["wiring"].get("note"), m["id"]
-    assert by_id["process_conflict_order"]["wiring"]["status"] == "partial"
-    assert by_id["process_trust_routing"]["wiring"]["status"] == "partial"
+    assert by_id["process_conflict_order"]["wiring"]["status"] == "wired"  # MCP 适配器统一接线后
+    assert by_id["process_trust_routing"]["wiring"]["status"] == "wired"
     assert by_id["forward_intents"]["wiring"]["status"] == "wired" and by_id["proactive_four_tier"]["wiring"]["status"] == "wired"
     group = by_id["api_recall_retrieval_switches"]["switch"]["aliases"]
     assert not any(a.endswith(("SUFFICIENCY_SIGNAL", "CROSS_LAYER_CHECK")) for a in group)

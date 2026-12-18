@@ -320,6 +320,8 @@ def search(bank,query,api,root=None,facets=None,budget='high',max_tokens=4096,pa
                 'lifecycle_rows':{str(row.get('id')):{k:v for k,v in (row.get('metadata') or {}).items() if isinstance(k,str) and k.startswith('ep_')}
                                   for row in classification_rows if isinstance(row.get('metadata'),dict)},
                 'source_role_rank':role_ranked,
+                # API 的召回信号（sufficiency / cross_layer，两个 API 开关默认关）：只在上游给了时才带，关着时回包逐字节不变。
+                **({'signals':response['signals']} if isinstance(response.get('signals'),dict) and response['signals'] else {}),
                 'seconds':time.monotonic()-started,'budget':budget,'max_tokens':max_tokens}
         except Exception as error:
             return {'query':q,'upstream_query':upstream_query,'full_query_preserved':True,'status':'failed','record_ids':[],'error_type':type(error).__name__,
@@ -432,6 +434,18 @@ def _annotate_page(state,memories,page_size):
     header=recall_delivery.confidence_header(memories,discovered)
     header['authority']='每条都是未独立核验的来源陈述；记忆类型不代表说话人权威（source_authority 才是来源等级）。'
     return memories,{'header':header,'duplicates_hidden':dropped}
+
+
+def recall_signals(receipts):
+    """API 召回回包里的 signals（召回充分性 sufficiency、跨层校验 cross_layer）。单个查询原样给；多分面按分面列出。
+    只标注，不删不改序；上游没给（两个 API 开关默认关）时返回 None，结果里不出现 signals 键。"""
+    rows=[(r.get('query'),r['signals']) for r in receipts or [] if isinstance(r,dict) and isinstance(r.get('signals'),dict) and r['signals']]
+    if not rows:
+        return None
+    if len(receipts)==1:
+        return {**rows[0][1],'note':'检索侧标注：sufficiency 是"候选里有没有所问那类信息"的确定性判断，cross_layer 是同一对象在不同层的说法是否一致；都不是事实核实'}
+    return {'by_facet':[{'query':q,**sig} for q,sig in rows],
+            'note':'检索侧标注，按分面给出；不是事实核实'}
 
 
 def read_page(bank,research_id,offset,api,root=None,page_size=8,relevance_policy=None):
@@ -644,8 +658,11 @@ def read_page(bank,research_id,offset,api,root=None,page_size=8,relevance_policy
     if effective_policy is not None:
         result['relevance_audit']={**(state.get('relevance_audit') or effective_policy),'returned_count':len(memories),'live_page_rejected_count':len(scope_rejected),'audit_scope':'discovered_candidates_not_entire_bank','offset':offset,'next_offset':result['next_offset']}
     if 'facet_receipts' in state:
-        result['facet_receipts']=[{key:value for key,value in receipt.items() if key not in ('candidate_audit','classification_rows')}
+        result['facet_receipts']=[{key:value for key,value in receipt.items() if key not in ('candidate_audit','classification_rows','signals')}
                                   for receipt in state['facet_receipts']]
+        signals=recall_signals(state['facet_receipts'])
+        if signals:
+            result['signals']=signals
         result['retrieval_execution_status']=state['query_completion']
         result['record_facets']={mid:state.get('record_facets',{}).get(mid,[]) for mid in ids[offset:end]}
     result['query_completion']='partial' if state.get('query_completion')=='partial' else ('unread_candidates' if pagination_end<pagination_length else 'candidate_set_read_not_bank_exhaustive')

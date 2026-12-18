@@ -2056,6 +2056,10 @@
         {
           "file": "host-adapter/evolving_profile_controller_mcp.py",
           "symbol": "_process_load_and_order"
+        },
+        {
+          "file": "host-adapter/evolving_profile_controller_mcp.py",
+          "symbol": "_resolve_process_conflicts"
         }
       ],
       "switch": {
@@ -2067,11 +2071,11 @@
       "tier_note": "默认关，待分档对照",
       "origin": "PRD H9",
       "last_verified": "2026-12-17",
-      "verified_basis": "无读取方开关处置：核对读取方，说明层已接线，裁决函数无调用方",
+      "verified_basis": "MCP 适配器统一接线：resolve_conflicts 调用点与开关关不变的单元测试",
       "wiring": {
-        "status": "partial",
-        "effect_of_flipping": "过程经验提示包每条多一个 source_class，回包多一段裁决顺序说明（已在 MCP 适配器 _process_load_and_order 接线）；resolve_conflicts 没有调用方，不会真的裁决",
-        "note": "实现完整，缺调用点：要让 resolve_conflicts 真正排序，需要在 _process_load_and_order 或检索工具回包处调用，在 evolving_profile_controller_mcp.py（不在本线范围）。"
+        "status": "wired",
+        "effect_of_flipping": "prepare_agent_process_context 的提示每条标 source_class、回包附裁决顺序；调用方带 claims 时真裁决：落败或被遗忘压制的提示标 conflict_status/overridden_by（不删），回包多 conflict_resolution 计数",
+        "note": "裁决只在调用方显式带 claims 时发生（提示本身之间没有天然的同一话题键，键取 conflict_key 或 process_memory_id）；不带 claims 时与原来一样只有标签"
       }
     },
     {
@@ -2086,6 +2090,10 @@
         {
           "file": "host-adapter/lib/process_distill_gate.py",
           "symbol": "gate_enabled"
+        },
+        {
+          "file": "host-adapter/evolving_profile_controller_mcp.py",
+          "symbol": "promote_agent_process_memory"
         }
       ],
       "switch": {
@@ -2100,7 +2108,12 @@
       "tier_note": "写入侧门槛，不随宿主模型档",
       "origin": "PRD H2",
       "last_verified": "2026-12-17",
-      "verified_basis": "C 统一接线登记"
+      "verified_basis": "MCP 适配器统一接线：搁置时工具回 held_by_distill_gate",
+      "wiring": {
+        "status": "partial",
+        "effect_of_flipping": "promote_skill 先过门槛；没过时工具回 status=held_by_distill_gate 并带 decision/reasons/layer（不新建技能，来源原样保留）；EVOLVING_PROFILE_PROCESS_LAYER_FIELDS=1 时新技能带谱系与版本号，manage_agent_process_rollout(action=rollback, to_version=N) 可按版本回滚",
+        "note": "意外度判定者（store.surprise_judge）没有接：需要模型调用与预算，未设时门槛保守地把候选留在整理层（hold_for_surprise），所以打开后在接判定者之前不会有技能入层"
+      }
     },
     {
       "id": "process_relevance_memo",
@@ -2499,8 +2512,8 @@
       "default_on_tiers": [],
       "tier_note": "检索质量类，不随宿主模型档",
       "origin": "PRD M3",
-      "last_verified": "2026-12-18",
-      "verified_basis": "无读取方开关处置：核对 API 与 host-adapter 读取方",
+      "last_verified": "2026-12-17",
+      "verified_basis": "MCP 适配器统一接线：透传与开关关时无键的单元测试",
       "id": "api_recall_sufficiency_signal",
       "name": "召回充分性信号（D6）",
       "compensates": "召回结果缺少问题所问的那类信息（数字、日期、版本、多对象各一）时模型不知道",
@@ -2513,6 +2526,10 @@
         {
           "file": "api/evolving_profile_api/engine/memory_engine.py",
           "symbol": "recall_sufficiency_signal"
+        },
+        {
+          "file": "host-adapter/evidence_workspace.py",
+          "symbol": "recall_signals"
         }
       ],
       "switch": {
@@ -2521,9 +2538,9 @@
         "off": "默认关"
       },
       "wiring": {
-        "status": "unwired",
-        "effect_of_flipping": "API 回包多一个 signals.sufficiency 字段，host-adapter 没有任何代码读取或转给模型，所以对模型可见的行为没有变化",
-        "note": "API 侧实现完整并有读取方；缺的是 host-adapter 的消费点（host-adapter/recall.py 调 API 召回后的回包处理、MCP 适配器 user_recall 等工具回包），两处都不在本线范围。补丁说明见 log/无读取方开关与记账余项报告.md。API 进程不打提示，host-adapter 侧没有读取点可挂提示。"
+        "status": "partial",
+        "effect_of_flipping": "API 回包带 signals.sufficiency；MCP 的 user_recall / user_research / read_research 返回顶层多一个 signals（多分面时按分面列出），ep_find 在 coverage.by_source 对应通道里带出；钩子注入（recall.py）仍不读",
+        "note": "MCP 侧已接（evidence_workspace.recall_signals）；钩子侧 recall.py 的消费点不在本线范围。开关保持关，按评测决定再开"
       }
     },
     {
@@ -2533,20 +2550,20 @@
       "default_on_tiers": [],
       "tier_note": "检索质量类，不随宿主模型档",
       "origin": "PRD M3",
-      "last_verified": "2026-12-18",
-      "verified_basis": "无读取方开关处置：核对 API 与 host-adapter 读取方",
+      "last_verified": "2026-12-17",
+      "verified_basis": "MCP 适配器统一接线：透传与开关关时无键的单元测试",
       "id": "api_recall_cross_layer_check",
       "name": "召回跨层核对（D7）",
       "compensates": "同一事实在原句、归并观察、来源原文三层说法不一致时模型不知道",
       "does": "API 在召回回包的 signals.cross_layer 里给 consistent / conflict / single_layer 标签（只标注）；每次请求多一次 SQL",
       "locations": [
         {
-          "file": "api/evolving_profile_api/engine/search/sufficiency.py",
-          "symbol": "assess_cross_layer"
-        },
-        {
           "file": "api/evolving_profile_api/engine/memory_engine.py",
           "symbol": "_cross_layer_labels"
+        },
+        {
+          "file": "host-adapter/evidence_workspace.py",
+          "symbol": "recall_signals"
         }
       ],
       "switch": {
@@ -2555,9 +2572,9 @@
         "off": "默认关"
       },
       "wiring": {
-        "status": "unwired",
-        "effect_of_flipping": "API 回包多一个 signals.cross_layer 字段并且每次请求多一次 SQL，host-adapter 没有任何代码读取或转给模型，所以对模型可见的行为没有变化，只多耗时",
-        "note": "同 api_recall_sufficiency_signal：API 侧完整，缺 host-adapter 消费点（不在本线范围）。"
+        "status": "partial",
+        "effect_of_flipping": "API 每次召回多一次 SQL，回包带 signals.cross_layer（按记忆 id 的跨层一致性标注）；MCP 工具返回顶层 signals.cross_layer 原样带出；钩子注入仍不读",
+        "note": "MCP 侧已接；逐条标注没有并进 memories 行（宿主投影只留固定字段，投影模块不在本线范围），模型按 id 对照顶层 signals.cross_layer。钩子侧 recall.py 不在本线范围"
       }
     },
     {
@@ -2567,8 +2584,8 @@
       "default_on_tiers": [],
       "tier_note": "写入侧约束，不随宿主模型档",
       "origin": "PRD H8",
-      "last_verified": "2026-12-18",
-      "verified_basis": "无读取方开关处置：核对 API 与 host-adapter 读取方",
+      "last_verified": "2026-12-17",
+      "verified_basis": "MCP 适配器统一接线：读取侧与转正入口单元测试",
       "id": "process_trust_routing",
       "name": "过程记忆非可信来源分区（H8）",
       "compensates": "模型把外部网页文本、他人消息、未验证的助手自述当成自己验证过的经验写进过程库",
@@ -2581,6 +2598,10 @@
         {
           "file": "host-adapter/lib/process_staging.py",
           "symbol": "classify_trust"
+        },
+        {
+          "file": "host-adapter/evolving_profile_controller_mcp.py",
+          "symbol": "_untrusted_section"
         }
       ],
       "switch": {
@@ -2589,9 +2610,9 @@
         "off": "默认关，全部写进可信库"
       },
       "wiring": {
-        "status": "partial",
-        "effect_of_flipping": "写路径已接线并生效（不可信记录改写到旁边的分区）；读侧没有入口：MCP 适配器没有 include_untrusted 参数，也没有 confirm_untrusted 的工具，所以打开后不可信记录写进去了却没有办法被看到或转正",
-        "note": "读侧与转正入口在 evolving_profile_controller_mcp.py，不在本线范围；补丁说明见报告。"
+        "status": "wired",
+        "effect_of_flipping": "不可信来源的轨迹与观察写进 records.untrusted.json，默认检索看不到；agent_recall/agent_research 带 include_untrusted=true 时另附 untrusted_records（逐条 trust=untrusted，不混进主列表，ep_find 里排在可信记录之后、低置信）；promote_agent_process_memory(target_kind=confirm_untrusted) 凭独立验证证据转正",
+        "note": "读取侧与转正入口已在 MCP 适配器接上；转正不是跨库事务（见 H 报告第 5 节）"
       }
     },
     {
@@ -2632,9 +2653,17 @@
         {
           "file": "host-adapter/lib/inventory_reconcile.py",
           "symbol": "research_with_inventory"
+        },
+        {
+          "file": "host-adapter/evolving_profile_controller_mcp.py",
+          "symbol": "research"
+        },
+        {
+          "file": "host-adapter/lib/tool_facade.py",
+          "symbol": "_continuations"
         }
       ],
-      "does": "盘点类提问在语义检索之外并行跑全量枚举通道，合并去重并返回覆盖情况",
+      "does": "盘点类提问在语义检索之外并行跑全量枚举通道，合并去重并返回覆盖情况；默认页记忆行最多 40 条 80 字、实体名最多 600 个，追加部分不超过 2 万字（max_output_chars 可收紧），其余按 coverage.next_offset / page_with 翻页",
       "compensates": "语义检索按预算只给前几十条，盘点类问题漏项",
       "kind": "model_workaround",
       "judgement": "限制",
@@ -2653,12 +2682,154 @@
       ],
       "tier_note": "与宿主模型无关；检索本身能按意图全量枚举后可下线",
       "origin": "验收补测 D8",
-      "last_verified": "2026-12-18",
-      "verified_basis": "初次盘点",
+      "last_verified": "2026-12-17",
+      "verified_basis": "MCP 适配器统一接线：盘点 20 题直调与 ep_find 各一轮",
       "wiring": {
-        "status": "unwired",
-        "effect_of_flipping": "无（线上 user_research 尚未调用）",
-        "note": "实现与评测运行器已就绪；要对线上生效需 MCP 适配器的 research 改调 inventory_reconcile.research_with_inventory"
+        "status": "wired",
+        "effect_of_flipping": "设 0：user_research 与 ep_find 的事实查全通道回到只走语义检索（盘点 20 题命中 97/129 → 76/129，宿主可见体积 p50 约 2.4 万 → 1.8 万字）",
+        "note": "MCP user_research（非翻页）与 ep_find 走同一实现；评测运行器外层再包时靠 research._inventory_wrapped 跳过第二层。改动只在新适配器进程里生效，宿主需重连 MCP"
+      }
+    },
+    {
+      "id": "process_capture_after_reply",
+      "name": "过程记忆轨迹捕获挪到回复之后",
+      "category": "写入路径",
+      "kind": "resource_limit",
+      "judgement": "限制",
+      "compensates": "每次 MCP 工具调用在回复写出前同步整库重写过程记忆（0.5–4 秒），宿主在等待中回收进程会留下半截临时文件",
+      "does": "回复先写出并 flush，再由后台线程顺序执行轨迹捕获；正常断开、热重载、父进程消失、SIGTERM/SIGHUP 时先等手头写入完成（上限 EVOLVING_PROFILE_PROCESS_CAPTURE_DRAIN_S，默认 10 秒）",
+      "locations": [
+        {
+          "file": "host-adapter/evolving_profile_controller_mcp.py",
+          "symbol": "_schedule_capture"
+        },
+        {
+          "file": "host-adapter/evolving_profile_controller_mcp.py",
+          "symbol": "drain_trajectory_captures"
+        }
+      ],
+      "switch": {
+        "type": "env",
+        "key": "EVOLVING_PROFILE_PROCESS_CAPTURE_MODE",
+        "off": "before_reply（旧行为：回复前同步写）；after_reply 为回复后在主线程写；默认 async（作为服务运行时），被导入时默认 after_reply",
+        "aliases": [
+          "EVOLVING_PROFILE_PROCESS_CAPTURE_DRAIN_S"
+        ]
+      },
+      "default_on_tiers": [],
+      "tier_note": "写入时机，不随宿主模型档",
+      "origin": "H 报告第 8 节 B",
+      "last_verified": "2026-12-17",
+      "verified_basis": "MCP 适配器统一接线：顺序与失败隔离单元测试、65 MB 副本实测",
+      "wiring": {
+        "status": "wired",
+        "effect_of_flipping": "设 before_reply 回到每次工具调用回复前同步写过程记忆",
+        "note": "只改写入时机，不改写入内容；要让单次写入本身变快另需 EVOLVING_PROFILE_PROCESS_JOURNAL=1"
+      }
+    },
+    {
+      "id": "process_auto_promote_rate_limit",
+      "name": "自动提炼限频入口",
+      "category": "写入路径",
+      "kind": "resource_limit",
+      "judgement": "限制",
+      "compensates": "每次工具调用都整库读一遍过程记忆做自动提炼（约 0.5 秒）",
+      "does": "MCP 适配器的轨迹捕获改调 auto_promote_if_due：同一存储路径在一个进程内最短间隔内跳过；批量回灌仍调原方法不限频",
+      "locations": [
+        {
+          "file": "host-adapter/lib/process_memory.py",
+          "symbol": "auto_promote_if_due"
+        },
+        {
+          "file": "host-adapter/evolving_profile_controller_mcp.py",
+          "symbol": "capture_tool_trajectory"
+        }
+      ],
+      "switch": {
+        "type": "env",
+        "key": "EVOLVING_PROFILE_PROCESS_AUTO_PROMOTE_MIN_INTERVAL",
+        "off": "0 或 off：每次都跑（默认 60 秒）"
+      },
+      "default_on_tiers": [],
+      "tier_note": "资源约束，不随宿主模型档",
+      "origin": "无读取方开关与记账余项报告 4.B",
+      "last_verified": "2026-12-17",
+      "verified_basis": "MCP 适配器统一接线：单元测试确认回复路径不再调无限频的入口",
+      "wiring": {
+        "status": "wired",
+        "effect_of_flipping": "设 0 后每次工具调用后都跑一次完整自动提炼（现在在回复之后，不影响回复时延）",
+        "note": "刚满足条件的 episode 最多延迟一个间隔才自动提炼"
+      }
+    },
+    {
+      "id": "mcp_context_index_cache",
+      "name": "过程记忆场景定位的上下文索引缓存",
+      "category": "读路径",
+      "kind": "resource_limit",
+      "judgement": "给信息",
+      "compensates": "每次 agent_recall/agent_research 都重新解析约 120 MB 的上下文索引（约 0.7 秒）",
+      "does": "agent_process_scenario_followup 改用 read_context_index_cached（按 mtime/大小/inode 失效，空闲 5 分钟释放）",
+      "locations": [
+        {
+          "file": "host-adapter/evolving_profile_controller_mcp.py",
+          "symbol": "_read_context_index_for_followup"
+        },
+        {
+          "file": "host-adapter/lib/context_summary.py",
+          "symbol": "read_context_index_cached"
+        }
+      ],
+      "switch": {
+        "type": "env",
+        "key": "EVOLVING_PROFILE_MCP_CONTEXT_INDEX_CACHE",
+        "off": "默认关（每次解析）；设 1 才用缓存",
+        "aliases": [
+          "EVOLVING_PROFILE_CONTEXT_INDEX_CACHE"
+        ]
+      },
+      "default_on_tiers": [],
+      "tier_note": "资源取舍，不随宿主模型档",
+      "origin": "H 报告第 6 节、无读取方开关报告 4.E",
+      "last_verified": "2026-12-17",
+      "verified_basis": "MCP 适配器统一接线：评估后默认不开",
+      "wiring": {
+        "status": "wired",
+        "effect_of_flipping": "打开后适配器进程用过一次就常驻约 1 GB（空闲 5 分钟释放，Python 不一定还给系统），每次过程检索省约 0.7 秒",
+        "note": "默认关的理由：每个会话（含短命子智能体）各起一个适配器进程，开了会按进程数叠加 1 GB；索引文件频繁重写时缓存也频繁失效。调用方 agent_process_scenario_followup 只读不改索引"
+      }
+    },
+    {
+      "id": "midtask_subagent_scope",
+      "name": "任务恢复检查点只展开主会话自己的操作",
+      "category": "注入路径",
+      "kind": "data_contract",
+      "judgement": "给信息",
+      "compensates": "Claude Code 子智能体的工具调用带着父会话的 session_id，写进父会话的工具过程日志；压缩后父会话收到的检查点把子智能体的编辑、测试当成自己做到一半的活",
+      "does": "写入时按钩子输入的 agent_id / agent_type 给事件打来源标记；生成检查点和日志快照时只展开主会话自己的操作，子智能体的合并成一行计数；超出条数或体积上限时先淘汰最旧的子智能体事件",
+      "locations": [
+        {
+          "file": "host-adapter/lib/midtask.py",
+          "symbol": "record_tool_event"
+        },
+        {
+          "file": "host-adapter/lib/midtask.py",
+          "symbol": "_journal_text_from_events"
+        }
+      ],
+      "switch": {
+        "type": "env",
+        "key": "EP_MIDTASK_INCLUDE_SUBAGENT_EVENTS",
+        "off": "1：恢复旧行为，子智能体操作逐条展开（来源标记照写）"
+      },
+      "default_on_tiers": [],
+      "tier_note": "归属纠正，不随宿主模型档",
+      "origin": "调度者线上观测（MCP 适配器统一接线期间）",
+      "last_verified": "2026-12-17",
+      "verified_basis": "父会话 journal 实测复现；单元测试",
+      "wiring": {
+        "status": "wired",
+        "effect_of_flipping": "设 1 后检查点重新逐条列出子智能体操作",
+        "note": "旧事件没有来源标记，升级前写入的子智能体事件仍会被当作主会话的，随 80 条上限自然滚出；Codex 等不带 agent_id 的宿主行为不变"
       }
     },
     {

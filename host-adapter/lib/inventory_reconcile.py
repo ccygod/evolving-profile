@@ -28,10 +28,14 @@ except ImportError:  # 作为顶层模块加载（测试）
 
 SWITCH_ENV = "EP_RESEARCH_INVENTORY_RECONCILE"
 DEFAULT_ENABLED = True  # 量出来：dev 154/169 不降、盘点漏项 41.1% 到 26.4%、P90 约 1.3 倍（D8 报告）
-UNIT_PAGE = 100            # 单页最多取多少条记忆行（体积与召回的折中，见 D8 报告）
+# 默认页的体积与召回折中（MCP 适配器统一接线时按盘点 20 题重放定：实体名清单每个名字约 10 字、贡献大部分额外命中，
+# 记忆行每条约 150 字、贡献少；默认页 40 条 80 字记忆行加 600 个实体名，命中 97/129、宿主可见体积 p50 约为纯语义的 1.4 倍）
+UNIT_PAGE = 40             # 默认页最多放多少条记忆行；其余用 coverage.next_offset / page_with 翻页
+PAGE_WITH_LIMIT = 100      # 交给 ep_exhaustive_search 翻页时建议的每页条数
 UNIT_MAX_CHARS = 60000
-ENTITY_LIMIT = 300         # 实体清单最多多少个名字
-COMPACT_CHARS = 120        # 枚举行的首句上限
+ENTITY_LIMIT = 600         # 实体清单最多多少个名字
+COMPACT_CHARS = 80         # 枚举行的首句上限
+OUTPUT_BUDGET_CHARS = 20000  # 枚举追加部分（记忆行加实体清单）的字符上限；调用方可用 max_output_chars 收紧
 SEMANTIC_COMPACT_CHARS = 200
 MIN_TERM_MATCHES = 3       # 对象词在库里命中少于这个数，换成更短的片段再试
 CHANNEL_TIMEOUT = 45
@@ -247,7 +251,8 @@ def compact_semantic_row(row: dict, index: int, limit: int = SEMANTIC_COMPACT_CH
     """语义行压成紧凑行：保留标识、日期、置信度，正文只留首句。"""
     day = _day(row.get("mentioned_at") or row.get("occurred_start"))
     keep = {"id": row.get("id"), "text": compact_line(index, day, _row_text(row), limit)}
-    for key in ("mentioned_at", "type", "confidence", "document_id", "state", "source_authority", "lifecycle"):
+    # 日期已写进 text（"#编号 日期 首句"），mentioned_at/type 不再逐行重复（宿主投影后每行约 50 字）
+    for key in ("confidence", "document_id", "state", "source_authority", "lifecycle"):
         if row.get(key) is not None:
             keep[key] = row[key]
     return keep
@@ -307,8 +312,14 @@ def build_coverage(*, terms: list[str], categories: list[str], semantic_returned
 def reconcile_value(question: str, value: dict, *, bank_id: str, include_superseded: bool = False,
                     units_fn: Callable[..., dict] | None = None, entity_fn: Callable[..., dict] | None = None,
                     superseded_fn: Callable[[list[str]], set[str]] | None = None,
-                    terms_fn: Callable[[str], list[str]] | None = None, units_future=None, entities_future=None) -> dict:
-    """把枚举结果并进一份 research 的结果字典（原地改并返回）。语义行压成紧凑行，枚举行追加在后。"""
+                    terms_fn: Callable[[str], list[str]] | None = None, units_future=None, entities_future=None,
+                    max_output_chars: int | None = None) -> dict:
+    """把枚举结果并进一份 research 的结果字典（原地改并返回）。语义行压成紧凑行，枚举行追加在后。
+
+    枚举追加部分（记忆行与实体清单）不超过 max_output_chars（缺省 OUTPUT_BUDGET_CHARS）：超出时记忆行从尾部截断，
+    coverage.next_offset 指向第一条没放进来的行（翻页不漏）；实体名按条数从少到多截掉，coverage 标未取完。"""
+    budget = max(2000, int(max_output_chars)) if max_output_chars else OUTPUT_BUDGET_CHARS
+    used = 0
     memories = [m for m in value.get("memories") or [] if isinstance(m, dict)]
     semantic = [compact_semantic_row(m, i + 1) for i, m in enumerate(memories)]
     seen_ids = {str(m.get("id")) for m in semantic if m.get("id")}
@@ -339,21 +350,40 @@ def reconcile_value(question: str, value: dict, *, bank_id: str, include_superse
                 gone = (superseded_fn or sql_superseded_ids)([str(i.get("id")) for i in items if i.get("id")])
             except Exception as error:  # noqa: BLE001
                 units_error = f"supersede_check_failed:{type(error).__name__}"
+        consumed = 0
         for item in items:
             uid = str(item.get("id") or "")
             if uid in gone:
                 hidden += 1
+                consumed += 1
                 continue
             key = re.sub(r"\s+", "", compact_text(item.get("text"), COMPACT_CHARS)).casefold()
             if uid in seen_ids or key in seen_text:
                 overlap += 1
+                consumed += 1
                 continue
+            day = _day(item.get("effective_at") or item.get("mentioned_at"))
+            # 枚举行只给编号、日期与首句（日期已写进 text；时间、类型字段宿主投影后每行多约 50 字，不重复给）
+            row = {"id": uid, "text": compact_line(len(rows) + 1, day, item.get("text"), COMPACT_CHARS)}
+            cost = len(row["id"]) + len(row["text"]) + 20
+            if used + cost > budget:
+                break
+            used += cost
+            consumed += 1
             seen_ids.add(uid)
             seen_text.add(key)
             added += 1
-            day = _day(item.get("effective_at") or item.get("mentioned_at"))
-            rows.append({"id": uid, "text": compact_line(len(rows) + 1, day, item.get("text"), COMPACT_CHARS),
-                         "mentioned_at": item.get("mentioned_at") or item.get("effective_at"), "type": item.get("fact_type")})
+            rows.append(row)
+        if consumed < len(items):  # 超出预算截断：翻页从第一条没放进来的行开始
+            offset = int(units.get("offset") or 0)
+            units = {**units, "returned": consumed, "next_offset": offset + consumed}
+    if entities is not None and entities.get("names"):
+        names = list(entities["names"])
+        room = max(0, budget - used - 80)
+        while names and sum(len(str(n)) + len(str(c)) + 2 for n, c in names) > room:
+            names.pop()  # 按条数降序排的，先去掉出现最少的
+        if len(names) < len(entities["names"]):
+            entities = {**entities, "names": names}
     if entities is not None and entities.get("names"):
         listing = "、".join(f"{name}×{count}" for name, count in entities["names"])
         rows.append({"id": "entity-rollup", "text": "#%d 与题面对象词共现的实体名（名称×出现条数，按条数降序，共 %s 个）：%s"
@@ -363,7 +393,7 @@ def reconcile_value(question: str, value: dict, *, bank_id: str, include_superse
         terms=terms, categories=categories, semantic_returned=len(semantic),
         semantic_discovered=value.get("raw_discovered_reference_count"), units=units, units_error=units_error,
         hidden_superseded=hidden, units_added=added, units_overlap=overlap, entities=entities, entities_error=entities_error,
-        include_superseded=include_superseded, page_limit=UNIT_PAGE)
+        include_superseded=include_superseded, page_limit=PAGE_WITH_LIMIT)
     value["inventory_reconcile"] = True
     return value
 
@@ -386,6 +416,8 @@ def research_with_inventory(args: dict, semantic_fn: Callable[[dict], dict], *, 
     语义检索与两条枚举通道并行；枚举失败只在 coverage 里记录，不影响语义结果。MCP 的 research() 一行接入：
         return inventory_reconcile.research_with_inventory(args, <原来的 research>, bank_id=BANK)"""
     question = str((args or {}).get("query") or "")
+    if getattr(semantic_fn, "_inventory_wrapped", False):
+        return semantic_fn(args)  # 已是接好对账的 research（MCP 适配器），不再包第二层
     if not enabled(env) or not (args or {}).get("query") or (args or {}).get("research_id") or not is_inventory_question(question):
         return semantic_fn(args)
     include_superseded = bool((args or {}).get("include_superseded", False))
@@ -415,6 +447,7 @@ def research_with_inventory(args: dict, semantic_fn: Callable[[dict], dict], *, 
             return reply
         reconcile_value(question, value, bank_id=bank_id, include_superseded=include_superseded,
                         superseded_fn=superseded_fn, terms_fn=lambda _q: terms,
+                        max_output_chars=(args or {}).get("max_output_chars"),
                         units_future=(lambda: units_future.result(timeout=CHANNEL_TIMEOUT)) if units_future else None,
                         entities_future=(lambda: ent_future.result(timeout=CHANNEL_TIMEOUT)) if ent_future else None)
         out = dict(reply)

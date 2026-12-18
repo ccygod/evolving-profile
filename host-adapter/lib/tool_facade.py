@@ -239,14 +239,27 @@ def _meta(row: dict) -> dict:
     return row.get("metadata") if isinstance(row.get("metadata"), dict) else {}
 
 
+_COMPACT_ROW_DAY = re.compile(r"^#\d+ (\d{4}-\d{2}-\d{2}) ")
+
+
+def _compact_row_day(text) -> str | None:
+    """盘点对账的紧凑行（"#编号 日期 首句"）不单列时间字段，日期从正文开头取回。"""
+    match = _COMPACT_ROW_DAY.match(str(text or ""))
+    return match.group(1) if match else None
+
+
 def _memory_items(value: dict, via: str, pc: int) -> list[dict]:
     rows = []
     for m in value.get("memories") or []:
         if not isinstance(m, dict) or not m.get("id"):
             continue
+        if m["id"] == "entity-rollup":  # 盘点对账的实体名清单：整段给（已按字符预算截过），不是可回读的单条记忆
+            rows.append(_item("fact", via, m["id"], preview_chars=max(pc, len(str(m.get("text") or ""))),
+                              text=m.get("text"), confidence="low", extra={"role": "navigation_only"}))
+            continue
         rows.append(_item("fact", via, m["id"], preview_chars=pc, text=m.get("text"), confidence=_conf(m),
                           source_tier=m.get("source_authority"), type_=m.get("type") or m.get("fact_type"),
-                          time=m.get("mentioned_at") or m.get("time") or m.get("occurred_start"),
+                          time=m.get("mentioned_at") or m.get("time") or m.get("occurred_start") or _compact_row_day(m.get("text")),
                           lifecycle=_lifecycle_of(m),
                           extra={"document_id": m.get("document_id"), "chunk_id": m.get("chunk_id"),
                                  "source_memory_ids": m.get("source_memory_ids"),
@@ -322,11 +335,18 @@ def normalize(tool: str, value: dict, *, preview_chars: int = DEFAULT_PREVIEW_CH
                                  confidence="low", extra={"role": "deferred"}))
         return out
     if tool in ("agent_recall", "agent_research"):
-        return [_item("process", tool, r.get("process_memory_id"), preview_chars=pc, text=r.get("text") or r.get("summary"),
+        rows = [_item("process", tool, r.get("process_memory_id"), preview_chars=pc, text=r.get("text") or r.get("summary"),
                       confidence=_conf(r), type_=r.get("kind"), source_tier=r.get("maturity"),
                       time=r.get("updated_at") or r.get("created_at"), lifecycle=_lifecycle_of(r),
                       extra={"task_archetype": r.get("task_archetype")})
                 for r in value.get("records") or [] if isinstance(r, dict) and r.get("process_memory_id")]
+        # include_untrusted=true 时旧实现另附的非可信分区命中：低置信、标 trust，排在可信记录之后
+        rows += [_item("process", tool, r.get("process_memory_id"), preview_chars=pc, text=r.get("text") or r.get("summary"),
+                       confidence="low", type_=r.get("kind"), source_tier="untrusted",
+                       time=r.get("updated_at") or r.get("created_at"),
+                       extra={"trust": "untrusted", "untrusted_reason": r.get("untrusted_reason")})
+                 for r in value.get("untrusted_records") or [] if isinstance(r, dict) and r.get("process_memory_id")]
+        return rows
     if tool == "search_scenario_summary":
         return [_item("scenario", tool, r.get("scenario_id") or r.get("context_id"), preview_chars=pc,
                       text=r.get("summary") or r.get("abstract") or r.get("navigation_title"),
@@ -480,6 +500,11 @@ def _continuations(call: dict, value: dict) -> tuple[list[dict], list[dict]]:
                       "why": "事实候选还有下一页"})
         pages.append({"tool": "read_research", "kind": "fact",
                       "args": {"research_id": value["research_id"], "offset": value["next_offset"], **({"check_id": args["check_id"]} if args.get("check_id") else {})}})
+    page_with = (value.get("coverage") or {}).get("page_with") if value.get("inventory_reconcile") else None
+    if tool == "user_research" and isinstance(page_with, dict) and page_with.get("offset") is not None:
+        # 盘点对账（lib/inventory_reconcile）默认页没放完的枚举行：按它给的关键词与偏移续读全量枚举
+        pages.append({"tool": "ep_exhaustive_search", "kind": "fact",
+                      "args": {k: page_with[k] for k in ("keywords", "sections", "offset", "limit") if page_with.get(k) is not None}})
     if tool == "find_sources" and value.get("next_cursor"):
         pages.append({"tool": tool, "kind": "fact", "args": {**args, "cursor": value["next_cursor"]}})
     if tool in ("agent_recall", "agent_research") and value.get("next_offset") is not None:
@@ -632,13 +657,31 @@ def _channel_log(runs: list[dict]) -> list[dict]:
     return out
 
 
+def _provider_partial(value: dict) -> bool:
+    chain = value.get("evidence_chain") if isinstance(value.get("evidence_chain"), dict) else {}
+    return value.get("query_completion") == "partial" or chain.get("status") in ("partial", "provider_failure")
+
+
+def _primary_empty(runs: list[dict], planned_kinds) -> dict | None:
+    """规划里的主类别（planned_kinds[0]）的非回退通道全部正常返回、却一条也没有。超时与报错另有标记，不算在这里。"""
+    kind = (planned_kinds or [None])[0]
+    if not kind:
+        return None
+    primary = [r for r in runs if r.get("kind") == kind and not r.get("fallback")]
+    if not primary or any(r.get("error") or r.get("timed_out") for r in primary):
+        return None
+    if any(r.get("returned") for r in primary):
+        return None
+    return {"kind": kind, "via": [r["tool"] for r in primary]}
+
+
 def _assemble(entry: str, runs: list[dict], *, preview_chars: int, check_id, extra: dict | None = None,
               planned_kinds: list[str] | None = None, exhaustive=None, verbose=False, ctx: dict | None = None,
               backend: Backend | None = None) -> dict:
     ctx = ctx or {}
     items, by_source, pages, reads = [], [], [], []
     seen = set()
-    failed, timed_out = [], []
+    failed, timed_out, degraded = [], [], []
     for run in runs:
         value, error = run.get("value"), run.get("error")
         rows = normalize(run["tool"], value or {}, preview_chars=preview_chars) if value else []
@@ -660,8 +703,19 @@ def _assemble(entry: str, runs: list[dict], *, preview_chars: int, check_id, ext
                      "total": _total(run["tool"], value or {}) if value else None, "truncated": bool(more)}
         if run.get("ms") is not None:
             entry_row["ms"] = run["ms"]
+        if isinstance((value or {}).get("signals"), dict):
+            entry_row["signals"] = value["signals"]  # API 召回信号（开关关时上游不给，这里也没有）
+        if (value or {}).get("inventory_reconcile") and isinstance(value.get("coverage"), dict):
+            inv = value["coverage"]  # 盘点对账的覆盖：总数、本页放了多少、哪路没查完；同一实现见 lib/inventory_reconcile
+            entry_row["inventory"] = {k: inv[k] for k in ("mode", "total_matched", "returned", "not_returned", "next_offset",
+                                                          "channels_incomplete", "superseded_hidden", "note")
+                                      if inv.get(k) not in (None, [], {})}
         if run.get("fallback"):
             entry_row["fallback"] = True
+        if not error and not run.get("timed_out") and _provider_partial(value or {}):
+            # 旧工具自己标了"上游部分分面失败"（query_completion=partial）：这一路的结果不全
+            entry_row.update(status="partial", reason="provider_failure_partial")
+            degraded.append(run["tool"])
         if run.get("timed_out"):
             entry_row.update(error="timeout", timed_out=True, status="partial")
             timed_out.append(run["tool"])
@@ -684,7 +738,9 @@ def _assemble(entry: str, runs: list[dict], *, preview_chars: int, check_id, ext
     queried = list(dict.fromkeys(r.get("kind") for r in runs if r.get("kind")))
     sure = any(r.get("confidence") in ("high", "medium") or (r.get("confidence") is None and r.get("role") != "deferred")
                for r in items)
-    outcome = "none" if not items else "hit" if sure and not failed and not timed_out else "partial"
+    primary_empty = _primary_empty(runs, planned_kinds)
+    outcome = ("none" if not items else
+               "hit" if sure and not failed and not timed_out and not degraded and not primary_empty else "partial")
     cursor = _encode_cursor(pages)
     nxt = []
     if cursor:
@@ -706,6 +762,16 @@ def _assemble(entry: str, runs: list[dict], *, preview_chars: int, check_id, ext
         coverage["timed_out"] = timed_out
         coverage["incomplete"] = [{"via": r["tool"], "kind": r.get("kind"), "reason": "timeout", "limit_s": r.get("limit_s")}
                                   for r in runs if r.get("timed_out")]
+    if degraded:
+        coverage["complete"] = False
+        coverage["degraded"] = degraded
+    if primary_empty:
+        coverage["complete"] = False
+        coverage["primary_empty"] = {
+            **primary_empty,
+            "note": ("主通道（" + primary_empty["kind"] + "）没返回任何条目" +
+                     ("，现有条目来自辅助或回退通道，按部分结果对待" if items else "") +
+                     "；主通道为空不等于库里没有，可能是上游超时或负载下少返回，需要时单独重查")}
     if lifecycle_stats:
         coverage["lifecycle"] = lifecycle_stats
     if deduped:

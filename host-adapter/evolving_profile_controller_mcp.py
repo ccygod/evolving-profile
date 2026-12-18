@@ -32,6 +32,7 @@ from topic_catalog import TopicCatalog,knowledge_review,redact_unreviewed_page,m
 from evidence_gap import record_decision
 from task_state import TaskStateStore
 from lib.context_summary import read_context_index, BUDGETS
+from lib.ep_paths import audit_root as _ep_audit_root, state_root as _ep_state_root
 from lib.scenario_episodes import revalidate_persisted_episode_source
 from lib.scenario_source import read_session_source
 from lib.scenario_gate import decide_scenario_summary
@@ -66,6 +67,10 @@ def _watch_parent_process() -> None:
     while True:
         time.sleep(5)
         if os.getppid() != _PARENT_PID:
+            try:
+                drain_trajectory_captures(5.0)  # 手头的过程记忆写入先写完，不留半截文件
+            except Exception:
+                pass
             os._exit(0)
 
 PROCESS_DIMENSION_BY_KIND = {
@@ -96,7 +101,7 @@ def runtime_disabled(module: str, action: str = 'retrieve'):
 
 
 def _process_store() -> ProcessMemoryStore:
-    return ProcessMemoryStore(PROCESS_MEMORY_PATH)
+    return ProcessMemoryStore(_process_memory_path())
 
 
 def _process_reply(value: dict, recall_arguments: dict | None = None) -> dict:
@@ -124,7 +129,7 @@ def _safe_workspace_id(value: object, prefix: str = 'agent-process') -> str:
 
 
 def _process_workspace_path(workspace_id: str) -> Path:
-    root = Path(PROCESS_MEMORY_WORKSPACE_ROOT).expanduser()
+    root = _state_path(PROCESS_MEMORY_WORKSPACE_ROOT, 'EVOLVING_PROFILE_PROCESS_WORKSPACE_ROOT', 'process-memory/workspaces').expanduser()
     root.mkdir(parents=True, exist_ok=True)
     return root / f'{_safe_workspace_id(workspace_id)}.json'
 
@@ -327,6 +332,20 @@ def promote_agent_process_memory(args: dict) -> dict:
         record = store.promote_pattern(ids, payload)
     elif target == 'skill':
         record = store.promote_skill(ids, payload)
+        if isinstance(record, dict) and record.get('held_by_distill_gate'):
+            # 提炼门槛（EVOLVING_PROFILE_PROCESS_DISTILL_GATE）搁置：没有新建技能，不能回 promoted。
+            return _process_reply({'schema': 'evolving-profile.agent-process-receipt.v1', 'status': 'held_by_distill_gate',
+                                   'decision': record.get('decision'), 'reasons': record.get('reasons') or [],
+                                   'layer': record.get('layer'), 'source_ids': record.get('source_ids') or ids,
+                                   'record': None, 'gate': record.get('gate'), 'injection': 'disabled_by_default',
+                                   'note': '来源 pattern/episode/trace 原样在库里；补足门槛要求的证据后可再次提升'})
+    elif target == 'confirm_untrusted':
+        # H8 信任分流的转正：要独立验证证据（自述不算），缺证据时 confirm_untrusted 抛 verification_evidence_required。
+        if len(ids) != 1:
+            raise ValueError('confirm_untrusted_requires_one_record')
+        record = store.confirm_untrusted(ids[0], payload.get('verification_evidence') or [])
+        return _process_reply({'schema': 'evolving-profile.agent-process-receipt.v1', 'status': 'confirmed_from_untrusted',
+                               'record': record, 'injection': 'disabled_by_default'})
     else:
         raise ValueError('process_memory_target_invalid')
     return _process_reply({'schema': 'evolving-profile.agent-process-receipt.v1', 'status': 'promoted', 'record': record, 'injection': 'disabled_by_default'})
@@ -366,6 +385,20 @@ def agent_research_gate(records, scenario_followup, query=''):
             'boundary': 'Routing recommendation only; it is not an automatic call or proof of fact.'}
 
 
+def _untrusted_section(store, query: str, args: dict, policy) -> dict:
+    """H8 信任分流的读取侧：显式 include_untrusted=true 时另附非可信分区的命中，逐条标 trust，不混进主列表。"""
+    if args.get('include_untrusted') is not True:
+        return {}
+    try:
+        page = store.search_untrusted(query, policy=policy, include_unverified=True, offset=0,
+                                      limit=int(args.get('limit') or 8))
+    except Exception as error:
+        return {'untrusted_records': [], 'untrusted_status': 'unavailable', 'untrusted_error': type(error).__name__}
+    rows = [{**row, 'trust': 'untrusted'} for row in page.get('records') or [] if isinstance(row, dict)]
+    return {'untrusted_records': rows, 'untrusted_total_count': page.get('total_count'),
+            'untrusted_note': '非可信分区：外部文本或未经独立验证的自述，只作线索；转正用 promote_agent_process_memory(target_kind=confirm_untrusted)'}
+
+
 def search_agent_process_memory(args: dict) -> dict:
     gate = process_runtime_disabled('retrieve', args.get('kind'))
     if gate:
@@ -391,7 +424,7 @@ def search_agent_process_memory(args: dict) -> dict:
     profile = store.capability_profile(str(args.get('model_family') or 'unknown'), str(args.get('task_archetype') or 'other'), str(args.get('phase') or 'observe'), args.get('model_version'))
     intervention = compute_intervention(profile, {'complexity': args.get('complexity', 'normal')})
     scenario_followup = agent_process_scenario_followup(rows)
-    return _process_reply({'schema': 'evolving-profile.agent-process-search.v1', 'status': 'observed', 'returned_count': len(rows), 'records': rows, 'total_count': page['total_count'], 'offset': page['offset'], 'page_size': page['page_size'], 'next_offset': page['next_offset'], 'relevance_audit': page['relevance_audit'], 'workspace_id': workspace['workspace_id'], 'workspace': workspace, 'scenario_followup': scenario_followup, 'research_gate': agent_research_gate(rows, scenario_followup, args.get('query')), 'recall_policy': 'recall_first_weak_background_no_global_cap', 'capability_profile': profile, 'intervention': intervention, 'source': 'agent_process_memory', 'automatic_injection': False}, args)
+    return _process_reply({'schema': 'evolving-profile.agent-process-search.v1', 'status': 'observed', 'returned_count': len(rows), 'records': rows, 'total_count': page['total_count'], 'offset': page['offset'], 'page_size': page['page_size'], 'next_offset': page['next_offset'], 'relevance_audit': page['relevance_audit'], 'workspace_id': workspace['workspace_id'], 'workspace': workspace, 'scenario_followup': scenario_followup, 'research_gate': agent_research_gate(rows, scenario_followup, args.get('query')), 'recall_policy': 'recall_first_weak_background_no_global_cap', 'capability_profile': profile, 'intervention': intervention, 'source': 'agent_process_memory', 'automatic_injection': False, **_untrusted_section(store, query, args, policy)}, args)
 
 
 def research_agent_process_memory(args: dict) -> dict:
@@ -426,7 +459,7 @@ def research_agent_process_memory(args: dict) -> dict:
     gate.update({'status': 'completed_research', 'needs_research': False, 'recommended_tool': None})
     return _process_reply({'schema': 'evolving-profile.agent-process-research.v1', 'status': 'observed', 'mode': 'graph_research', 'facets': queries, 'returned_count': len(page_rows), 'records': page_rows, 'total_count': page['total_count'], 'offset': start, 'page_size': size, 'next_offset': next_offset, 'relevance_audit': page['relevance_audit'], 'workspace_id': workspace['workspace_id'], 'workspace': workspace, 'scenario_followup': scenario_followup, 'research_gate': gate, 'recall_policy': 'recall_first_weak_background_no_global_cap', 'source': 'agent_process_memory', 'automatic_injection': False,
                            # Research reads process memory; its task workspace is scratch, not memory.
-                           'writes': False, 'promotes': False}, args)
+                           'writes': False, 'promotes': False, **_untrusted_section(store, query, args, policy)}, args)
 
 
 def prepare_agent_process_context(args: dict) -> dict:
@@ -451,7 +484,7 @@ def prepare_agent_process_context(args: dict) -> dict:
         'applicable_when': row.get('preconditions', []), 'avoid_when': row.get('counterevidence', []),
         'suggested_checks': row.get('verification_evidence', []), 'evidence_links': row.get('source_trace_ids', []),
         'confidence': row.get('maturity'), 'intervention_level': row.get('intervention_level', intervention['intervention_level']),
-        **{key: row[key] for key in ('load_class', 'fault_match', 'source_class') if key in row},
+        **{key: row[key] for key in ('load_class', 'fault_match', 'source_class', 'conflict_status', 'overridden_by', 'conflict_key') if key in row},
     } for row in rows]
     reply = {'schema': 'evolving-profile.agent-process-context.v1', 'status': 'prepared' if hints else 'no_candidate', 'returned_count': len(hints), 'hints': hints, 'total_count': page['total_count'], 'offset': page['offset'], 'page_size': page['page_size'], 'next_offset': page['next_offset'], 'relevance_audit': page['relevance_audit'], 'capability_profile': profile, 'intervention': intervention, 'automatic_injection': False, 'source': 'agent_process_memory'}
     reply.update(extra)
@@ -477,7 +510,39 @@ def _process_load_and_order(rows, args):
     if order_on:
         out['rows'] = [{**row, 'source_class': 'skill_preference'} for row in out['rows']]
         out['conflict_order'] = {'order': list(ORDER), 'note': '与当前指令、安全/遗忘要求或本机实测冲突时，以排在前面的为准'}
+        claims = args.get('claims')
+        if isinstance(claims, list) and claims:
+            out['rows'], out['conflict_resolution'] = _resolve_process_conflicts(out['rows'], claims)
     return out
+
+
+def _resolve_process_conflicts(rows, claims):
+    """H9 真裁决：调用方带来的主张（当前指令、遗忘要求、本机实测……）与过程经验提示按 key 对齐后裁决。
+
+    提示的 key 取 conflict_key，没有就用它的 process_memory_id（调用方用同一个值指向它，或在 forget 的 targets 里列它）。
+    标注不拒绝：落败或被遗忘压制的提示不删除，标 conflict_status 与 overridden_by，取舍交给模型。"""
+    from lib.process_conflict import resolve_conflicts
+    hint_claims = []
+    for row in rows:
+        pid = str(row.get('process_memory_id') or '')
+        hint_claims.append({'id': pid, 'key': str(row.get('conflict_key') or pid), 'value': str(row.get('text') or '')[:400],
+                            'source_class': 'skill_preference', 'at': row.get('updated_at') or row.get('created_at')})
+    extra = [dict(c, id=str(c.get('id') or f'claim-{i}')) for i, c in enumerate(claims) if isinstance(c, dict)]
+    verdict = resolve_conflicts(extra + hint_claims)
+    status = {}
+    for key, res in verdict['resolutions'].items():
+        for loser in res.get('overridden') or []:
+            status[loser['id']] = {'conflict_status': 'overridden', 'overridden_by': loser.get('overridden_by'), 'conflict_key': key}
+        for tie in res.get('unresolved') or []:
+            status.setdefault(tie['id'], {'conflict_status': 'unresolved_tie', 'conflict_key': key})
+    for item in verdict['suppressed']:
+        status[item['id']] = {'conflict_status': 'suppressed', 'overridden_by': item.get('by'), 'reason': item.get('reason')}
+    annotated = [{**row, **status.get(str(row.get('process_memory_id') or ''), {})} for row in rows]
+    summary = {'claims_considered': len(extra), 'overridden': sum(1 for v in status.values() if v['conflict_status'] == 'overridden'),
+               'suppressed': sum(1 for v in status.values() if v['conflict_status'] == 'suppressed'),
+               'unresolved': sum(1 for v in status.values() if v['conflict_status'] == 'unresolved_tie'),
+               'note': '落败的提示仍在列表里，只加标注；以排在前面的来源为准'}
+    return annotated, summary
 
 
 def revalidate_agent_process_memory(args: dict) -> dict:
@@ -501,7 +566,24 @@ def manage_agent_process_rollout(args: dict) -> dict:
     gate = process_runtime_disabled('record', 'rollout')
     if gate:
         return gate
-    record = _process_store().set_rollout(str(args.get('process_memory_id') or ''), str(args.get('action') or ''), experiment_id=args.get('experiment_id'), reason=str(args.get('reason') or ''), baseline=args.get('baseline'), memory=args.get('memory'))
+    store = _process_store()
+    if str(args.get('action') or '') == 'rollback' and args.get('to_version') is not None:
+        # H1：带版本谱系的技能/模式回滚到指定版本（高版本标 rolled_back，目标版本恢复；不删除任何版本）。
+        try:
+            to_version = int(args['to_version'])
+        except (TypeError, ValueError):
+            raise ValueError('to_version must be a positive integer') from None
+        wanted = str(args.get('process_memory_id') or '')
+        record = next((item for item in store.all() if item.get('process_memory_id') == wanted), None)
+        if record is None:
+            raise ValueError('process_memory_record_not_found')
+        from lib.process_layers import skill_lineage_key
+        kind = str(record.get('kind') or 'skill')
+        if kind not in {'skill', 'pattern'}:
+            raise ValueError('to_version is only valid for skill or pattern records')
+        result = store.rollback_to_version(skill_lineage_key(record), to_version, reason=str(args.get('reason') or ''), kind=kind)
+        return _process_reply({'schema': 'evolving-profile.agent-process-rollout.v1', 'status': 'rolled_back_to_version', 'rollback': result})
+    record = store.set_rollout(str(args.get('process_memory_id') or ''), str(args.get('action') or ''), experiment_id=args.get('experiment_id'), reason=str(args.get('reason') or ''), baseline=args.get('baseline'), memory=args.get('memory'))
     return _process_reply({'schema': 'evolving-profile.agent-process-rollout.v1', 'status': 'updated', 'record': record})
 
 
@@ -564,7 +646,7 @@ def capture_tool_trajectory(tool_name: str, arguments: dict, *, outcome: str = '
             context.update({key: bound[key] for key in ('session_id', 'turn_id', 'project_id', 'project_key', 'cwd') if bound.get(key)})
         locator = {key: bound[key] for key in ('session_id', 'turn_id', 'hook_invocation_id', 'transcript_path') if bound.get(key)}
         locator.update(tool_call_id=tool_call_id, check_id=arguments.get('check_id'),
-                       activity_path=str(Path.home()/'.evolving-profile/audit/mcp-tool-activity.jsonl'))
+                       activity_path=str(_activity_log_path()))
         if bound.get('raw_context_locator'): locator['raw_context_locator'] = bound['raw_context_locator']
         body = result if isinstance(result, dict) else {}
         store.record_trajectory({
@@ -592,18 +674,141 @@ def capture_tool_trajectory(tool_name: str, arguments: dict, *, outcome: str = '
         })
         # Evidence-driven promotion is automatic; no human confirmation is
         # required.  Shadow/transfer gates still prevent unverified injection.
-        store.auto_promote_verified_process(limit=100)
+        # Rate-limited entry (EVOLVING_PROFILE_PROCESS_AUTO_PROMOTE_MIN_INTERVAL, default 60 s): a full pass
+        # reads the whole base file; skipped traces stay inside the next pass's window.
+        promote = getattr(store, 'auto_promote_if_due', None) or store.auto_promote_verified_process
+        promote(limit=100)
     except Exception:
         # Process-memory capture cannot break an EP5.1 tool response.
         return
+
+
+# ---------------------------------------------------------------------------
+# 轨迹捕获挪到回复之后（H 报告第 8 节 B）：record_trajectory 在旧版里于回复写出之前同步执行，
+# 大库整文件重写加自动提炼每次 0.5–4 秒，宿主在等待中回收进程时还会留下半截临时文件。
+# 现在回复先 flush，捕获交给一个后台线程顺序执行；进程正常退出、热重载 re-exec、父进程消失或
+# 收到 SIGTERM 时先等手头这一条写完（有上限），再退出。
+# 开关 EVOLVING_PROFILE_PROCESS_CAPTURE_MODE：async（默认，回复后后台写）| after_reply（回复后在主线程写）
+# | before_reply（旧行为，回复前同步写）。
+# ---------------------------------------------------------------------------
+CAPTURE_MODE_ENV = 'EVOLVING_PROFILE_PROCESS_CAPTURE_MODE'
+CAPTURE_DRAIN_ENV = 'EVOLVING_PROFILE_PROCESS_CAPTURE_DRAIN_S'
+_CAPTURE_STATE = {'queue': None, 'thread': None, 'lock': threading.Lock(), 'serving': False}
+
+
+def _capture_mode() -> str:
+    """缺省：作为 stdio 服务运行时 async；被导入（测试、评测进程内调用）时 after_reply（同样在回复之后，但同步，便于断言）。"""
+    default = 'async' if _CAPTURE_STATE.get('serving') else 'after_reply'
+    value = str(os.environ.get(CAPTURE_MODE_ENV) or default).strip().lower()
+    return value if value in {'async', 'after_reply', 'before_reply'} else default
+
+
+def _capture_worker(queue_):
+    while True:
+        item = queue_.get()
+        try:
+            if item is None:
+                return
+            fn, args, kwargs = item
+            fn(*args, **kwargs)
+        except Exception:
+            pass
+        finally:
+            queue_.task_done()
+
+
+def _enqueue_capture(*args, **kwargs) -> None:
+    """后台顺序执行一次轨迹捕获；线程起不来时退回当场执行（回复已经发出，不影响宿主）。"""
+    import queue as _queue
+    with _CAPTURE_STATE['lock']:
+        if _CAPTURE_STATE['thread'] is None or not _CAPTURE_STATE['thread'].is_alive():
+            _CAPTURE_STATE['queue'] = _queue.Queue()
+            thread = threading.Thread(target=_capture_worker, args=(_CAPTURE_STATE['queue'],),
+                                      name='ep-mcp-trajectory-capture', daemon=True)
+            try:
+                thread.start()
+            except RuntimeError:
+                _CAPTURE_STATE['queue'] = None
+                capture_tool_trajectory(*args, **kwargs)
+                return
+            _CAPTURE_STATE['thread'] = thread
+        _CAPTURE_STATE['queue'].put((capture_tool_trajectory, args, kwargs))
+
+
+def drain_trajectory_captures(timeout: float | None = None) -> bool:
+    """等后台捕获写完（最多 timeout 秒，默认读 EVOLVING_PROFILE_PROCESS_CAPTURE_DRAIN_S，缺省 10）。返回是否已清空。"""
+    queue_ = _CAPTURE_STATE.get('queue')
+    if queue_ is None:
+        return True
+    if timeout is None:
+        try:
+            timeout = float(os.environ.get(CAPTURE_DRAIN_ENV) or 10)
+        except ValueError:
+            timeout = 10.0
+    deadline = time.monotonic() + max(0.0, timeout)
+    while queue_.unfinished_tasks:
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.02)
+    return True
+
+
+def _schedule_capture(mode, *args, **kwargs) -> None:
+    if mode == 'async':
+        _enqueue_capture(*args, **kwargs)
+    else:
+        capture_tool_trajectory(*args, **kwargs)
+
+
+def _model_family(binding=None, args=None) -> str:
+    """活动日志的模型家族键（H5）：绑定里的模型 > 环境变量 > 调用参数 > unknown。"""
+    return str((binding or {}).get('model') or os.environ.get('EVOLVING_PROFILE_MODEL_ID')
+               or (args or {}).get('model_family') or 'unknown')
 GUIDANCE_V1_CONFIG = os.environ.get("EVOLVING_PROFILE_GUIDANCE_CONFIG", str(Path.home() / ".evolving-profile/guidance-v1/guidance-v1.json"))
 TOPIC_CATALOG_PATH = Path(os.environ.get("EVOLVING_PROFILE_TOPIC_CATALOG", str(Path.home()/'.evolving-profile/catalog/topics.sqlite3')))
-EVIDENCE_DECISION_ROOT = Path(os.environ.get("EVOLVING_PROFILE_EVIDENCE_DECISION_ROOT", str(Path.home()/'.evolving-profile/audit/evidence-decisions')))
-TASK_STATE_ROOT = Path(os.environ.get("EVOLVING_PROFILE_TASK_STATE_ROOT", str(Path.home()/'.evolving-profile/task-state')))
+# 写路径不在导入时固定：None 表示调用时按 EVOLVING_PROFILE_STATE_ROOT（lib/ep_paths）取；测试与评测可直接赋值覆盖。
+EVIDENCE_DECISION_ROOT = None
+TASK_STATE_ROOT = None
 CONTEXT_INDEX_PATH = Path(os.environ.get("EVOLVING_PROFILE_CONTEXT_INDEX", str(Path.home()/'.evolving-profile/context/context-index.json')))
-PROCESS_MEMORY_PATH = Path(os.environ.get("EVOLVING_PROFILE_PROCESS_MEMORY_PATH", str(Path.home()/'.evolving-profile/process-memory/records.json')))
-PROCESS_MEMORY_WORKSPACE_ROOT = Path(os.environ.get("EVOLVING_PROFILE_PROCESS_WORKSPACE_ROOT", str(Path.home()/'.evolving-profile/process-memory/workspaces')))
+PROCESS_MEMORY_PATH = None
+PROCESS_MEMORY_WORKSPACE_ROOT = None
 THREAD_SESSION_ROOT = Path(os.environ.get("EVOLVING_PROFILE_THREAD_SESSION_ROOT", str(Path.home()/'.codex/sessions')))
+
+
+def _state_path(override, env_name, relative):
+    """模块级覆盖值 > 专用环境变量 > <状态目录>/relative（状态目录在调用时读 EVOLVING_PROFILE_STATE_ROOT）。"""
+    if override is not None:
+        return Path(override)
+    value = os.environ.get(env_name) if env_name else None
+    return Path(value) if value else _ep_state_root() / relative
+
+
+def _process_memory_path():
+    return _state_path(PROCESS_MEMORY_PATH, 'EVOLVING_PROFILE_PROCESS_MEMORY_PATH', 'process-memory/records.json')
+
+
+def _task_state_root():
+    return _state_path(TASK_STATE_ROOT, 'EVOLVING_PROFILE_TASK_STATE_ROOT', 'task-state')
+
+
+def _evidence_decision_root():
+    return _state_path(EVIDENCE_DECISION_ROOT, 'EVOLVING_PROFILE_EVIDENCE_DECISION_ROOT', 'audit/evidence-decisions')
+
+
+def _route_receipt_root():
+    return _state_path(None, 'EVOLVING_PROFILE_ROUTE_RECEIPT_ROOT', 'audit/memory-route-receipts')
+
+
+def _research_root():
+    value = os.environ.get('EVOLVING_PROFILE_RESEARCH_ROOT')
+    if value:
+        return Path(value)
+    from evidence_workspace import research_root
+    return research_root()
+
+
+def _activity_log_path():
+    return _ep_audit_root() / 'mcp-tool-activity.jsonl'
 
 
 def _session_root(session_id):
@@ -908,7 +1113,8 @@ AGENT_PROMOTION_TOOL = {
     'name': 'promote_agent_process_memory',
     'description': '在验证证据满足条件后，将轨迹提升为Failure Episode、Repair Pattern或Procedural Skill。自我声明不能单独晋升。',
     'inputSchema': {'type':'object','additionalProperties':False,'properties': {
-        'target_kind': {'type':'string','enum':['episode','pattern','skill']},
+        'target_kind': {'type':'string','enum':['episode','pattern','skill','confirm_untrusted'],
+                        'description':'confirm_untrusted：把非可信分区的一条记录（source_ids 只给一个）凭 payload.verification_evidence 里的独立验证转正'},
         'source_ids': {'type':'array','items':{'type':'string'},'minItems':1,'maxItems':32},
         'payload': {'type':'object'},
     },'required':['target_kind','source_ids','payload']},
@@ -938,6 +1144,7 @@ AGENT_SEARCH_TOOL = {
         'model_family': {'type':'string'}, 'model_version': {'type':'string'}, 'capability_fingerprint': {'type':'string'}, 'complexity': {'type':'string','enum':['low','normal','high']},
         'toolchain': {'type':'array','items':{'type':'string'}}, 'offset': {'type':'integer','minimum':0,'default':0}, 'limit': {'type':'integer','minimum':1,'maximum':50,'default':8}, 'workspace_id': {'type':'string'},
         'include_unverified': {'type':'boolean','default':True},
+        'include_untrusted': {'type':'boolean','default':False,'description':'另附非可信分区（外部文本、未验证自述）的命中，单独放在 untrusted_records，逐条标 trust=untrusted，不混进主列表'},
     },'required':['query']},
     'annotations': {'readOnlyHint':True,'destructiveHint':False,'idempotentHint':True,'openWorldHint':False},
 }
@@ -949,7 +1156,8 @@ AGENT_RESEARCH_TOOL = {
         'query': {'type':'string','minLength':1}, 'facets': {'type':'array','items':{'type':'string'},'maxItems':8},
         'task_archetype': {'type':'string'}, 'model_family': {'type':'string'}, 'model_version': {'type':'string'},
         'capability_fingerprint': {'type':'string'}, 'toolchain': {'type':'array','items':{'type':'string'}},
-        'offset': {'type':'integer','minimum':0,'default':0}, 'limit': {'type':'integer','minimum':1,'maximum':50,'default':8}, 'workspace_id': {'type':'string'}, 'include_unverified': {'type':'boolean','default':True}
+        'offset': {'type':'integer','minimum':0,'default':0}, 'limit': {'type':'integer','minimum':1,'maximum':50,'default':8}, 'workspace_id': {'type':'string'}, 'include_unverified': {'type':'boolean','default':True},
+        'include_untrusted': {'type':'boolean','default':False,'description':'另附非可信分区的命中（untrusted_records，逐条标 trust=untrusted）'}
     },'required':['query']},
     'annotations': {'readOnlyHint':True,'destructiveHint':False,'idempotentHint':True,'openWorldHint':False},
 }
@@ -967,6 +1175,7 @@ AGENT_CONTEXT_TOOL = {
         'model_family': {'type':'string'}, 'model_version': {'type':'string'}, 'capability_fingerprint': {'type':'string'},
         'toolchain': {'type':'array','items':{'type':'string'}}, 'primary_context': {'type':'object'},
         'complexity': {'type':'string','enum':['low','normal','high']}, 'offset': {'type':'integer','minimum':0,'default':0}, 'limit': {'type':'integer','minimum':1,'maximum':5,'default':3}, 'include_unverified': {'type':'boolean','default':True},
+        'claims': {'type':'array','maxItems':32,'items':{'type':'object'},'description':'可选（冲突裁决顺序开关打开时生效）：与提示可能冲突的主张 {id,key,value,source_type|source_class,at?,action?,targets?}；key 用提示的 process_memory_id 指向它'},
     },'required':['query']},
     'annotations': {'readOnlyHint':True,'destructiveHint':False,'idempotentHint':True,'openWorldHint':False},
 }
@@ -1006,6 +1215,7 @@ AGENT_ROLLOUT_TOOL = {
         'process_memory_id': {'type':'string'}, 'action': {'type':'string','enum':['shadow','canary','publish','rollback']},
         'experiment_id': {'type':'string'}, 'reason': {'type':'string'},
         'baseline': {'type':'array','items':{'type':'object'}}, 'memory': {'type':'array','items':{'type':'object'}},
+        'to_version': {'type':'integer','minimum':1,'description':'action=rollback 时可选：把该记录所属技能/模式谱系回滚到这个版本号（更高版本标 rolled_back，不删除）'},
     },'required':['process_memory_id','action']},
     'annotations': {'readOnlyHint':False,'destructiveHint':False,'openWorldHint':False},
 }
@@ -1112,7 +1322,8 @@ RESEARCH_TOOL = {
     'description':'复杂历史知识路线。单次recall不足、多主题时间线或关联闭包时建立可分页证据工作区，由当前Agent继续分面、翻页和原文核对。对象未定时保留竞争假设，不把候选名称、预算拆分或阶段预填成已知事实；找到一版不等于排除其他版本。默认不生成长期模型，也不是简单任务或每轮必经步骤。',
     'inputSchema':{'type':'object','additionalProperties':False,'properties':{'query':{'type':'string','description':'原问题及当前对话确定的背景、范围和未解缺口；不虚构背景，不把预期答案写入查询。'},
         'include_superseded':{'type':'boolean','default':False,'description':'默认隐藏已被新值取代的旧记录；梳理变化过程时设为 true。'},
-        'as_of':{'type':'string','description':'可选：按某个时间点读取当时的状态（ISO 时间）。'}},'required':['query']},
+        'as_of':{'type':'string','description':'可选：按某个时间点读取当时的状态（ISO 时间）。'},
+        'max_output_chars':{'type':'integer','minimum':2000,'maximum':60000,'description':'盘点类提问（全部、哪些、一共多少）会在语义结果后追加全量枚举的紧凑行与实体清单，并在 coverage 里写明总数与 next_offset；本参数收紧这部分追加内容的字符上限（缺省约 2 万）。'}},'required':['query']},
     'annotations':{'readOnlyHint':True,'openWorldHint':False},
 }
 RESEARCH_PAGE_TOOL = {
@@ -1387,7 +1598,7 @@ def _record_failed_tool_call(tool, args, error, event_at):
     binding = call.get('binding_at_start') or _prompt_binding_for_check_id(check_id,event_at)
     host_id = _resolve_host_id()
     event = {'at':event_at,'tool':tool,'check_id':check_id,'failed':True,
-             'host_id':host_id,'caller_host':host_id,
+             'host_id':host_id,'caller_host':host_id,'model_family':_model_family(binding,args if isinstance(args,dict) else {}),
              'memory_id':args.get('memory_id'),
              'tool_call_id':call.get('tool_call_id'), 'occurrence_id':call.get('tool_call_id'),
              'host_call_id':call.get('host_call_id'), 'mcp_request_id':call.get('mcp_request_id'),
@@ -1420,12 +1631,12 @@ def _record_failed_tool_call(tool, args, error, event_at):
         if trace_state: event['retrieval_state'] = trace_state
     except Exception:
         pass
-    audit_root = Path.home()/'.evolving-profile/audit'
+    audit_root = _ep_audit_root()
     audit_root.mkdir(parents=True,exist_ok=True)
     with (audit_root/'mcp-tool-activity.jsonl').open('a',encoding='utf-8') as stream:
         stream.write(json.dumps(event,ensure_ascii=False)+'\n')
     if binding.get('state') == 'prompt_bound':
-        root = Path(os.environ.get('EVOLVING_PROFILE_ROUTE_RECEIPT_ROOT',str(audit_root/'memory-route-receipts')))
+        root = _route_receipt_root()
         root.mkdir(parents=True,exist_ok=True)
         target,receipt = _route_receipt_for_binding(root,check_id,binding)
         events = list(receipt.get('tool_events') or []);events.append(event)
@@ -1570,10 +1781,10 @@ def _query_scope_audit(check_id, query, binding, home=None):
     """Flag query details absent from this Prompt, without judging prior context."""
     if binding.get('state') != 'prompt_bound' or not str(query or '').strip():
         return {'status': 'unavailable', 'boundary': 'Prompt scope was not verified; retrieval is not blocked.'}
-    home = Path(home) if home is not None else Path.home()
+    ingress = (Path(home)/'.evolving-profile/audit' if home is not None else _ep_audit_root())/'prompt-ingress.jsonl'
     try:
         from collections import deque
-        with (home/'.evolving-profile/audit/prompt-ingress.jsonl').open('r',encoding='utf-8') as stream:
+        with ingress.open('r',encoding='utf-8') as stream:
             recent = deque(stream,maxlen=4000)
         row = None
         for line in reversed(recent):
@@ -1652,7 +1863,8 @@ def _record_schema_drift(name, arguments):
                                                      if e.validator == 'additionalProperties' and isinstance(e.instance, dict) else None)}
                                 for e in errors],
                  'argument_shape': {k: type(v).__name__ for k, v in (arguments or {}).items()} if isinstance(arguments, dict) else type(arguments).__name__}
-        with (Path.home() / '.evolving-profile/audit/mcp-schema-drift.jsonl').open('a', encoding='utf-8') as stream:
+        _ep_audit_root().mkdir(parents=True, exist_ok=True)
+        with (_ep_audit_root() / 'mcp-schema-drift.jsonl').open('a', encoding='utf-8') as stream:
             stream.write(json.dumps(event, ensure_ascii=False) + '\n')
     except Exception:
         pass
@@ -1771,7 +1983,7 @@ def reply(message_id, result=None, error=None):
             memories=value.get('memories') or value.get('records') or (value.get('items') if tool in ('ep_find','ep_read') else None) or []
             discovered=value.get('discovered_reference_count')
             if discovered is None:discovered=value.get('candidate_count')
-            activity_root=Path.home()/'.evolving-profile/audit/mcp-tool-activity.jsonl'
+            activity_root=_activity_log_path()
             activity_root.parent.mkdir(parents=True,exist_ok=True)
             snapshot=None
             if not result.get('isError'):
@@ -1782,7 +1994,7 @@ def reply(message_id, result=None, error=None):
                     snapshot=None
             host_id = _resolve_host_id()
             event={'at':event_at,'tool':tool,'check_id':check_id,
-                   'host_id':host_id,'caller_host':host_id,
+                   'host_id':host_id,'caller_host':host_id,'model_family':_model_family(binding,args),
                    'adapter_build_sha256':ADAPTER_BUILD_SHA256,'adapter_process_id':os.getpid(),
                    'tool_call_id':call.get('tool_call_id'), 'occurrence_id':call.get('tool_call_id'),
                    'host_call_id':call.get('host_call_id'), 'mcp_request_id':call.get('mcp_request_id'),
@@ -1833,9 +2045,14 @@ def reply(message_id, result=None, error=None):
             body = json.loads((result or {}).get('content', [{}])[0].get('text', '{}'))
         except (ValueError, TypeError, IndexError): pass
         failed = error is not None or bool((result or {}).get('isError'))
-        unavailable = isinstance(body,dict) and (body.get('status') in {'source_missing', 'source_empty', 'not_found', 'disabled', 'unavailable', 'source_unavailable', 'episode_not_found'} or str(body.get('status') or '').startswith('unknown'))
-        capture_tool_trajectory(tool,args,outcome='blocked' if failed else 'ambiguous',
-                                error=str(error) if error else None,binding=binding,result=body,tool_call_id=call['tool_call_id'])
+        pending_capture = ((tool,args),dict(outcome='blocked' if failed else 'ambiguous',
+                           error=str(error) if error else None,binding=binding,result=body,tool_call_id=call['tool_call_id']))
+    else:
+        pending_capture = None
+    capture_mode = _capture_mode()
+    if pending_capture and capture_mode == 'before_reply':
+        capture_tool_trajectory(*pending_capture[0], **pending_capture[1])
+        pending_capture = None
     # Everything above recorded the full result. The host Agent gets the
     # projection unless this call asked for the whole value.
     if error is None and tool:
@@ -1849,7 +2066,7 @@ def reply(message_id, result=None, error=None):
     try:
         if CURRENT_TOOL_CALL and result and isinstance(result,dict) and result.get('content') and check_id and binding.get('state')=='prompt_bound':
                 value=json.loads(result['content'][0].get('text','{}'))
-                root=Path(os.environ.get('EVOLVING_PROFILE_ROUTE_RECEIPT_ROOT',str(Path.home()/'.evolving-profile/audit/memory-route-receipts')))
+                root=_route_receipt_root()
                 target,receipt=_route_receipt_for_binding(root,check_id,binding)
                 events=list(receipt.get('tool_events') or [])
                 events.append({'tool':tool,'at':event_at,'check_id':check_id,
@@ -1898,19 +2115,25 @@ def reply(message_id, result=None, error=None):
         try:
             value=json.loads(result['content'][0].get('text','{}'))
             if value.get('research_id') and value.get('mode')=='official_discovery_evidence_only':
-                record_stdout(value,Path(os.environ.get('EVOLVING_PROFILE_RESEARCH_ROOT',str(DEFAULT_ROOT))))
+                record_stdout(value,_research_root())
             elif value.get('mode')=='literal_original_source_search':
                 from reference_audit import record_source_stdout
                 record_source_stdout(value)
             guidance=value if value.get('mode')=='reviewed_guidance_view' else value.get('guidance_view')
             if guidance:
                 from evidence_workspace import _save
-                _save(Path.home()/'.evolving-profile/memory-os/guidance-receipts'/(uuid.uuid4().hex+'.json'),
+                _save(_ep_state_root()/'memory-os/guidance-receipts'/(uuid.uuid4().hex+'.json'),
                     {'kind':'mcp_guidance_output','checked_at':guidance.get('checked_at'),'entries':guidance.get('entries',[]),
                      'research_id':value.get('research_id'),'status':guidance.get('status'),
                      'delivery_stage':'mcp_stdout_write_completed','host_visibility':'unknown'})
         except Exception as audit_error:
             sys.stderr.write('research delivery audit unavailable: '+type(audit_error).__name__+'\n')
+    # 回复已写出并 flush；过程记忆的轨迹捕获放在最后，失败不影响回复。
+    if pending_capture:
+        try:
+            _schedule_capture(capture_mode, *pending_capture[0], **pending_capture[1])
+        except Exception:
+            pass
 
 def memory_check_route(args):
     """Ask the local catalog projection for a cheap route hint."""
@@ -1929,7 +2152,7 @@ def memory_check_route(args):
         value['identity_origin']='host' if binding.get('state')=='prompt_bound' else 'adapter_assigned'
         # A route hint is not a Hook registration. Never load Codex receipt state.
         return value
-    route_root=Path(os.environ.get('EVOLVING_PROFILE_ROUTE_RECEIPT_ROOT',str(Path.home()/'.evolving-profile/audit/memory-route-receipts')))
+    route_root=_route_receipt_root()
     previous={}
     if args.get('check_id'):
         try: previous=json.loads(_route_receipt_path(route_root,args['check_id']).read_text(encoding='utf-8'))
@@ -1962,7 +2185,7 @@ def memory_check_declaration(args):
     if binding.get('state') == 'prompt_bound' and not all(binding.get(key) for key in ('session_id','turn_id','hook_invocation_id')):
         raise ValueError('memory_check Hook identity incomplete')
     from collections import deque
-    ingress = Path.home()/'.evolving-profile/audit/prompt-ingress.jsonl'
+    ingress = _ep_audit_root()/'prompt-ingress.jsonl'
     try:
         with ingress.open(encoding='utf-8') as stream:
             lines = deque(stream, maxlen=4000)
@@ -1979,7 +2202,7 @@ def memory_check_declaration(args):
             raise ValueError('new_host_requires_verified_current_binding')
         # A modern unknown may be a real legacy registration, never a new ID.
         import sqlite3
-        root = Path(os.environ.get('HINDSIGHT_TURN_CHECK_ROOT', str(Path.home()/'.evolving-profile/memory-os/turn-checks')))
+        root = _state_path(None, 'HINDSIGHT_TURN_CHECK_ROOT', 'memory-os/turn-checks')
         registry = root/'checks.sqlite3'
         if not registry.is_file():
             raise ValueError('check_id was not registered by a Hook; do not invent one')
@@ -2031,7 +2254,7 @@ def memory_check_declaration(args):
         'agent_full_prompt':prompt, 'reason':reason, 'semantic_alignment':'not_verified',
         'policy_version':POLICY_VERSION, 'process_memory_route':process_memory_route_hint(prompt),
         'next_action':'Use recall/research with this check_id when required; declaration does not perform retrieval.'}
-    root = Path(os.environ.get('EVOLVING_PROFILE_ROUTE_RECEIPT_ROOT', str(Path.home()/'.evolving-profile/audit/memory-route-receipts')))
+    root = _route_receipt_root()
     target, receipt = _route_receipt_for_binding(root, check_id, binding)
     receipt['declaration'] = mask_value({**value, 'at':event_at})
     from evidence_workspace import _save
@@ -2553,9 +2776,22 @@ def scenario_followup(result):
         'boundary': 'Only verified Project identities are recommended; cwd buckets are navigation hints, not projects. Summary is not fact evidence.'}
 
 
+MCP_CONTEXT_INDEX_CACHE_ENV = 'EVOLVING_PROFILE_MCP_CONTEXT_INDEX_CACHE'
+
+
+def _read_context_index_for_followup():
+    """过程记忆场景定位只读索引。缓存版（H 报告第 6 节）解析后常驻约 1 GB、空闲 5 分钟才释放，
+    而每个会话各有一个适配器进程，短命子智能体也会各占一份，所以默认不用；设 EVOLVING_PROFILE_MCP_CONTEXT_INDEX_CACHE=1 才用。
+    本函数的调用方只读不改返回值（缓存版返回的是共享对象）。"""
+    if str(os.environ.get(MCP_CONTEXT_INDEX_CACHE_ENV) or '').strip().lower() in {'1', 'true', 'on', 'yes'}:
+        from lib.context_summary import read_context_index_cached
+        return read_context_index_cached(CONTEXT_INDEX_PATH)
+    return read_context_index(CONTEXT_INDEX_PATH)
+
+
 def agent_process_scenario_followup(records):
     """Project process-memory context IDs into scenario locators without reading summaries."""
-    index = read_context_index(CONTEXT_INDEX_PATH)
+    index = _read_context_index_for_followup()
     sessions = {str(row.get('session_id')): row for row in index.get('sessions') or [] if isinstance(row, dict) and row.get('session_id')}
     projects = {str(row.get('project_key') or row.get('context_id')): row for row in index.get('projects') or [] if isinstance(row, dict) and row.get('identity_status') == 'verified_project'}
     selected = {}
@@ -2659,9 +2895,23 @@ def _delivery_defaults(mode):
 
 
 def research(args,page=False):
+    """user_research / read_research。盘点类提问（非翻页）在语义检索之外并行跑全量枚举通道并对账（D8，
+    lib/inventory_reconcile；开关 EP_RESEARCH_INVENTORY_RECONCILE），返回里多 coverage 与 inventory_reconcile。
+    ep_find 的事实查全通道经 _facade_backend 调到的也是这里，同一实现。"""
+    if page:
+        return _research_semantic(args,True)
+    from lib import inventory_reconcile
+    return inventory_reconcile.research_with_inventory(args,_research_semantic,bank_id=BANK)
+
+
+research._inventory_wrapped=True  # 评测运行器等外层再包 research_with_inventory 时不重复对账
+
+
+def _research_semantic(args,page=False):
+    args={k:v for k,v in dict(args or {}).items() if k!='max_output_chars'}  # 只给盘点对账用，语义检索不认
     disabled = runtime_disabled('facts', 'retrieve')
     if disabled: return disabled
-    root=Path(os.environ.get('EVOLVING_PROFILE_RESEARCH_ROOT',str(DEFAULT_ROOT)))
+    root=_research_root()
     policy = resolve_min_relevance(load_runtime_settings(), 'user_memory', args.get('minimum_relevance'))
     if page:
         result=read_page(BANK,args.get('research_id'),args.get('offset'),official_json,root,relevance_policy=policy)
@@ -2679,7 +2929,7 @@ def research(args,page=False):
 def evidence_recall(args):
     disabled = runtime_disabled('facts', 'retrieve')
     if disabled: return disabled
-    root=Path(os.environ.get('EVOLVING_PROFILE_RESEARCH_ROOT',str(DEFAULT_ROOT)))
+    root=_research_root()
     policy = resolve_min_relevance(load_runtime_settings(), 'user_memory', args.get('minimum_relevance'))
     args=dict(args);facets=args.get('facets')
     if facets is not None:
@@ -2944,7 +3194,7 @@ def _personal_record_read_value(args):
 
 def _route_receipt_value(args):
     check_id = str(args.get('check_id') or '').strip()
-    root = Path(os.environ.get('EVOLVING_PROFILE_ROUTE_RECEIPT_ROOT', str(Path.home()/'.evolving-profile/audit/memory-route-receipts')))
+    root = _route_receipt_root()
     binding = _prompt_binding_for_check_id(check_id, datetime.datetime.now(datetime.timezone.utc).isoformat())
     try:
         receipt = json.loads(_route_receipt_path(root, check_id, binding).read_text(encoding='utf-8'))
@@ -2958,14 +3208,14 @@ def _route_receipt_value(args):
 
 
 def _record_evidence_decision_reply(args):
-    value=record_decision(EVIDENCE_DECISION_ROOT,args or {})
+    value=record_decision(_evidence_decision_root(),args or {})
     return {'content':[{'type':'text','text':json.dumps(value,ensure_ascii=False)}],'isError':False}
 
 
 def _update_task_state_reply(args):
     args=dict(args or {});session_id=args.pop('session_id');turn_id=args.pop('turn_id',None);check_id=args.pop('check_id',None)
     expected_version=args.pop('expected_version',None);update_reason=args.pop('update_reason','agent_update')
-    value=TaskStateStore(TASK_STATE_ROOT).update(session_id,args,turn_id,check_id,expected_version=expected_version,update_reason=update_reason)
+    value=TaskStateStore(_task_state_root()).update(session_id,args,turn_id,check_id,expected_version=expected_version,update_reason=update_reason)
     return {'content':[{'type':'text','text':json.dumps(value,ensure_ascii=False)}],'isError':False}
 
 
@@ -3039,7 +3289,7 @@ def _facade_backend():
 
 
 def _research_exists(research_id):
-    root = Path(os.environ.get('EVOLVING_PROFILE_RESEARCH_ROOT', str(DEFAULT_ROOT)))
+    root = _research_root()
     try:
         return (root/(str(uuid.UUID(str(research_id)))+'.json')).is_file()
     except ValueError:
@@ -3083,7 +3333,7 @@ def _write_facade_channels(entry, channels, args):
         host_id = _resolve_host_id()
         surface = _tool_surface().get('mode')
         at = datetime.datetime.now(datetime.timezone.utc).isoformat()
-        root = Path.home()/'.evolving-profile/audit'
+        root = _ep_audit_root()
         root.mkdir(parents=True, exist_ok=True)
         with (root/'mcp-tool-activity.jsonl').open('a', encoding='utf-8') as stream:
             for channel in channels:
@@ -3220,19 +3470,37 @@ def _maybe_reload_code(prefix: bytes = b''):
         sys.stderr.write('ep-mcp live reload skipped, new code does not compile: ' + type(exc).__name__ + '\n')
         return
     try:
-        with (Path.home() / '.evolving-profile/audit/mcp-adapter-reloads.jsonl').open('a', encoding='utf-8') as stream:
+        _ep_audit_root().mkdir(parents=True, exist_ok=True)
+        with (_ep_audit_root() / 'mcp-adapter-reloads.jsonl').open('a', encoding='utf-8') as stream:
             stream.write(json.dumps({'at': datetime.datetime.now(datetime.timezone.utc).isoformat(), 'pid': os.getpid(),
                                      'from': _BOOT_FINGERPRINT, 'to': current, 'started_at': _STARTED_AT,
                                      'pending_bytes': len(_STDIN_STATE['buffer'])}) + '\n')
     except OSError:
         pass
     sys.stdout.flush(); sys.stderr.flush()
+    drain_trajectory_captures()  # re-exec 会直接替换进程映像：后台捕获先写完
     env = dict(os.environ, EP_MCP_PENDING_STDIN=(prefix + _STDIN_STATE['buffer']).hex())
     os.execve(sys.executable, [sys.executable, str(Path(__file__).resolve())], env)
 
 
+def _terminate_after_drain(signum, _frame):
+    """宿主回收子进程（SIGTERM/SIGHUP）时：等后台捕获写完（有上限）再退出，避免留下半截临时文件。"""
+    try:
+        drain_trajectory_captures()
+    finally:
+        os._exit(128 + int(signum))
+
+
 if __name__ == "__main__":
+    _CAPTURE_STATE['serving'] = True
     threading.Thread(target=_watch_parent_process, name="ep-mcp-parent-watch", daemon=True).start()
+    try:
+        import signal as _signal
+        for _sig in (_signal.SIGTERM, getattr(_signal, 'SIGHUP', None)):
+            if _sig is not None:
+                _signal.signal(_sig, _terminate_after_drain)
+    except (ValueError, OSError):
+        pass
 
 for line in (_stdin_lines() if __name__ == "__main__" else ()):
     if not line.strip():
@@ -3250,7 +3518,7 @@ for line in (_stdin_lines() if __name__ == "__main__" else ()):
         message_id = request.get("id")
         if method == "initialize":
             client_info = _record_client_info(request.get("params"))
-            try:record_instruction(Path.home()/'.evolving-profile/guidance-v1/instruction-receipts','mcp_initialize_prepared','mcp-server',{'pid':os.getpid(), **({'client_info':client_info} if client_info else {})})
+            try:record_instruction(_ep_state_root()/'guidance-v1/instruction-receipts','mcp_initialize_prepared','mcp-server',{'pid':os.getpid(), **({'client_info':client_info} if client_info else {})})
             except Exception:pass
             reply(message_id, {"protocolVersion": "2024-11-05", "capabilities": {"tools": {}}, "serverInfo": {"name": "evolving-profile-controller-mcp", "version": VERSION}, "instructions": _surface_instructions()})
         elif method == "notifications/initialized":
@@ -3426,3 +3694,7 @@ for line in (_stdin_lines() if __name__ == "__main__" else ()):
         LAST_EXCEPTION = None
         if __name__ == "__main__":
             _maybe_reload_code()
+
+if __name__ == "__main__":
+    # stdin 关闭（宿主正常断开）：后台捕获写完再退出。
+    drain_trajectory_captures()
