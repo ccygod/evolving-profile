@@ -167,3 +167,13 @@ def test_failed_supersede_check_is_not_reported_as_checked():
     cov = value_of(out)["coverage"]
     assert cov["superseded_hidden"] is True and "superseded_status" not in cov
 
+
+def test_semantic_compaction_is_declared_in_coverage():
+    """复审 B10：语义行被压成首句时 coverage 如实说明，并提示用 read_source 回读。"""
+    long = "第一句。" + "很长的正文" * 100
+    out, _ = run("我接触过哪些学校", semantic_rows=[sem_row(1, long), sem_row(2, "乙校")], units=units_page(0, 0))
+    cov = value_of(out)["coverage"]
+    assert cov["semantic_compacted"] == 1 and "read_source" in cov["note"] and "首句" in cov["note"]
+    out, _ = run("我接触过哪些学校", units=units_page(0, 0))
+    cov = value_of(out)["coverage"]
+    assert cov["semantic_compacted"] == 0

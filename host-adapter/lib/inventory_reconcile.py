@@ -262,7 +262,8 @@ def compact_semantic_row(row: dict, index: int, limit: int = SEMANTIC_COMPACT_CH
 def build_coverage(*, terms: list[str], categories: list[str], semantic_returned: int, semantic_discovered: Any,
                    units: dict | None, units_error: str | None, hidden_superseded: int, units_added: int,
                    units_overlap: int, entities: dict | None, entities_error: str | None,
-                   include_superseded: bool, page_limit: int, supersede_error: str | None = None) -> dict:
+                   include_superseded: bool, page_limit: int, supersede_error: str | None = None,
+                   semantic_compacted: int = 0) -> dict:
     """supersede_error：取代检查失败时的原因。此时枚举行照样给（宁多勿漏），但逐行标"取代状态未核对"，
     通道标 error 与未完成，顶层 superseded_hidden=false、superseded_status=unknown，不带"已核对"标记送出。"""
     channels = []
@@ -314,8 +315,11 @@ def build_coverage(*, terms: list[str], categories: list[str], semantic_returned
         "semantic": {"returned": semantic_returned, "discovered": semantic_discovered},
         "superseded_hidden": (not include_superseded) and not supersede_error,
         **({"superseded_status": "unknown"} if supersede_error and not include_superseded else {}),
+        "semantic_compacted": semantic_compacted,
         "note": "total_matched 是对象词在记忆库里的字面命中总数；semantic 只是语义 Top-K，不能单独当作已查全。"
                 "实体清单只列与对象词共现的名称，需要出处时按名称用 find_sources 或 read_source 回读。"
+                + (f"语义结果 {semantic_compacted} 条已压成\"#编号 日期 首句\"（每条最多 {SEMANTIC_COMPACT_CHARS} 字），"
+                   "要全文按 id 用 read_source 回读。" if semantic_compacted else "")
                 + ("取代检查失败：枚举行里可能混有已被取代的旧值（逐行标了\"取代状态未核对\"），"
                    "用作现行结论前按 id 用 read_source 核对。" if supersede_error else ""),
     }
@@ -408,7 +412,8 @@ def reconcile_value(question: str, value: dict, *, bank_id: str, include_superse
         terms=terms, categories=categories, semantic_returned=len(semantic),
         semantic_discovered=value.get("raw_discovered_reference_count"), units=units, units_error=units_error,
         hidden_superseded=hidden, units_added=added, units_overlap=overlap, entities=entities, entities_error=entities_error,
-        include_superseded=include_superseded, page_limit=PAGE_WITH_LIMIT, supersede_error=supersede_error)
+        include_superseded=include_superseded, page_limit=PAGE_WITH_LIMIT, supersede_error=supersede_error,
+        semantic_compacted=sum(1 for m in memories if len(" ".join(_row_text(m).split())) > SEMANTIC_COMPACT_CHARS))
     value["inventory_reconcile"] = True
     return value
 
