@@ -15,9 +15,9 @@ def marked(text, ranges):
 
 class SuppliedMaterialTests(unittest.TestCase):
     def test_ordinary_typed_and_dictated_messages_are_all_user_words(self):
-        for text in ('右边房的窗户不对，不是落地窗！应该是4扇普通窗户',
+        for text in ('左边屋的门不对，不是推拉门！应该是2扇普通木门',
                      '1. 预算控制在两千万以内\n2. 先出初步设计\n3. 周五前给我',
-                     '你给我找找啊，这个暗黑破坏神2里俘获的暗金色宝宝的排名。' * 40):  # long but one line
+                     '你给我查查啊，这个像素农场游戏里养成的蓝色小鸡的排名。' * 40):  # long but one line
             self.assertEqual(supplied_material_ranges(text), [], text[:20])
 
     def test_fenced_blocks_tag_blocks_and_table_rows_are_material(self):

@@ -95,13 +95,13 @@ class SystemProbeTests(unittest.TestCase):
         self.assertEqual(inventory['fallback_route'],None)
 
     def test_codex_thread_audit_is_live_audit_and_excludes_infrastructure_tokens(self):
-        plan=plan_history('codex://threads/01a0c9c2-8952-7430-89a1-9df9cc0f3511你看看这里面对话找找问题先，先别修复，把问题找明白')
+        plan=plan_history('codex://threads/0badf00d-1234-4abc-9def-0123456789ab你看看这段对话有没有毛病，先别动手改，把原因弄清楚')
         self.assertEqual(plan['recommended_route'],'live_audit')
         self.assertEqual(plan['minimum_action'],'live_audit')
         self.assertEqual(plan['suggested_tools'],[])
         self.assertNotIn('codex',plan['focus_terms'])
         self.assertNotIn('threads',plan['focus_terms'])
-        self.assertNotIn('a0c9c2-8952-7430-89a1-9df9cc0f3511',plan['focus_terms'])
+        self.assertNotIn('adf00d-1234-4abc-9def-0123456789ab',plan['focus_terms'])
 
     def test_multi_entity_mapping_and_previous_turn_audit_escalate(self):
         mapping=plan_history('跨多个学校把方案和客户对应起来')

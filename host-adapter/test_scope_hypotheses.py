@@ -12,7 +12,7 @@ def index():
              'summary': {'compact': '50万元生成式人工智能实训平台，服务各系学生。'},
              'status': 'model_reviewed', 'updated_at': '2026-09-04T00:00:00Z', 'source_ids': ['s50']},
             {'context_id': 'session:yin-30', 'context_type': 'session', 'session_id': 'yin-30',
-             'title': '商务智能与数据分析产教融合实践平台',
+             'title': '数字营销与客户画像联合实训平台',
              'summary': {'compact': '某市财经大学管理科学与工程学院，30万元课程与企业项目。'},
              'status': 'model_reviewed', 'updated_at': '2026-09-17T00:00:00Z', 'source_ids': ['s30']},
             {'context_id': 'session:other', 'context_type': 'session', 'session_id': 'other',
@@ -28,7 +28,7 @@ def index():
 
 class ScopeHypothesisTest(unittest.TestCase):
     def test_same_institution_returns_separate_context_candidates(self):
-        rows = search_contexts(index(), '某市财经大学 商务智能与数据分析 30万元', limit=10)
+        rows = search_contexts(index(), '某市财经大学 数字营销与客户画像 30万元', limit=10)
         ids = [row['scenario_id'] for row in rows['items']]
         self.assertIn('session:yin-30', ids)
         background_ids = [row['scenario_id'] for row in rows['background_items']]
@@ -39,15 +39,15 @@ class ScopeHypothesisTest(unittest.TestCase):
         self.assertTrue(rows['coverage']['navigation_only'])
 
     def test_background_institution_match_does_not_create_competing_hypothesis(self):
-        rows = search_contexts(index(), '某市财经大学 商务智能与数据分析 30万元', limit=10)
-        result = build_hypotheses('某市财经大学 商务智能与数据分析 30万元', rows['items'])
+        rows = search_contexts(index(), '某市财经大学 数字营销与客户画像 30万元', limit=10)
+        result = build_hypotheses('某市财经大学 数字营销与客户画像 30万元', rows['items'])
         background_ids = [item['scenario_id'] for item in rows['background_items']]
         self.assertIn('session:business-50', background_ids)
         self.assertIn('session:other', background_ids)
         self.assertEqual([item['scenario_ids'][0] for item in result['hypotheses']], ['session:yin-30'])
 
     def test_amount_and_generic_word_cannot_promote_unrelated_session(self):
-        rows = search_contexts(index(), '某市财经大学 商务智能与数据分析 30万元', limit=10)
+        rows = search_contexts(index(), '某市财经大学 数字营销与客户画像 30万元', limit=10)
         main_ids = [row['scenario_id'] for row in rows['items']]
         background_ids = [row['scenario_id'] for row in rows['background_items']]
         self.assertIn('session:yin-30', main_ids)
@@ -83,7 +83,7 @@ class ScopeHypothesisTest(unittest.TestCase):
         self.assertEqual(row['navigation_title'], '')
 
     def test_navigation_roles_prioritize_without_promoting_fact(self):
-        rows = search_contexts(index(), '某市财经大学 商务智能与数据分析 30万元', limit=10)
+        rows = search_contexts(index(), '某市财经大学 数字营销与客户画像 30万元', limit=10)
         self.assertIn(rows['items'][0]['navigation_role'], {'primary_candidate', 'competing_candidate'})
         self.assertTrue(all(item['navigation_only'] for item in rows['items']))
         self.assertTrue(all(item['navigation_role'] != 'accepted_fact' for item in rows['items']))
