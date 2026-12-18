@@ -243,6 +243,9 @@ def create_daemon_control_server(daemon: SchedulerDaemon, host: str = "127.0.0.1
     return ThreadingHTTPServer((host, port), Handler)
 
 
+_EX_TEMPFAIL = 75  # guidance/llm_budget_guard.py: "paused, try again later"
+
+
 def _run_cmd(cmd: list[str], *, cwd: Path | None = None, env: dict[str, str] | None = None, timeout: int = 1800) -> dict[str, Any]:
     import os
     import subprocess
@@ -250,8 +253,18 @@ def _run_cmd(cmd: list[str], *, cwd: Path | None = None, env: dict[str, str] | N
     full_env = {**os.environ, **env} if env else None
     proc = subprocess.run(cmd, cwd=str(cwd) if cwd else None, env=full_env, capture_output=True, text=True, timeout=timeout)
     if proc.returncode != 0:
-        tail = (proc.stderr or proc.stdout or "").strip()[-300:]
-        raise RuntimeError(f"exit_{proc.returncode}:{tail}")
+        text = (proc.stderr or proc.stdout or "").strip()
+        lines = [line.strip() for line in text.splitlines() if line.strip()]
+        final = lines[-1][:200] if lines else ""
+        # The shared budget guard pauses background model work at the daily line; scripts say
+        # so with EX_TEMPFAIL (75) or by letting BudgetPaused escape. That is a scheduled pause,
+        # not a failure: report it as such so it neither counts towards the failure backoff nor
+        # shows up as an error (topic-semantics logged ~145 such "errors" in a week).
+        if proc.returncode == _EX_TEMPFAIL or "BudgetPaused" in final:
+            return {"status": "paused_budget", "tail": final}
+        # Lead with the last line (the exception itself); the caller keeps only 200 characters,
+        # which used to be the middle of a traceback.
+        raise RuntimeError(f"exit_{proc.returncode}:{final} | {text[-300:]}")
     out = (proc.stdout or "").strip()
     last_line = out.splitlines()[-1] if out else ""
     try:
