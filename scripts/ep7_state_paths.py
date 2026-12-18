@@ -46,6 +46,9 @@ BACKUP_FILES = (
     "audit/synthetic-sessions.jsonl",
     # 主动提醒的决策日志（影子期评估的依据，只追加）
     "proactive/decisions.jsonl",
+    # 知识库自动复盘：每次运行的记录与状态（控制台展示与撤销的依据）
+    "knowledge-plane/auto-reflect-runs.jsonl",
+    "knowledge-plane/auto-reflect-state.json",
 )
 
 # 由别处的备份清单负责、这里不重复登记的 7.0 相关文件（覆盖检查据此不误报）
@@ -61,6 +64,7 @@ BACKUP_TREES = {
     "model-tiers": {".json", ".jsonl"},                        # 校准、榜单先验、告警
     "guidance-v1/preference-backfill": {".json", ".jsonl"},    # 偏好回填工作目录（含按批回退所需的前像）
     "eval/spot-check": {".json", ".jsonl"},                    # 人工抽检判断与随机抽审清单（只追加）
+    "corrections": {".json", ".jsonl"},                        # 存量修正的清单（按批回退的唯一依据）
     "retain-failed": {".json"},                                # 写入失败的待重试队列（含负载，可能有用户原话；只进加密备份）
 }
 
