@@ -309,6 +309,7 @@ def _code_dir(root: Path, name: str, legacy: Path) -> Path:
 
 def _run_events_sync_py(py: str, root: Path) -> dict[str, Any]:
     """Cross-platform pure-Python events sync (no zsh / BSD date dependency)."""
+    import os
     from datetime import datetime, timedelta, timezone
 
     ev_dir = _code_dir(root, "events", root / "events")
@@ -324,15 +325,20 @@ def _run_events_sync_py(py: str, root: Path) -> dict[str, Any]:
             errors.append(f"{adapter}:{exc}")
     # Session summaries call the model per changed session; a busy day of long
     # Antigravity sessions exceeded 600 s four times on 11-22/23, so it gets more room.
-    for script, extra, limit in (
-        ("ledger.py", ["--since", since], 600),
-        ("entity_state.py", [], 600),
-        ("summarize.py", ["--level", "session", "--since", since], 2400),
+    # The hourly session summaries must use the same format as the nightly scheduler
+    # (summarize-pending runs with EP_EPISODE_SIX_COLUMN=1). Without it this job rewrote
+    # active sessions in the legacy format, and the post-compaction handoff card read from
+    # those summaries came out degraded with no goal and no "do not" items.
+    summarize_env = {"EP_EPISODE_SIX_COLUMN": os.environ.get("EP_EPISODE_SIX_COLUMN") or "1"}
+    for script, extra, limit, env in (
+        ("ledger.py", ["--since", since], 600, None),
+        ("entity_state.py", [], 600, None),
+        ("summarize.py", ["--level", "session", "--since", since], 2400, summarize_env),
     ):
         sp = ev_dir / script
         if sp.exists():
             try:
-                _run_cmd([py, str(sp), *extra], timeout=limit)
+                _run_cmd([py, str(sp), *extra], timeout=limit, env=env)
             except Exception as exc:
                 errors.append(f"{script}:{exc}")
     if errors:
