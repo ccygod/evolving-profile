@@ -27,3 +27,20 @@ def test_search_roots_cover_user_level_installs_under_a_minimal_path(tmp_path):
     assert str(tmp_path / ".npm-global/bin") in roots and "/opt/homebrew/bin" in roots
     assert len(roots) == len(set(roots))
     assert _search_roots("windows", tmp_path, exec_path=["C:/x"]) == ["C:/x"]
+
+
+def test_symlinked_cli_is_detected_but_symlinked_config_is_not(tmp_path):
+    bindir = tmp_path / ".npm-global/bin"; bindir.mkdir(parents=True)
+    real = tmp_path / "pkg/cli.js"; real.parent.mkdir(); real.write_text("x")
+    (bindir / "examplecli").symlink_to(real)
+    (bindir / "dangling").symlink_to(tmp_path / "missing")
+    cfg_real = tmp_path / "real.toml"; cfg_real.write_text("x")
+    (tmp_path / ".example").mkdir(); (tmp_path / ".example/config.toml").symlink_to(cfg_real)
+    profile = {**copy.deepcopy(load_registry(REGISTRY)["profiles"][0]), "id": "example", "apps": [],
+               "executables": ["examplecli", "dangling"], "config": {"paths": {"macos": [".example/config.toml"]}}}
+    env = {**native_environment(include_apps=False), "platform": "macos", "home": str(tmp_path),
+           "search_roots": [str(bindir)]}
+    host = discover_hosts({**load_registry(REGISTRY), "profiles": [profile]}, env, {"bypass_cache": True})["hosts"][0]
+    found = host["installation"]["candidates"]
+    assert [c["path"] for c in found] == [str(bindir / "examplecli")] and found[0]["via_symlink"] and found[0]["executed"] is False
+    assert host["configuration"]["candidates"] == []

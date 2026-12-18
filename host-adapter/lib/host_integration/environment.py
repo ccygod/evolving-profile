@@ -124,7 +124,14 @@ def discover_hosts(registry, environment=None, overrides=None):
                                   'path':app.get('location') or app.get('registry_key') or app['display_name']})
         for kind,path,metadata in candidates:
             if time.monotonic()-started>5:limited=True;break
-            if path.is_symlink():continue
+            if path.is_symlink():
+                # Config files and app bundles reached through a link are skipped. A CLI installed by a
+                # package manager is itself a link (npm global bin, Homebrew), so an executable link whose
+                # target is a regular file counts as a candidate; it is still never executed here.
+                try:linked=kind=='executable' and path.resolve(strict=True).is_file()
+                except OSError:linked=False
+                if linked:installed.append({'kind':'executable_candidate','path':str(path),'version':'unknown','executed':False,'via_symlink':True})
+                continue
             if kind=='config':
                 if path.is_file():configs.append({'path':str(path),'content_read':False})
                 continue
