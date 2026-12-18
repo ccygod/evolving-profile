@@ -16,6 +16,7 @@ import {normalizeCoverageSettings} from "@/lib/scenario-coverage";
 import { scenarioOperationalEvidence } from "@/lib/scenario-operational";
 import {readRuntimeLoadEvidence,writeConsoleRuntimeProbe} from "@/lib/runtime-load-evidence.server";
 import { resolveHostSourceRoot } from "@/lib/host-source-root";
+import { shanghaiClockFor, systemTimeZone } from "@/lib/time-zone";
 
 const ENV_PATH = EP_API_ENV;
 const PROFILE_PATH = epStatePath("codex.json");
@@ -144,9 +145,16 @@ async function backupJobState() {
   } catch { return { loaded: false, running: false, lastExitCode: null, schedule: "每日 03:25" }; }
 }
 
+// 计划任务由 launchd 按本机系统时区触发；系统时区不是上海时，标明时区和对应的上海时间，避免把 03:25 误读成上海 03:25。
+function zoneNote(hour: number, minute: number) {
+  const zone = systemTimeZone();
+  if (zone === "Asia/Shanghai") return "";
+  const shanghai = shanghaiClockFor(hour, minute, zone);
+  return `（本机时区 ${zone}${shanghai ? `，约合上海 ${shanghai}` : ""}）`;
+}
 function scheduleLabel(settings: Record<string, any>) {
   const schedule = settings.schedule ?? {};
-  const time = `${String(schedule.hour ?? 3).padStart(2, "0")}:${String(schedule.minute ?? 25).padStart(2, "0")}`;
+  const time = `${String(schedule.hour ?? 3).padStart(2, "0")}:${String(schedule.minute ?? 25).padStart(2, "0")}${zoneNote(Number(schedule.hour ?? 3), Number(schedule.minute ?? 25))}`;
   if (schedule.mode === "weekly") return `每周${["日", "一", "二", "三", "四", "五", "六"][schedule.weekday ?? 1]} ${time}`;
   if (schedule.mode === "monthly") return `每月 ${schedule.day ?? 1} 日 ${time}`;
   return `每日 ${time}`;

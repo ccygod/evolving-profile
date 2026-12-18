@@ -183,3 +183,15 @@ describe("operational overview", () => {
     expect(view.lanes.find((lane) => lane.id === "map")?.detail).toContain("19:59");
   });
 });
+
+import { buildOperationalOverview as buildForBackupLinks } from "@/lib/operational-overview";
+it("backup incidents link to the backup tab and show times in Shanghai, not raw ISO strings", () => {
+  const out = buildForBackupLinks({ now: Date.parse("2026-12-18T16:00:00Z"),
+    runtime: { backup: { local: { status: "ok", latestAt: "2026-12-18T11:27:57.231Z", latestVerified: false, artifacts: { database: true, config: false, capture: true } }, job: { loaded: true, lastExitCode: 1 } } },
+    backupEvents: [], llm: { status: "unavailable", items: [] }, operations: { status: "unavailable", items: [] }, map: { status: "ready" } } as any);
+  const backup = out.incidents.filter(i => i.category === "backup");
+  expect(backup.length).toBeGreaterThan(0);
+  expect(backup.every(i => i.action === "backup")).toBe(true);
+  expect(backup.find(i => i.id === "backup:latest")!.detail).toContain("2026-12-18 19:27");
+  expect(backup.find(i => i.id === "backup:latest")!.detail).not.toContain("T11:27");
+});

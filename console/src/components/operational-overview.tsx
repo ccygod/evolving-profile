@@ -309,7 +309,7 @@ export function OperationalOverview() {
   };
   const navigate = (incident: OperationalIncident) => {
     if (!bankId) return false;
-    const suffix = incident.action === "scenario" ? "?view=data&subTab=context" : incident.action === "flow" ? "?view=flow" : incident.action === "llm-requests" ? "?view=profile&bankConfigTab=llm-requests" : incident.action === "operations" ? "?view=profile&bankConfigTab=general#bank-operations" : "?view=profile&bankConfigTab=configuration";
+    const suffix = incident.action === "scenario" ? "?view=data&subTab=context" : incident.action === "flow" ? "?view=flow" : incident.action === "llm-requests" ? "?view=profile&bankConfigTab=llm-requests" : incident.action === "backup" ? "?view=profile&bankConfigTab=backup" : incident.action === "operations" ? "?view=profile&bankConfigTab=general#bank-operations" : "?view=profile&bankConfigTab=configuration";
     setSelected(null);
     router.push(bankRoute(bankId, suffix));
   };

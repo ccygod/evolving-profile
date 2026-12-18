@@ -1972,6 +1972,11 @@ function BackupPanel({ state, setState, onSave, message }: any) {
               onChange={(value) => update("schedule", "minute", value)}
             />
           </div>
+          {state.backup?.job?.schedule && (
+            <p className="text-[11px] text-muted-foreground" data-testid="backup-schedule-note">
+              {inlineUiText("当前计划：")}{state.backup.job.schedule}
+            </p>
+          )}
         </div>
         <div className="rounded-lg border p-4 space-y-3">
           <div className="font-medium">{inlineUiText("本地保留策略")}</div>
