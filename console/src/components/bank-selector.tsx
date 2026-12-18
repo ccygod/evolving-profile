@@ -484,7 +484,7 @@ function BankSelectorInner() {
             className="h-7 w-auto rounded-md"
             unoptimized
           />
-          <div className="hidden md:flex items-center gap-1.5">
+          <div className="hidden lg:flex items-center gap-1.5">
             <span className="font-heading text-sm font-semibold tracking-tight text-foreground">
               Evolving Profile
             </span>
@@ -637,10 +637,11 @@ function BankSelectorInner() {
             className="hidden h-9 gap-1.5 sm:inline-flex"
             onClick={() => setDocDialogOpen(true)}
             title={tAddDocument("addDocumentToCurrentBank")}
+            aria-label={tAddDocument("addDocumentButton")}
             data-add-document
           >
             <Plus className="h-4 w-4" />
-            <span>{tAddDocument("addDocumentButton")}</span>
+            <span className="hidden lg:inline">{tAddDocument("addDocumentButton")}</span>
           </Button>
         )}
 
@@ -659,6 +660,7 @@ function BankSelectorInner() {
           onClick={toggleTheme}
           className="h-9 w-9"
           title={theme === "light" ? tNav("darkMode") : tNav("lightMode")}
+          aria-label={theme === "light" ? tNav("darkMode") : tNav("lightMode")}
         >
           {theme === "light" ? <Moon className="h-5 w-5" /> : <Sun className="h-5 w-5" />}
         </Button>

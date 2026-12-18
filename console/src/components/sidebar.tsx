@@ -1,6 +1,7 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { useProductVersion } from "@/lib/product-version";
 import { useKbPending } from "@/lib/use-kb-pending";
 import { useLocale, useTranslations } from "next-intl";
 import { useBank } from "@/lib/bank-context";
@@ -40,6 +41,11 @@ export function Sidebar({ currentTab, onTabChange }: SidebarProps) {
   const locale = useLocale();
   const { currentBank } = useBank();
   const [isCollapsed, setIsCollapsed] = useState(false);
+  const productVersion = useProductVersion();
+  // 窄屏（< 1024px）默认收起侧栏，给正文留出宽度；用户手动展开后不再自动收起。
+  useEffect(() => {
+    if (typeof window !== "undefined" && window.innerWidth < 1024) setIsCollapsed(true);
+  }, []);
 
   if (!currentBank) {
     return null;
@@ -124,6 +130,8 @@ export function Sidebar({ currentTab, onTabChange }: SidebarProps) {
                         isCollapsed && "justify-center px-0"
                       )}
                       title={isCollapsed ? item.label : undefined}
+                      aria-label={isCollapsed ? item.label : undefined}
+                      aria-current={isActive ? "page" : undefined}
                     >
                       {isActive && !isCollapsed && (
                         <span className="absolute left-0 top-1.5 bottom-1.5 w-[3px] rounded-r-full bg-primary dark:bg-sky-400" />
@@ -140,7 +148,7 @@ export function Sidebar({ currentTab, onTabChange }: SidebarProps) {
                       {item.id === "knowledge" && kbPending > 0 && (
                         <span
                           className={cn("rounded-full bg-red-500 text-[10px] font-semibold text-white", isCollapsed ? "absolute right-1 top-1 h-2 w-2" : "ml-auto grid h-[18px] min-w-[18px] place-items-center px-1")}
-                          title={`${kbPending} 条提案等你审核`}
+                          title={isZh ? `${kbPending} 条提案等你审核` : `${kbPending} proposals awaiting review`}
                           data-testid="kb-pending-badge"
                         >{isCollapsed ? "" : kbPending}</span>
                       )}
@@ -159,7 +167,7 @@ export function Sidebar({ currentTab, onTabChange }: SidebarProps) {
           <div className="flex items-center justify-between rounded-lg bg-card/70 dark:bg-card/40 border border-border/60 px-2.5 py-1.5 text-[11px] text-muted-foreground">
             <span className="inline-flex items-center gap-1.5 font-medium text-foreground/85">
               <ShieldCheck className="w-3.5 h-3.5 text-emerald-500" />
-              EP 7.0
+              {productVersion ? `EP ${productVersion}` : "EP"}
             </span>
             <span className="font-mono text-[10px] opacity-75">local-first</span>
           </div>
