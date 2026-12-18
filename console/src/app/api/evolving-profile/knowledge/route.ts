@@ -11,13 +11,13 @@ const ADAPTER_DIR = epStatePath("runtime/host-adapter");
 const READ_ACTIONS = new Set([
   "status", "overview", "search", "read", "browse", "graph", "commit_detail", "doc", "doc_at", "mount_test", "health", "index_status",
   "schedule_status", "quality", "links", "review_list", "logs", "config_get", "qmd_compare", "usage", "prompt_activity", "meta_review",
-  "coverage", "flywheel", "review_pending",
+  "coverage", "flywheel", "review_pending", "roles",
 ]);
 const WRITE_ACTIONS = new Set([
   "index_build", "vectors_reset", "schedule_apply", "reveal", "golden_save", "golden_delete", "golden_run", "review_accept", "review_reject", "review_restore",
-  "review_defer", "review_undo", "propose", "logs_clear", "config_set", "config_reset",
+  "review_defer", "review_undo", "propose", "logs_clear", "config_set", "config_reset", "init_starter",
 ]);
-const SLOW_ACTIONS = new Set(["index_build", "vectors_reset", "golden_run", "health", "review_accept", "review_undo", "links"]);
+const SLOW_ACTIONS = new Set(["index_build", "vectors_reset", "golden_run", "health", "review_accept", "review_undo", "links", "init_starter"]);
 
 async function run(action: string, args: Record<string, unknown>) {
   const code = [
@@ -57,7 +57,7 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ ok: false, error: `unknown_action:${action}` }, { status: 400 });
   }
   const args = body?.args && typeof body.args === "object" ? { ...body.args } : {};
-  if (["review_accept", "review_reject", "review_restore", "review_defer", "review_undo", "propose", "config_set", "config_reset", "logs_clear", "schedule_apply", "vectors_reset"].includes(action)) {
+  if (["review_accept", "review_reject", "review_restore", "review_defer", "review_undo", "propose", "config_set", "config_reset", "init_starter", "logs_clear", "schedule_apply", "vectors_reset"].includes(action)) {
     // The browser can only act as "console", except importing an EP-promoted candidate.
     args.host = action === "propose" && args.host === "ep" ? "ep" : "console";
   }

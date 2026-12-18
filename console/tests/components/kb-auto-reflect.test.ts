@@ -13,11 +13,11 @@ const run = {
   id: "ar-1", at: "2026-12-18T04:31:00+08:00", trigger: "schedule", status: "applied", signal_count: 7, tokens: { total: 12000 },
   skipped_notes: [{ note: "n-00000009", why: "单次纠正，证据不足" }], drafter: { model: "gpt-x" }, reviewer: { model: "qwen-y" }, pairing: { same_family: false, label: "异家族互审" },
   batches: [
-    { target_kb_id: "kb-meta-003", title: "收窄查重条目", summary: "NARROW g-01", status: "applied", commit: "abc1234", undoable: true, undone: false,
+    { target_kb_id: "kb-guide-001", title: "收窄查重条目", summary: "NARROW g-01", status: "applied", commit: "abc1234", undoable: true, undone: false,
       sources: ["note:n-00000001"], review: { verdict: "approve", reason: "依据充分", by: { model: "qwen-y" } },
       checks: { evidence: { basis: "not_required" }, mechanical: { ok: true }, live_rules: [3, 3] },
       golden: { before: { hit_at_3_count: 5 }, after: { hit_at_3_count: 5 } } },
-    { target_kb_id: "kb-20261213-004", title: "新增一条", summary: "ADD g-03", status: "review_rejected", reason: "互审驳回：证据不够",
+    { target_kb_id: "kb-20250101-001", title: "新增一条", summary: "ADD g-03", status: "review_rejected", reason: "互审驳回：证据不够",
       review: { verdict: "reject", reason: "证据不够", by: { model: "qwen-y" } } },
   ],
 };

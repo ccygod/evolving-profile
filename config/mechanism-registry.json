@@ -3155,6 +3155,37 @@
         "effect_of_flipping": "设 0 后备用成员每次轮到都会被尝试，与此前行为相同",
         "note": "地址筛查在启动时只写日志并跳过该成员，随开关一并关闭需另行改配置"
       }
+    },
+    {
+      "id": "kb_role_resolution",
+      "name": "知识库元认知文档按角色解析与空库起步",
+      "category": "知识库治理",
+      "locations": [
+        {
+          "file": "host-adapter/lib/kb_roles.py",
+          "symbol": "resolve"
+        },
+        {
+          "file": "host-adapter/lib/knowledge_plane.py",
+          "symbol": "init_starter"
+        }
+      ],
+      "does": "说明书、防退化通则、参考库演进规范、证据文档按 配置 roles → frontmatter kb_role → 约定 的顺序解析，代码不写死库名与编号；没有库时钩子不注入、各入口返回起步指引；ep kb-init 生成起步主库",
+      "compensates": "无：给信息不下结论（告诉模型文档在哪、缺什么）",
+      "kind": "product_feature",
+      "judgement": "给信息",
+      "switch": {
+        "type": "none",
+        "note": "解析本身不替模型做判断；要改指向写配置 roles（guide / anti_regression / extra_meta_docs / evidence_docs）"
+      },
+      "default_on_tiers": [
+        "strong",
+        "medium",
+        "weak"
+      ],
+      "origin": "7.0 发布前：知识库开箱即用（kb-fresh-install）",
+      "last_verified": "2026-12-18",
+      "verified_basis": "新增时登记；test_kb_fresh_install.py 从零走通"
     }
   ]
 }

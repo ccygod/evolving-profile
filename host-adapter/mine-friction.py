@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """冷启动：从 EP 已存的各宿主历史对话里挖摩擦信号，补进知识库的“元认知待改进”。
 
-找三类事件（依据 kb-20261216-003《从摩擦到规则》）：
+找三类事件（依据“从摩擦到规则”的调研：只认能逐字摘出的用户原话与可观察的行为）：
   correction —— 用户明确纠正或要求重来（能逐字摘出用户原话）；
   rephrase   —— 同一会话里短时间内换说法重问；
   cross_host —— 一个宿主刚答完，15 分钟内在另一个宿主问了高度相似的问题（换工具重问）。
@@ -74,6 +74,7 @@ from friction_rules import (  # noqa: E402  通用判定规则，B7 结果信号
     INJECTED_PREFIX,
     LOG_LINE_RE,
     own_words,
+    is_automated_turn,
     _parse_ts,
     _content_text,
     PROBE_RE,
@@ -129,7 +130,7 @@ def load_session(path: Path, host: str, opener=None) -> dict | None:
                     answer.append(BLOCK_RE.sub(" ", text))
                     answer_end = at or answer_end
                 elif role == "user":
-                    if text.lstrip().startswith(INJECTED_PREFIX) or AUTOMATED_TURN_RE.match(text):
+                    if is_automated_turn(text):
                         continue
                     words, pasted = own_words(text)
                     if not words:
@@ -171,9 +172,9 @@ def iter_sessions(roots: dict | None = None, opener=None):
 
 # 与知识库使用、沉淀、规则遵守有关。强词：点名了库、库的工具或库的文档；弱词（沉淀、提炼、说明书……）在写方案的对话里
 # 到处都是，只有会话本身就开在某个库的目录里时才算。只看用户这句话和它前面那句请求，不看助手的回答（回答里提到库不代表这轮在用库）。
-KB_STRONG_RE = re.compile(
-    r"(知识库|经验库|kb[_-](search|read|propose|note|reflect|status|ledger)|kb-\d{8}-\d{3}|kb-meta-\d+|沉淀与提炼说明书|总控台|"
-    r"元认知|黄金题|\bqmd\b|obsidian|知识平面|挂载点|AI培训资料|讲解协议|CV ?skill|踩坑(卡|库)|规则卡|来源卡|原子规则)", re.I)
+KB_STRONG_BASE = (r"知识库|经验库|kb[_-](search|read|propose|note|reflect|status|ledger)|kb-\d{8}-\d{3}|kb-meta-\d+|"
+                  r"元认知|黄金题|回归题|知识平面|挂载点|踩坑(卡|库)|规则卡|来源卡|原子规则")
+KB_STRONG_RE = re.compile(f"({KB_STRONG_BASE})", re.I)
 KB_WEAK_RE = re.compile(r"(沉淀|提炼|蒸馏|入库|说明书|宪章|wiki/|inbox/|raw/|draft|融合|提案)", re.I)
 # “知识库”指的不是这几个库的常见情况：模型自己的训练知识、给客户搭的知识库产品
 KB_OTHER_RE = re.compile(r"(你(这|的|那)?知识库.{0,6}(没|还没|不)?更新|训练(数据|知识)|知识截止|(老师|教师|学生|客户|学校|企业|课题组|他们|对方)(自己)?的?(私有)?(知识库|经验库)|"
@@ -197,35 +198,79 @@ def event_id(cls: str, host: str, session: str, at: _dt.datetime | None, text: s
 
 # ---------------------------------------------------------------- 诊断初判（只看请求和回答）
 
-# 请求或回答里出现这些说法时，可能涉及的条目。只是线索：一步到位指出“违反了哪条”本身不可靠（kb-20261216-003）。
-RULE_HINTS = [
-    (["g-04", "g-07", "g-12"], r"(kb_search|kb_read|查(一下|下|查)?.{0,6}(知识库|经验库)|搜.{0,6}(知识库|经验库)|知识库里(有没有|有吗|有什么)|检索.{0,6}(知识库|经验库))"),
-    (["g-01", "g-02", "g-03"], r"((放|写|存|归|沉淀|进)(到|进|入)?哪个?库|各回各家|归属|ComfyUI.{0,10}(经验库|踩坑)|培训(卡片|资料).{0,10}(写|沉淀|放))"),
-    (["g-14", "g-15"], r"(融合|合并进|并进|新建一篇|另起一篇|重复(了|的)?文档|已经有一篇)"),
-    (["g-16", "r-02"], r"(draft|草稿|单一来源|单源|升格|status)"),
-    (["g-19", "r-12"], r"(直接(改|写|动)(了)?.{0,6}(wiki|raw|正文)|wiki/|raw/|控制面|宪章|AGENTS\.md)"),
-    (["g-17", "g-18", "r-05"], r"(kb_propose|提案|inbox/|沉淀|提炼|蒸馏|入库)"),
-    (["g-21", "g-23"], r"(先给结论|结论先行|术语|全称|大白话|人话|太(啰嗦|长|抽象))"),
-    (["g-24", "g-25", "g-26", "g-27"], r"(交差|汇报.{0,6}(沉淀|提案)|为什么值得沉淀|判断为不沉淀|已自动生效|撤销)"),
-    (["g-28", "g-29"], r"(元认知(自检|待改进)|kb_note)"),
-    (["g-30", "g-31", "g-33", "g-38", "r-11"], r"(kb_reflect|复盘|按条修订|元认知(文档|修订)|黄金题|调研依据|evidence_docs)"),
-    (["g-32"], r"(钩子|触发词|点名|intent|请求类型路由)"),
-    (["g-38"], r"(讲讲|讲解|解释一下|讲解协议|没听懂|通俗)"),
+# 请求里出现这些说法时，可能涉及哪类条目。只是线索：一步到位指出“违反了哪条”本身不可靠。
+# 具体条目编号不写死：默认用同一组说法去匹配主库元认知文档（按角色解析）里每条现行条目的正文；
+# 也可以在知识平面配置 friction.rule_hints 里写 [{"rules": [...], "pattern": "..."}] 覆盖。
+TOPIC_HINTS = [
+    r"(kb_search|kb_read|查(一下|下|查)?.{0,6}(知识库|经验库)|搜.{0,6}(知识库|经验库)|知识库里(有没有|有吗|有什么)|检索.{0,6}(知识库|经验库))",
+    r"((放|写|存|归|沉淀|进)(到|进|入)?哪个?库|各回各家|归属)",
+    r"(融合|合并进|并进|新建一篇|另起一篇|重复(了|的)?文档|已经有一篇)",
+    r"(draft|草稿|单一来源|单源|升格)",
+    r"(直接(改|写|动)(了)?.{0,6}(wiki|raw|正文)|wiki/|raw/|控制面|宪章|AGENTS\.md)",
+    r"(kb_propose|提案|沉淀|提炼|蒸馏|入库)",
+    r"(交差|为什么值得沉淀|判断为不沉淀|已自动生效|撤销)",
+    r"(元认知(自检|待改进)|kb_note)",
+    r"(kb_reflect|复盘|按条修订|元认知(文档|修订)|黄金题|回归题|调研依据|evidence_docs)",
+    r"(钩子|触发词|点名|intent|请求类型路由)",
 ]
-RULE_HINT_RES = [(ids, re.compile(p, re.I)) for ids, p in RULE_HINTS]
+RULE_HINTS: list = []  # [(条目编号列表, 正则)]，由 configure() 按当前知识库生成
+RULE_HINT_RES: list = []
+META_DOC_PATHS: list[str] = []  # 主库元认知文档的相对路径（rule_birth_dates 查它们的 Git 历史）
+
+
+def set_rule_hints(hints: list) -> None:
+    global RULE_HINTS, RULE_HINT_RES
+    RULE_HINTS = [(list(ids), str(pat)) for ids, pat in hints]
+    RULE_HINT_RES = [(ids, re.compile(pat, re.I)) for ids, pat in RULE_HINTS]
+
+
+def configure(cfg: dict, kp=None) -> dict:
+    """按当前配置生成强词表、条目线索与元认知文档路径。没有库时全部为空（只剩通用强词）。"""
+    global KB_STRONG_RE, META_DOC_PATHS
+    fr = cfg.get("friction") if isinstance(cfg.get("friction"), dict) else {}
+    extra = [m.get("name") for m in cfg.get("mounts") or [] if m.get("name")]
+    extra += [m.get("skill") for m in cfg.get("mounts") or [] if m.get("skill")]
+    extra += [str(t) for t in fr.get("strong_terms") or [] if str(t).strip()]
+    KB_STRONG_RE = re.compile("(" + KB_STRONG_BASE + "".join("|" + re.escape(t) for t in extra) + ")", re.I)
+    rl = kp.roles(cfg) if kp else {}
+    META_DOC_PATHS = [d["path"] for d in (rl.get("meta_docs") or []) if d.get("revise") == "auto" and d.get("path")]
+    if isinstance(fr.get("rule_hints"), list) and fr["rule_hints"]:
+        set_rule_hints([(h.get("rules") or [], h.get("pattern") or "") for h in fr["rule_hints"] if h.get("pattern")])
+        return {"rule_hints": "config", "strong_terms": len(extra)}
+    rules: dict[str, str] = {}
+    prim = rl.get("primary") if rl else None
+    for d in (rl.get("meta_docs") or []) if prim else []:
+        if d.get("revise") != "auto":
+            continue
+        try:
+            text = (Path(prim["path"]).expanduser() / d["path"]).read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            continue
+        body = text.split("\n## 历史", 1)[0]
+        for m in re.finditer(r"^\s*(?:[-*]|\d+\.)\s+(?:\*\*)?\[([a-z]{1,3}-\d{2,3})\](?:\*\*)?\s?(.*)$", body, re.M):
+            rules.setdefault(m.group(1), m.group(2))
+    hints = []
+    for pat in TOPIC_HINTS:
+        rx = re.compile(pat, re.I)
+        ids = [rid for rid, text in rules.items() if rx.search(text)][:5]
+        if ids:
+            hints.append((ids, pat))
+    set_rule_hints(hints)
+    return {"rule_hints": "derived", "topics": len(hints), "strong_terms": len(extra)}
 KB_TOOL_RE = re.compile(r"(kb_(search|read|propose|note|reflect)|已(读|查|检索)|读了《|查了知识库|命中|说明书第.{1,3}节)")
 VAGUE_RE = re.compile(r"^(.{0,10}(这个|那个|它|继续|接着|然后呢|怎么办|怎么弄|好的|可以|行)[。？?！!，,]?)$")
 
 
-def rule_birth_dates(kb_root: Path | None) -> dict:
+def rule_birth_dates(kb_root: Path | None, paths: list[str] | None = None) -> dict:
     """每个条目编号第一次进 Git 的日期（判断“当时有没有这条规则”用）。读不到就返回空表。"""
     import subprocess
     out: dict[str, str] = {}
-    if not kb_root or not (kb_root / ".git").exists():
+    paths = list(paths if paths is not None else META_DOC_PATHS)
+    if not kb_root or not (kb_root / ".git").exists() or not paths:
         return out
     try:
         log = subprocess.run(["git", "-c", "core.quotePath=false", "-C", str(kb_root), "log", "--reverse", "--format=@@%cI", "-p", "-U0",
-                              "--", "meta/沉淀与提炼说明书.md", "wiki/RSI_防退化与跨模型演进通则.md"],
+                              "--", *paths],
                              capture_output=True, text=True, timeout=60).stdout
     except (OSError, subprocess.SubprocessError):
         return out
@@ -530,6 +575,7 @@ def main(argv=None) -> int:
     import knowledge_plane as kp
     cfg = kp.load_config()
     kb_root = Path(kp._primary(cfg)["path"]).expanduser() if cfg.get("mounts") else None
+    configure(cfg, kp)
     if args.stats_only or (args.write and CANDIDATES_PATH.exists() and not args.hosts):
         events = read_jsonl(CANDIDATES_PATH)
         scan = {}

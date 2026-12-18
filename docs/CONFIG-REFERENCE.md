@@ -171,6 +171,24 @@ Model calls go through the single entry `call_model` (callers `kb_auto_reflect.d
 
 Commands: `kb-auto-reflect.py run --dry-run` (draft and review, print the patches, write nothing), `kb-auto-reflect.py run [--force]` (real run), `due`, `status`, `models`.
 
+### 7.2 Meta-document roles (`roles` section of the knowledge-plane `config.json`; absent keys are resolved from front matter and conventions; code in `host-adapter/lib/kb_roles.py`)
+
+| Name | Default | Purpose |
+| --- | --- | --- |
+| `guide` | none (`kb_role: guide` or conventions) | `{mount, kb_id or path}`: the curation guide |
+| `anti_regression` | none (`kb_role: anti_regression` or conventions) | the anti-regression rulebook |
+| `extra_meta_docs` | `[]` | further meta documents `{mount, kb_id or path, role}`; those outside the primary mount are revised by their own library's process |
+| `evidence_docs` | `[]` (`kb_role: evidence`, then documents cited by the meta documents) | research to read before revising `{kb_id, topic}` |
+
+`ep kb-roles` prints the resolution and anything missing; see [KB-GETTING-STARTED.md](KB-GETTING-STARTED.md) for starting from zero.
+
+### 7.3 Cold-start friction mining (`friction` section of the knowledge-plane `config.json`, used by `mine-friction.py` only)
+
+| Name | Default | Purpose |
+| --- | --- | --- |
+| `rule_hints` | `[]` (derived by matching generic phrasings against the guide's rule texts) | `[{rules: [rule ids], pattern: regex}]`: rules a request probably concerns |
+| `strong_terms` | `[]` | extra "this turn uses the knowledge base" terms (mount names and companion skill names are added automatically) |
+
 ## 8. Utility loop (`config/utility.json`)
 
 | Name | Default | What it does | If turned off |

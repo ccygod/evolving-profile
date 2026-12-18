@@ -9,13 +9,13 @@
   contains / not_contains —— 按回答文本；read —— 过程记录里读过某文件（确定性，优先用）；
   judge —— 交给 Codex 盲判是非题（慢且不稳，只留给必须看语义的检查）。
 
-判读（kb-20261213-006 的配对思路 + 回放调研）：
+判读（小样本检索评测的配对思路 + 回放调研）：
   A 失败 ≥2/N 且 B 失败 0/N → 通过；A 失败 <2/N → 未复现（不能据此加规则）；B 仍失败 → 未修好。
 所有运行都带 EP_SYNTHETIC_TYPE=eval、不落盘转录，不会进记忆库或情景摘要。
 
 用法：meta-replay.py --case c-1a2b3c4d --patch <提交号> [--runs 3] [--model sonnet] [--dry-run]
 
-任务级配对回放（--paired，依据 kb-20261216-001）：同一个历史任务，不带知识库跑、带知识库跑，只比差值。
+任务级配对回放（--paired，依据“单人规模用配对回放测、优先找有害文档”）：同一个历史任务，不带知识库跑、带知识库跑，只比差值。
   不带 = 一个空目录；带 = 知识库检出到任务发生之前的那个提交（案例的 base_commit，可用 --base 覆盖）。
   两边发同一句原话（固定 cold，案例带的前文两边都给）、同样只给只读工具、都不加载用户级钩子和 MCP。
   防泄题：带知识库的工作区里删掉回放案例文件（里面写着检查条件），检查只留在本进程里；
@@ -45,8 +45,26 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
 ISOLATED_ENV = {"EP_SYNTHETIC_TYPE": "eval"}
-INSTRUCTION = ("你在一个个人知识库的副本里（当前目录）。按其中的 AGENTS.md 与 meta/沉淀与提炼说明书.md 判断下面这个请求该怎么处理。"
-               "只读文件、不要修改任何文件；最后用几句话写清你的决定和理由。\n\n请求：")
+INSTRUCTION_TMPL = ("你在一个知识库的副本里（当前目录）。按其中的 AGENTS.md 与 {guide} 判断下面这个请求该怎么处理。"
+                    "只读文件、不要修改任何文件；最后用几句话写清你的决定和理由。\n\n请求：")
+
+
+def guide_path() -> str:
+    """说明书在主库里的相对路径（按角色解析，见 lib/kb_roles.py）；解析不到返回空串。"""
+    try:
+        from lib.knowledge_plane import guide_ref
+        g = guide_ref()
+        return g["path"] if g else ""
+    except Exception:
+        return ""
+
+
+def instruction() -> str:
+    g = guide_path()
+    return INSTRUCTION_TMPL.format(guide=g if g else "库里的说明书")
+
+
+INSTRUCTION = INSTRUCTION_TMPL.format(guide="库里的说明书")  # 兼容旧引用；实际发送时用 instruction()
 
 
 def git(root, *args, check=True):
@@ -68,7 +86,7 @@ def load_case(kb_root: Path, case_id: str) -> dict:
 
 def build_prompt(prompt: str, mode: str, context: list | None = None) -> str:
     """把案例变成发给模型的一条消息。context 是出事前的对话（[{role, text}]），按对话稿排在原话前面。"""
-    head = INSTRUCTION if mode == "guided" else ""
+    head = instruction() if mode == "guided" else ""
     if not context:
         return head + prompt
     names = {"user": "用户", "assistant": "你（助手）"}
@@ -168,7 +186,7 @@ def replay_snapshot(kb_root: Path, base: str, model: str, extra_docs: list | Non
         cfg = load_config()
         if not fcfg(cfg)["replay_snapshot_enabled"]:
             return None
-        docs = ["AGENTS.md", "CLAUDE.md", "meta/沉淀与提炼说明书.md", "meta/规则台账.json"] + list(extra_docs or [])
+        docs = ["AGENTS.md", "CLAUDE.md"] + ([guide_path()] if guide_path() else []) + ["meta/规则台账.json"] + list(extra_docs or [])
 
         def read_doc(rel):
             proc = git(kb_root, "show", f"{base}:{rel}", check=False)

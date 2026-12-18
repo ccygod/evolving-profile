@@ -80,7 +80,9 @@
     ".next-10004/types/**/*.ts",
     ".next-10004/dev/types/**/*.ts",
     ".next-10077/types/**/*.ts",
-    ".next-10077/dev/types/**/*.ts"
+    ".next-10077/dev/types/**/*.ts",
+    ".next-10037/types/**/*.ts",
+    ".next-10037/dev/types/**/*.ts"
   ],
   "exclude": [
     "node_modules",

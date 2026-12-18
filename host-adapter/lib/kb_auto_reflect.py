@@ -442,7 +442,7 @@ def target_docs(kp, cfg: dict, extra_ids: list[str] | None = None) -> dict:
     m = kp._primary(cfg)
     root = Path(m["path"]).expanduser()
     conn = kp._db()
-    roles = {d.get("kb_id"): d.get("role") for d in kp.META_DOCS if d.get("kb_id")}
+    roles = {d["kb_id"]: d.get("role") for d in kp.meta_docs(cfg) if d.get("kb_id") and d.get("revise") == "auto"}
     out = {}
     for kid in list(roles) + [k for k in (extra_ids or []) if k not in roles]:
         row = conn.execute("SELECT rel FROM docs WHERE mount=? AND kb_id=?", (m["id"], kid)).fetchone()
@@ -581,7 +581,7 @@ def draft_prompt(kp, a: dict, ctx: dict, cfg: dict) -> str:
     disputed = "\n".join(f"- {d.get('note')}：起草判 {d.get('proposed') or ''}，互审不同意：{(d.get('review') or {}).get('reason') or ''}"[:300]
                          for d in ctx.get("recent_disputed") or []) or "（无）"
     ids = [str(n.get("id")) for n in ctx["open_notes"][:60]]
-    return f"""你是个人知识库的自动复盘者。系统已经自动收集了使用中的摩擦信号，现在由你逐条判终局并起草修订。
+    return f"""你是用户知识库（主库）的自动复盘者。系统已经自动收集了使用中的摩擦信号，现在由你逐条判终局并起草修订。
 你的补丁和判定会先过机械检查，再交给另一家模型互审，通过后直接生效（没有人工审核，人只保留撤销）。用户不会来处理这些信号，所以每条都要给出终局。
 
 ## 一、每条信号必须落到三种终局之一
@@ -652,7 +652,7 @@ def draft_prompt(kp, a: dict, ctx: dict, cfg: dict) -> str:
 
 
 def _review_head(kind: str) -> str:
-    return f"""你是独立审查员。另一个模型（另一家）为个人知识库起草了下面的{kind}，通过后会直接生效（没有人工审核，人只保留撤销）。
+    return f"""你是独立审查员。另一个模型（另一家）为用户的知识库（主库）起草了下面的{kind}，通过后会直接生效（没有人工审核，人只保留撤销）。
 请严格审查，任何一条不满足就驳回：
 1. 修订确实由所引用的信号支持，不是借题发挥；一条用户纠正（2 分）足以支持收窄、合并、停用或内容融合，只有 AI 自检（0.5 分）的不够；
    编号文档新增条目要有跨天或跨宿主的独立证据（硬底线凭一条用户纠正即可）；
@@ -771,7 +771,7 @@ def local_check(kp, cfg: dict, ctx: dict, patch: dict, a: dict | None = None) ->
     if not doc:
         owner = _external_owner(kp, cfg, kid) if kid else None
         if owner:
-            return {"ok": False, "reason": f"目标归属 {owner}，不归个人知识库，自动复盘不代写（按该库的规矩写回原库）", "gate": "ownership"}
+            return {"ok": False, "reason": f"目标归属 {owner}，不归主库，自动复盘不代写（按该库的规矩写回原库）", "gate": "ownership"}
         return {"ok": False, "reason": f"目标不是可自动修订的主库文档：{kid or '（空）'}"}
     open_ids = {str(n.get("id")) for n in ctx["open_notes"]}
     sources = [s for s in (patch.get("sources") or []) if isinstance(s, str)]
@@ -920,7 +920,7 @@ def dispositions_prompt(kp, a: dict, ctx: dict, proposals: list[dict]) -> str:
         rows.append(json.dumps({"note": p["note"], "判定": p["outcome"], "diagnosis": p.get("diagnosis") or "", "理由": p["reason"],
                                 "已覆盖的原文": (p.get("covered_by") or {}), "信号": json.loads(_note_line(kp, n, ctx)) if n else {}},
                                ensure_ascii=False))
-    return f"""你是独立审查员。另一个模型（另一家）对个人知识库的摩擦信号给出了下面的终局判定：closed（关闭，不再处理）或 deferred（证据不足，暂缓 {a['defer_days']} 天，
+    return f"""你是独立审查员。另一个模型（另一家）对用户知识库（主库）的摩擦信号给出了下面的终局判定：closed（关闭，不再处理）或 deferred（证据不足，暂缓 {a['defer_days']} 天，
 期间出现指向同一条目的新信号会提前重开）。判定通过后直接生效（没有人工审核）。你的任务是防止真问题被压下去：
 - 关闭（closed）：not_rule 要确实不是规则或内容的问题（一次性需求、知识盲区、属于“用户这个人”的偏好与项目事实——这些归 EP 记忆）；
   其他诊断要确实已被现行文档覆盖（摘句已由机器核对确在原文中，你判断它是否真的覆盖了信号说的问题）。

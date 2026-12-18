@@ -19,7 +19,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
-RULES = ("---\nid: kb-meta-003\ntype: method\nstatus: active\nsources: []\n---\n# 沉淀说明书\n\n## 一、写\n"
+RULES = ("---\nid: kb-meta-803\ntype: method\nstatus: active\nsources: []\n---\n# 沉淀说明书\n\n## 一、写\n"
          "- [g-01] 写入前先查重。\n- [g-02] 不写密钥。\n- [g-03] 讲解要先给结论。\n")
 
 CONTENT = ("---\nid: kb-20261201-001\ntype: method\nstatus: draft\nsources:\n  - 会话提炼\n---\n# 客户交流方法论\n\n"
@@ -77,7 +77,7 @@ class AutoReflectTest(unittest.TestCase):
         import lib.kb_auto_reflect as ar
         self.ar = importlib.reload(ar)
         cfg = self.kp.load_config()
-        cfg["mounts"] = [{"id": "personal-kb", "name": "kb", "path": str(self.vault), "role": "primary", "enabled": True,
+        cfg["mounts"] = [{"id": "main-kb", "name": "kb", "path": str(self.vault), "role": "primary", "enabled": True,
                           "include": ["**/*.md"], "exclude": [], "readonly_dirs": ["raw/"], "health_cmd": ""}]
         cfg["retrieval"]["vector_enabled"] = False
         cfg["retrieval"]["auto_refresh_seconds"] = 0
@@ -115,7 +115,7 @@ class AutoReflectTest(unittest.TestCase):
         return ids
 
     def narrow(self, ids, text="When 写入任何文档前 → Do 先 kb_search 查重并读最相近的两篇。"):
-        return {"patches": [{"target_kb_id": "kb-meta-003", "title": "收窄查重条目", "ops": [{"op": "NARROW", "id": "g-01", "text": text}],
+        return {"patches": [{"target_kb_id": "kb-meta-803", "title": "收窄查重条目", "ops": [{"op": "NARROW", "id": "g-01", "text": text}],
                              "sources": [f"note:{i}" for i in ids], "rationale": "多次写入前没查重。",
                              "explain": "这条规则原来太笼统，Agent 不知道查重具体要做什么。" * 4}], "skipped": []}
 
@@ -222,7 +222,7 @@ class AutoReflectTest(unittest.TestCase):
 
     def test_evidence_gate_rejects_before_review(self):
         ids = self.notes(5, kind="gap")[:1]
-        draft = {"patches": [{"target_kb_id": "kb-meta-003", "title": "新增一条", "ops": [{"op": "ADD", "after": "g-03", "text": "When 新情况 → Do 新动作。"}],
+        draft = {"patches": [{"target_kb_id": "kb-meta-803", "title": "新增一条", "ops": [{"op": "ADD", "after": "g-03", "text": "When 新情况 → Do 新动作。"}],
                               "sources": [f"note:{ids[0]}", "note:n-deadbeef"], "rationale": "x", "explain": "y" * 200}]}
         llm = FakeLLM(draft)
         res = self.ar.run(self.kp, force=True, llm=llm)
@@ -415,7 +415,7 @@ class AutoReflectTest(unittest.TestCase):
     def test_numbered_docs_stay_ops_only(self):
         ids = self.notes(5)
         p = self.content_patch(ids)
-        p["target_kb_id"] = "kb-meta-003"
+        p["target_kb_id"] = "kb-meta-803"
         res = self.ar.run(self.kp, dry_run=True, llm=FakeLLM({"patches": [p]}))
         self.assertEqual(res["batches"][0]["status"], "gate_rejected")
         self.assertIn("ops", res["batches"][0]["reason"])
@@ -425,7 +425,7 @@ class AutoReflectTest(unittest.TestCase):
         (other / "cards").mkdir(parents=True)
         (other / "cards/卡片.md").write_text("---\nid: kb-20261202-009\ntype: concept\nstatus: active\n---\n# 培训卡片\n\n正文内容。\n", encoding="utf-8")
         cfg = self.kp.load_config()
-        cfg["mounts"].append({"id": "ai-training", "name": "AI培训资料", "path": str(other), "role": "reference", "enabled": True,
+        cfg["mounts"].append({"id": "ref-notes", "name": "示例参考库", "path": str(other), "role": "reference", "enabled": True,
                               "include": ["**/*.md"], "exclude": [], "readonly_dirs": [], "health_cmd": "", "write_mode": "native_rules"})
         self.assertTrue(self.kp.config_set(cfg)["ok"])
         self.kp.index_build(full=True, vectors=False)
@@ -437,8 +437,8 @@ class AutoReflectTest(unittest.TestCase):
         res = self.ar.run(self.kp, dry_run=True, llm=llm)
         b = res["batches"][0]
         self.assertEqual(b["gate"], "ownership")
-        self.assertIn("AI培训资料", b["reason"])
-        self.assertIn("AI培训资料", llm.prompts[0])  # 起草时就告诉模型这个库不归自动复盘写
+        self.assertIn("示例参考库", b["reason"])
+        self.assertIn("示例参考库", llm.prompts[0])  # 起草时就告诉模型这个库不归自动复盘写
 
     def test_dispositions_close_defer_dispute_and_undo_restores(self):
         self.content_setup()

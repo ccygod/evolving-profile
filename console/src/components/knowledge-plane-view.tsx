@@ -158,7 +158,7 @@ function buildIndex(graph: Json | null): KbNav["index"] {
   }
   return { nodes, byStem, byKb, mounts: graph?.mounts || [], data: graph };
 }
-const primaryMountOf = (nav: KbNav) => (nav.index.mounts.find((m: Json) => m.role === "primary") || nav.index.mounts[0])?.id || "personal-kb";
+const primaryMountOf = (nav: KbNav) => (nav.index.mounts.find((m: Json) => m.role === "primary") || nav.index.mounts[0])?.id || ""; // 没有任何挂载库时返回空串，调用方自己处理
 const splitId = (id: string): DocRef => { const i = id.indexOf(":"); return { mount: id.slice(0, i), path: id.slice(i + 1) }; };
 
 /** A document reference that opens the preview drawer. `id` may be "mount:path"; otherwise give mount + path. */
@@ -287,6 +287,8 @@ function copyText(text: string, label = "已复制") {
 // ---------------------------------------------------------------- shell
 
 export type KbTab = "overview" | "structure" | "graph" | "flywheel" | "hot" | "browse" | "search" | "review" | "health" | "index" | "quality" | "links" | "logs" | "settings" | "governance";
+// 没有任何挂载库时仍保留的标签；其余收起
+const EMPTY_TABS = new Set<KbTab>(["overview", "structure", "flywheel", "logs", "settings"]);
 const TABS: { key: KbTab; label: string; icon: typeof Activity }[] = [
   { key: "overview", label: "概况", icon: Activity },
   { key: "structure", label: "结构与机制", icon: MapIcon },
@@ -305,6 +307,9 @@ const TABS: { key: KbTab; label: string; icon: typeof Activity }[] = [
   { key: "settings", label: "设置", icon: Settings },
 ];
 
+/** 没有任何挂载库时，只保留 EMPTY_TABS 里的标签。 */
+export function visibleKbTabs(empty: boolean) { return empty ? TABS.filter((t) => EMPTY_TABS.has(t.key)) : TABS; }
+
 export function KnowledgePlaneView() {
   const [tab, setTabState] = useState<KbTab>("overview");
   const [searchSeed, setSearchSeed] = useState("");
@@ -315,12 +320,17 @@ export function KnowledgePlaneView() {
   const [commitSel, setCommitSel] = useState<{ mount: string; commit: string } | null>(null);
   const status = useKp("status");
   const graph = useKp("graph");
+  const empty = status.data?.empty === true;
+  const visibleTabs = visibleKbTabs(empty);
   const index = useMemo(() => buildIndex(graph.data), [graph.data]);
 
   useEffect(() => {
     const fromUrl = new URLSearchParams(window.location.search).get("kbTab") as KbTab | null;
     if (fromUrl && TABS.some((t) => t.key === fromUrl)) setTabState(fromUrl);
   }, []);
+  // 没有任何库时，隐藏的标签（含 URL 里带的 kbTab）一律落回概况
+  const statusReady = !!status.data || !!status.error;
+  const activeTab: KbTab = visibleTabs.some((t) => t.key === tab) && (statusReady || EMPTY_TABS.has(tab)) ? tab : "overview";
   const setTab = (next: KbTab) => {
     setTabState(next);
     const url = new URL(window.location.href);
@@ -349,7 +359,7 @@ export function KnowledgePlaneView() {
         <h1 className="text-2xl font-semibold tracking-tight">知识库</h1>
         <p className="mt-2 max-w-3xl text-sm text-muted-foreground">人工维护、Git 版本化的本地知识（方法论、领域长文、原子规则），与 EP 记忆平面完全隔离。Agent 用 kb_search / kb_read 查阅；需要沉淀时先读《沉淀与提炼说明书》判断，再用 kb_propose 提交——过安全检查后自动生效，24 小时内可在「审核与撤销」里一键撤销。</p>
         <div className="mt-3 flex flex-wrap gap-2">
-          {(status.data?.mounts || []).map((m: Json) => <button type="button" key={m.id} onClick={() => nav.browse({ mount: m.id })} title={`浏览${m.name}的全部文档`}
+          {!empty && (status.data?.mounts || []).map((m: Json) => <button type="button" key={m.id} onClick={() => nav.browse({ mount: m.id })} title={`浏览${m.name}的全部文档`}
             className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-xs hover:border-primary/50 hover:bg-accent">
             <Light light={!m.enabled ? "off" : !m.available ? "red" : m.chunks && m.vectors < m.chunks ? "orange" : "green"} />{m.name}<span className="text-muted-foreground">{m.docs} 篇 →</span></button>)}
         </div>
@@ -357,8 +367,8 @@ export function KnowledgePlaneView() {
       <ActionButton variant="outline" type="button" onAction={async () => { await status.reload(); }} className="inline-flex items-center gap-2"><RefreshCw className="h-4 w-4" /> 刷新</ActionButton>
     </header>
     <nav className="flex gap-1 overflow-x-auto rounded-xl border bg-card p-1.5 pt-2" aria-label="知识库分区">
-      {TABS.map(({ key, label, icon: Icon }) => <button key={key} type="button" onClick={() => setTab(key)} data-testid={`kb-tab-${key}`}
-        className={`relative inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg px-3 py-2 text-xs font-medium ${tab === key ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:bg-accent hover:text-foreground"}`}>
+      {visibleTabs.map(({ key, label, icon: Icon }) => <button key={key} type="button" onClick={() => setTab(key)} data-testid={`kb-tab-${key}`}
+        className={`relative inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg px-3 py-2 text-xs font-medium ${activeTab === key ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:bg-accent hover:text-foreground"}`}>
         <Icon className="h-3.5 w-3.5" />{label}{key === "review" && pending > 0 && <span data-testid="kb-review-badge" title={`${pending} 条提案被安全检查拦下，未生效`}
           className="absolute -right-1 -top-1 grid h-[18px] min-w-[18px] place-items-center rounded-full bg-red-500 px-1 text-[10px] font-semibold leading-none text-white shadow ring-2 ring-card">{pending}</span>}
         {key === "flywheel" && friction?.ripe && <span data-testid="kb-friction-badge" title={`攒了 ${friction.count} 条没处理的摩擦信号。${(pendingPoll.data as Json)?.auto_reflect?.text ?? "系统会自动复盘，不需要你操作。"}`}
@@ -366,24 +376,101 @@ export function KnowledgePlaneView() {
       </button>)}
     </nav>
     {status.error && <ErrorBox error={`知识平面后端不可用：${status.error}`} retry={status.reload} />}
-    {tab === "overview" && <OverviewTab goTab={setTab} goSearch={goSearch} openDoc={openDoc} mounts={status.data?.mounts || []} pending={pending} />}
-    {tab === "flywheel" && <FlywheelTab goSearch={goSearch} openDoc={openDoc} />}
-    {tab === "hot" && <HotDocsTab goSearch={goSearch} openDoc={openDoc} />}
-    {tab === "structure" && (graph.data ? <KnowledgeStructure graph={graph.data} status={status.data} nav={{ peek: openDoc, browse: nav.browse, goTab: (t) => setTab(t as KbTab), logs: nav.logs, locate: nav.locate }} /> : graph.error ? <ErrorBox error={graph.error} retry={graph.reload} /> : <Loading />)}
-    {tab === "browse" && <BrowseTab key={browseSeed?.nonce} seed={browseSeed} />}
-    {tab === "graph" && (graph.data ? <KnowledgeGraph key={graphFocus || "all"} data={graph.data} openDoc={openDoc} focus={graphFocus} defaultMount={(status.data?.mounts || []).find((m: Json) => m.role === "primary")?.id} /> : <Loading />)}
-    {tab === "search" && <SearchTab seed={searchSeed} openDoc={openDoc} />}
-    {tab === "review" && <ReviewTab onChanged={status.reload} />}
-    {tab === "health" && <HealthTab />}
-    {tab === "index" && <IndexTab />}
-    {tab === "quality" && <QualityTab goSearch={goSearch} />}
-    {tab === "governance" && <KbGovernancePanel />}
-    {tab === "links" && <LinksTab openDoc={openDoc} />}
-    {tab === "logs" && <LogsTab key={logsSeed?.nonce} seed={logsSeed} />}
-    {tab === "settings" && <SettingsTab onSaved={status.reload} />}
+    {activeTab === "overview" && (empty ? <KbOnboarding onboarding={status.data?.onboarding} onDone={() => { void status.reload(); void graph.reload(); }} /> : !status.data && !status.error ? <Loading /> : <OverviewTab goTab={setTab} goSearch={goSearch} openDoc={openDoc} mounts={status.data?.mounts || []} ownership={status.data?.ownership || []} pending={pending} />)}
+    {activeTab === "flywheel" && (empty ? <FlywheelEmpty /> : !status.data && !status.error ? <Loading /> : <FlywheelTab goSearch={goSearch} openDoc={openDoc} />)}
+    {activeTab === "hot" && <HotDocsTab goSearch={goSearch} openDoc={openDoc} />}
+    {activeTab === "structure" && (graph.data ? <KnowledgeStructure graph={graph.data} status={status.data} nav={{ peek: openDoc, browse: nav.browse, goTab: (t) => setTab(t as KbTab), logs: nav.logs, locate: nav.locate }} /> : graph.error ? <ErrorBox error={graph.error} retry={graph.reload} /> : <Loading />)}
+    {activeTab === "browse" && <BrowseTab key={browseSeed?.nonce} seed={browseSeed} />}
+    {activeTab === "graph" && (graph.data ? <KnowledgeGraph key={graphFocus || "all"} data={graph.data} openDoc={openDoc} focus={graphFocus} defaultMount={(status.data?.mounts || []).find((m: Json) => m.role === "primary")?.id} /> : <Loading />)}
+    {activeTab === "search" && <SearchTab seed={searchSeed} openDoc={openDoc} />}
+    {activeTab === "review" && <ReviewTab onChanged={status.reload} />}
+    {activeTab === "health" && <HealthTab />}
+    {activeTab === "index" && <IndexTab />}
+    {activeTab === "quality" && <QualityTab goSearch={goSearch} />}
+    {activeTab === "governance" && <KbGovernancePanel />}
+    {activeTab === "links" && <LinksTab openDoc={openDoc} />}
+    {activeTab === "logs" && <LogsTab key={logsSeed?.nonce} seed={logsSeed} />}
+    {activeTab === "settings" && <SettingsTab onSaved={status.reload} />}
     {peek && <DocPeek key={`${peek.mount}:${peek.path}`} mount={peek.mount} path={peek.path} onClose={() => setPeek(null)} />}
     {commitSel && <CommitDialog mount={commitSel.mount} commit={commitSel.commit} onClose={() => setCommitSel(null)} />}
   </div></KbNavCtx.Provider>;
+}
+
+// ---------------------------------------------------------------- 空状态：还没有任何库
+
+const FALLBACK_ONBOARDING = { what: "知识库是你自己维护的 Markdown 文件夹：方法论、规则、领域长文放在这里，AI 干活前来查，沉淀新知识时交提案，过检查后自动生效，你只保留撤销。", steps: [] as string[], init_command: "", init_command_alt: "", after: [] as string[] };
+
+export function KbOnboarding({ onboarding, onDone }: { onboarding?: Json | null; onDone: () => void }) {
+  const ob = { ...FALLBACK_ONBOARDING, ...(onboarding || {}) };
+  const [path, setPath] = useState("");
+  const [lang, setLang] = useState<"zh" | "en">("zh");
+  const [result, setResult] = useState<Json | null>(null);
+  const init = async () => {
+    if (!path.trim()) throw new Error("请先填写目录路径");
+    const r = await kpPost("init_starter", { path: path.trim(), lang });
+    setResult(r);
+    toast.success("已在这个目录初始化知识库");
+    onDone();
+  };
+  return <div className="space-y-4" data-testid="kb-onboarding">
+    <section className="rounded-2xl border bg-gradient-to-br from-sky-50 to-white p-5">
+      <h2 className="text-base font-semibold">还没有知识库，从这里开始</h2>
+      <p className="mt-2 max-w-4xl text-sm leading-6 text-slate-700">{ob.what}</p>
+    </section>
+    <section className="grid gap-4 xl:grid-cols-2">
+      <Section title="三步开始">
+        {ob.steps.length ? <ol className="list-inside list-decimal space-y-2 text-sm leading-6">{ob.steps.map((st: string, i: number) => <li key={i}>{st}</li>)}</ol> : <Empty>选一个目录初始化，或在「设置」里挂载已有的 Markdown 文件夹</Empty>}
+        {ob.init_command && <div className="mt-4">
+          <div className="text-xs font-semibold text-muted-foreground">初始化命令</div>
+          <div className="mt-1 flex items-start gap-2"><pre className="min-w-0 flex-1 overflow-x-auto rounded-lg border bg-muted/40 p-2 text-xs" data-testid="kb-init-command">{ob.init_command}</pre>
+            <button type="button" className={btnCls} onClick={() => copyText(ob.init_command, "命令已复制")}>复制</button></div>
+          {ob.init_command_alt && <div className="mt-2"><div className="text-xs text-muted-foreground">备选</div>
+            <div className="mt-1 flex items-start gap-2"><pre className="min-w-0 flex-1 overflow-x-auto rounded-lg border bg-muted/40 p-2 text-xs">{ob.init_command_alt}</pre>
+              <button type="button" className={btnCls} onClick={() => copyText(ob.init_command_alt, "命令已复制")}>复制</button></div></div>}
+        </div>}
+      </Section>
+      <Section title="之后会自动发生什么">
+        {ob.after.length ? <ul className="list-inside list-disc space-y-2 text-sm leading-6">{ob.after.map((st: string, i: number) => <li key={i}>{st}</li>)}</ul> : <Empty>建好第一个库后，这里会显示它的运转情况</Empty>}
+      </Section>
+    </section>
+    <Section title="在这个目录初始化" hint="填一个本机目录（不存在会新建），写入起步结构并自动挂载为主库。已有的文件不会被覆盖。">
+      <div className="grid gap-2 md:grid-cols-[minmax(0,1fr)_9rem_auto] md:items-end">
+        <label className="text-xs">目录路径<input className={inputCls} data-testid="kb-init-path" value={path} onChange={(e) => setPath(e.target.value)} placeholder="例如 ~/Documents/my-knowledge" /></label>
+        <label className="text-xs">语言<select className={inputCls} data-testid="kb-init-lang" value={lang} onChange={(e) => setLang(e.target.value as "zh" | "en")}><option value="zh">中文</option><option value="en">English</option></select></label>
+        <ActionButton onAction={init} successLabel="已初始化">在这个目录初始化</ActionButton>
+      </div>
+      {result && <div className="mt-3 space-y-1 text-xs" data-testid="kb-init-result">
+        <div>已创建 {(result.created || []).length} 个文件，跳过已存在的 {(result.skipped || []).length} 个{result.config_changed ? "；已写入挂载配置" : ""}。</div>
+        {(result.created || []).length > 0 && <ul className="max-h-40 overflow-y-auto rounded-lg border bg-muted/30 p-2 font-mono">{(result.created as string[]).map((f) => <li key={f}>+ {f}</li>)}</ul>}
+        {(result.skipped || []).length > 0 && <ul className="max-h-24 overflow-y-auto rounded-lg border bg-muted/30 p-2 font-mono text-muted-foreground">{(result.skipped as string[]).map((f) => <li key={f}>已存在 {f}</li>)}</ul>}
+        {(result.next || []).length > 0 && <ul className="list-inside list-disc text-muted-foreground">{(result.next as string[]).map((f) => <li key={f}>{f}</li>)}</ul>}
+      </div>}
+    </Section>
+  </div>;
+}
+
+export function FlywheelEmpty() {
+  return <div className="space-y-4" data-testid="kb-flywheel-empty">
+    <section className="rounded-2xl border bg-card p-5">
+      <h2 className="text-lg font-semibold">知识库怎么越用越好</h2>
+      <p className="mt-2 max-w-3xl text-sm leading-6 text-muted-foreground">建好第一个库后，AI 记下的摩擦信号会在这里攒起来，自动复盘、按条修订说明书与防退化通则，你只保留撤销。</p>
+    </section>
+    <Section title="机制：防退化门禁" hint="没有人工逐条审核以后，质量靠这四段把关。">
+      <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">{GATES.map((g) => <div key={g.when} className="rounded-xl border p-3">
+        <div className="flex items-center gap-1.5 font-semibold"><ShieldCheck className="h-4 w-4 text-emerald-600" />{g.when}</div>
+        <ul className="mt-2 space-y-1 text-xs leading-5">{g.items.map((x) => <li key={x} className="flex gap-1.5"><span className="text-emerald-600">✓</span><span>{x}</span></li>)}</ul>
+      </div>)}</div>
+    </Section>
+  </div>;
+}
+
+export function RolesMissing({ roles }: { roles?: Json | null }) {
+  const missing: Json[] = roles?.missing || [];
+  if (!missing.length) return null;
+  return <section className="rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm" data-testid="kb-roles-missing">
+    <div className="font-semibold text-amber-900">飞轮还缺这些角色，补上后才能自动复盘</div>
+    <ul className="mt-2 space-y-1.5 text-xs leading-5 text-amber-900">{missing.map((m, i) => <li key={`${m.role}-${i}`}><b>{m.role}</b>：{m.why}<div className="text-amber-800">怎么补：{m.fix}</div></li>)}</ul>
+  </section>;
 }
 
 // ---------------------------------------------------------------- 1 概况
@@ -391,14 +478,17 @@ export function KnowledgePlaneView() {
 
 // ---------------------------------------------------------------- 0 一张图看懂（按高吸收讲解协议：单母喻、≤3 个新概念、失效红线、判断标尺）
 
-const LIBRARY_ROLES: Record<string, { what: string; who: string }> = {
-  "personal-kb": { what: "你的方法论、规则、领域长文（含给 AI 的说明书）", who: "AI 提案 → 自动上架，24 小时内可撤销；改规则文档同样自动生效，自动复盘的修订 7 天内可撤销" },
-  "ai-training": { what: "AI 培训课程、讲稿、讲解方法论", who: "按库内自己的流程写回，不走自动上架" },
-  "comfyui-kb": { what: "ComfyUI 出图的工作流经验与踩坑", who: "由 CV skill 按库内规范写回" },
-};
+/** 按挂载库在 ownership 里的角色（主库 / 参考库）与写入方式生成说明，不依赖任何具体库名。 */
+export function libraryRole(m: Json, ownership: Json[]): { what: string; who: string } {
+  const o = ownership.find((x) => x.mount === m.id) || {};
+  const role = o.role || m.role;
+  if (role === "primary") return { what: "你的方法论、规则、领域长文（含给 AI 的说明书）", who: "AI 提案 → 自动生效，可撤销" };
+  if (o.write_mode === "own_process" || !o.write_mode) return { what: "只读参考库，按它自己的结构组织", who: o.skill ? `由 ${o.skill} 按库内规范写回` : "按库内自己的流程写回" };
+  return { what: "挂载的参考知识库", who: o.write_note || "按库内规范写入" };
+}
 
 const TAB_GUIDE: [string, string][] = [
-  ["结构与机制", "一页看懂：有哪几座书库和书架、每篇书是什么类型、一篇知识怎么进来被用再变好、谁能改什么"],
+  ["结构与机制", "一页看懂：有哪些书库和书架、每篇书是什么类型、一篇知识怎么进来被用再变好、谁能改什么"],
   ["飞轮与元认知", "图书馆的“规章制度”怎么越用越好：用 → 发现问题 → 改规章 → 抽考验证"],
   ["热门文档", "借阅排行：哪些书被 AI 查得最多、读得最多"],
   ["浏览与阅读 / 搜索", "自己逛书架、按路径看每篇书（排版后的正文、它链接谁、谁链接它）/ 查目录，看 AI 会查到什么"],
@@ -410,15 +500,15 @@ const TAB_GUIDE: [string, string][] = [
   ["EP 联动 / 日志 / 设置", "和记忆系统的连接、每次借阅与改动的流水、书库挂载与开关"],
 ];
 
-function LibraryGuide({ mounts, pending, searches4w, goTab }: { mounts: Json[]; pending: number; searches4w: number; goTab: (t: KbTab) => void }) {
+function LibraryGuide({ mounts, ownership, pending, searches4w, goTab }: { mounts: Json[]; ownership: Json[]; pending: number; searches4w: number; goTab: (t: KbTab) => void }) {
   const nav = useNav();
   return <section className="rounded-2xl border bg-gradient-to-br from-sky-50 to-white p-5" data-testid="kb-library-guide">
     <h2 className="text-base font-semibold">一句话：知识库是 AI 的<b>私人图书馆</b>——AI 干活前来借书，想补充时交提案并自动上架，你只保留撤销。</h2>
     <div className="mt-4 grid items-stretch gap-3 lg:grid-cols-[1.4fr_auto_1fr_auto_1fr]">
       <div className="rounded-xl border bg-white p-3">
-        <div className="text-xs font-semibold text-sky-700">① 三座书库（放什么、谁来写）</div>
+        <div className="text-xs font-semibold text-sky-700">① {mounts.length} 座书库（放什么、谁来写）</div>
         <ul className="mt-2 space-y-2 text-xs leading-5">{mounts.map((m) => {
-          const r = LIBRARY_ROLES[m.id] || { what: "挂载的知识库", who: "按库内规范写入" };
+          const r = libraryRole(m, ownership);
           return <li key={m.id}><button type="button" onClick={() => nav.browse({ mount: m.id })} className="-mx-1 w-full rounded-md px-1 py-0.5 text-left hover:bg-sky-50">
             <span className="font-semibold text-primary">{m.name}</span><span className="ml-1 text-muted-foreground">{m.docs} 篇 · 进去看 →</span>
             <div className="text-slate-600">{r.what}</div><div className="text-muted-foreground">写入：{r.who}</div></button></li>;
@@ -465,7 +555,7 @@ function ProblemList({ kind, onClose }: { kind: "broken" | "fields"; onClose: ()
   const groups = useMemo(() => { const out = new Map<string, string[]>(); for (const b of broken) { if (!out.has(b.source)) out.set(b.source, []); out.get(b.source)!.push(b.link); } return [...out.entries()]; }, [broken]);
   const missing: Json[] = (browse.data?.docs || []).filter((d: Json) => d.path.startsWith("wiki/") && (!d.has_frontmatter || !d.kb_id || !d.type || !d.status));
   return <Modal wide title={kind === "broken" ? `断链：${broken.length} 个链接指向不存在的文档` : `wiki 里缺必填字段的文档：${missing.length} 篇`} onClose={onClose}>
-    {kind === "broken" ? (groups.length ? <><p className="mb-3 text-xs text-muted-foreground">按“写了断链的文档”分组，三座书库都算。概况里的数字只统计主库，所以可能比这里少。点文档名打开预览，在里面改掉或补上目标文档。</p>
+    {kind === "broken" ? (groups.length ? <><p className="mb-3 text-xs text-muted-foreground">按“写了断链的文档”分组，所有挂载库都算。概况里的数字只统计主库，所以可能比这里少。点文档名打开预览，在里面改掉或补上目标文档。</p>
       <ul className="space-y-2 text-sm">{groups.map(([src, links]) => { const r = splitId(src); return <li key={src} className="rounded-lg border p-2">
         <div className="flex items-center gap-2"><Badge>{nav.index.mounts.find((m: Json) => m.id === r.mount)?.name || r.mount}</Badge><DocLink mount={r.mount} path={r.path} /></div>
         <div className="mt-1 flex flex-wrap gap-1">{[...new Set(links)].map((l) => <span key={l} className="rounded bg-red-50 px-1.5 py-0.5 font-mono text-[11px] text-red-700">[[{l}]]</span>)}</div></li>; })}</ul></> : <Empty>没有断链</Empty>)
@@ -475,21 +565,21 @@ function ProblemList({ kind, onClose }: { kind: "broken" | "fields"; onClose: ()
   </Modal>;
 }
 
-function OverviewTab({ goTab, goSearch, openDoc, mounts, pending }: { goTab: (t: KbTab) => void; goSearch: (q: string) => void; openDoc: (m: string, p: string) => void; mounts: Json[]; pending: number }) {
+function OverviewTab({ goTab, goSearch, openDoc, mounts, ownership, pending }: { goTab: (t: KbTab) => void; goSearch: (q: string) => void; openDoc: (m: string, p: string) => void; mounts: Json[]; ownership: Json[]; pending: number }) {
   const { data, error, loading, reload } = useKp("overview");
   const nav = useNav();
   const [problem, setProblem] = useState<"broken" | "fields" | null>(null);
   if (loading && !data) return <Loading />;
   if (error) return <ErrorBox error={error} retry={reload} />;
   const n = data.numbers;
-  const primaryMount = mounts.find((m) => m.role === "primary")?.id || mounts[0]?.id || "personal-kb";
+  const primaryMount = mounts.find((m) => m.role === "primary")?.id || mounts[0]?.id || "";
   const coverage = n.chunks ? Math.round((100 * n.vectors) / n.chunks) : 0;
   const lastReviewDays = data.reminders.last_review_at ? Math.floor((Date.now() - new Date(data.reminders.last_review_at).getTime()) / 86400000) : null;
   const searches4w = (data.trend || []).slice(-4).reduce((a: number, w: Json) => a + (w.searches || 0), 0);
   const Q = ({ children }: { children: ReactNode }) => <h3 className="pt-2 text-sm font-semibold text-slate-700">{children}</h3>;
   return <div className="space-y-4">
-    <LibraryGuide mounts={mounts} pending={pending} searches4w={searches4w} goTab={goTab} />
-    <Q>三座书库现在能不能用（灯：绿=正常，橙=索引没跟上，红=打不开）</Q>
+    <LibraryGuide mounts={mounts} ownership={ownership} pending={pending} searches4w={searches4w} goTab={goTab} />
+    <Q>书库现在能不能用（灯：绿=正常，橙=索引没跟上，红=打不开）</Q>
     <section className="grid gap-3 md:grid-cols-3">
       {data.lights.map((l: Json) => <button key={l.id} type="button" onClick={() => goTab(l.light === "red" ? "settings" : l.light === "orange" ? "index" : "health")}
         className="flex items-center gap-3 rounded-xl border bg-card p-4 text-left hover:bg-accent/40">
@@ -888,7 +978,7 @@ function ReviewTab({ onChanged }: { onChanged: () => void }) {
   const { data, error, loading, reload } = useKp("review_list");
   const cfg = useKp("config_get");
   const primary = (cfg.data?.config?.mounts || []).find((m: Json) => m.role === "primary");
-  const reviewMount = primary?.id || "personal-kb";
+  const reviewMount = primary?.id || "";
   const [rejecting, setRejecting] = useState<Json | null>(null);
   const [reason, setReason] = useState("");
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
@@ -976,7 +1066,7 @@ function ReviewTab({ onChanged }: { onChanged: () => void }) {
     </Section>
     {rejecting && <Modal title={`拒绝：${rejecting.title}`} onClose={() => setRejecting(null)}>
       <p className="mb-2 text-sm text-muted-foreground">写 1 句原因。之后 Agent 提新提案前会比对已拒档案，避免重复提出。</p>
-      <textarea autoFocus className={`${inputCls} min-h-24`} value={reason} onChange={(e) => setReason(e.target.value)} placeholder="例如：与 wiki/RSI_防退化与跨模型演进通则 第 3 节重复" />
+      <textarea autoFocus className={`${inputCls} min-h-24`} value={reason} onChange={(e) => setReason(e.target.value)} placeholder="例如：与 wiki/某篇已有文档 第 3 节重复" />
       <div className="mt-4 flex justify-end gap-2"><button type="button" className={btnCls} onClick={() => setRejecting(null)}>取消</button>
         <ActionButton variant="destructive" disabled={!reason.trim() && data.require_reject_reason} onAction={async () => { await act("review_reject", { path: rejecting.path, reason }, "已拒绝"); setRejecting(null); }}>确认拒绝</ActionButton></div>
     </Modal>}
@@ -1158,7 +1248,7 @@ function QualityTab({ goSearch }: { goSearch: (q: string) => void }) {
         </tr>; })}</tbody></table>
       <div className="mt-3 grid gap-2 md:grid-cols-[1fr_1fr_auto]">
         <input className={inputCls} placeholder="新问题" value={form.query} onChange={(e) => setForm({ ...form, query: e.target.value })} />
-        <input className={inputCls} placeholder="期望命中：挂载库:完整路径，如 personal-kb:wiki/学习偏好模型.md（逗号分隔）" value={form.expect} onChange={(e) => setForm({ ...form, expect: e.target.value })} />
+        <input className={inputCls} placeholder="期望命中：挂载库:完整路径，如 主库ID:wiki/示例.md（逗号分隔）" value={form.expect} onChange={(e) => setForm({ ...form, expect: e.target.value })} />
         <ActionButton disabled={!form.query.trim() || !form.expect.trim()} onAction={async () => { await kpPost("golden_save", { query: form.query, expect: form.expect.split(/[,，]/).map((s) => s.trim()).filter(Boolean).map((s) => { const i = s.indexOf(":"); return i > 0 ? { mount: s.slice(0, i), path: s.slice(i + 1) } : s; }) }); setForm({ query: "", expect: "" }); await reload(); }}>添加</ActionButton>
       </div>
     </Section>
@@ -1600,7 +1690,9 @@ function FlywheelTab({ goSearch, openDoc }: { goSearch: (q: string) => void; ope
   if (loading && !data) return <Loading />;
   if (error) return <ErrorBox error={error} retry={reload} />;
   const series = data.golden_series.map((g: Json, i: number) => ({ ...g, idx: i + 1, label: `${i + 1}`, hit3: g.hit_at_3 }));
+  const reviseOf = (d: Json) => (data.roles?.meta_docs || []).find((r: Json) => (r.kb_id && r.kb_id === d.kb_id) || (r.path && r.path === d.path && r.mount === d.mount))?.revise || d.revise;
   return <div className="space-y-4" data-testid="kb-flywheel">
+    <RolesMissing roles={data.roles} />
     <section className="rounded-2xl border bg-card p-5">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
@@ -1650,14 +1742,15 @@ function FlywheelTab({ goSearch, openDoc }: { goSearch: (q: string) => void; ope
       })}</ol>
     </Section>}
 
-    <Section title="方法论：三份元认知文档" hint="飞轮修订的对象。Agent 沉淀前必读说明书；改说明书时以防退化通则为底线；ComfyUI 库按自己的 16 号规范演进。">
-      <div className="grid gap-3 xl:grid-cols-3">{data.meta_docs.map((d: Json) => <div key={d.kb_id || d.path} className="rounded-xl border p-3">
+    <Section title={`方法论：${(data.roles?.meta_docs || data.meta_docs).length} 份元认知文档`} hint="飞轮修订的对象。Agent 沉淀前必读说明书；改说明书时以防退化通则为底线；参考库里的那份按该库自己的流程修订。">
+      <div className="grid gap-3 xl:grid-cols-3">{(data.meta_docs || []).map((d: Json) => <div key={d.kb_id || d.path} className="rounded-xl border p-3">
         <div className="flex flex-wrap items-center gap-2"><Badge tone="info">{d.mount}</Badge>{d.kb_id && <code className="text-[11px]">{d.kb_id}</code>}</div>
         <button type="button" className="mt-2 text-left font-semibold text-primary hover:underline" onClick={() => d.path && openDoc(d.mount, d.path)}>{d.title || d.path}</button>
         <div className="mt-1 text-xs text-muted-foreground">{d.role}</div>
+        {reviseOf(d) === "own_process" && <div className="mt-1 text-[11px] text-sky-700">按该库自己的流程修订，不走自动复盘</div>}
         {d.summary && <p className="mt-2 text-xs leading-5">{d.summary}</p>}
-        {d.outline.length > 0 && <ol className="mt-2 list-inside list-decimal space-y-0.5 text-xs text-slate-600">{d.outline.map((o: string) => <li key={o} className="truncate">{o}</li>)}</ol>}
-        <div className="mt-2 text-[11px] text-muted-foreground">共 {d.revisions.length} 次修订{d.revisions[0] ? `，最近 ${fmtTime(d.revisions[0].at)}` : ""}</div>
+        {(d.outline || []).length > 0 && <ol className="mt-2 list-inside list-decimal space-y-0.5 text-xs text-slate-600">{d.outline.map((o: string) => <li key={o} className="truncate">{o}</li>)}</ol>}
+        <div className="mt-2 text-[11px] text-muted-foreground">共 {(d.revisions || []).length} 次修订{d.revisions?.[0] ? `，最近 ${fmtTime(d.revisions[0].at)}` : ""}</div>
       </div>)}</div>
     </Section>
 

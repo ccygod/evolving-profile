@@ -24,6 +24,9 @@ PASTE_ONLY_RE = re.compile(r"^\s*<pasted_content\b[^>]*>(.*?)</pasted_content[^>
 CODEX_FILES_RE = re.compile(r"^# Files mentioned by the user:.*?^## My request for Codex:\s*", re.S | re.M)
 TRAILER_RE = re.compile(r"\[TRAINER_TRANSACTION_CONTEXT\].*$", re.S)
 AUTOMATED_TURN_RE = re.compile(r"^\s*<(heartbeat|task-notification|side-sessions-event|ci-monitor-event|subagent_notification)\b")
+# 子代理交回报告的信封（<agent-message from=…>…</agent-message>）是模型输出，不是用户发言。
+# 整条回合去掉信封后什么都不剩，就按自动回合处理；信封外还有用户自己的话时只去掉信封、保留那些话。
+ENVELOPE_RE = re.compile(r"<(agent-message)\b[^>]*>.*?</\1\s*>", re.S)
 SELF_CLOSING_RE = re.compile(r"<(ep_[a-z_]+|evolving_profile_[a-z_]+|image)\b[^>]*/>")
 FENCE_RE = re.compile(r"```.*?```", re.S)
 INJECTED_PREFIX = ("# AGENTS.md instructions", "<environment_context", "<user_instructions", "<turn_aborted", "<subagent_notification",
@@ -33,6 +36,14 @@ LOG_LINE_RE = re.compile(r"^\s*(Traceback|File \"|at [\w.$<>]+\(|\d{4}-\d{2}-\d{
                          r"\$ |> |npm |pip |Error:|\w+Error\b|Exception\b|\{\"|\}|\s*at )", re.I)
 
 
+def is_automated_turn(text: str) -> bool:
+    """注入前缀、心跳 / 通知类回合，或整条只有子代理报告信封的回合：都不是用户发言。"""
+    raw = str(text or "")
+    if raw.lstrip().startswith(INJECTED_PREFIX) or AUTOMATED_TURN_RE.match(raw):
+        return True
+    return bool(ENVELOPE_RE.search(raw)) and not BLOCK_RE.sub(" ", ENVELOPE_RE.sub(" ", raw)).strip()
+
+
 def own_words(text: str) -> tuple[str, bool]:
     """去掉注入块、粘贴块、代码块和日志行，只留用户自己说的话。返回（文本，是否夹带粘贴材料）。"""
     raw = str(text or "")
@@ -40,7 +51,7 @@ def own_words(text: str) -> tuple[str, bool]:
     if only:  # 整条消息只有一个粘贴块（语音输入常这样进来）：没有别的话可依，块里的内容就是用户这一轮的话
         raw = only.group(1)
     raw = TRAILER_RE.sub("", CODEX_FILES_RE.sub("", raw))
-    cleaned = SELF_CLOSING_RE.sub(" ", BLOCK_RE.sub(" ", raw))
+    cleaned = SELF_CLOSING_RE.sub(" ", BLOCK_RE.sub(" ", ENVELOPE_RE.sub(" ", raw)))
     pasted = "<pasted_content" in raw or bool(FENCE_RE.search(cleaned))
     cleaned = FENCE_RE.sub(" ", cleaned)
     lines = []

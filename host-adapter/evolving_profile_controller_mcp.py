@@ -948,10 +948,10 @@ EXTERNAL_RAG_TOOL = {
 # ---- Knowledge plane (知识平面): human-curated Markdown mounts, never part of the memory plane.
 KB_SEARCH_TOOL = {
     'name': 'kb_search',
-    'description': '知识平面检索：搜索人工维护的本地知识库（默认挂载 个人知识库 + AI培训资料 + comfyui 经验库），中文整句可直接查询（二字词+向量混合）。结果带 plane=knowledge、kb_id、path、commit；不是EP记忆，不读取Bank、偏好或Recall。方法论、领域长文、原子规则类问题优先用它。每篇文档默认只返回最相关的一块；每条结果带 tier：active 正式、draft 草稿（不能当现行规则）、archive 原始材料或历史快照（只作出处，默认降权）、unknown 外部库未标状态；已过期或被取代的默认不返回，要查历史原始材料时传 include_archived=true。',
+    'description': '知识平面检索：搜索人工维护的本地知识库（覆盖全部挂载库，挂载点见 kb_status；还没有库时返回 no_mount_in_scope，让用户运行 ep kb-init <目录>），中文整句可直接查询（二字词+向量混合）。结果带 plane=knowledge、kb_id、path、commit；不是EP记忆，不读取Bank、偏好或Recall。方法论、领域长文、原子规则类问题优先用它。每篇文档默认只返回最相关的一块；每条结果带 tier：active 正式、draft 草稿（不能当现行规则）、archive 原始材料或历史快照（只作出处，默认降权）、unknown 外部库未标状态；已过期或被取代的默认不返回，要查历史原始材料时传 include_archived=true。',
     'inputSchema': {'type': 'object', 'additionalProperties': False, 'properties': {
         'query': {'type': 'string', 'minLength': 1},
-        'mounts': {'type': 'array', 'items': {'type': 'string'}, 'description': '可选：限定挂载点ID，如 personal-kb / ai-training / comfyui-kb'},
+        'mounts': {'type': 'array', 'items': {'type': 'string'}, 'description': '可选：限定挂载点ID（见 kb_status.mounts）'},
         'type': {'type': 'string', 'description': '可选：按 frontmatter type 过滤（concept/method/domain/rule/source/index）'},
         'limit': {'type': 'integer', 'minimum': 1, 'maximum': 30, 'default': 8},
         'include_archived': {'type': 'boolean', 'default': False, 'description': '可选：要查原始材料、历史快照或已过期文档时设为 true（不降权、不隐藏）'},
@@ -969,13 +969,13 @@ KB_READ_TOOL = {
 }
 KB_PROPOSE_TOOL = {
     'name': 'kb_propose',
-    'description': '向 EP 知识库提交沉淀或提炼提案。只在用户明确要求沉淀、提炼或整理进知识库时使用；调用前先用 kb_read 读《沉淀与提炼说明书》（kb_id=kb-meta-003），按其中的四问判断值不值得沉淀，并先用 kb_search 查现状决定融合还是新建。融合已有文档时填 target_kb_id，body 写修订后的完整正文；但目标若是带编号条目的元认知文档（如 [g-01]、[r-01]），只能用 ops 按条修订（ADD 新增 / NARROW 收窄 / MERGE 合并 / DEPRECATE 停用，每批最多 3 条；核心区的条目也按条改，理由要写得更足），此时 body 写修订理由与依据信号；整篇重写会被拒绝。改控制面文档或提交配置类提案（config_changes：钩子请求类型、触发词、黄金题）时必须附 explain（采纳前讲解），这类提案同样自动生效（不设人工闸门），生效后系统自动跑一次黄金题回归并把结果随提案返回。写入个人知识库（主库）后自动生效：新建进 wiki/，或融合时整篇替换目标正文并保留其 kb_id（修订稿必须是完整正文）；过密钥检测与提交前体检，被拦下的留在 inbox 并返回原因；用户可在控制台 24 小时内撤销。返回里的 applied / target / apply_commit 说明生效位置。ComfyUI 经验、培训内容不要用它：按 kb_status.ownership 写回各自的库（ComfyUI 走 comfyui-vision-skill 流程）。',
+    'description': '向 EP 知识库提交沉淀或提炼提案。只在用户明确要求沉淀、提炼或整理进知识库时使用；调用前先用 kb_read 读主库的《沉淀与提炼说明书》（位置见 kb_status.guide），按其中的判断标准决定值不值得沉淀，并先用 kb_search 查现状决定融合还是新建。融合已有文档时填 target_kb_id，body 写修订后的完整正文；但目标若是带编号条目的元认知文档（如 [g-01]、[r-01]），只能用 ops 按条修订（ADD 新增 / NARROW 收窄 / MERGE 合并 / DEPRECATE 停用，每批最多 3 条；核心区的条目也按条改，理由要写得更足），此时 body 写修订理由与依据信号；整篇重写会被拒绝。改控制面文档或提交配置类提案（config_changes：钩子请求类型、触发词、黄金题）时必须附 explain（采纳前讲解），这类提案同样自动生效（不设人工闸门），生效后系统自动跑一次黄金题回归并把结果随提案返回。写入主库后自动生效：新建进 wiki/，或融合时整篇替换目标正文并保留其 kb_id（修订稿必须是完整正文）；过密钥检测与提交前体检，被拦下的留在 inbox 并返回原因；用户可在控制台 24 小时内撤销。返回里的 applied / target / apply_commit 说明生效位置。有自己写入流程的参考库不要用它：按 kb_status.ownership 写回各自的库（有配套 skill 的走该 skill 的流程）。',
     'inputSchema': {'type': 'object', 'additionalProperties': False, 'properties': {
         'title': {'type': 'string', 'minLength': 2, 'maxLength': 120}, 'body': {'type': 'string', 'minLength': 10},
         'supersedes_kb_id': {'type': 'string', 'description': '新文档取代某篇旧文档时填旧文档的 kb_id（与 target_kb_id 二选一）；需知识平面配置 governance.route_enabled 开启，生效后旧文档标为 superseded 并指向新文档，旧文档不删除，可在合并账本里一步撤销'},
         'target_kb_id': {'type': 'string', 'description': '融合修订时填目标文档的 kb_id（没有 kb_id 的文件，如宪章，写成 path:相对路径）；此时 body 为目标文档修订后的完整正文，采纳后替换其正文并保留 kb_id'},
         'sources': {'type': 'array', 'items': {'type': 'string'}, 'description': '可选：出处（文件路径、URL、会话说明）'},
-        'explain': {'type': 'string', 'description': '采纳前讲解（给用户看）。改控制面文档（说明书、RSI 通则等）或配置类提案时必填，≥80 字；其他提案也建议写。按《高吸收讲解协议》写：一句话直观结论（这是什么）→ 为什么改（依据的信号）→ 采纳前 vs 采纳后同一个具体场景会有什么不同 → 若用比喻须写明它在哪里失效 → 风险、代价与怎么撤销。单轮新概念 ≤3 个，不要术语墙。'},
+        'explain': {'type': 'string', 'description': '采纳前讲解（给用户看）。改控制面文档（说明书、防退化通则等）或配置类提案时必填，≥80 字；其他提案也建议写。按《高吸收讲解协议》写：一句话直观结论（这是什么）→ 为什么改（依据的信号）→ 采纳前 vs 采纳后同一个具体场景会有什么不同 → 若用比喻须写明它在哪里失效 → 风险、代价与怎么撤销。单轮新概念 ≤3 个，不要术语墙。'},
         'config_changes': {'type': 'array', 'maxItems': 20, 'description': '配置类提案（与 target_kb_id/ops 互斥）：钩子请求类型、触发词、黄金题的改动，自动生效、可撤销。每项：{"op":"intent_upsert","intent":{id,name,patterns,exclude,read:[{mount,path,section}],note}}｜{"op":"intent_remove","id":…}｜{"op":"triggers","mount":…,"add":[…],"remove":[…]}｜{"op":"golden_upsert","case":{query,expect:[{mount,path}],split:dev|holdout,stratum,note}}｜{"op":"golden_remove","id":…}|{"op":"alias_set","mount":…,"path":…,"aliases":[口语叫法，每篇≤8 条、每条≤40 字，空列表=清空]}|{"op":"override_set","mount":…,"path":路径或通配,"status":draft|active|stale|superseded,"volatility":high|medium|low|timeless,"note":…}（给外部库文档标状态，不改原文件）。库外题把 golden_upsert 的 case 写成 {query,no_answer:true}。body 写理由与依据。',
                            'items': {'type': 'object'}},
         'ops': {'type': 'array', 'maxItems': 3, 'description': '按条修订编号文档时用（与 target_kb_id 一起）。每项：'
@@ -995,13 +995,13 @@ KB_PROPOSE_TOOL = {
 }
 KB_STATUS_TOOL = {
     'name': 'kb_status',
-    'description': '知识平面状态：挂载点、索引新鲜度、向量覆盖、inbox 待审数量，以及沉淀说明书的位置（guide）。',
+    'description': '知识平面状态：挂载点、索引新鲜度、向量覆盖、inbox 待审数量、沉淀说明书的位置（guide）与按角色解析的元认知文档（roles）。还没有任何库时 empty=true，onboarding 里有初始化指引（ep kb-init <目录>）。',
     'inputSchema': {'type': 'object', 'additionalProperties': False, 'properties': {'check_id': {'type': 'string'}}},
     'annotations': {'readOnlyHint': True, 'destructiveHint': False, 'idempotentHint': True, 'openWorldHint': False},
 }
 KB_REFLECT_TOOL = {
     'name': 'kb_reflect',
-    'description': 'EP 知识库元认知复盘（只读）：汇总近 N 天的使用信号——提案采纳与拒绝原因、提案前是否先读说明书、零结果查询、钩子漏点名或点名过宽、黄金题集趋势、冷门文档——并列出元认知文档（沉淀与提炼说明书 kb-meta-003、RSI 防退化通则 kb-20261213-004、ComfyUI 16 号规范）与修订建议。用户要求复盘或优化知识库的沉淀、读取方法时使用；修订按返回的 how_to_revise 走 kb_propose 融合修订。',
+    'description': 'EP 知识库元认知复盘（只读）：汇总近 N 天的使用信号——提案采纳与拒绝原因、提案前是否先读说明书、零结果查询、钩子漏点名或点名过宽、黄金题集趋势、冷门文档——并列出元认知文档（按角色解析：主库的沉淀与提炼说明书、防退化通则，以及参考库各自的演进规范；缺哪份会在 missing_roles 里说明）与修订建议。用户要求复盘或优化知识库的沉淀、读取方法时使用；修订按返回的 how_to_revise 走 kb_propose 融合修订。',
     'inputSchema': {'type': 'object', 'additionalProperties': False, 'properties': {
         'days': {'type': 'integer', 'minimum': 1, 'maximum': 365, 'default': 30},
         'check_id': {'type': 'string'}}},
