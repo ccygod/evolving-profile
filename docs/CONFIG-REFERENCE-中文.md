@@ -56,7 +56,7 @@ python3 host-adapter/mechanism-registry.py check     # 找"有开关没登记 / 
 | 名字 | 默认 | 作用 | 关掉的后果 |
 | --- | --- | --- | --- |
 | `delivery.mode` | 随附配置 `annotate`；你的配置**没有 `delivery` 段时为 `legacy`** | `annotate`：标注不拒绝；`legacy`：相关度闸门拒绝低相关候选、首页 6 条，与 6.2 逐字节相同 | 改回 `legacy` 即回 6.2 行为 |
-| `delivery.annotate.max_results` | 60 | annotate 档首页条数 | 更少条数，体积更小，命中率估计下降（60→40 约降 1/3 体积，估计命中率约 75%→59%，估算值） |
+| `delivery.annotate.max_results` | 60 | annotate 档首页条数 | 更少条数，体积更小，命中率下降（60→40 估计约降三分之一体积、命中率明显下降，估算值，没有实跑） |
 | `delivery.annotate.api_max_tokens` | 6000 | 向 API 取回的 token 预算 | — |
 | `delivery.annotate.char_budget` | 24000 | 整包字符预算；超出时每条压到不少于 `min_item_chars`，不删条目 | — |
 | `delivery.annotate.preview_chars` | 1200 | 单条预览长度；过长时保留关键句而不是只截开头 | — |
@@ -234,7 +234,7 @@ python3 host-adapter/mechanism-registry.py check     # 找"有开关没登记 / 
 
 | 名称 | 默认 | 作用 | 关掉的后果 |
 | --- | --- | --- | --- |
-| `EVOLVING_PROFILE_TOOL_SURFACE_MODE` | 未设（= `legacy`） | 宿主看到哪份 MCP 工具清单：`legacy`（原有工具）、`both`（新旧都列，旧工具描述指向新入口）、`facade`（四个入口 `ep_find`、`ep_read`、`ep_status`、`ep_write` 加未映射的写类工具）。旧名在任何模式下都能调用。优先级：本变量 > `tool-surface.json` 里该宿主的值 > 其 `default` > `legacy`；非法值回落 `legacy` | `legacy`：原有工具清单 |
+| `EVOLVING_PROFILE_TOOL_SURFACE_MODE` | 未设（= `legacy`） | 宿主看到哪份 MCP 工具清单：`legacy`（原有工具）、`both`（新旧都列，旧工具描述指向新入口）、`facade`（四个入口 `ep_find`、`ep_read`、`ep_status`、`ep_write`；第二轮起全部写类工具并入 `ep_write`）。旧名在任何模式下都能调用。优先级：本变量 > `tool-surface.json` 里该宿主的值 > 其 `default` > `legacy`；非法值回落 `legacy` | `legacy`：原有工具清单 |
 | `EVOLVING_PROFILE_TOOL_SURFACE_CONFIG` | 状态根目录下的 `tool-surface.json` | 按宿主选暴露方式的文件路径，如 `{"default": "legacy", "hosts": {"codex": "both"}}` | — |
 | `EVOLVING_PROFILE_TOOL_ROUTER_MODE` | `auto` | `auto`：内部路由器决定 `ep_find` 查哪几类记忆；`all`：不判别，五类主来源全查 | — |
 | `EVOLVING_PROFILE_POST_COMPACT`、`EVOLVING_PROFILE_COMPACT_SEQ` | 由 Claude 桥接设置 | 压缩后第一次提问时设为 `1` 与递增序号；读路径可据此拼交接卡 | 不设：没有压缩后信号 |
@@ -250,7 +250,7 @@ python3 host-adapter/mechanism-registry.py check     # 找"有开关没登记 / 
 | --- | --- | --- | --- |
 | `EVOLVING_PROFILE_HOST_FIT_DEGRADE` | **开** | 一轮注入超出宿主上限时，按固定顺序缩小，而不是让宿主盲目截断：已送达的固定块先换成一行标记，再走原先的四步压缩，再缩任务状态值、低置信预览（只留关键句）、偏好改成只列编号、按置信度从低到高减候选，最后才是按行边界的硬截断。绑定头、交接卡、路由尾部永不丢，末尾一行说明有几条候选没展开、可用工具读取。上限取自 `config/host-capabilities.v1.json` 的 `limits.inline_context_chars`（或内置表），结果保证不超过它 | 只剩原先的四步（不保证不超限） |
 | `EVOLVING_PROFILE_HOST_FIT_UNKNOWN_LIMIT` | 未设（= 不限） | 宿主能力矩阵、设置与内置表里都没有上限的宿主，**默认不设上限、不降级**（早先的默认是 9000 字符）；想给未知宿主一个保守值就设成字符数，如 `9000`；`0` 与未设相同 | 未设：未知宿主不限长，超出的部分由宿主自己截断 |
-| `EVOLVING_PROFILE_MODEL_TIER_DELIVERY` | 关 | 投递参数（条数、字符预算、预览长度、使用说明长短、路由措辞、偏好展开条数、低置信是否展开）按模型能力分档（`config/model-tiers.json`）取；模型 id 先做归一化，认不出的模型落中档（等于当前 `annotate` 的值）。前提：宿主要传模型 id（不传的宿主钩子只会落中档）。回执轨迹会记 `delivery_tier`、`tier_layer`、`tier_basis`、`tier_model` | 所有模型取 `annotate` 的值 |
+| `EVOLVING_PROFILE_MODEL_TIER_DELIVERY` | 关 | 投递参数（条数、字符预算、预览长度、使用说明长短、路由措辞、偏好展开条数、低置信是否展开）按模型能力分档（`config/model-tiers.json`）取；模型 id 先做归一化，认不出的模型落中档（等于当前 `annotate` 的值）。前提：宿主要传模型 id（不传的宿主钩子只会落中档）。回执轨迹会记 `delivery_tier`、`tier_layer`、`tier_basis`、`tier_model`。**默认关的原因**：只在检索命中上量过（强档开发集不降、留出集略升，单次、在噪声范围内，体积约增一成），没有按模型的回答质量对照；强档把路由改成"建议"措辞，与强路由收紧叠加后几乎没有"必须"级路由；桥接层补丁（模型来源）没装时多数模型识别不出、落中档，等于没开 | 所有模型取 `annotate` 的值 |
 | `EVOLVING_PROFILE_MODEL_TIER_FORCE` | 空 | `strong`、`medium`、`weak` 强制某一档，且视为分档开关已开；评测时用 | — |
 | `EVOLVING_PROFILE_RECALL_POLICY_PATH` | 仓库里的策略文件 | 读另一份 `recall-policy.json`（例如 `model-tiers.py calibrate` 写出的副本），不碰真正的那份 | 用仓库里的文件 |
 | `EVOLVING_PROFILE_POST_COMPACT_HANDOFF` | **开** | 上下文压缩后的第一条提问（Claude 桥接设 `EVOLVING_PROFILE_POST_COMPACT`；Codex 报 `source=compact`），在固定前缀之后注入 `events/handoff.py` 的交接卡：目标、禁令（永不截断）、决定、进展、下一步、已否决的路。没有会话纪要时由原始事件拼出并标注降级（`EP_HANDOFF_RAW_FALLBACK`）。找不到模块或失败则什么都不注入、不影响其他 | 不注入交接卡（已送达块的账本照常清零） |
@@ -272,11 +272,16 @@ python3 host-adapter/mechanism-registry.py check     # 找"有开关没登记 / 
 | --- | --- | --- | --- |
 | `EVOLVING_PROFILE_INSTRUCTION_DEDUPE` | `auto` | 使用说明书进送达账本去重：压缩后重送一次，之后只剩一行带版本与哈希的标记，说明书改版或每 12 轮重送。`auto` 只对 Claude 系宿主；`1` 对所有宿主；`0` 每轮整段到场 | `0`：每轮整段重发 |
 | `EVOLVING_PROFILE_STATE_ROOT` | 未设（= 家目录下的状态目录） | 钩子与适配器的审计、回执、任务状态根目录，调用时读取；配置里写成 `~/.evolving-profile/...` 的路径视为默认并随它改走，显式绝对路径以配置为准 | 未设：用默认状态目录 |
-| `EVOLVING_PROFILE_LOW_CONF_TOP_RANK` | 0（关） | 设 N：低置信候选里检索名次前 N 的按正常预览给，其余仍给 `low_confidence_preview_chars` 的短预览；也可用 annotate 设置里的 `low_confidence_top_rank`。**没有有效评测结论，建议保持关闭** | 全部低置信候选用短预览 |
+| `EVOLVING_PROFILE_LOW_CONF_TOP_RANK` | 0（关） | 设 N：低置信候选里检索名次前 N 的按正常预览给，其余仍给 `low_confidence_preview_chars` 的短预览；也可用 annotate 设置里的 `low_confidence_top_rank`。**对照评测里命中没有变化、体积多约百分之四，没有收益证据，建议保持关闭** | 全部低置信候选用短预览 |
 | `EVOLVING_PROFILE_FACADE_LIFECYCLE` | **开** | 四入口各通道默认隐藏已被取代的记录；盘点通道按 id 只读补查取代链（查不到标 `lifecycle_unchecked`）；问历史值或带 `include_superseded` 时旧值放进 `history`；带 `as_of` 而通道不能原生按时点检索时按记录时间后过滤；纪要与原文片段标来源类别 | `0`：回到第一轮的行为 |
 | `EVOLVING_PROFILE_FACADE_COMPACT` | **开** | 跨通道按 id 去重（`also_via`）、逐字相同预览合并、公共字段提到包头、文档 id 换别名、非主通道长预览取关键句；评测体积按宿主投影计 | `0`：不去重、回完整 JSON |
 | `EVOLVING_PROFILE_FACADE_CHANNEL_TIMEOUTS` | `primary=0,aux=4` | 每个通道的独立时限（秒，0 不限）：主通道不限时，辅助通道 4 秒；也接受 JSON，可按类覆盖如 `process=3`；超时的通道记入 `coverage.timed_out`，整体 `partial`，`next` 给补查建议。只在暴露方式 `both` 或 `facade` 下经 `ep_find` 生效 | `primary=0,aux=0`：全部不限时 |
 | `EVOLVING_PROFILE_FACADE_CHANNEL_LOG` | **开** | 每次入口调用除主记录外，按通道追加一行 `record_type=facade_channel` 的子记录（耗时、返回条数、是否超时与失败；参数只记名字、类型、长度） | `0`：只写主记录 |
+| `EVOLVING_PROFILE_COVERAGE_STRICT` | **开** | 钩子路由的强提示（"必须穷举检索"）门槛：只有"枚举词加过往活动词"、"时间段加盘点动词加对象"、"一共多少个会话或项目"、会话定位等问法才给强路由，其余降为一行弱提示（登记名 `coverage_route_strict`） | `0`：回到旧门槛（盘点词加历史词即强路由，误触发多） |
+| `EVOLVING_PROFILE_HOOK_RELEVANCE` | `demote` | 钩子注入候选与主动检索共用相关度分类：`demote`（默认）标注并把"分类器判无关且词面零重合"的候选预览压到 48 字、加"弱关联"编号、排后，不丢弃；`demote_all` 把分类器判无关的都降级（更激进，会误降相关候选，默认不用）；`annotate` 只标注不降级；`off` 关（登记名 `hook_relevance_annotate`） | `off` |
+| `EVOLVING_PROFILE_RELEVANCE_SUBTOKENS` | **开** | 相关度比对时把带下划线、连字符的复合词拆成子词，提问里只写其中一段也能对上 | `0`：按整词比对 |
+| `EVOLVING_PROFILE_FOLD_SAME_TEXT` | **开** | 规范化空白后正文相同的候选只留一条（置信最高、名次最靠前），其余记 `same_text_count` 与最多 5 个 `same_text_ids`；只在返回集合内部折叠 | `0`：回到只留第一条 |
+| `EP_DESKTOP_SESSIONS_DIR` | 未设（= 桌面端会话记录的系统默认目录） | Claude 桌面端桥接取模型标识的第三个来源：桌面端自己的会话记录（每会话一个 `local_*.json`，只读）；目录或格式不对静默跳过 | 目录不存在即不用 |
 | `EP_LEDGER_BRIDGE_ROLE_ATTRIBUTION` | **开** | 账本桥接（Antigravity、豆包）提交时每个消息块头带序号与时间、条目带 `source_attribution_required=role_quote_v1`，`is_automated` 的行不再提交；API 据此保存说话人角色 | `0`/`false`/`off`：回到旧格式（记忆没有角色，读时归为旧数据） |
 | `EP_RESEARCH_INVENTORY_RECONCILE` | 模块默认开（`1`） | 盘点类提问在语义检索之外并行跑全量枚举与实体清单通道，合并去重，回包带 `coverage`。**登记表标未接线：线上 `user_research` 还没有调用它**，目前只有评测运行器（`memory-eval.py --inventory-reconcile on|off`）生效 | `0`：盘点题只走语义检索 |
 | `EP_RESEARCH_INVENTORY_UNITS_BACKEND` | `fast` | 枚举通道的后端：`fast` 只跑记忆单元分区（约 1 秒）；`exhaustive` 走与 `ep_exhaustive_search` 完全相同的实现（更慢，同一集合） | — |

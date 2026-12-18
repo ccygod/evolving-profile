@@ -50,8 +50,8 @@ Validation rules (`memory-eval.py validate` checks every question): `source_hit`
    a longer phrase that appears only when the old value is presented as current, otherwise a legitimate answer that explains the change would be marked wrong.
 4. Anchors are things that went wrong before, were fixed and must not regress. The bait value of a trap goes into `must_include`; being answered "correctly" (that is, falling for the bait) is what raises the alarm.
 5. Drop questions that can be answered without memory.
-6. Reference mix (the author's own proportions, not a rule): about 55% dev, 20% holdout, 10% out-of-bank, 7% anchor, 8% trap.
-7. Size: a statistical verdict needs enough questions whose result changes (section 5). The smaller the bank, the larger an improvement has to be to be detected. The author's bank has 289 questions; yours can be smaller, but the intervals will be wide.
+6. Reference mix (a rule of thumb, not a requirement): more than half dev, about a fifth holdout, and roughly a tenth each for out-of-bank, anchor and trap.
+7. Size: a statistical verdict needs enough questions whose result changes (section 5). The smaller the bank, the larger an improvement has to be to be detected. The author's bank is a few hundred questions; yours can be smaller, but the intervals will be wide.
 
 Validate after editing with `memory-eval.py validate`. The SHA-256 of the bank file is written into each result; results from a different bank should not be compared directly.
 
@@ -74,7 +74,7 @@ Notes:
 - The bank defaults to `<state root>/eval/memory-golden/golden.jsonl` (override with `--bank`); results go to `<state root>/eval/memory-golden/results/<timestamp>.json` with a summary line appended to `results.jsonl`.
 - The evaluation process carries `EP_SYNTHETIC_TYPE=eval`; temporary workspaces the read path would otherwise persist go to the system temp directory and are removed afterwards.
 - It reads the **host-adapter code in your working tree** but talks to **your running API**, so an API-side change cannot be evaluated before it is deployed.
-- A run adds a batch of recall audit rows to `audit_log` and writes a few turn-trace lines; it creates no memory and calls no model. A full run on the author's machine takes about 25 minutes.
+- A run adds a batch of recall audit rows to `audit_log` and writes a few turn-trace lines; it creates no memory and calls no model. A full run on the author's machine takes about half an hour.
 - Every question runs once first; only a question whose result **differs from the previous saved result, or (with no previous result) from the baseline, or whose read path errored** is re-run up to `--repeats` (default 3) times.
 - `EP_EVAL_AS_OF=post_filter` returns to the old "filter by time after retrieval" handling of `as_of`; the default is `native` (the time point goes straight to the API).
 - Exit codes: `run` exits 2 when the conclusion is `blocked`; `compare` exits 2 on a `fail` verdict; `validate` exits 1 when a question is invalid.
@@ -127,7 +127,7 @@ if dev rises and holdout does not, you may be gaming the evaluation. The author'
 Its limits, honestly:
 
 - The author did **not** isolate the holdout from the agent: it is reported separately, not run blind. So dev scores are indicative only, and conclusions should rest on holdout and on "new phrasings" (wordings that are not in the bank).
-- With a holdout of a few dozen questions the interval is wide (the author's 53-question holdout at a 74% hit rate has a 95% interval of about 0.60 to 0.84); small differences cannot be told apart.
+- With a holdout of a few dozen questions the interval is wide (the author's holdout, at a hit rate of about three in four, has a 95% interval about twenty percentage points wide); small differences cannot be told apart.
 - The author's dev and holdout sets are split by a hash of the question text, with deliberately paired "direct / vague" questions placed on opposite sides; check your own bank for near-duplicates across groups too.
 - The bank comes from one person's history and **cannot represent anyone else's distribution**.
 
