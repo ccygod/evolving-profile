@@ -100,3 +100,36 @@ def test_run_aggregates_status(tmp_path):
     (tmp_path / "repo").mkdir()
     report = occ.run(tmp_path / "state", tmp_path / "repo", tmp_path / "agents")
     assert report["status"] == "warn"
+
+
+def _git_repo(tmp_path, email):
+    import subprocess
+    repo = tmp_path / "r"
+    repo.mkdir()
+    for args in (["init", "-q"], ["config", "user.email", email], ["config", "user.name", "t"]):
+        subprocess.run(["git", "-C", str(repo), *args], check=True)
+    (repo / "tracked.txt").write_text("a")
+    subprocess.run(["git", "-C", str(repo), "add", "tracked.txt"], check=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-qm", "x"], check=True)
+    return repo
+
+
+def test_repo_hygiene_flags_untracked_files_and_hostname_emails(tmp_path):
+    repo = _git_repo(tmp_path, "someone@host-1.local")
+    (repo / "result.json").write_text("{}")
+    found = ids(occ.check_repo_hygiene(repo))
+    assert found == {"repo:untracked:result.json", "repo:author_email_has_hostname"}
+
+
+def test_repo_hygiene_flags_an_unset_author_email(tmp_path, monkeypatch):
+    repo = _git_repo(tmp_path, "x@y.example")
+    import subprocess
+    subprocess.run(["git", "-C", str(repo), "config", "--unset", "user.email"], check=True)
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(tmp_path / "no-global"))
+    monkeypatch.setenv("GIT_CONFIG_SYSTEM", str(tmp_path / "no-system"))
+    assert "repo:author_email_unset" in ids(occ.check_repo_hygiene(repo))
+
+
+def test_repo_hygiene_is_quiet_for_a_clean_repo_with_a_normal_email(tmp_path):
+    assert occ.check_repo_hygiene(_git_repo(tmp_path, "1+login@users.noreply.github.com")) == []
+    assert occ.check_repo_hygiene(tmp_path / "not-a-repo") == []

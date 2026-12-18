@@ -12,6 +12,7 @@ Looks for the small, silent mistakes that otherwise cost a few cents or a few ho
   providers       the same address screening for providers.primary / providers.fallbacks in runtime-settings.json.
   config-drift    repository config/*.json against the installed runtime/config copy.
   doc-keys        EVOLVING_PROFILE_* keys that the configuration docs mention but no code reads.
+  repo            untracked files that are neither committed nor ignored; a git author e-mail that carries the host name.
 
 Nothing is written. Exit 0 always unless --strict (then 1 when a warn/critical finding exists); the health watch and
 release-check consume the --json form.
@@ -224,6 +225,41 @@ def check_doc_keys(repo: Path) -> list[dict]:
                     fix="remove it from the configuration docs, or restore the reader") for k in dead]
 
 
+# ---------------------------------------------------------------- repository hygiene
+def _git(repo: Path, *args) -> str | None:
+    import subprocess
+    try:
+        done = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return done.stdout if done.returncode == 0 else None
+
+
+def check_repo_hygiene(repo: Path) -> list[dict]:
+    """Untracked files that are neither committed nor ignored (a result file left behind is easy to ship by accident or lose),
+    and a commit identity that carries the machine's host name (it ends up in public history)."""
+    out = []
+    if _git(repo, "rev-parse", "--is-inside-work-tree") is None:
+        return out
+    status = _git(repo, "status", "--porcelain", "--untracked-files=normal") or ""
+    untracked = [line[3:] for line in status.splitlines() if line.startswith("??")]
+    for path in untracked[:10]:
+        out.append(finding(f"repo:untracked:{path}", "info", f"{path} is neither committed nor ignored",
+                           fix=f"git add '{path}' (or add it to .gitignore)"))
+    email = (_git(repo, "config", "user.email") or "").strip()
+    if not email:
+        out.append(finding("repo:author_email_unset", "warn",
+                           "git user.email is not configured, so git builds one from this machine's host name (user@host.local) "
+                           "and every commit exposes it in public history",
+                           fix="git config --global user.email '<id>+<login>@users.noreply.github.com' (history stays as is)"))
+    if email and (email.endswith((".local", ".lan", ".home", ".localdomain")) or "@localhost" in email):
+        out.append(finding("repo:author_email_has_hostname", "warn",
+                           "git user.email carries this machine's host name; every new commit exposes it in public history",
+                           fix="git config user.email '<id>+<login>@users.noreply.github.com' (history stays as is; a local mailmap "
+                               "file via 'git config mailmap.file <path>' only changes how git log displays old commits)"))
+    return out
+
+
 def run(state_root: Path, repo: Path, agents_dir: Path) -> dict:
     findings = []
     findings += check_launchd(agents_dir)
@@ -232,6 +268,7 @@ def run(state_root: Path, repo: Path, agents_dir: Path) -> dict:
     findings += check_providers(state_root / "config" / "runtime-settings.json")
     findings += check_config_drift(repo, state_root)
     findings += check_doc_keys(repo)
+    findings += check_repo_hygiene(repo)
     worst = "ok"
     for f in findings:
         if f["level"] == "critical" or (f["level"] == "warn" and worst != "critical"):
