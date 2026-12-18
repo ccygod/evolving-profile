@@ -245,6 +245,7 @@ python3 host-adapter/mechanism-registry.py check     # 找"有开关没登记 / 
 | `EVOLVING_PROFILE_OFFLEDGER_LLM_USAGE` | `<状态根>/state/offledger-llm-usage.jsonl` | 进程外模型调用用量日志，API 会计入同一日用量 | — |
 | `EVOLVING_PROFILE_LLM_PRIORITY_DIR` | `<状态根>/state/llm-priority` | 前台调用的在飞标记目录，后台调用据此让路 | — |
 | 预算日用量档（API 设置里的 `warn_tokens`、`downgrade_tokens`、`hard_cap_tokens`） | 代码默认 800 万、1500 万、2500 万 token | 每日后台 token 护栏 | — |
+| 预算 `bypass_date`（API 设置 `daily_token_budget` 里） | 空 | 本地日期 `YYYY-MM-DD`：恰好那一天护栏不暂停也不降档后台任务，过了午夜自动失效。线上档位与上面的默认值不同时请检查它（`GET /v1/default/daily-token-budget` 显示生效的档位与 `bypass_active`） | 留空（或改成别的日期）即保持护栏开启 |
 | `EVOLVING_PROFILE_GUIDANCE_RUN_SECONDS` | 500 | guidance worker 单次运行时间预算 | — |
 | `EVOLVING_PROFILE_PUBLISH_RUN_SECONDS` | 240 | 偏好发布评审的时间预算；超时退出码 79，预算拒绝退出码 75，已付费评审都保留 | — |
 | `EVOLVING_PROFILE_GUIDANCE_KEEP_RUN_FILES` | 未设 | 设 `1` 保留 worker 运行产生的大文件（默认运行结束后清理） | — |
@@ -273,6 +274,9 @@ python3 host-adapter/mechanism-registry.py check     # 找"有开关没登记 / 
 | `EVOLVING_PROFILE_TOOL_SURFACE_CONFIG` | 状态根目录下的 `tool-surface.json` | 按宿主选暴露方式的文件路径，如 `{"default": "legacy", "hosts": {"codex": "both"}}` | — |
 | `EVOLVING_PROFILE_TOOL_ROUTER_MODE` | `auto` | `auto`：内部路由器决定 `ep_find` 查哪几类记忆；`all`：不判别，五类主来源全查 | — |
 | `EVOLVING_PROFILE_POST_COMPACT`、`EVOLVING_PROFILE_COMPACT_SEQ` | 由 Claude 桥接设置 | 压缩后第一次提问时设为 `1` 与递增序号；读路径可据此拼交接卡 | 不设：没有压缩后信号 |
+| `EVOLVING_PROFILE_API_LLM_FALLBACK_BREAKER_FAILURES` | `3` | 备用模型成员（第 1 位起）连续失败多少次后跳过一段冷却时间、到期只放一次探测；地址明显是网页的备用成员永远不调用。主模型不受限 | `0` 关闭熔断，备用成员每次轮到都会被尝试 |
+| `EVOLVING_PROFILE_API_LLM_FALLBACK_BREAKER_COOLDOWN_SECONDS` | `600` | 熔断打开后的第一段暂停时长；探测失败每次翻倍，最长 6 小时 | 熔断开启时才读 |
+| `EVOLVING_PROFILE_BACKUP_CATCHUP_WINDOW_MINUTES` | `1200` | 备份脚本 `catchup` 模式：已有比这更新的完整备份集时直接跳过（不写回执） | 用 `daily` 模式则总是备份 |
 | `EVOLVING_PROFILE_AGENT_NAME` | 未设 | 只用于归因的调用方名称（不触发宿主命名空间绑定） | 归因回落到 `unidentified:<入口名>` |
 | `config/trace-retention.json`（状态根目录，可选） | 内置默认 | 覆盖 `scripts/ep-trace-lifecycle.py` 的保留策略：回执轨迹 180 天后压缩（不删）；评测结果保留；worker 运行归档超过 90 天只列删除候选，加 `--enable-delete` 才放行 | 用默认 |
 | `benchmarks/run_7_0.py` | dry-run | 打印命令、API 开关组合与预估词元；只有同时给 `--execute --budget-tokens N --api-started-with 组合` 才会运行，一次一个组合，对独立的 API 实例 | 不运行 |

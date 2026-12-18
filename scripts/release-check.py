@@ -17,6 +17,7 @@
   services          五个常驻服务（API、worker、controller、status、console）的 /health 只读探测
   freshness         process-freshness.py：常驻进程与 MCP 适配器是否已加载最新代码与配置（未生效只报 warn）
   backup-coverage   7.0 新状态是否都在备份清单或"有意不备份"登记里（ep7_state_paths.py）
+  ops-config        ops-config-check.py：定时任务指向的路径、环境文件重复键、模型地址是不是网页、配置文档里的死键（只给 warn）
 
 每步结果为 pass / fail / warn / skip 之一，并带原因。warn 是"不阻塞但要知道"（例如库内迁移落后于仓库 head，上线时要迁移）。
 已知既有失败（KNOWN_FAILURES）列在白名单里并在明细里显示，不算 fail。退出码：0 没有 fail；1 有 fail；2 用法错误。
@@ -73,11 +74,11 @@ DEFAULT_SERVICES = (
 )
 
 STEP_ORDER = ["parity", "secrets", "mechanisms", "llm-single-entry", *[f"unit:{d}" for d in UNIT_DIRS],
-              "eval-gate", "placeholders", "version", "migrations", "services", "freshness", "backup-coverage"]
+              "eval-gate", "placeholders", "version", "migrations", "services", "freshness", "backup-coverage", "ops-config"]
 STEP_TITLES = {
     "parity": "源码与运行副本对齐", "secrets": "密钥与个人信息扫描", "mechanisms": "机制登记检查",
     "llm-single-entry": "统一模型入口守门", "eval-gate": "记忆侧评测门禁（发版全量）", "placeholders": "文档占位清零",
-    "version": "版本一致", "migrations": "数据库迁移链", "services": "常驻服务健康", "freshness": "进程生效（代码与配置）", "backup-coverage": "7.0 状态备份覆盖",
+    "version": "版本一致", "migrations": "数据库迁移链", "services": "常驻服务健康", "freshness": "进程生效（代码与配置）", "backup-coverage": "7.0 状态备份覆盖", "ops-config": "运维与配置一致性",
     **{f"unit:{d}": f"{d} 单元测试" for d in UNIT_DIRS},
 }
 
@@ -487,11 +488,30 @@ def step_backup_coverage(env: Env, opts):
     return result("backup-coverage", "pass", f"{len(existing)} 个 7.0 状态文件全部有去处（备份或有意不备份）", detail, t)
 
 
+def step_ops_config(env: Env, opts):
+    t = time.monotonic()
+    script = env.repo / "scripts" / "ops-config-check.py"
+    if not script.is_file():
+        return result("ops-config", "skip", "仓库里没有 scripts/ops-config-check.py", started=t)
+    code, out, err = env.run([sys.executable, str(script), "--json", "--repo", str(env.repo), "--state-root", str(env.state_root)], timeout=120)
+    try:
+        report = json.loads(out)
+    except ValueError:
+        return result("ops-config", "fail", f"无法解析运维配置检查输出（退出码 {code}）：{(err or out)[:160]}", started=t)
+    rows = [f for f in report.get("findings", []) if f.get("level") in ("warn", "critical")]
+    detail = {"findings": report.get("findings", [])[:40]}
+    if rows:
+        names = "；".join(f["id"] for f in rows[:5])
+        return result("ops-config", "warn", f"{len(rows)} 条运维或配置问题（{names}）；明细里每条带处理办法，本检查不改任何东西", detail, t)
+    return result("ops-config", "pass", "定时任务路径、环境文件、模型地址与配置文档一致", detail, t)
+
+
 STEPS = {
     "parity": step_parity, "secrets": step_secrets, "mechanisms": step_mechanisms, "llm-single-entry": step_llm_single_entry,
     **{f"unit:{d}": (lambda env, opts, d=d: step_unit(env, opts, d)) for d in UNIT_DIRS},
     "eval-gate": step_eval_gate, "placeholders": step_placeholders, "version": step_version,
     "migrations": step_migrations, "services": step_services, "freshness": step_freshness, "backup-coverage": step_backup_coverage,
+    "ops-config": step_ops_config,
 }
 
 

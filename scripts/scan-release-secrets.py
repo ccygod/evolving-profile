@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Scan release-owned text without printing credentials or installed vendor examples."""
 import argparse
+import collections
 import json
 import os
 from pathlib import Path
@@ -13,7 +14,29 @@ LOCAL_ENV={'.env','.env.local','.env.development.local','.env.production.local',
 PATTERNS=[('api_key',re.compile(r'(?<![A-Za-z0-9])(?:sk-|gsk_)[A-Za-z0-9]{12,}')),
     ('cloud_key',re.compile(r'AKIA[0-9A-Z]{16}')),
     ('private_key',re.compile(r'BEGIN (?:RSA|OPENSSH|EC) PRIVATE KEY')),
-    ('personal_name',re.compile('\u5218\u4e2d\u6d0b'))]
+    ('personal_name',re.compile('\u5218\u4e2d\u6d0b')),
+    # Vendor-prefixed keys that carry hyphens or underscores after the prefix (the plain sk- rule above stops at the first hyphen,
+    # so sk-ant-api03-... and sk-or-v1-... slipped through), and other common token shapes.
+    ('api_key_vendor',re.compile(r'(?<![A-Za-z0-9])sk-(?:ant|or|proj|svcacct)-[A-Za-z0-9_-]{16,}')),
+    ('github_token',re.compile(r'(?<![A-Za-z0-9])(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,})')),
+    ('slack_token',re.compile(r'(?<![A-Za-z0-9])xox[baprs]-[A-Za-z0-9-]{10,}')),
+    ('google_key',re.compile(r'(?<![A-Za-z0-9])AIza[0-9A-Za-z_-]{35}')),
+    ('aliyun_key',re.compile(r'(?<![A-Za-z0-9])LTAI[A-Za-z0-9]{12,}'))]
+# The maintainer's own personal-data patterns, kept in the same local file release-parity.py reads (never committed), apply here too.
+def _local_personal_patterns():
+    path=Path(os.environ.get('EP_RELEASE_PARITY_CONFIG') or Path.home()/'.evolving-profile'/'config'/'release-parity.json')
+    try:
+        values=json.loads(path.read_text(encoding='utf-8')).get('personal_patterns') or []
+    except (OSError,ValueError,AttributeError):
+        return []
+    out=[]
+    for value in values:
+        # Only identity-shaped patterns: e-mail/host fragments, home paths and long lowercase names. The parity file also lists
+        # place names and product ids that exist only to recognise sanitised lines; they are legitimate in test data.
+        if not ('@' in value or '/Users' in value or re.fullmatch(r'[a-z]{8,}',value)):continue
+        try:out.append(('local_personal_pattern',re.compile(value)))
+        except re.error:continue
+    return out
 # Private project directory names: a path into the maintainer's private working directory must never ship
 # (use an environment variable or a required argument instead). The built-in name is written in two halves so this
 # file does not flag itself; EP_SCAN_PRIVATE_DIRS adds more names (comma separated).
@@ -54,6 +77,9 @@ if PERSONAL_BANK:
 if len(Path.home().parts)>1:
     PATTERNS.append(('local_home_path',re.compile(re.escape(str(Path.home())))))
 
+TOKEN_KINDS={'api_key_vendor','github_token','slack_token','google_key','aliyun_key'}
+PATTERNS+=_local_personal_patterns()
+
 
 def display_path(path):
     value=str(path)
@@ -66,7 +92,7 @@ def generated(part):
 
 
 def scan(root):
-    findings=[];scanned=0;local_env=[]
+    findings=[];scanned=0;local_env=[];skipped=collections.Counter();TEXTLIKE={'.py','.md','.json','.jsonl','.ts','.tsx','.js','.mjs','.cjs','.zsh','.sh','.plist','.yml','.yaml','.toml','.txt','.env','.example','.sql','.css','.html','.cfg','.ini'}
     git=subprocess.run(['git','-C',str(root),'rev-parse','--show-toplevel'],capture_output=True,text=True)
     tracked=set()
     if git.returncode==0 and Path(git.stdout.strip()).resolve()==root:
@@ -95,19 +121,30 @@ def scan(root):
                 if p.stat().st_size>32*1024*1024:
                     findings.append({'path':display_path(rel),'reason':'source_scan_size_limit'});continue
                 raw=p.read_bytes()
-                if b'\0' in raw:continue
-                text=raw.decode('utf-8')
-            except UnicodeDecodeError:continue  # Binary assets need separate visual checks.
+                textlike=p.suffix.lower() in TEXTLIKE
+                if b'\0' in raw:
+                    if not textlike:skipped['binary']+=1;continue
+                    raw=raw.replace(b'\0',b' ');skipped['text_with_nul_scanned_anyway']+=1
+                try:text=raw.decode('utf-8')
+                except UnicodeDecodeError:
+                    # Binary assets need separate visual checks, but a source/config file that is not UTF-8 is not an asset: scan it lossy.
+                    if not textlike:skipped['not_utf8']+=1;continue
+                    text=raw.decode('utf-8','replace');skipped['text_not_utf8_scanned_anyway']+=1
+            except UnicodeDecodeError:
+                continue
             except OSError:
                 findings.append({'path':display_path(rel),'reason':'source_unreadable'});continue
             scanned+=1
             for number,line in enumerate(text.splitlines(),1):
                 for kind,pattern in PATTERNS:
-                    if pattern.search(line):findings.append({'path':display_path(rel),'line':number,'reason':kind})
+                    hit=pattern.search(line)
+                    # A vendor-shaped token with a run of one repeated character (AAAABBBB...) is a documentation or test placeholder.
+                    if hit and kind in TOKEN_KINDS and re.search(r'(.)\1{3}',hit.group(0)):continue
+                    if hit:findings.append({'path':display_path(rel),'line':number,'reason':kind})
     return {'status':'failed' if findings else 'passed','scanned_text_files':scanned,
         'personal_bank_check':'checked' if PERSONAL_BANK else 'not_checked','personal_bank_source':PERSONAL_BANK_SOURCE,
-        'excluded_local_environment':local_env,'findings':findings,
-        'boundary':'release text source only; local env/dependencies/builds excluded; not a binary-asset or dependency vulnerability audit'}
+        'excluded_local_environment':local_env,'unscanned_or_lossy_files':dict(skipped),'findings':findings,
+        'boundary':'release text source only; local env/dependencies/builds excluded; binary files (see unscanned_or_lossy_files) and git history/commit metadata are not scanned; not a dependency vulnerability audit'}
 
 
 def main():

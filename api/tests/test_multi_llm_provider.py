@@ -506,3 +506,69 @@ def test_the_fallback_cap_follows_the_global_guard_settings(monkeypatch):
     assert dtb.fallback_daily_limit() == 0  # guard off => no cap
     monkeypatch.setenv("EVOLVING_PROFILE_API_LLM_FALLBACK_DAILY_TOKENS", "123")
     assert dtb.fallback_daily_limit() == 123  # an explicit override still wins
+
+
+# ── fallback circuit breaker and endpoint screening ───────────────────────────────
+
+from evolving_profile_api.engine import multi_llm as _ml  # noqa: E402
+
+
+class _Boom(Exception):
+    pass
+
+
+def test_endpoint_problem_flags_documentation_pages_only():
+    assert _ml.endpoint_problem("https://docs.example.com/zh/model-studio/get-api-key")
+    assert _ml.endpoint_problem("https://example.com/guide/index.html")
+    assert _ml.endpoint_problem("example.com/v1")
+    assert _ml.endpoint_problem("") is None
+    assert _ml.endpoint_problem("https://api.example.com/v1") is None
+    assert _ml.endpoint_problem("https://llm.example.cn/compatible-mode/v1") is None
+    assert _ml.endpoint_problem("http://localhost:11434/v1") is None
+
+
+def test_fallback_with_a_documentation_url_is_never_called():
+    primary = FakeMember("p", _Boom("down"))
+    bad = FakeMember("bad", "never")
+    bad.base_url = "https://docs.example.com/zh/get-api-key"
+    good = FakeMember("good", "ok")
+    good.base_url = "https://api.example.com/v1"
+    router = _failover(primary, bad, good)
+    for _ in range(3):
+        assert asyncio.run(router.call(messages=[])) == "ok"
+    assert bad.calls == 0 and good.calls == 3
+
+
+def test_breaker_opens_after_consecutive_failures_and_probes_again(monkeypatch):
+    monkeypatch.setenv(_ml.ENV_BREAKER_FAILURES, "3")
+    monkeypatch.setenv(_ml.ENV_BREAKER_COOLDOWN, "600")
+    primary = FakeMember("p", _Boom("down"))
+    flaky = FakeMember("flaky", _Boom("401"))
+    last = FakeMember("last", "ok")
+    router = _failover(primary, flaky, last)
+    for _ in range(5):
+        assert asyncio.run(router.call(messages=[])) == "ok"
+    assert flaky.calls == 3  # opened on the third failure, skipped afterwards
+    # cooling-off over: one probe; it fails again, so the pause doubles
+    key = "1"
+    router._breaker._rows[key]["open_until"] = 0.0
+    asyncio.run(router.call(messages=[]))
+    assert flaky.calls == 4
+    row = router._breaker._rows[key]
+    assert row["open_until"] - __import__("time").time() > 600
+    # a success closes it
+    router._breaker._rows[key]["open_until"] = 0.0
+    flaky.behavior = "fine"
+    assert asyncio.run(router.call(messages=[])) == "fine"
+    assert key not in router._breaker._rows
+
+
+def test_breaker_can_be_turned_off_and_never_gates_the_primary(monkeypatch):
+    monkeypatch.setenv(_ml.ENV_BREAKER_FAILURES, "0")
+    primary = FakeMember("p", _Boom("down"))
+    flaky = FakeMember("flaky", _Boom("x"))
+    last = FakeMember("last", "ok")
+    router = _failover(primary, flaky, last)
+    for _ in range(6):
+        asyncio.run(router.call(messages=[]))
+    assert flaky.calls == 6 and primary.calls == 6

@@ -15,7 +15,11 @@ MODE="${1:-daily}"
 DRY_RUN=0
 [[ "${2:-}" == "--dry-run" || "$MODE" == "--dry-run" ]] && DRY_RUN=1
 [[ "$MODE" == "--dry-run" ]] && MODE="daily"
-[[ "$MODE" == "daily" || "$MODE" == "weekly" || "$MODE" == "monthly" || "$MODE" == "interval" ]] || { print -u2 "mode must be daily, weekly, monthly, or interval"; exit 2; }
+# catchup = the daily backup, but only when no complete set is younger than CATCHUP_WINDOW_MINUTES. A second schedule
+# entry running this mode several hours after the daily slot makes a failed or missed daily run repair itself the same day.
+SKIPPED=0; CATCHUP=0; CATCHUP_WINDOW_MINUTES="${EVOLVING_PROFILE_BACKUP_CATCHUP_WINDOW_MINUTES:-1200}"
+[[ "$MODE" == "catchup" ]] && { MODE="daily"; CATCHUP=1; }
+[[ "$MODE" == "daily" || "$MODE" == "weekly" || "$MODE" == "monthly" || "$MODE" == "interval" ]] || { print -u2 "mode must be daily, catchup, weekly, monthly, or interval"; exit 2; }
 
 RETENTION_DAYS=14
 MAX_SETS=14
@@ -66,7 +70,7 @@ cleanup() {
 }
 backup_receipt() {
   local code=$?
-  if (( ! DRY_RUN )); then
+  if (( ! DRY_RUN && ! SKIPPED )); then
     local state="completed" reason="backup_ok" detail="本地备份完成"
     if (( code != 0 )); then state="failed"; reason="backup_exit_$code"; detail="备份流程退出码 $code，详情请核对备份任务日志"; fi
     jq -cn --arg at "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" --arg status "$state" --arg code "$reason" --arg detail "$detail" \
@@ -82,6 +86,15 @@ if (( DRY_RUN )); then
   # Do not expose credentials embedded in a database URL through launchd logs.
   jq -n --arg mode "$MODE" --arg target "$target" --argjson database "$INCLUDE_DATABASE" --argjson config "$INCLUDE_CONFIG" --argjson capture "$INCLUDE_CAPTURE" --argjson checksum "$VERIFY_CHECKSUM" '{status:"dry-run",mode:$mode,target:$target,backup_scope:"data_only",content_kind:"data_only_sidecars",artifacts:{database:($database==1),config:($config==1),data_sidecars:($config==1),capture:($capture==1),verify_checksum:($checksum==1)}}'
   exit 0
+fi
+
+if (( CATCHUP )); then
+  latest_complete=$(find "$target" -maxdepth 1 -type f -name 'evolving-profile-complete-*.ok' -print | sort -r | head -1)
+  if [[ -n "$latest_complete" ]] && find "$latest_complete" -mmin "-$CATCHUP_WINDOW_MINUTES" -print | grep -q .; then
+    jq -n --arg target "$target" '{status:"not_due",reason:"a complete set is recent",target:$target}'
+    SKIPPED=1  # a skipped run is not a backup: no receipt, so the health check keeps measuring the real last set
+    exit 0
+  fi
 fi
 
 if [[ "$MODE" == "interval" ]] && (( INTERVAL_DAYS > 1 )); then

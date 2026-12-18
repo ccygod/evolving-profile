@@ -190,6 +190,8 @@ launchctl print "gui/$(id -u)/com.evolving-profile.backup"
 "$HOME/.evolving-profile/bin/evolving-profile-backup.zsh" daily --dry-run
 ```
 
+安装的定时任务在 03:25、11:25、19:25 以 `catchup` 模式运行脚本：第一个时间点做当天的备份；后面两个时间点在 20 小时内已有完整备份集时直接退出（输出 `{"status":"not_due"}`，不写回执，窗口可用 `EVOLVING_PROFILE_BACKUP_CATCHUP_WINDOW_MINUTES` 调整，默认 1200 分钟），所以某次失败或错过会在当天自己补上。最后一次运行失败时健康巡检报 critical，直到后面某次运行成功。
+
 **链路图布局：**点链路页齿轮→保存布局。坐标写入本安装状态目录的
 `config/topology-layout.json`，页面显示共享修订号；不再由各网址/端口各自保存一套权威坐标。
 旧 v7 浏览器布局保留为可明确载入的未保存草稿，载入不等于发布；旧页面不能覆盖新版。
@@ -439,6 +441,9 @@ EP 统一按 Asia/Shanghai 计日（"今天/本周"、预算日切、注入模�
 3. `GET /api/ep7/handoff` 显示最近几张交接卡，数据来自 `audit/handoff-card-receipts.jsonl`：每张卡一行元数据（时间、会话 id 哈希、宿主、来源、各栏条数与字符数、正文哈希）。`EVOLVING_PROFILE_HANDOFF_RECEIPT=0` 停止落盘；`EVOLVING_PROFILE_HANDOFF_RECEIPT_BODY=1` 才额外存卡片正文（默认关）。压缩过之后列表仍为空，说明宿主适配器跑的还是没有回执功能的旧代码。
 4. `GET /api/ep7/overview` 里的 `budget_alert`：出错占今日用量超过两成（按词元；出错调用不记词元时按调用数）时为 warn；最近一小时日志出现供应商欠费类错误（`insufficient_user_quota`、`Arrearage`）或连续 3 次以上 403 时为 critical（403 为 warn）。对象里给出原因、最早出现时间与受影响的调用方；日志只读尾部。
 5. 部署后哪些进程还要重启：常驻服务用 `launchctl kickstart -k` 加载新代码；MCP 适配器按指纹热重载指纹内的代码，启动脚本、环境文件与工具清单的改动才需要宿主重连。账本桥接（`v6.ledger_bank_bridge`）由守护进程每个周期另起一个新子进程运行，所以它的修复在下一个周期自动生效，不用重启守护进程；只有守护进程自己的代码才需要重启守护进程。
+
+6. `python3 scripts/ops-config-check.py`（同时是 `release-check.py` 的 `ops-config` 步和每 20 分钟健康巡检的 `ops_config` 项）只读，列出：EP 的 LaunchAgent 里程序、脚本、工作目录或环境路径缺失、或经过带日期目录（清理旧日期目录会弄坏它们）的任务；API 环境文件里同一个键写了两次且值不同；模型地址（`EVOLVING_PROFILE_API_LLM_<n>_BASE_URL`、运行时设置里的 `providers.*.base_url`）填成了文档网页而不是接口地址；仓库配置与已安装副本不一致；文档里写了但代码不读的键；仓库里未跟踪的文件；git 提交作者邮箱带主机名。每条都带处理办法，检查本身不改任何东西。
+7. 备用模型成员：API 启动时把地址明显是网页的备用成员停用并写一条错误日志；连续失败三次的备用成员跳过 10 分钟（每次翻倍，最长 6 小时，到期只放一次探测）。`EVOLVING_PROFILE_API_LLM_FALLBACK_BREAKER_FAILURES`（默认 3，`0` 关闭熔断）与 `EVOLVING_PROFILE_API_LLM_FALLBACK_BREAKER_COOLDOWN_SECONDS`（默认 600）可调。主模型永远不被熔断。
 
 ### 打开查询改写
 

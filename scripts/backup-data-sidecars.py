@@ -534,6 +534,10 @@ def build(state_root,home_root,output,report_path,*,capture_snapshot=None,core_s
   def add(source,archive_path,category,*,expected_sha=None,expected_bytes=None,scan_refs=True):
    source=Path(source)
    if str(source) in selected:return selected[str(source)]
+   # The pre-database core snapshot already staged some archive paths (BACKUP_FILES entries); a later tree/flat-dir pass over the
+   # same file must not stage it again, or the CAS ingest unlinks the first copy and the second put_file fails.
+   prior=next((r for r in rows if r['archive_path']==archive_path),None)
+   if prior is not None:selected[str(source)]=prior;return prior
    owner=state_root if source.is_relative_to(state_root) else next((p for p in host_roots.values() if source.is_relative_to(p)),None)
    if owner is None:raise ValueError('source_outside_allowlist')
    plain_file(source,owner)

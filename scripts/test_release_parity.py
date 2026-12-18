@@ -37,3 +37,15 @@ def test_report_names_services_that_run_straight_from_a_source_checkout(monkeypa
     monkeypatch.setattr(sys, "argv", ["release-parity.py", "--json"])
     rp.main()
     assert json.loads(capsys.readouterr().out)["source_checkout_services"] == fake
+
+
+def test_installed_only_scripts_are_listed_but_do_not_fail(tmp_path, monkeypatch):
+    repo = tmp_path / "repo"; (repo / "scripts").mkdir(parents=True)
+    live = tmp_path / "bin"; live.mkdir()
+    (repo / "scripts" / "shared.py").write_text("x = 1\n"); (live / "shared.py").write_text("x = 1\n")
+    (live / "only-here.py").write_text("y = 1\n"); (live / "kept-local.zsh").write_text("echo 1\n"); (live / "notes.txt").write_text("n\n")
+    monkeypatch.setattr(rp, "ROOT", repo)
+    cfg = {"installed_script_dirs": {"scripts": str(live)}, "installed_only_accepted": ["scripts/kept-local.zsh"]}
+    report = rp.compare(cfg)
+    assert report["installed_only_scripts"] == ["scripts/only-here.py"]
+    assert report["unaccepted"] == []

@@ -398,6 +398,104 @@ def _should_failover(exc: BaseException) -> bool:
     return isinstance(exc, Exception)
 
 
+# ── fallback circuit breaker ───────────────────────────────────────────────────
+#
+# A fallback member that cannot work (its address is a documentation page, its key was revoked, its
+# account is out of credit) used to be tried first on every request that reached it, failed, and only
+# then let the next member run: one wasted round trip per call, for ever, with only a warning line each
+# time. The breaker removes that cost and says so loudly:
+#
+# * a fallback whose base URL is obviously not an API endpoint is never called (reported once at start-up);
+# * a fallback that fails N times in a row is skipped for a cooling-off period, then probed with one call
+#   (half-open); a success closes the breaker, another failure doubles the pause up to a ceiling.
+#
+# The primary (position 0) is never gated, the same rule the daily token cap follows. ``..._FAILURES=0``
+# turns the breaker off.
+ENV_BREAKER_FAILURES = "EVOLVING_PROFILE_API_LLM_FALLBACK_BREAKER_FAILURES"
+ENV_BREAKER_COOLDOWN = "EVOLVING_PROFILE_API_LLM_FALLBACK_BREAKER_COOLDOWN_SECONDS"
+BREAKER_COOLDOWN_CEILING_SECONDS = 6 * 3600
+
+_DOC_HOST_PREFIXES = ("docs.", "doc.", "help.", "support.")
+_DOC_PATH_HINTS = ("get-api-key", "/docs", "/doc/", "/help", "/guide", "/zh/", "/en/", "/model-studio")
+
+
+def endpoint_problem(base_url: Any) -> str | None:
+    """Why ``base_url`` cannot be a model API endpoint, or ``None`` when it looks usable.
+
+    Deliberately conservative: only addresses that are plainly a web page (documentation or console host,
+    an ``.html`` page, a documentation-style path, a missing scheme) are rejected. An empty value is fine
+    (the provider has its own default).
+    """
+    from urllib.parse import urlparse
+
+    text = str(base_url or "").strip()
+    if not text:
+        return None
+    parsed = urlparse(text)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        return "not an http(s) address"
+    host, path = parsed.hostname.lower(), (parsed.path or "").lower()
+    if host.startswith(_DOC_HOST_PREFIXES):
+        return f"host {host} is a documentation or website host"
+    if path.endswith((".html", ".htm", ".php")):
+        return "path is a web page"
+    for hint in _DOC_PATH_HINTS:
+        if hint in path:
+            return f"path contains {hint!r}, which belongs to a documentation page"
+    return None
+
+
+class _FallbackBreaker:
+    """Per-router, in-memory consecutive-failure breaker for fallback members."""
+
+    def __init__(self) -> None:
+        self._rows: dict[str, dict[str, float]] = {}
+        self._lock = threading.Lock()
+
+    @staticmethod
+    def threshold() -> int:
+        try:
+            return int(os.environ.get(ENV_BREAKER_FAILURES, "") or 3)
+        except ValueError:
+            return 3
+
+    def allow(self, key: str, now: float | None = None) -> float | None:
+        """None when a call may go ahead, else the number of seconds the member stays skipped."""
+        if self.threshold() <= 0:
+            return None
+        now = time.time() if now is None else now
+        with self._lock:
+            row = self._rows.get(key)
+            if row and row.get("open_until", 0.0) > now:
+                return row["open_until"] - now
+        return None
+
+    def success(self, key: str) -> bool:
+        """Close the breaker; True when it had been open."""
+        with self._lock:
+            row = self._rows.pop(key, None)
+        return bool(row and row.get("opened", 0))
+
+    def failure(self, key: str, now: float | None = None) -> float | None:
+        """Record a failure; the new pause in seconds when this failure opened (or re-opened) the breaker."""
+        limit = self.threshold()
+        if limit <= 0:
+            return None
+        now = time.time() if now is None else now
+        base = max(1, _env_seconds(ENV_BREAKER_COOLDOWN, 600))
+        with self._lock:
+            row = self._rows.setdefault(key, {"fails": 0.0, "opened": 0.0, "open_until": 0.0})
+            row["fails"] += 1
+            # Closed: needs `limit` failures in a row. Half-open (it has been open before): one failed probe re-opens it.
+            if row["fails"] >= limit or row["opened"]:
+                pause = min(base * (2 ** row["opened"]), BREAKER_COOLDOWN_CEILING_SECONDS)
+                row["opened"] += 1
+                row["open_until"] = now + pause
+                row["fails"] = 0.0
+                return pause
+        return None
+
+
 class _WeightedRoundRobin:
     """Smooth weighted round-robin scheduler (nginx SWRR).
 
@@ -443,6 +541,20 @@ class MultiLLMProvider:
                 f"{len(members)} members (primary + indexed); they must match."
             )
         self._scheduler = _WeightedRoundRobin(weights)
+        self._breaker = _FallbackBreaker()
+        self._unusable: dict[int, str] = {}
+        for idx, member in enumerate(members):
+            if idx == 0:
+                continue
+            problem = endpoint_problem(getattr(member, "base_url", ""))
+            if problem:
+                self._unusable[idx] = problem
+                logger.error(
+                    "LLM fallback member %d (%s/%s) is disabled: its base URL is not an API endpoint (%s: %s). "
+                    "Fix or remove EVOLVING_PROFILE_API_LLM_%d_BASE_URL; until then it is never called.",
+                    idx, getattr(member, "provider", "?"), getattr(member, "model", "?"),
+                    getattr(member, "base_url", ""), problem, idx,
+                )
 
     # ── routing ────────────────────────────────────────────────────────────────
 
@@ -488,6 +600,14 @@ class MultiLLMProvider:
                         logger.info("Patient work: primary still down, using the next member (probe later)")
                         continue
                     # A probe is due: fall through and really try the primary.
+            if position > 0 and idx in self._unusable:
+                continue
+            if position > 0:
+                paused = self._breaker.allow(f"{idx}")
+                if paused is not None:
+                    logger.debug("LLM fallback member %d (%s/%s) skipped: breaker open for %ds more",
+                                 idx, member.provider, member.model, int(paused))
+                    continue
             if position > 0 and _fallback_budget_exhausted(member):
                 logger.warning(
                     "LLM fallback member %d (%s/%s) skipped on %s: daily token budget used up",
@@ -499,6 +619,9 @@ class MultiLLMProvider:
                 continue
             try:
                 out = await getattr(member, method_name)(**kwargs)
+                if position > 0 and self._breaker.success(f"{idx}"):
+                    logger.warning("LLM fallback member %d (%s/%s) answered again; breaker closed",
+                                   idx, member.provider, member.model)
                 if is_patient_primary:
                     get_outage_state().clear(patient_key)
                 return out
@@ -524,6 +647,14 @@ class MultiLLMProvider:
                             datetime.datetime.fromtimestamp(time.time() + retry_s, datetime.timezone.utc),
                             f"primary {member.provider}/{member.model} unavailable: {type(e).__name__}",
                         ) from e
+                if position > 0:
+                    pause = self._breaker.failure(f"{idx}")
+                    if pause is not None:
+                        logger.error(
+                            "LLM fallback member %d (%s/%s) keeps failing (%s: %s); skipping it for %ds. "
+                            "Check its address, key and account (EVOLVING_PROFILE_API_LLM_%d_*).",
+                            idx, member.provider, member.model, type(e).__name__, str(e)[:200], int(pause), idx,
+                        )
                 last_exc = e
                 remaining = len(order) - position - 1
                 logger.warning(

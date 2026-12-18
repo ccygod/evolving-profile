@@ -175,3 +175,30 @@ def test_bank_id_shape_is_flagged_without_local_configuration(tmp_path):
     value,done=_scan_py(root,state)
     assert [(f['path'],f['reason']) for f in value['findings']]==[('adapter.py','bank_id_pattern')]
     assert shaped not in done.stdout
+
+
+def test_hyphenated_vendor_keys_and_other_token_shapes_are_rejected(tmp_path):
+    import random
+    rng=random.Random(7);alphabet='abcdefghijklmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ0123456789'
+    def rand(n):
+        out=''
+        while len(out)<n:
+            ch=rng.choice(alphabet)
+            if out[-1:]!=ch:out+=ch   # never a repeated run: placeholders (AAAA...) are deliberately ignored
+        return out
+    for kind,key in (('anthropic','sk-'+'ant-api03-'+rand(40)),('github','gh'+'p_'+rand(36)),('slack','xo'+'xb-'+rand(24)),('google','AI'+'za'+rand(35))):
+        root=setup(tmp_path/kind);(root/'config.py').write_text('key='+key)
+        result=scan(root)
+        assert result.returncode!=0 and key not in result.stdout+result.stderr,kind
+
+
+def test_placeholder_vendor_key_with_repeated_characters_is_allowed(tmp_path):
+    root=setup(tmp_path);(root/'doc.md').write_text('example: '+'sk-'+'ant-api03-'+'A'*30+'\n')
+    assert scan(root).returncode==0
+
+
+def test_non_utf8_source_file_is_still_scanned_and_reported(tmp_path):
+    root=setup(tmp_path);key='sk-'+'c'*32
+    (root/'legacy.py').write_bytes(('# \xe9\xe9 '+key).encode('latin-1'))
+    result=scan(root)
+    assert result.returncode!=0 and key not in result.stdout+result.stderr
