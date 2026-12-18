@@ -53,11 +53,25 @@ def _windows_app_metadata():
     return rows,'limited' if limited else 'observed' if opened else 'unavailable'
 
 
+# Where per-user CLI installs usually land. A process started by a service manager (launchd, systemd)
+# gets a minimal PATH, so a host installed under the user's home looked "not installed".
+_USER_BIN_DIRS=('.npm-global/bin','.local/bin','.bun/bin','.cargo/bin','.volta/bin','.yarn/bin','bin')
+_SYSTEM_BIN_DIRS=('/opt/homebrew/bin','/usr/local/bin')
+
+
+def _search_roots(system,home,exec_path=None):
+    roots=list(exec_path if exec_path is not None else os.get_exec_path())
+    if system!='windows':
+        roots.extend(str(home/rel) for rel in _USER_BIN_DIRS)
+        roots.extend(_SYSTEM_BIN_DIRS)
+    seen=set();return [r for r in roots if r and not (r in seen or seen.add(r))]
+
+
 def native_environment(*,include_apps=True):
     system='macos' if sys.platform=='darwin' else 'windows' if os.name=='nt' else 'linux'
     mode='wsl' if os.environ.get('WSL_INTEROP') or os.environ.get('WSL_DISTRO_NAME') else 'local'
     result={'platform':system,'architecture':platform.machine(),'home':str(Path.home()),'mode':mode,
-            'search_roots':os.get_exec_path()}
+            'search_roots':_search_roots(system,Path.home())}
     if system=='windows' and include_apps:
         result['windows_apps'],result['windows_registry_status']=_windows_app_metadata()
     return result
