@@ -11,6 +11,8 @@ Checks (each yields ok/warn/critical plus details):
   console_assets   every /_next/static file the console home page references must be served (200)
   injection_probe  verdict written by ep-injection-probe.py (hook chain driven with a synthetic prompt, no model):
                    failed steps and a stale report are critical
+  ops_config       ops-config-check.py: scheduled jobs pointing at missing/dated paths, env keys set twice, a model
+                   address that is a web page (warn only; detail in the check's alerts)
   storage_budget   per top-level area (Postgres via pg_database_size, backups, audit, ...) vs the max_bytes budget in
                    config/retention-registry.json, plus 7-day growth from control-plane/storage-history.jsonl
 
@@ -750,6 +752,22 @@ def check_backup():
                   last_success_age_hours=age_h and round(age_h, 1))
 
 
+def check_ops_config():
+    """Scheduled jobs pointing at missing or dated paths, env files that set a key twice, a model address that is a
+    web page, documentation keys nothing reads: ops-config-check.py (installed next to this script). Warn only."""
+    import importlib.util
+    script = Path(__file__).with_name("ops-config-check.py")
+    if not script.is_file():
+        return result("ok", [], present=False)
+    spec = importlib.util.spec_from_file_location("ops_config_check", script)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    report = mod.run(EP, Path(__file__).resolve().parents[1], HOME / "Library" / "LaunchAgents")
+    alerts = [alert("ops_config:" + f["id"], "warn", f["message"][:240])
+              for f in report["findings"] if f["level"] in ("warn", "critical") and not f["id"].startswith("doc-keys:")]
+    return result(worst(alerts), alerts, findings=len(report["findings"]))
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--no-notify", action="store_true")
@@ -775,6 +793,7 @@ def main() -> int:
     checks["console_assets"] = run_check("console_assets", check_console_assets)
     checks["protected_paths"] = run_check("protected_paths", check_protected_paths)
     checks["injection_probe"] = run_check("injection_probe", check_injection_probe)
+    checks["ops_config"] = run_check("ops_config", check_ops_config)
 
     alerts = [a for c in checks.values() for a in c["alerts"]]
     status = worst(alerts)
