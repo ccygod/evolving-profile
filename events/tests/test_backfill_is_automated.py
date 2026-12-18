@@ -206,8 +206,6 @@ def test_apply_flags_only_decided_rows_resume_and_rollback(scratch, tmp_path):
         bf.run(cli(dsn, schema, "--apply", "--manifest", m))                       # no --expect-db
     with pytest.raises(SystemExit):
         bf.run(cli(dsn, schema, "--apply", "--expect-db", "not_this", "--manifest", m))
-    with pytest.raises(SystemExit):
-        bf.run(cli(dsn, schema, "--apply", "--expect-db", db))                     # no manifest
     assert state() == before and not os.path.exists(m)
     first = bf.run(cli(dsn, schema, "--apply", "--expect-db", db, "--manifest", m, "--batch-size", "2", "--max-batches", "1"))
     assert first["updated"] == 2 and not first["complete"]
@@ -250,3 +248,46 @@ def test_apply_skips_a_row_that_stopped_matching_before_the_write(scratch, tmp_p
     finally:
         bf.dry_report = real
     assert rep["updated"] == 4 and rep["skipped_by_reason"] == {"no_longer_decided_automated": 1}
+
+
+# ------------------------------------------------------------------ closing review B6: manifest home and a safer rollback
+def test_default_manifest_goes_to_the_state_corrections_directory(scratch, tmp_path, monkeypatch):
+    conn, schema, db, add, state, dsn = scratch
+    world(add)
+    monkeypatch.setenv("EVOLVING_PROFILE_STATE_ROOT", str(tmp_path / "state"))
+    done = bf.run(cli(dsn, schema, "--apply", "--expect-db", db))                  # no --manifest
+    assert done["manifest"].startswith(str(tmp_path / "state" / "corrections")) and os.path.isfile(done["manifest"])
+    header = json.loads(open(done["manifest"]).readline())
+    assert header["type"] == "header" and header["tool"] == "backfill_is_automated" and header["batch_id"].startswith("events-flag-")
+
+
+def test_rollback_refuses_a_manifest_from_another_database(scratch, tmp_path):
+    conn, schema, db, add, state, dsn = scratch
+    world(add)
+    m = str(tmp_path / "m.jsonl")
+    bf.run(cli(dsn, schema, "--apply", "--expect-db", db, "--manifest", m))
+    flagged = [r for r in state() if r[2]]
+    lines = open(m).read().splitlines()
+    header = json.loads(lines[0])
+    header["database"] = "some_other_database"
+    other = str(tmp_path / "other.jsonl")
+    open(other, "w").write("\n".join([json.dumps(header), *lines[1:]]) + "\n")
+    with pytest.raises(SystemExit, match="database"):
+        bf.run(cli(dsn, schema, "--rollback", other))
+    with pytest.raises(SystemExit, match="database"):
+        bf.run(cli(dsn, schema, "--rollback", other, "--apply", "--expect-db", db))
+    assert [r for r in state() if r[2]] == flagged
+
+
+def test_rollback_only_restores_rows_this_batch_flipped_from_false_to_true(scratch, tmp_path):
+    conn, schema, db, add, state, dsn = scratch
+    ids = world(add)
+    m = str(tmp_path / "m.jsonl")
+    bf.run(cli(dsn, schema, "--apply", "--expect-db", db, "--manifest", m))
+    # a hand-edited or foreign record that claims prior=true for a row (it was already flagged before the batch) must be left alone
+    with open(m, "a") as fh:
+        fh.write(json.dumps({"type": "event", "event_id": ids["already"], "host": "codex", "source_kind": "native_file", "category": "x", "prior": {"is_automated": True}}) + "\n")
+    rep = bf.run(cli(dsn, schema, "--rollback", m, "--apply", "--expect-db", db))
+    assert rep["restored"] == 5 and rep["ignored_not_false_to_true"] == 1
+    after = {r[0]: r[2] for r in state()}
+    assert after[ids["already"]] is True and after[ids["env"]] is False

@@ -267,7 +267,43 @@ def _config_findings(files: list, loaded_at: float, home: Path, hint: str, kind:
     return out
 
 
-def check_service(service: dict, pid: int, start: float, home: Path, now: float | None = None) -> dict:
+def find_git_root(path) -> Path | None:
+    """path 往上找第一个带 .git（目录或工作树文件）的祖先；找不到返回 None。"""
+    current = Path(path)
+    for candidate in [current, *current.parents]:
+        if (candidate / ".git").exists():
+            return candidate
+    return None
+
+
+def git_info(root: Path) -> dict:
+    """源码仓当前检出的分支与提交（只读 git 命令）。读不到的项为 None。"""
+    def run(*args):
+        try:
+            done = subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True, timeout=5)
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+        return done.stdout.strip() if done.returncode == 0 else None
+    status = run("status", "--porcelain", "--untracked-files=no")
+    return {"branch": run("rev-parse", "--abbrev-ref", "HEAD"), "commit": run("rev-parse", "--short", "HEAD"),
+            "dirty": None if status is None else bool(status)}
+
+
+def source_checkout_of(service: dict, home: Path, info=None, runtime: Path | None = None) -> dict | None:
+    """服务的主代码目录若在 git 源码仓里（而不是 ~/.evolving-profile/runtime 这类安装副本），返回仓路径、分支与提交。
+    这类服务在源码仓里切分支、合并、改文件后，下次重启就加载那份代码（复审 B8）。"""
+    for entry in service.get("code", []):
+        if entry.get("scope") != "primary":
+            continue
+        if runtime is not None and (Path(entry["path"]) == runtime or runtime in Path(entry["path"]).parents):
+            continue  # 安装的运行副本：状态目录本身可能是个 git 仓，但那不是"直接从源码仓运行"
+        root = find_git_root(entry["path"])
+        if root is not None:
+            return {"root": _short(root, home), **(info or git_info)(root)}
+    return None
+
+
+def check_service(service: dict, pid: int, start: float, home: Path, now: float | None = None, info=None, runtime: Path | None = None) -> dict:
     """service 是 read_services 的一项；返回一条进程结果。"""
     fix = f'launchctl kickstart -k "gui/$(id -u)/{service["label"]}"'
     findings = []
@@ -286,7 +322,8 @@ def check_service(service: dict, pid: int, start: float, home: Path, now: float 
                                      hint=f"进程比目录里 {scan['newer_count']} 个代码文件老" + ("" if entry["scope"] == "primary" else "（依赖目录，不一定被它导入）") + f"：{fix}"))
     return {"id": service["label"], "kind": "service", "name": service["label"].removeprefix(LABEL_PREFIX), "pid": pid,
             "started_at": _iso(start), "age": _fmt_age((now if now is not None else time.time()) - start), "status": _status(findings), "findings": findings,
-            "fix": fix if findings else None, "checked": {"code_dirs": code_checked, "config_files": [_short(p, home) for _, p in files]}}
+            "fix": fix if findings else None, "source_checkout": source_checkout_of(service, home, info, runtime),
+            "checked": {"code_dirs": code_checked, "config_files": [_short(p, home) for _, p in files]}}
 
 
 def load_reload_times(state_root: Path) -> dict:
@@ -422,7 +459,7 @@ def read_services(agents_dir: Path) -> list:
 
 # ---------------------------------------------------------------- 总入口
 
-def collect(probe=None, *, agents_dir=None, state_root=None, home=None, now=None) -> dict:
+def collect(probe=None, *, agents_dir=None, state_root=None, home=None, now=None, git_info=None) -> dict:
     probe = probe or Probe()
     home = Path(home or Path.home())
     state_root = Path(state_root or os.environ.get("EVOLVING_PROFILE_STATE_ROOT") or home / ".evolving-profile")
@@ -437,7 +474,7 @@ def collect(probe=None, *, agents_dir=None, state_root=None, home=None, now=None
         if not proc:
             not_running.append(service["label"].removeprefix(LABEL_PREFIX))
             continue
-        results.append(check_service(service, pid, proc["start"], home, now))
+        results.append(check_service(service, pid, proc["start"], home, now, git_info, state_root / "runtime"))
     reloads = load_reload_times(state_root)
     for proc in sorted(table.values(), key=lambda p: p["pid"]):
         tokens = proc["command"].split()
@@ -445,9 +482,10 @@ def collect(probe=None, *, agents_dir=None, state_root=None, home=None, now=None
         if script and "python" in Path(tokens[0]).name:
             results.append(check_mcp(proc, script, state_root, reloads, home, now))
     counts = {s: sum(1 for r in results if r["status"] == s) for s in ("stale", "possible", "pending_hot_reload", "ok")}
+    direct = [{"name": r["name"], "pid": r["pid"], **r["source_checkout"]} for r in results if r.get("source_checkout")]
     return {"schema": SCHEMA, "generated_at": _iso(now), "checked": len(results), "stale": counts["stale"],
             "possible": counts["possible"], "pending_hot_reload": counts["pending_hot_reload"], "ok": counts["ok"],
-            "services_not_running": not_running, "processes": results,
+            "services_not_running": not_running, "processes": results, "source_checkout_services": direct,
             "note": "保守的目录级判断：进程加载目录里任何非测试源文件比进程新就列出；\"可能\"指依赖目录里的文件不一定被该进程导入。只读，不重启任何进程。"}
 
 
@@ -462,6 +500,10 @@ def render_text(report: dict) -> str:
                          + (f"（共 {f['newer_files']} 个文件）" if f["newer_files"] > 1 else ""))
         if p.get("fix") and p["status"] in ("stale", "possible"):
             lines.append(f"    让它生效：{p['fix']}")
+    for s in report.get("source_checkout_services", []):
+        lines.append(f"- [直接从源码仓运行] {s['name']}（pid {s['pid']}）：{s['root']}，当前检出分支 {s.get('branch')}、提交 {s.get('commit')}"
+                     + ("，工作区有未提交改动" if s.get("dirty") else "")
+                     + "。在该仓切分支、合并或改文件，下次重启就加载那份代码；切分支前先停这个服务，或改成从运行副本运行。")
     if report["services_not_running"]:
         lines.append("未在运行（按计划任务触发或已停用，不检查）：" + "、".join(report["services_not_running"]))
     return "\n".join(lines)

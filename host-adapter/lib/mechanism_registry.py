@@ -197,7 +197,8 @@ def registered_keys(registry: dict) -> set[str]:
     keys = set()
     for m in registry["mechanisms"]:
         sw = m.get("switch") or {}
-        for value in [sw.get("key"), *(sw.get("aliases") or [])]:
+        # related 是相关但独立的键（复审 A2）：它们仍是代码里真实存在的开关，要算已登记，但不当作本开关的同义名
+        for value in [sw.get("key"), *(sw.get("aliases") or []), *(sw.get("related") or [])]:
             if value and _ENV_NAME.match(str(value)):
                 keys.add(str(value))
         for loc in m.get("locations", []):

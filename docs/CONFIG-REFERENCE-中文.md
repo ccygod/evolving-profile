@@ -31,6 +31,8 @@ python3 host-adapter/mechanism-registry.py check     # 找"有开关没登记 / 
 | `RECALL_ALIAS_EXPANSION` | 关 | 查询时别名展开：查询里提到的实体名或别名，把它的其他名称并入关键词臂与数值臂（`RECALL_ALIAS_MAX_TERMS`，默认 12，限制并入的词数）。作者本机题库离线对比净效果为负，没有测过就不要开 | 不做别名展开 |
 | `RECALL_QUERY_REWRITE` | 关 | 首轮检索偏弱时（语义臂最高分低于 `RECALL_QUERY_REWRITE_MIN_TOP_SCORE` 0.89，或语义臂与关键词臂的共同候选少于 `RECALL_QUERY_REWRITE_MIN_AGREEMENT` 1 条，或候选总数少于 `RECALL_QUERY_REWRITE_MIN_CANDIDATES` 5 条）让模型给 `RECALL_QUERY_REWRITE_VARIANTS`（3）个改写并合并；`RECALL_QUERY_REWRITE_TIMEOUT` 8 秒，`RECALL_QUERY_REWRITE_DAILY_CALLS` 每进程每天 300 次；任何失败都只是没有变体 | 不改写，不调模型 |
 | `RECALL_POOL_FOLLOWS_BUDGET` | 关 | 重排器为透传型时，候选池跟随调用方的 token 预算，不用固定的配置值 | 候选池大小固定 |
+| `RECALL_QUERY_REWRITE_EXPECTED_SECONDS`、`RECALL_QUERY_REWRITE_TIME_BUDGET` | 5、20 | 改写的时限保护。请求可带 `time_budget_seconds`（0–600）；没带就用 `RECALL_QUERY_REWRITE_TIME_BUDGET` 秒（`0` 不设上限）。已用时间加 `RECALL_QUERY_REWRITE_EXPECTED_SECONDS`（一次触发改写实测多出的耗时）超出预算就不改写，回包标 `skipped_reason: over_time_budget` | 没有时限保护 |
+| 请求字段 `allow_query_rewrite` | `false` | **全局开关 `RECALL_QUERY_REWRITE` 开、请求带 `allow_query_rewrite=true`、时限允许，三者同时满足才改写。** 主动检索（`user_recall`、`user_research`、`ep_find`，经 `host-adapter/evidence_workspace.py`）选入并带 `time_budget_seconds=30`；钩子侧注入召回不带这个字段，全局开关开着也零触发、延迟不变。回包 `signals.query_rewrite` 标 `triggered`，没触发时有 `skipped_reason`（`not_opted_in`、`not_low_confidence`、`over_daily_cap`、`timeout`、`over_time_budget`、`empty`、`error`、`retrieval_error`、`not_applicable`）；全局开关关着时没有这个键。客户端环境变量 `EP_RECALL_ALLOW_QUERY_REWRITE=0` 让宿主适配器不再选入（评测运行器 `memory-eval.py` 用 `--query-rewrite on|off` 做成对对比） | 没有人选入 |
 | `RECALL_EMBEDDING_GUARD` | 关 | 检索前比较 bank 戳记的嵌入模型标识与运行中的模型；不一致时跳过稠密类检索臂（语义、图、时间）并在响应里写明（`signals.embedding_model`）；未戳记的 bank 行为不变。前提：先用 `api/tools/stamp_embedding_model.py` 盖戳（默认 dry-run，`--apply --expect-db` 才写，戳记可从 bank 配置里移除） | 不校验 |
 | `RECALL_SUFFICIENCY_SIGNAL` | 关 | 响应里附 `signals.sufficiency`（`sufficient`/`partial`/`insufficient`/`not_applicable`）：数值、时间、版本问点与多对象问句里每个对象是否出现在返回候选里。只标注。**仓库里的 host-adapter 还没有任何地方读这个字段**，打开只改响应、不改模型看到的内容 | 没有该信号 |
 | `RECALL_CROSS_LAYER_CHECK` | 关 | 对前 10 条结果附 `signals.cross_layer`：事实、观察、原文三层一致（`consistent`）、冲突（`conflict`）或只有一层（`single_layer`）。只标注，每次请求多一些 SQL；和充分性信号一样**host-adapter 尚未读取** | 没有该信号 |
@@ -193,13 +195,17 @@ python3 host-adapter/mechanism-registry.py check     # 找"有开关没登记 / 
 | `EVOLVING_PROFILE_PROCESS_LOAD_POLICY` | 0 | 在 `agent_recall` / `agent_research` 的结果里：任务开始只给成功经验；处于排障/恢复阶段时按故障特征挑排障经验，并报告挑掉了几条 | 结果不变，逐字节相同 |
 | `EVOLVING_PROFILE_PROCESS_LAYER_FIELDS` | 0 | 新技能与模式写入 `layer`、`skill_lineage`、`skill_version`、`supersedes`；上一版本原样保留，`rollback_to_version` 把更晚的版本标为 `rolled_back`（不删除，幂等）。回滚目前没有工具层入口 | 没有版本字段 |
 | `EVOLVING_PROFILE_PROCESS_CONFLICT_ORDER` | 0 | 给过程经验提示包附上冲突裁决顺序（当前指令 > 安全与遗忘 > 环境真相 > 技能与偏好 > 背景）与每条的 `source_class`。真正裁决一组主张的函数已经有，但没有调用方（部分接线：只有标签与说明）；登记表标 `partial` | 没有顺序说明 |
-| `EVOLVING_PROFILE_PROCESS_AUTO_PROMOTE_MIN_INTERVAL` | 60 | `auto_promote_if_due` 在同一个适配器进程里的最短间隔（秒）；间隔内直接返回、不读库，被跳过的记录仍在下一次的"最近 100 条"窗口里；`0` 或 `off` 不限。**MCP 适配器还没有改调这个新入口**，所以对线上还没生效；批量回灌仍用不限频的 `auto_promote_verified_process` | 每次工具调用都扫一遍 |
+| `EVOLVING_PROFILE_PROCESS_AUTO_PROMOTE_MIN_INTERVAL` | 60 | `auto_promote_if_due` 在同一个适配器进程里的最短间隔（秒）；间隔内直接返回、不读库，被跳过的记录仍在下一次的"最近 100 条"窗口里；`0` 或 `off` 不限。MCP 适配器已改调这个入口（只有缺这个方法的旧构建才退回不限频的方法），适配器跑上 7.0 代码后限频就生效；批量回灌仍用不限频的 `auto_promote_verified_process` | 每次工具调用都扫一遍 |
 | `EVOLVING_PROFILE_PROCESS_JOURNAL` | 0 | 新的过程记录追加到 `records.journal.jsonl`，不再每次工具调用都整份重写 `records.json`（大库上一次写入从数秒降到远低于一毫秒）。读取时合并日志与基线；日志超过 8 MiB（`EVOLVING_PROFILE_PROCESS_JOURNAL_COMPACT_BYTES`）、执行 `host-adapter/process-journal.py compact`、或任何整库写入时并回 `records.json`。前提：每晚安排一次 `process-journal.py compact`；任何直接读 `records.json` 的脚本运行前先压实；备份要把日志和基线一起带上；不认识日志的旧代码只看得到基线 | 照旧写 `records.json`；已有日志仍会被读取，并在下一次整库写时并回 |
 | `EVOLVING_PROFILE_PROCESS_TMP_SWEEP`（`…_AGE_S`，3600） | **开** | 崩溃会留下写到一半的 `process-memory-*.tmp`；超过一小时且没有进程持有的临时文件被**移到** `quarantine-tmp/`（不删除），该目录最多留 5 个文件、最多 7 天 | 残留临时文件原地不动 |
 | `EVOLVING_PROFILE_PROCESS_SEARCH_VIEW` | 0 | 在 `records.json` 旁生成派生 sqlite 视图，把原始工具回执挡在检索面之外（原件仍在 `records.json`，凭指针可读），供 `agent_recall` 使用；与 `EVOLVING_PROFILE_PROCESS_PRERANK`（默认 0）一起还会在同一档位内按词面稀有度重排。视图是派生物：恢复备份后用 `process-search-view.py build` 重建 | 检索读整个库 |
 | `EVOLVING_PROFILE_PROCESS_TRUST_ROUTING` | 0 | `record_trajectory` / `record_process_observation` 把来源不可信的记录（网页文本、第三方消息、助手自述、未验证的工具输出）写进 `records.untrusted.json`；默认检索只看可信库；`confirm_untrusted` 只有带独立验证证据才转正。**读侧没有入口**（适配器没有 `include_untrusted` 与转正工具），打开后不可信记录写进去却看不到，登记表标 `partial`，先不要开 | 全部写进可信库 |
 | `EVOLVING_PROFILE_PROCESS_STAGED_WRITES` | 0 | 一个暂存日志（`process_staging`），其提交走合并读与整库写；**没有接进默认写路径、没有读取方**，翻了无效，打开时写路径提示一次；登记表标 `unwired` | — |
 | `EVOLVING_PROFILE_CONTEXT_INDEX_CACHE` | **开** | `read_context_index_cached` 在内存里留最多 8 份解析好的情景索引，键为（mtime、大小、inode），空闲 5 分钟释放；超过 512 MB 的文件不缓存。情景导航在用；控制器的场景追问本版没有调用它。缓存期间大索引约占一个 GB 量级的常驻内存 | 每次读都重新解析 |
+| `EVOLVING_PROFILE_PROCESS_CAPTURE_MODE` | 作为 MCP 服务运行时 `async`；被导入时（测试、进程内评测）`after_reply` | 过程记忆轨迹捕获在哪里写。旧代码在回复前同步写（大库每次调用整文件重写加自动提炼，宿主在等待中回收进程还会留下半截临时文件）。`async`：先 flush 回复，后台线程按顺序写；`after_reply`：回复后在主线程写；`before_reply`：旧行为。进程正常退出、热重载（re-exec）、父进程消失或收到 SIGTERM 时，先等手头这一条写完（有上限，见下一行） | `before_reply` 回到旧的同步写 |
+| `EVOLVING_PROFILE_PROCESS_CAPTURE_DRAIN_S` | 10 | 适配器退出或 re-exec 前等后台捕获队列写完的秒数。等满仍没写完的，队列里剩下的不会补写（也不留记录），磁盘慢或库很大的机器要调大 | `0` 不等 |
+| `EVOLVING_PROFILE_MCP_CONTEXT_INDEX_CACHE` | 关 | 让 MCP 适配器的场景追问用缓存版情景索引（`read_context_index_cached`），而不是每次重新解析。缓存期间解析后的大索引约占一个 GB 量级的常驻内存、空闲五分钟才释放，而每个会话各有一个适配器进程（短命子智能体也各占一份），所以默认关。与上一行之上的 `EVOLVING_PROFILE_CONTEXT_INDEX_CACHE`（管共用的读取函数）是两个独立的开关 | 每次调用都重新解析 |
+| `EP_MIDTASK_INCLUDE_SUBAGENT_EVENTS` | 关 | Claude Code 子智能体的工具调用带着父会话的 session_id（钩子输入另有 `agent_id` / `agent_type`）。检查点默认只展开主会话自己的操作，子智能体的只计数；设 `1` 恢复旧行为（全部展开） | `0` 即默认 |
 
 ## 12. 运维与可靠性
 
@@ -254,6 +260,8 @@ python3 host-adapter/mechanism-registry.py check     # 找"有开关没登记 / 
 | `EVOLVING_PROFILE_MODEL_TIER_FORCE` | 空 | `strong`、`medium`、`weak` 强制某一档，且视为分档开关已开；评测时用 | — |
 | `EVOLVING_PROFILE_RECALL_POLICY_PATH` | 仓库里的策略文件 | 读另一份 `recall-policy.json`（例如 `model-tiers.py calibrate` 写出的副本），不碰真正的那份 | 用仓库里的文件 |
 | `EVOLVING_PROFILE_POST_COMPACT_HANDOFF` | **开** | 上下文压缩后的第一条提问（Claude 桥接设 `EVOLVING_PROFILE_POST_COMPACT`；Codex 报 `source=compact`），在固定前缀之后注入 `events/handoff.py` 的交接卡：目标、禁令（永不截断）、决定、进展、下一步、已否决的路。没有会话纪要时由原始事件拼出并标注降级（`EP_HANDOFF_RAW_FALLBACK`）。找不到模块或失败则什么都不注入、不影响其他 | 不注入交接卡（已送达块的账本照常清零） |
+| `EVOLVING_PROFILE_HANDOFF_RECEIPT` | **开** | 每张交接卡之后往 `audit/handoff-card-receipts.jsonl` 追加一行只含元数据的回执（时间、会话 id 哈希、宿主、来源、各栏条数与字符数、正文哈希），`GET /api/ep7/handoff` 读它 | `0` 不写回执 |
+| `EVOLVING_PROFILE_HANDOFF_RECEIPT_BODY` | 关 | `1` 才把卡片正文也写进回执（正文可能含个人内容，所以默认关） | 只有元数据 |
 | `EVOLVING_PROFILE_HOOK_ROUTE_ALIGN` | **开** | 钩子的路由提示判为"召回"或"研究"，但内部工具路由器看出偏好或过程经验意图时，提示改点 `user_preference` 或 `agent_recall`；回包里保留原判断 `probe_route` | 用原提示 |
 | `EVOLVING_PROFILE_PREFIX_TURN_SPLIT` | **开** | 把每轮都会变的行（知识平面的"本轮…"提示行、导航地图里随入库变化的实体/主题/待整理计数）从逐字节稳定的固定前缀里移到中段，让前缀跨轮保持相同 | 不拆 |
 | `EP_UTILITY_ANNOTATE` | **开** | 效用信用库存在时，给每条候选加紧凑的 `utility_hint`（只标注：不过滤、不改顺序）。库不存在就不建连接 | 不加提示 |

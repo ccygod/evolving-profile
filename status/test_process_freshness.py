@@ -163,6 +163,25 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(report["checked"], 1)
         self.assertEqual(report["services_not_running"], ["status-shadow"])
 
+    def test_service_running_straight_from_a_git_checkout_is_reported_with_branch_and_commit(self):
+        """复审 B8：守护进程直接从源码仓运行时，换分支或合并就会改变它下次重启加载的代码；要把这个事实列出来。"""
+        repo = self.lay.home / "src-repo"
+        (repo / ".git").mkdir(parents=True)
+        touch(repo / "v6" / "daemon.py", OLD)
+        launcher = touch(self.lay.state / "bin" / "v6.zsh", OLD, f'#!/bin/zsh\nexport PYTHONPATH="{repo}/v6"\nexec python3 {repo}/v6/daemon.py\n')
+        self.lay.plist("v6-daemon", ["/bin/zsh", str(launcher)], OLD)
+        probe = FakeProbe({**self.probe.pids, "com.evolving-profile.v6-daemon": 13}, self.probe.procs + [{"pid": 13, "start": START, "command": "z"}])
+        report = pf.collect(probe, agents_dir=self.lay.agents, state_root=self.lay.state, home=self.lay.home, now=NOW,
+                            git_info=lambda root: {"branch": "feature-x", "commit": "abc1234", "dirty": False})
+        row = by_name(report, "v6-daemon")
+        self.assertEqual(row["source_checkout"]["branch"], "feature-x")
+        self.assertEqual(row["source_checkout"]["commit"], "abc1234")
+        self.assertTrue(row["source_checkout"]["root"].endswith("src-repo"))
+        self.assertEqual([s["name"] for s in report["source_checkout_services"]], ["v6-daemon"])
+        self.assertIsNone(by_name(report, "api-shadow")["source_checkout"])  # 运行副本不在 git 仓里
+        self.assertIn("源码仓", pf.render_text(report))
+        self.assertIn("feature-x", pf.render_text(report))
+
     def test_text_and_json_render(self):
         touch(self.lay.rt / "api/evolving_profile_api/main.py", NEW)
         report = self.lay.run(self.probe)

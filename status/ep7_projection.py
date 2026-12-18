@@ -1235,10 +1235,23 @@ def switches_projection(root: Path | None = None, registry: dict | None = None) 
     wanted = set()
     for mech in registry.get("mechanisms", []):
         sw = mech.get("switch") or {}
-        wanted.update(n for n in ([sw.get("key")] + list(sw.get("aliases") or [])) if n and _ENV_NAME.match(str(n)))
+        wanted.update(n for n in ([sw.get("key")] + list(sw.get("aliases") or []) + list(sw.get("related") or [])) if n and _ENV_NAME.match(str(n)))
     layers = _env_layers(root, wanted)
     order = {key: i for i, key in enumerate(LAYER_ORDER)}
     sources = [(l["label"], l["values"]) for l in sorted(layers, key=lambda l: order.get(l["id"], 99)) if l["status"] == "read" and l["id"] not in ("launch_script", "launch_script_default")]
+    def related_rows() -> list[dict]:
+        """相关但独立的键：各自带当前值与生效值，不参与本行开关的取值（复审 A2）。非环境变量名只列名。"""
+        out = []
+        for name in switch.get("related") or []:
+            item = {"name": name, "current": None, "is_set": False, "source": None, "effective": None}
+            if _ENV_NAME.match(str(name)):
+                hit = next(((label, values[name]) for label, values in sources if name in values), None)
+                if hit:
+                    item["current"], item["source"], item["is_set"] = _safe_value(name, hit[1]), hit[0], True
+                item["effective"] = _effective([name], layers, None)
+            out.append(item)
+        return out
+
     rows = []
     for mech in registry.get("mechanisms", []):
         switch = mech.get("switch") or {}
@@ -1249,6 +1262,7 @@ def switches_projection(root: Path | None = None, registry: dict | None = None) 
                "source": None, "aliases": [], "how_off": switch.get("off"), "note": switch.get("note") or switch.get("planned"),
                "does": mech.get("does"), "compensates": mech.get("compensates"), "restart": None, "enable_value": None,
                "wiring": _wiring(mech), "wiring_status": (mech.get("wiring") or {}).get("status") or "unrecorded", "effective": None}
+        row["related"] = related_rows()
         names = [switch.get("key")] if switch.get("key") else []
         if kind == "env":
             names += [a for a in (switch.get("aliases") or []) if _ENV_NAME.match(str(a))]
@@ -1367,6 +1381,13 @@ def _surface_detail(recorded: Counter, inferred: Counter, unrecorded_tools: Coun
                     "窗口越新 unrecorded 占比越低。"}
 
 
+# 活动日志的 returned_count 从这一天起才记真实返回条数；之前统一记 0，"空返回"数里混着旧口径造成的假空返回。
+RETURNED_COUNT_FIXED_ON = "2026-12-18"
+EMPTY_RETURN_NOTE = ("口径变更：2026-12-18 之前活动日志里的 returned_count 一律记 0，所以那之前的调用都会被算成"
+                     "\"空返回\"；此后才记真实返回条数。窗口跨过这一天时，空返回数大多是旧口径造成的，不代表真的没查到东西，"
+                     "请只看这一天之后的部分（empty_returns.since_change）。")
+
+
 def tool_usage_projection(root: Path | None = None, hours: int = 24 * 7, limit: int = 20000, legacy_map: dict | None = None) -> dict:
     """活动日志按工具统计：旧名与四入口可分开看（by_tool）也可合并看（merged：旧名并到它对应的入口）；
     四入口的通道子记录（record_type=facade_channel）单列 by_channel（调用、超时、失败、空返回、耗时）；
@@ -1388,6 +1409,8 @@ def tool_usage_projection(root: Path | None = None, hours: int = 24 * 7, limit: 
     surface_recorded, surface_inferred, unrecorded_tools = Counter(), Counter(), Counter()
     per_prompt: dict[str, list] = {}
     parent_hits: dict[str, list] = {}
+    cutover = dt.datetime.fromisoformat(RETURNED_COUNT_FIXED_ON).replace(tzinfo=dt.timezone.utc)
+    empty_split = {"before": 0, "since": 0}
     for row in _tail_rows(path, limit):
         at = when(row)
         if at is None or at < since:
@@ -1395,6 +1418,8 @@ def tool_usage_projection(root: Path | None = None, hours: int = 24 * 7, limit: 
         tool = str(row.get("tool") or "unknown").rsplit("__", 1)[-1]
         returned = int(row.get("returned_count") or 0)
         failed = bool(row.get("failed"))
+        if returned == 0 and not failed and not row.get("timed_out"):
+            empty_split["before" if at < cutover else "since"] += 1
         if row.get("record_type") == "facade_channel":
             name = str(row.get("channel_tool") or tool.split(":", 1)[-1])
             bucket = channels.setdefault(name, {"calls": 0, "timed_out": 0, "failed": 0, "empty": 0, "returned": 0,
@@ -1467,6 +1492,8 @@ def tool_usage_projection(root: Path | None = None, hours: int = 24 * 7, limit: 
     total = sum(b["calls"] for b in by_tool.values())
     legacy_calls = sum(b["calls"] for b in by_tool.values() if b["legacy_name"])
     return ok(window_hours=hours, total_calls=total, legacy_name_calls=legacy_calls,
+              empty_returns={"metric_changed_on": RETURNED_COUNT_FIXED_ON, "note": EMPTY_RETURN_NOTE,
+                             "before_change": empty_split["before"], "since_change": empty_split["since"]},
               entry_calls=sum(b["calls"] for t, b in by_tool.items() if t in ENTRY_TOOLS),
               channel_rows=sum(b["calls"] for b in channels.values()), by_surface=dict(surfaces),
               surface_detail=_surface_detail(surface_recorded, surface_inferred, unrecorded_tools, total),
@@ -1651,6 +1678,43 @@ def _journal_files(root: Path) -> list[dict]:
     return out
 
 
+def _events_backfill_batches(root: Path) -> list[dict]:
+    """事件 is_automated 回填（events/backfill_is_automated.py）：它只改 events 表的一个标志，库里没有批次标记，
+    只有清单文件（表头 tool=backfill_is_automated）。清单放在 corrections/ 才读得到；表头没有 batch_id 的老清单用文件名当批次。"""
+    out = []
+    directory = root / "corrections"
+    if not directory.is_dir():
+        return out
+    for path in sorted(directory.glob("*.jsonl")):
+        header, events, resumes = None, 0, 0
+        try:
+            with path.open(encoding="utf-8", errors="replace") as handle:
+                for line in handle:
+                    kind = '"type": "event"' in line[:40] or '"type":"event"' in line[:40]
+                    if kind:
+                        events += 1
+                        continue
+                    try:
+                        row = json.loads(line)
+                    except ValueError:
+                        continue
+                    if not isinstance(row, dict):
+                        continue
+                    if row.get("type") == "header" and header is None:
+                        header = row
+                    elif row.get("type") == "resume":
+                        resumes += 1
+        except OSError:
+            continue
+        if not header or header.get("tool") != "backfill_is_automated":
+            continue
+        stamp = dt.datetime.fromtimestamp(path.stat().st_mtime, dt.timezone.utc).isoformat(timespec="seconds")
+        out.append({"batch": header.get("batch_id") or path.stem, "kind": "事件标志回填（is_automated 由 false 改 true）", "source": f"清单文件：corrections/{path.name}",
+                    "count": events, "first_at": None, "last_at": stamp, "rollbackable": events > 0,
+                    "rollback_basis": f"backfill_is_automated.py --rollback <清单> --expect-db {header.get('database')}（只还原清单里由本批从 false 改成 true 的行；库名不符直接拒绝）；续跑 {resumes} 次"})
+    return out
+
+
 def corrections_projection(root: Path | None = None, connect=None) -> dict:
     """存量修正记录：每批一行（批次、种类、时间、条数、能否回退）。来源有三处，各自独立可用/不可用：
     库里的批次标记（取代/去重裁决 ep_supersession_batch、来源打标 ep_host_generated_batch）、过程记忆基线里的去重批次、状态目录里的日志与回填清单。"""
@@ -1674,12 +1738,13 @@ def corrections_projection(root: Path | None = None, connect=None) -> dict:
                          "representatives": info["representatives"], "first_at": None, "last_at": info["latest"] or None, "rollbackable": True,
                          "rollback_basis": "process-dedupe.py --revert <批次>（按键原样还原）"})
     files = _journal_files(base)
+    rows += _events_backfill_batches(base)
     return ok(batches=rows, files=files,
               sources={"database": {"available": db["available"], "reason": db.get("reason")},
                        "process_dedupe": {"available": dedupe["available"], "reason": dedupe.get("reason")}},
               totals={"batches": len(rows), "rollbackable": sum(1 for r in rows if r["rollbackable"]), "rows_touched": sum(r["count"] for r in rows)},
               note="只读：批次来自库里的批次标记、过程记忆基线与状态目录约定位置（corrections/、audit/ 第一层）的日志文件；"
-                   "事件回填清单取 audit/*backfill*.json。时间为批次内最早/最晚记录时间，去重批次只有最晚更新时间。")
+                   "事件回填清单取 audit/*backfill*.json；事件标志回填（is_automated）的清单放 corrections/，作为一批列出。时间为批次内最早/最晚记录时间，去重批次只有最晚更新时间。")
 
 
 def _truthy_text(value) -> bool:

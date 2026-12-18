@@ -173,7 +173,7 @@
         "file": "config/recall-policy.json",
         "key": "delivery.annotate.max_results",
         "off": "调大 max_results 与 char_budget",
-        "aliases": [
+        "related": [
           "delivery.annotate.char_budget"
         ]
       },
@@ -209,7 +209,7 @@
         "file": "config/recall-policy.json",
         "key": "delivery.annotate.preview_chars",
         "off": "调大 preview_chars",
-        "aliases": [
+        "related": [
           "delivery.annotate.min_item_chars"
         ]
       },
@@ -628,7 +628,7 @@
         "type": "env",
         "key": "EVOLVING_PROFILE_API_MEMORY_SUPERSESSION_ENABLED",
         "off": "false（默认 false）",
-        "aliases": [
+        "related": [
           "include_superseded"
         ]
       },
@@ -753,7 +753,7 @@
         "type": "env",
         "key": "EP_PROACTIVE_MODE",
         "off": "off（默认 off；shadow 只记录）",
-        "aliases": [
+        "related": [
           "EP_PROACTIVE_INTERRUPT",
           "EP_PROACTIVE_COOLDOWN_H",
           "EP_PROACTIVE_LOG"
@@ -1727,7 +1727,7 @@
       "switch": {
         "type": "env",
         "key": "EVOLVING_PROFILE_TOOL_SURFACE_MODE",
-        "aliases": [
+        "related": [
           "EVOLVING_PROFILE_TOOL_SURFACE_CONFIG"
         ],
         "off": "legacy（仓库默认）"
@@ -1763,7 +1763,7 @@
       "switch": {
         "type": "env",
         "key": "EVOLVING_PROFILE_FACADE_LIFECYCLE",
-        "aliases": [
+        "related": [
           "EVOLVING_PROFILE_FACADE_COMPACT"
         ],
         "off": "0（回到第一轮形态；两个开关默认都开）"
@@ -1861,7 +1861,7 @@
       "switch": {
         "type": "env",
         "key": "EVOLVING_PROFILE_HOST_FIT_DEGRADE",
-        "aliases": [
+        "related": [
           "EVOLVING_PROFILE_HOST_FIT_UNKNOWN_LIMIT"
         ],
         "off": "设 0 回到旧四步压缩（不保证不超限）；UNKNOWN_LIMIT=0 时未知宿主不设上限"
@@ -1897,7 +1897,7 @@
       "switch": {
         "type": "env",
         "key": "EVOLVING_PROFILE_MODEL_TIER_DELIVERY",
-        "aliases": [
+        "related": [
           "EVOLVING_PROFILE_MODEL_TIER_FORCE",
           "EVOLVING_PROFILE_RECALL_POLICY_PATH"
         ],
@@ -1934,7 +1934,7 @@
       "switch": {
         "type": "env",
         "key": "EVOLVING_PROFILE_POST_COMPACT_HANDOFF",
-        "aliases": [
+        "related": [
           "EVOLVING_PROFILE_POST_COMPACT"
         ],
         "off": "设 0 不注入交接卡"
@@ -2163,7 +2163,7 @@
       "switch": {
         "type": "env",
         "key": "EVOLVING_PROFILE_PROCESS_DISTILL_GATE",
-        "aliases": [
+        "related": [
           "EVOLVING_PROFILE_PROCESS_LAYER_FIELDS"
         ],
         "off": "默认关"
@@ -2225,7 +2225,7 @@
       "switch": {
         "type": "env",
         "key": "EP_STATUS_PROJECTION_TEXT",
-        "aliases": [
+        "related": [
           "EP_STATUS_PROJECTION_MAX_BYTES"
         ],
         "off": "设 off 只剩 id"
@@ -2253,13 +2253,13 @@
       "switch": {
         "type": "env",
         "key": "EVOLVING_PROFILE_API_RECALL_QUERY_REWRITE",
-        "aliases": [
+        "related": [
           "EP_RECALL_ALLOW_QUERY_REWRITE",
           "EVOLVING_PROFILE_API_RECALL_ALIAS_EXPANSION",
           "EVOLVING_PROFILE_API_RECALL_POOL_FOLLOWS_BUDGET",
           "EVOLVING_PROFILE_API_RECALL_EMBEDDING_GUARD"
         ],
-        "off": "默认全关"
+        "off": "默认关，组内另外三项各自独立，列在 related 里，各自默认关"
       },
       "wiring": {
         "status": "wired",
@@ -2443,7 +2443,7 @@
         "type": "env",
         "key": "EP_EPISODE_ROLLUP",
         "off": "0（默认 0）",
-        "aliases": [
+        "related": [
           "EP_EPISODE_ROLLUP_LLM"
         ]
       },
@@ -2741,7 +2741,7 @@
         "type": "env",
         "key": "EP_RESEARCH_INVENTORY_RECONCILE",
         "off": "0",
-        "aliases": [
+        "related": [
           "EP_RESEARCH_INVENTORY_UNITS_BACKEND"
         ]
       },
@@ -2782,7 +2782,7 @@
         "type": "env",
         "key": "EVOLVING_PROFILE_PROCESS_CAPTURE_MODE",
         "off": "before_reply（旧行为：回复前同步写）；after_reply 为回复后在主线程写；默认 async（作为服务运行时），被导入时默认 after_reply",
-        "aliases": [
+        "related": [
           "EVOLVING_PROFILE_PROCESS_CAPTURE_DRAIN_S"
         ]
       },
@@ -2853,7 +2853,7 @@
         "type": "env",
         "key": "EVOLVING_PROFILE_MCP_CONTEXT_INDEX_CACHE",
         "off": "默认关（每次解析）；设 1 才用缓存",
-        "aliases": [
+        "related": [
           "EVOLVING_PROFILE_CONTEXT_INDEX_CACHE"
         ]
       },
