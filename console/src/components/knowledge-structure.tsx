@@ -38,7 +38,7 @@ const LIFECYCLE: Step[] = [
   { n: "1", title: "发现缺口", who: "AI 查不到（零结果），或你说“把这个沉淀下来”", go: ["logs:search", "看 AI 查了什么"] },
   { n: "2", title: "写提案", who: "AI 先读《沉淀与提炼说明书》判断值不值得写、融合还是新建，再调用 kb_propose", doc: "kb-meta-003" },
   { n: "3", title: "安全检查", who: "系统自动：密钥 / 隐私检测、必填字段、断链、禁区锁、融合稿不能比原文短太多", guard: "不过就拦在收件箱", go: ["health", "看体检"] },
-  { n: "4", title: "上架", who: "生成一次 Git 提交，文档进入 wiki/", guard: "改“规则的规则”要你点采纳", go: ["review", "看最近上架"] },
+  { n: "4", title: "上架", who: "生成一次 Git 提交，文档进入 wiki/", guard: "全部自动生效；可撤销（普通 24 小时，自动复盘 7 天）", go: ["review", "看最近上架"] },
   { n: "5", title: "可撤销", who: "24 小时内一键撤销（git revert），撤销过的不会再自动上架", go: ["review", "去撤销"] },
   { n: "6", title: "编进索引", who: "切块 + 向量化，改动后增量更新，每晚 04:30 全面刷新", go: ["index", "看索引"] },
   { n: "7", title: "被借阅", who: "你和任何 AI 对话时，钩子提示“库里有相关书”，AI 用 kb_search / kb_read 查", go: ["hot", "看借阅排行"] },
@@ -47,7 +47,7 @@ const LIFECYCLE: Step[] = [
 ];
 const PERMISSIONS: { what: string; who: string; tone: string; docs?: string[] }[] = [
   { what: "普通知识（wiki/ 下的方法、领域长文、规则）", who: "AI 提案 → 过检查自动上架，24 小时内你可撤销", tone: "border-emerald-200 bg-emerald-50" },
-  { what: "“规则的规则”：宪章、说明书、防退化通则、体检脚本、知识平面配置与回归题", who: "只有人能改。AI 只能提案，停在收件箱等你点采纳", tone: "border-amber-200 bg-amber-50", docs: ["AGENTS.md", "kb-meta-003", "wiki/RSI_防退化与跨模型演进通则.md"] },
+  { what: "“规则的规则”：宪章、说明书、防退化通则、体检脚本、知识平面配置与回归题", who: "AI 提案后自动生效并自动跑回归题，回归下降自动撤销；你只保留撤销。绕开提案直接改文件仍会被拦", tone: "border-amber-200 bg-amber-50", docs: ["AGENTS.md", "kb-meta-003", "wiki/RSI_防退化与跨模型演进通则.md"] },
   { what: "原始资料 raw/", who: "系统只读上锁，谁都不能改", tone: "border-red-200 bg-red-50" },
   { what: "参考库（AI 培训资料、ComfyUI 经验库）", who: "不走自动上架，按各库自己的流程写回", tone: "border-sky-200 bg-sky-50" },
 ];

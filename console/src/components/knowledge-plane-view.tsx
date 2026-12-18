@@ -359,7 +359,7 @@ export function KnowledgePlaneView() {
     <nav className="flex gap-1 overflow-x-auto rounded-xl border bg-card p-1.5 pt-2" aria-label="知识库分区">
       {TABS.map(({ key, label, icon: Icon }) => <button key={key} type="button" onClick={() => setTab(key)} data-testid={`kb-tab-${key}`}
         className={`relative inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg px-3 py-2 text-xs font-medium ${tab === key ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:bg-accent hover:text-foreground"}`}>
-        <Icon className="h-3.5 w-3.5" />{label}{key === "review" && pending > 0 && <span data-testid="kb-review-badge" title={`${pending} 条提案等你审核`}
+        <Icon className="h-3.5 w-3.5" />{label}{key === "review" && pending > 0 && <span data-testid="kb-review-badge" title={`${pending} 条提案被安全检查拦下，未生效`}
           className="absolute -right-1 -top-1 grid h-[18px] min-w-[18px] place-items-center rounded-full bg-red-500 px-1 text-[10px] font-semibold leading-none text-white shadow ring-2 ring-card">{pending}</span>}
         {key === "flywheel" && friction?.ripe && <span data-testid="kb-friction-badge" title={`攒了 ${friction.count} 条没处理的摩擦信号。${(pendingPoll.data as Json)?.auto_reflect?.text ?? "系统会自动复盘，不需要你操作。"}`}
           className="absolute -right-1 -top-1 grid h-[18px] min-w-[18px] place-items-center rounded-full bg-amber-500 px-1 text-[10px] font-semibold leading-none text-white shadow ring-2 ring-card">{friction.count}</span>}
@@ -392,7 +392,7 @@ export function KnowledgePlaneView() {
 // ---------------------------------------------------------------- 0 一张图看懂（按高吸收讲解协议：单母喻、≤3 个新概念、失效红线、判断标尺）
 
 const LIBRARY_ROLES: Record<string, { what: string; who: string }> = {
-  "personal-kb": { what: "你的方法论、规则、领域长文（含给 AI 的说明书）", who: "AI 提案 → 自动上架，24 小时内可撤销；改“规则的规则”要你点采纳" },
+  "personal-kb": { what: "你的方法论、规则、领域长文（含给 AI 的说明书）", who: "AI 提案 → 自动上架，24 小时内可撤销；改规则文档同样自动生效，自动复盘的修订 7 天内可撤销" },
   "ai-training": { what: "AI 培训课程、讲稿、讲解方法论", who: "按库内自己的流程写回，不走自动上架" },
   "comfyui-kb": { what: "ComfyUI 出图的工作流经验与踩坑", who: "由 CV skill 按库内规范写回" },
 };
@@ -413,7 +413,7 @@ const TAB_GUIDE: [string, string][] = [
 function LibraryGuide({ mounts, pending, searches4w, goTab }: { mounts: Json[]; pending: number; searches4w: number; goTab: (t: KbTab) => void }) {
   const nav = useNav();
   return <section className="rounded-2xl border bg-gradient-to-br from-sky-50 to-white p-5" data-testid="kb-library-guide">
-    <h2 className="text-base font-semibold">一句话：知识库是 AI 的<b>私人图书馆</b>——AI 干活前来借书，想补充时交提案，你只管审核。</h2>
+    <h2 className="text-base font-semibold">一句话：知识库是 AI 的<b>私人图书馆</b>——AI 干活前来借书，想补充时交提案并自动上架，你只保留撤销。</h2>
     <div className="mt-4 grid items-stretch gap-3 lg:grid-cols-[1.4fr_auto_1fr_auto_1fr]">
       <div className="rounded-xl border bg-white p-3">
         <div className="text-xs font-semibold text-sky-700">① 三座书库（放什么、谁来写）</div>
@@ -433,10 +433,10 @@ function LibraryGuide({ mounts, pending, searches4w, goTab }: { mounts: Json[]; 
       <div className="hidden items-center text-2xl text-muted-foreground lg:flex">→</div>
       <div className="flex flex-col rounded-xl border bg-white p-3">
         <div className="text-xs font-semibold text-amber-700">③ AI 交提案 → 上架</div>
-        <p className="mt-2 text-xs leading-5 text-slate-600">普通知识过安全检查后<b>自动上架</b>；改规章或配置的提案停下来等你。</p>
+        <p className="mt-2 text-xs leading-5 text-slate-600">所有提案过安全检查后<b>自动上架</b>，不需要你审核；被安全检查拦下的会留在这里并写明原因。</p>
         <button type="button" onClick={() => goTab("review")}
           className={`mt-auto rounded-lg px-3 py-2 text-left text-sm font-medium ${pending ? "bg-red-50 text-red-700 ring-1 ring-red-200 hover:bg-red-100" : "bg-emerald-50 text-emerald-700"}`}>
-          {pending ? `有 ${pending} 条等你决定 →` : "没有等你决定的提案 ✓"}
+          {pending ? `有 ${pending} 条被安全检查拦下 →` : "没有被拦下的提案 ✓"}
         </button>
       </div>
     </div>
@@ -445,7 +445,7 @@ function LibraryGuide({ mounts, pending, searches4w, goTab }: { mounts: Json[]; 
     </p>
     <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs">
       <button type="button" onClick={() => goTab("structure")} className="rounded-md border border-sky-200 bg-white px-2 py-1 font-medium text-sky-700 hover:bg-sky-50">看整体结构与运转机制 →</button>
-      <span className="text-slate-700"><b>判断标尺</b>：看这页只看两件事——下面三盏灯是不是全绿，右上“等你决定”是不是 0。其余数字是给排查用的。</span>
+      <span className="text-slate-700"><b>判断标尺</b>：看这页只看两件事——下面三盏灯是不是全绿，右上“被拦下的提案”是不是 0。其余数字是给排查用的。</span>
       <details className="group">
         <summary className="cursor-pointer select-none text-primary hover:underline">其他标签页分别是干什么的</summary>
         <ul className="mt-2 grid gap-1 rounded-lg border bg-white p-3 sm:grid-cols-2">{TAB_GUIDE.map(([k, v]) => <li key={k}><span className="font-medium">{k}</span>：<span className="text-muted-foreground">{v}</span></li>)}</ul>
@@ -909,10 +909,10 @@ function ReviewTab({ onChanged }: { onChanged: () => void }) {
   return <div className="space-y-4">
     {fresh.length > 0 && <button type="button" onClick={() => void reload()} data-testid="kb-review-fresh"
       className="w-full rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-left text-sm text-amber-900 hover:bg-amber-100">
-      有 {fresh.length} 条新提案等你审核：{fresh.slice(0, 3).map((x) => `「${x.title}」`).join("、")}{fresh.length > 3 ? " 等" : ""} —— 点这里载入
+      有 {fresh.length} 条新提案被拦下未生效：{fresh.slice(0, 3).map((x) => `「${x.title}」`).join("、")}{fresh.length > 3 ? " 等" : ""} —— 点这里载入
     </button>}
     <div className="text-right text-[11px] text-muted-foreground">每 {KB_PENDING_INTERVAL_MS / 1000} 秒自动检查新提案{poll.checkedAt ? `，上次 ${poll.checkedAt.toLocaleTimeString("zh-CN", { hour12: false })}` : ""}</div>
-    <Section title={`待你决定的提案（${inbox.length}）`} hint="普通知识提案默认自动生效。留在这里的是：改“规则的规则”（说明书、RSI 通则、门禁）和配置（钩子触发、黄金题）的提案——只能由你采纳；以及被安全检查拦下或撤销过的提案。展开可看 AI 写的采纳前讲解、系统核对的影响和原文差异。"
+    <Section title={`被拦下未生效的提案（${inbox.length}）`} hint="所有提案（含改说明书、RSI 通则、配置与黄金题的）默认自动生效，不需要你审核。留在这里的只有被安全检查拦下的，和撤销过的提案；不处理也不影响其他提案。展开可看 AI 写的采纳前讲解、系统核对的影响和原文差异。"
       actions={<ActionButton variant="outline" size="sm" onAction={reload}>刷新</ActionButton>}>
       {inbox.length ? <div className="space-y-3">{inbox.map((it) => <div key={it.path} className="rounded-lg border p-3" data-testid="kb-review-item">
         <div className="flex flex-wrap items-center gap-2">
@@ -923,7 +923,7 @@ function ReviewTab({ onChanged }: { onChanged: () => void }) {
           {it.held && <Badge>已撤回，不再自动生效</Badge>}
         </div>
         {it.blocked_reason && <div className="mt-2 rounded border border-red-200 bg-red-50 p-2 text-xs text-red-700">自动生效被拦下：{it.blocked_reason}</div>}
-        {it.mode === "config" ? <div className="mt-1 text-xs"><Badge tone="warn">配置变更</Badge> <span className="text-muted-foreground">{it.detail?.what}。只能由你人工采纳，24 小时内可撤销（配置与黄金题还原到采纳前）。</span></div>
+        {it.mode === "config" ? <div className="mt-1 text-xs"><Badge tone="warn">配置变更</Badge> <span className="text-muted-foreground">{it.detail?.what}。默认自动生效，24 小时内可撤销（配置与黄金题还原到生效前）；留在这里说明被安全检查拦下。</span></div>
           : it.mode === "merge"
           ? <div className="mt-1 text-xs"><Badge tone="info">融合修订</Badge> <span className="text-muted-foreground">采纳后用这份修订稿替换 <b>{it.merge_into}</b> 的正文（保留原 kb_id，来源取并集，24 小时内可撤销）。展开可看与原文的差异。</span></div>
           : <div className="mt-1 text-xs text-muted-foreground"><Badge>新建</Badge> 采纳后位置：{it.accept_target}{it.target_exists && <span className="text-red-600">（已存在同名文档，需先在 Obsidian 合并）</span>}</div>}
