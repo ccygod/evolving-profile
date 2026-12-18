@@ -1,3 +1,5 @@
+import { EP_TIME_ZONE } from "@/lib/time-zone";
+
 export function formatRelativeTime(dateStr: string): string {
   const then = new Date(dateStr).getTime();
   const diffSec = Math.round((Date.now() - then) / 1000);
@@ -30,9 +32,11 @@ export function formatAbsoluteDateTime(dateStr: string): string {
     month: "short",
     day: "numeric",
     year: "numeric",
+    timeZone: EP_TIME_ZONE,
   })} at ${date.toLocaleTimeString("en-US", {
     hour: "2-digit",
     minute: "2-digit",
     hour12: false,
+    timeZone: EP_TIME_ZONE,
   })}`;
 }

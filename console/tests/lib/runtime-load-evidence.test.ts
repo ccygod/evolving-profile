@@ -38,3 +38,14 @@ it('matches a fresh runtime endpoint probe to the disk build',()=>{
  expect(out.console_running_build_status).toBe('matched');
  expect(out.console_running_build_id).toBe('disk-build-B');
 });
+it('counts unattested MCP calls as activity, never as bound replies',()=>{
+ const unattested=(digest=hash,at='2026-10-16T07:59:00Z',id='u1')=>({adapter_build_sha256:digest,at,binding_state:'unattested_host_binding',tool_call_id:id});
+ const out=summarizeRuntimeLoad({installed_mcp_sha256:hash,events:[unattested(),unattested(hash,'2026-10-16T07:58:00Z','u2')]},now);
+ expect(out.observed_reply_count).toBe(0);expect(out.mcp_status).toBe('not_observed');
+ expect(out.recent_activity_count).toBe(2);expect(out.recent_activity_matches_disk).toBe(true);
+ expect(out.all_connections_verified).toBe(false);
+ expect(summarizeRuntimeLoad({installed_mcp_sha256:hash,events:[unattested(older)]},now).recent_activity_matches_disk).toBe(false);
+ expect(summarizeRuntimeLoad({installed_mcp_sha256:null,events:[unattested()]},now).recent_activity_matches_disk).toBeNull();
+ expect(summarizeRuntimeLoad({installed_mcp_sha256:hash,events:[unattested(hash,'2026-10-15T00:00:00Z')]},now).recent_activity_count).toBe(0);
+ expect(summarizeRuntimeLoad({installed_mcp_sha256:hash,events:[unattested(hash,'2026-10-17T00:00:00Z')]},now).recent_activity_count).toBe(0);
+});

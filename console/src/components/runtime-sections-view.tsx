@@ -29,6 +29,8 @@ import { normalizeRecallPolicy } from "@/lib/recall-policy";
 import { modelIdentityMatches } from "@/lib/retrieval-model-identity";
 import {ScenarioCoverageSettings} from "./scenario-coverage-settings";
 import {RuntimeLoadStatus} from "./runtime-load-status";
+import { epDateKey, epLocaleTimeString } from "@/lib/time-zone";
+import { fetchRuntimeState } from "@/lib/runtime-state";
 type Section = "runtime" | "memory" | "models" | "rag" | "providers" | "scenario" | "backup";
 
 type RuntimeState = any;
@@ -62,20 +64,28 @@ export function RuntimeSectionsView({ section }: { section: Section }) {
   const [state, setState] = useState<RuntimeState | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [directoryMessage, setDirectoryMessage] = useState<string | null>(null);
-  const load = useCallback(
-    async () =>
-      setState(
-        await fetch("/api/evolving-profile/runtime", { cache: "no-store" }).then((r) => r.json())
-      ),
-    []
-  );
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const load = useCallback(async () => {
+    setLoadError(null);
+    const result = await fetchRuntimeState();
+    if (result.ok) setState(result.state);
+    else setLoadError(result.reason);
+  }, []);
   useEffect(() => {
     void load();
   }, [load]);
+  if (!state && loadError)
+    return (
+      <div role="alert" className="space-y-3 rounded-lg border border-rose-300 bg-rose-50 p-6 text-sm text-rose-900 dark:border-rose-900 dark:bg-rose-950/40 dark:text-rose-200">
+        <p>{english ? "Could not read the runtime configuration, so nothing is shown rather than guessing." : "读取运行配置失败，为避免显示不准的值，这里什么都不显示。"}</p>
+        <p className="font-mono text-xs">{loadError}</p>
+        <button type="button" className="rounded border border-current px-3 py-1.5 text-xs" onClick={() => void load()}>{english ? "Retry" : "重试"}</button>
+      </div>
+    );
   if (!state)
     return (
-      <div className="rounded-lg border p-6 text-sm text-muted-foreground">
-        {english ? "Loading configuration…" : inlineUiText("正在读取配置…")}
+      <div role="status" className="rounded-lg border p-6 text-sm text-muted-foreground">
+        {english ? "Loading configuration… (this can take several seconds)" : `${inlineUiText("正在读取配置…")}（可能需要几秒）`}
       </div>
     );
 
@@ -573,6 +583,18 @@ function NumberField({
     </label>
   );
 }
+/**
+ * 档案列表里的状态要和"当前生效的那一条"对得上：文件里存的 status 是历史快照
+ * （例如当前正在用的档案被标成 archived_configured），所以当前档案一律显示"当前使用"。
+ */
+export function profileStatusLabel(profile: any, current: any, locale: string) {
+  const zh = locale.startsWith("zh");
+  if (modelIdentityMatches(profile, current) && profile?.profile_id === current?.profile_id)
+    return current?.enabled === false ? (zh ? "当前档案（未启用）" : "Current profile (disabled)") : (zh ? "当前使用" : "In use");
+  const status = profile?.status || "configured";
+  if (status === "archived_configured" || status === "configured") return zh ? "备选档案" : "Alternate profile";
+  return enumUiText(status);
+}
 function RetrievalModelsPanel({ state, setState }: any) {
   const jevText = useTranslations("jevConnection");
   const actionText = useTranslations("actionFeedback");
@@ -747,7 +769,7 @@ function RetrievalModelsPanel({ state, setState }: any) {
                     <div className="min-w-0">
                       <div className="truncate font-mono">{profile.profile_id}</div>
                       <div className="truncate text-muted-foreground">
-                        {profile.model} · {enumUiText(profile.status || "configured")}
+                        {profile.model} · {profileStatusLabel(profile, models[kind], locale)}
                       </div>
                     </div>
                     <div className="flex shrink-0 gap-1">
@@ -936,7 +958,7 @@ function RetrievalModelsPanel({ state, setState }: any) {
                     {jevResult.checked_at && (
                       <span>
                         {jevText("checkedAt", {
-                          time: new Date(jevResult.checked_at).toLocaleTimeString(locale),
+                          time: epLocaleTimeString(jevResult.checked_at, locale),
                         })}
                       </span>
                     )}
@@ -1217,7 +1239,9 @@ function RuntimeOverview({ state }: { state: any }) {
             <Route className="h-4 w-4" />
             {inlineUiText("宿主接入")}
           </div>
-          <p className="mt-3 text-xs">{state.hostIntegration.hosts.join(" · ")}</p>
+          {(state.hostIntegration?.hosts ?? []).length > 0
+            ? <p className="mt-3 text-xs">{state.hostIntegration.hosts.join(" · ")}</p>
+            : <p role="status" className="mt-3 text-xs text-amber-700 dark:text-amber-300">{inlineUiText("宿主清单未读取到（注册表文件缺失或无法解析），不代表没有接入的宿主。")}</p>}
           <p className="mt-2 text-xs text-muted-foreground">
             {inlineUiText("入口：")}
             {state.hostIntegration.entry} · MCP：{state.hostIntegration.mcpServer}
@@ -1256,7 +1280,18 @@ function hydrateProviders(raw: any) {
     })),
   };
 }
+/** 备用供应商的 Base URL 误填成控制台/文档页面时给出提醒（只提醒，不拦截保存）。 */
+export function looksLikeDocumentationUrl(value: unknown): boolean {
+  const text = String(value ?? "").trim();
+  if (!text) return false;
+  try {
+    const url = new URL(text);
+    return /^(docs?|help|support|console|www)\./i.test(url.hostname) && !/\/(v\d+|compatible-mode|openai)(\/|$)/i.test(url.pathname)
+      || /\/(docs?|get-api-key|api-key|console|model-studio)(\/|$)/i.test(url.pathname) && !/\/(v\d+|compatible-mode)(\/|$)/i.test(url.pathname);
+  } catch { return false; }
+}
 function ProviderPanel({ state }: { state: any }) {
+  const english = !useLocale().startsWith("zh");
   const actionText = useTranslations("actionFeedback");
   const commonText = useTranslations("common");
   const [draft, setDraft] = useState(() => hydrateProviders(state.runtimeSettings.providers));
@@ -1541,6 +1576,11 @@ function ProviderPanel({ state }: { state: any }) {
                   onChange={(e) => update(listIndex, "base_url", e.target.value)}
                   placeholder="https://api.example.com/v1"
                 />
+                {looksLikeDocumentationUrl(value.base_url) && (
+                  <span role="alert" className="block text-[11px] text-amber-700 dark:text-amber-300">
+                    {english ? "This looks like a documentation page, not an API endpoint. Requests to it will fail." : "这个地址看起来是文档页面而不是接口地址，按它发请求会失败。"}
+                  </span>
+                )}
               </label>
               <label className="space-y-1 text-xs">
                 <span>{inlineUiText("API Key")}</span>
@@ -1612,6 +1652,7 @@ function ProviderPanel({ state }: { state: any }) {
   );
 }
 function DailyTokenBudgetCard({ state }: { state: any }) {
+  const english = !useLocale().startsWith("zh");
   const live = state.dailyTokenBudget ?? {};
   const savedCfg = state.runtimeSettings?.daily_token_budget ?? {};
   const [budgetDraft, setBudgetDraft] = useState({
@@ -1635,16 +1676,20 @@ function DailyTokenBudgetCard({ state }: { state: any }) {
   }, [state.runtimeSettings?.daily_token_budget]);
   const [savingBudget, setSavingBudget] = useState(false);
   const [budgetMsg, setBudgetMsg] = useState<string | null>(null);
-  const todayStr = String(live.local_date || new Date().toISOString().slice(0, 10));
+  const todayStr = String(live.local_date || epDateKey() || "");
+  // 接口读不到时（available=false 或字段缺失）用量是"未知"，不是 0。
+  const usageKnown = live.available !== false && live.today_tokens != null && live.effective_tier != null;
   const todayTokens = Number(live.today_tokens ?? 0);
   const todayErrorTokens = Number(live.today_error_tokens ?? 0);
   const todayCalls = Number(live.today_calls ?? 0);
   const hardCap = Math.max(100_000, Number(budgetDraft.hard_cap_tokens || 25_000_000));
   const pct = Math.min(100, Math.round((todayTokens / hardCap) * 100));
   const isBypassedToday = budgetDraft.bypass_date === todayStr;
-  const tier = String(live.effective_tier || "ok");
+  const tier = usageKnown ? String(live.effective_tier) : "unknown";
   const tierBadge =
-    tier === "hard_cap"
+    tier === "unknown"
+      ? { label: english ? "Usage unknown" : "用量未知", cls: "bg-zinc-100 text-zinc-700 border-zinc-300 dark:bg-zinc-800 dark:text-zinc-200 dark:border-zinc-600" }
+      : tier === "hard_cap"
       ? { label: inlineUiText("后台已暂停"), cls: "bg-rose-100 text-rose-800 border-rose-300" }
       : tier === "downgrade"
         ? { label: inlineUiText("已自动降档"), cls: "bg-amber-100 text-amber-800 border-amber-300" }
@@ -1661,7 +1706,8 @@ function DailyTokenBudgetCard({ state }: { state: any }) {
       const response = await fetch("/api/evolving-profile/runtime-settings", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ ...state.runtimeSettings, daily_token_budget: nextDraft }),
+        // 只提交预算这一项：整页状态可能是几分钟前读的，连带提交会把别处刚改的配置覆盖回去。
+        body: JSON.stringify({ daily_token_budget: nextDraft }),
       });
       const body = await response.json();
       if (!response.ok || body.saved === false) {
@@ -1705,14 +1751,22 @@ function DailyTokenBudgetCard({ state }: { state: any }) {
       </div>
       <div className="space-y-1.5">
         <div className="flex flex-wrap justify-between text-xs">
-          <span>
-            {inlineUiText("今日已用")} <strong className="font-mono">{toWan(todayTokens)} 万</strong> /{" "}
-            <span className="font-mono">{toWan(hardCap)} 万</span> tokens
-          </span>
-          <span className="text-muted-foreground font-mono">
-            {inlineUiText("调用")} {todayCalls} {inlineUiText("次")} · {inlineUiText("失败消耗")}{" "}
-            {toWan(todayErrorTokens)} 万
-          </span>
+          {usageKnown ? (
+            <>
+              <span>
+                {inlineUiText("今日已用")} <strong className="font-mono">{toWan(todayTokens)} 万</strong> /{" "}
+                <span className="font-mono">{toWan(hardCap)} 万</span> tokens
+              </span>
+              <span className="text-muted-foreground font-mono">
+                {inlineUiText("调用")} {todayCalls} {inlineUiText("次")} · {inlineUiText("失败消耗")}{" "}
+                {toWan(todayErrorTokens)} 万
+              </span>
+            </>
+          ) : (
+            <span role="status" className="text-amber-700 dark:text-amber-300">
+              {english ? "Today's usage could not be read, so the tier is unknown; thresholds can still be edited." : "读不到后台的今日用量，无法判断是否超线；阈值设置仍可修改。"}
+            </span>
+          )}
         </div>
         <div className="h-2 w-full overflow-hidden rounded-full bg-muted">
           <div
@@ -1723,7 +1777,7 @@ function DailyTokenBudgetCard({ state }: { state: any }) {
                   ? "bg-amber-500"
                   : "bg-emerald-500"
             }`}
-            style={{ width: `${pct}%` }}
+            style={{ width: usageKnown ? `${pct}%` : "0%" }}
           />
         </div>
       </div>
@@ -1808,7 +1862,20 @@ function DailyTokenBudgetCard({ state }: { state: any }) {
     </div>
   );
 }
+/** 情景摘要分页的会话分类：与概览同一口径；读不到时返回 null（页面显示"未知"，不是 0）。 */
+export function scenarioBreakdownRows(context: any): Array<[string, string, number]> | null {
+  const b = context?.sessionBreakdown;
+  if (!b || b.status !== "observed") return null;
+  const n = (v: unknown) => (typeof v === "number" ? v : 0);
+  return [
+    ["total", "会话总数", n(b.total)], ["reviewed", "已发布摘要", n(b.reviewed)], ["pending", "待审查/排队", n(b.pending) + n(b.waitingSource)],
+    ["failed", "失败", n(b.failed)], ["notApplicable", "无需摘要", n(b.notApplicable)], ["protected", "受保护", n(b.protected)], ["unknown", "未归类", n(b.unknown)],
+  ];
+}
 function ScenarioPanel({ state }: { state: any }) {
+  const english = !useLocale().startsWith("zh");
+  const rows = scenarioBreakdownRows(state.context);
+  const enLabel: Record<string, string> = { total: "Sessions", reviewed: "Published", pending: "Pending / queued", failed: "Failed", notApplicable: "Not applicable", protected: "Protected", unknown: "Unclassified" };
   return (
     <section className="space-y-4">
       <SectionHeading
@@ -1816,13 +1883,25 @@ function ScenarioPanel({ state }: { state: any }) {
         title={inlineUiText("情景摘要")}
         description={inlineUiText("Session/Project 情境摘要、复核状态和图谱读取状态。")}
       />
+      {rows ? (
+        <div className="grid gap-3 sm:grid-cols-4 lg:grid-cols-7" data-testid="scenario-breakdown">
+          {rows.map(([key, zh, value]) => (
+            <div key={key} className="rounded-lg border p-3 text-sm">
+              <div className="text-xs text-muted-foreground">{english ? enLabel[key] : zh}</div>
+              <div className="mt-1 text-lg font-semibold">{value.toLocaleString("en-US")}</div>
+            </div>
+          ))}
+        </div>
+      ) : (
+        <p role="status" className="rounded-lg border p-4 text-sm text-amber-700 dark:text-amber-300">{english ? "Session classification is unavailable for this bank." : "当前记忆库的会话分类不可用，数字未知。"}</p>
+      )}
       <div className="grid gap-4 md:grid-cols-3">
         <div className="rounded-lg border p-4 text-sm">
           {inlineUiText("Session：")}
           {state.context.sessionCount}
         </div>
         <div className="rounded-lg border p-4 text-sm">
-          {inlineUiText("待复核：")}
+          {english ? "Index nodes pending review (sessions + workspaces): " : "索引节点待复核（会话+工作区）："}
           {state.context.pendingReview}
         </div>
         <div className="rounded-lg border p-4 text-sm">
@@ -1893,6 +1972,11 @@ function BackupPanel({ state, setState, onSave, message }: any) {
               onChange={(value) => update("schedule", "minute", value)}
             />
           </div>
+          {state.backup?.job?.schedule && (
+            <p className="text-[11px] text-muted-foreground" data-testid="backup-schedule-note">
+              {inlineUiText("当前计划：")}{state.backup.job.schedule}
+            </p>
+          )}
         </div>
         <div className="rounded-lg border p-4 space-y-3">
           <div className="font-medium">{inlineUiText("本地保留策略")}</div>

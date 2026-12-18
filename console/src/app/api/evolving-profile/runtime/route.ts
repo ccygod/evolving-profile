@@ -13,7 +13,10 @@ import { resolveConsoleOrigin } from "@/lib/console-origin";
 import { normalizeJevJudge } from "@/lib/jev-provider";
 import { parseModelEnvironment, resolveEffectiveEmbedding, maskRetrievalModels } from "@/lib/retrieval-model-identity";
 import {normalizeCoverageSettings} from "@/lib/scenario-coverage";
+import { scenarioOperationalEvidence } from "@/lib/scenario-operational";
 import {readRuntimeLoadEvidence,writeConsoleRuntimeProbe} from "@/lib/runtime-load-evidence.server";
+import { resolveHostSourceRoot } from "@/lib/host-source-root";
+import { shanghaiClockFor, systemTimeZone } from "@/lib/time-zone";
 
 const ENV_PATH = EP_API_ENV;
 const PROFILE_PATH = epStatePath("codex.json");
@@ -85,7 +88,8 @@ async function serviceState(url: string) {
 
 async function readHostCatalog() {
   try {
-    const sourceRoot = process.env.EVOLVING_PROFILE_HOST_SOURCE_ROOT ?? path.resolve(process.cwd(), "..");
+    const sourceRoot = resolveHostSourceRoot("registry").root;
+    if (!sourceRoot) return { revision: null, profiles: [], status: "source_missing" as const };
     const registry = JSON.parse(await readFile(path.join(sourceRoot, "config", "host-integrations.v1.json"), "utf8"));
     const profiles = Array.isArray(registry?.profiles) ? registry.profiles.map((profile: any) => ({
       id: String(profile.id),
@@ -94,9 +98,9 @@ async function readHostCatalog() {
       transports: profile.transports ?? [],
       source_parser: profile.source_parser ?? null,
     })) : [];
-    return { revision: registry?.revision ?? null, profiles };
+    return { revision: registry?.revision ?? null, profiles, status: "ready" as const };
   } catch {
-    return { revision: null, profiles: [] };
+    return { revision: null, profiles: [], status: "unreadable" as const };
   }
 }
 
@@ -141,9 +145,16 @@ async function backupJobState() {
   } catch { return { loaded: false, running: false, lastExitCode: null, schedule: "每日 03:25" }; }
 }
 
+// 计划任务由 launchd 按本机系统时区触发；系统时区不是上海时，标明时区和对应的上海时间，避免把 03:25 误读成上海 03:25。
+function zoneNote(hour: number, minute: number) {
+  const zone = systemTimeZone();
+  if (zone === "Asia/Shanghai") return "";
+  const shanghai = shanghaiClockFor(hour, minute, zone);
+  return `（本机时区 ${zone}${shanghai ? `，约合上海 ${shanghai}` : ""}）`;
+}
 function scheduleLabel(settings: Record<string, any>) {
   const schedule = settings.schedule ?? {};
-  const time = `${String(schedule.hour ?? 3).padStart(2, "0")}:${String(schedule.minute ?? 25).padStart(2, "0")}`;
+  const time = `${String(schedule.hour ?? 3).padStart(2, "0")}:${String(schedule.minute ?? 25).padStart(2, "0")}${zoneNote(Number(schedule.hour ?? 3), Number(schedule.minute ?? 25))}`;
   if (schedule.mode === "weekly") return `每周${["日", "一", "二", "三", "四", "五", "六"][schedule.weekday ?? 1]} ${time}`;
   if (schedule.mode === "monthly") return `每月 ${schedule.day ?? 1} 日 ${time}`;
   return `每日 ${time}`;
@@ -211,12 +222,14 @@ export async function GET(request?: Request) {
 
   let dailyTokenBudget: any = {
     ...(runtimeSettings.daily_token_budget ?? RUNTIME_SETTINGS_DEFAULTS.daily_token_budget),
-    today_tokens: 0,
-    today_calls: 0,
-    today_error_tokens: 0,
-    effective_tier: "ok",
-    raw_tier: "ok",
-    bypass_active: false,
+    // 读不到后台预算接口时，用量和档位都是"未知"，不能填 0 / ok 冒充"今天没用、一切正常"。
+    available: false,
+    today_tokens: null,
+    today_calls: null,
+    today_error_tokens: null,
+    effective_tier: null,
+    raw_tier: null,
+    bypass_active: null,
   };
   try {
     const apiBase = String(process.env.EVOLVING_PROFILE_API_URL || "http://127.0.0.1:12088").replace(/\/$/, "");
@@ -225,7 +238,7 @@ export async function GET(request?: Request) {
       cache: "no-store",
     });
     if (budgetRes.ok) {
-      dailyTokenBudget = await budgetRes.json();
+      dailyTokenBudget = { ...(await budgetRes.json()), available: true };
     }
   } catch {
     // Keep safe defaults when dataplane is temporarily unreachable.
@@ -252,9 +265,10 @@ export async function GET(request?: Request) {
       hosts: hostCatalog.profiles.map((profile: any) => profile.labels?.["zh-CN"] ?? profile.labels?.en ?? profile.id),
       profiles: hostCatalog.profiles,
       revision: hostCatalog.revision,
+      catalogStatus: hostCatalog.status,
       hookStages: ["SessionStart", "UserPromptSubmit", "PostToolUse", "PreCompact", "Stop"],
       mcpServer: "evolving-profile-controller-mcp",
-      entry: "get_preference",
+      entry: "user_preference",
     },
     behavior: {
       guidance: "入口指导检查只选择已有多维度偏好与融合心智模型，不创建长期模型。",
@@ -278,6 +292,8 @@ export async function GET(request?: Request) {
     dataEndpoints: { scenarioGraph: "/api/evolving-profile/scenario/graph", scenarioDetail: "/api/evolving-profile/scenario/detail", scenarioEpisodes: "/api/evolving-profile/scenario/episodes", processGraph: "/api/evolving-profile/process-memory/graph" },
     context: scenarioSnapshot ? {
       ...scenarioMetadata(scenarioSnapshot, liveBankTotal),
+      // 与概览"情景摘要"同一口径（按会话逐条分类），设置页据此展示，避免两处数字对不上。
+      sessionBreakdown: scenarioOperationalEvidence(scenarioSnapshot),
       executionOwner: "deterministic_projection_pending_model_review", externalEpModel: effectiveProvider.model,
       progress: contextProgress, audit: contextAudit,
     } : {

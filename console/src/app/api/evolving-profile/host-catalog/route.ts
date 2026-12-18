@@ -2,13 +2,14 @@ import { NextResponse } from "next/server";
 import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { epStatePath } from "@/lib/ep-state-paths";
+import { resolveHostSourceRoot } from "@/lib/host-source-root";
 
 export const dynamic = "force-dynamic";
 
 function candidateRegistryPaths(): string[] {
   const paths = [epStatePath("runtime", "config", "host-integrations.v1.json")];
-  const sourceRoot = process.env.EVOLVING_PROFILE_HOST_SOURCE_ROOT ?? path.resolve(process.cwd(), "..");
-  paths.push(path.join(sourceRoot, "config", "host-integrations.v1.json"));
+  const sourceRoot = resolveHostSourceRoot("registry").root;
+  if (sourceRoot) paths.push(path.join(sourceRoot, "config", "host-integrations.v1.json"));
   return paths;
 }
 

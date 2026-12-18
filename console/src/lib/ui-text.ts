@@ -1,6 +1,7 @@
 "use client";
 
 import { useLocale } from "next-intl";
+import { formatEpDateTime } from "@/lib/time-zone";
 
 /**
  * 界面文案的双语选择：中文为准，其他语言一律给英文（与侧栏、链路页的 `english` 写法同一口径）。
@@ -29,12 +30,7 @@ export function formatCount(value: unknown, locale?: string): string {
   return String(value);
 }
 
-/** ISO 时间统一成 `YYYY-MM-DD HH:mm`（本地时区），解析不了就原样返回。 */
+/** ISO 时间统一成 `YYYY-MM-DD HH:mm`（Asia/Shanghai，不跟浏览器时区），解析不了就原样返回。 */
 export function formatDateTime(value: unknown, withSeconds = false): string {
-  if (value == null || value === "") return "—";
-  const date = new Date(String(value));
-  if (Number.isNaN(date.getTime())) return String(value);
-  const pad = (n: number) => String(n).padStart(2, "0");
-  const base = `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
-  return withSeconds ? `${base}:${pad(date.getSeconds())}` : base;
+  return formatEpDateTime(value, withSeconds);
 }

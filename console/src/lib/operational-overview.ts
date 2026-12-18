@@ -12,7 +12,7 @@ export type OperationalIncident = {
   sourceId?: string;
   sourceIds?: string[];
   taskRowCount?: number;
-  action: "runtime" | "operations" | "llm-requests" | "flow" | "scenario";
+  action: "runtime" | "backup" | "operations" | "llm-requests" | "flow" | "scenario";
   titleKey?: string;
   detailKey?: string;
   count?: number;
@@ -259,19 +259,19 @@ export function buildOperationalOverview(input: Input) {
   const pipelineState: HealthState = failedMemories == null || pendingMemories == null ? "unknown" : failedMemories > 0 ? "critical" : pendingMemories > 0 ? "warning" : "healthy";
   const add = (incident: OperationalIncident) => incidents.push(incident);
   for (const event of input.backupEvents.filter((row) => recent(row.at, now) && row.status === "failed")) {
-    add({ id: `backup:${event.at}:${event.code}`, category: "backup", severity: "critical", title: "备份运行失败", detail: event.detail.slice(0, 300), at: event.at, source: "本地备份回执", sourceId: event.code, action: "runtime" });
+    add({ id: `backup:${event.at}:${event.code}`, category: "backup", severity: "critical", title: "备份运行失败", detail: event.detail.slice(0, 300), at: event.at, source: "本地备份回执", sourceId: event.code, action: "backup" });
   }
   const backup = runtime.backup;
   const backupAt = backup?.local?.latestAt ?? null;
   if (backup?.job?.loaded === false || (backup?.job?.lastExitCode != null && backup.job.lastExitCode !== 0)) {
-    add({ id: "backup:job", category: "backup", severity: "critical", title: "备份计划异常", detail: backup.job.loaded ? `最近退出码 ${backup.job.lastExitCode}` : "备份计划未加载", at: null, source: "launchd", action: "runtime" });
+    add({ id: "backup:job", category: "backup", severity: "critical", title: "备份计划异常", detail: backup.job.loaded ? `最近退出码 ${backup.job.lastExitCode}` : "备份计划未加载", at: null, source: "launchd", action: "backup" });
   }
   if (!backupAt || !recent(backupAt, now) || !backup?.local?.latestVerified || !backup.local.artifacts?.database || !backup.local.artifacts?.config) {
-    add({ id: "backup:latest", category: "backup", severity: "warning", title: "最近备份未完整核验", detail: !backupAt ? "未发现本地备份" : `最近一套 ${backupAt}；请核对数据库、加密数据归档和校验清单`, at: backupAt, source: "本地备份文件", action: "runtime" });
+    add({ id: "backup:latest", category: "backup", severity: "warning", title: "最近备份未完整核验", detail: !backupAt ? "未发现本地备份" : `最近一套 ${compactTime(backupAt)}；请核对数据库、加密数据归档和校验清单`, at: backupAt, source: "本地备份文件", action: "backup" });
   }
   if (backup?.cloud && backup.cloud.status !== "observed") {
     const missing=backup.cloud.status === "missing";
-    add({ id: "backup:cloud", category: "backup", severity: missing ? "critical" : "warning", title: missing ? "未发现云端备份" : "云端镜像未核验", detail: missing ? "云端镜像 0 套；本机 WPS 缓存为空，当前没有可证明云端同步或恢复的证据" : "本机镜像或 WPS 缓存不能证明云端已经完成同步与恢复", at: backup.cloud.latestAt ?? null, source: "云镜像观测", action: "runtime" });
+    add({ id: "backup:cloud", category: "backup", severity: missing ? "critical" : "warning", title: missing ? "未发现云端备份" : "云端镜像未核验", detail: missing ? "云端镜像 0 套；本机 WPS 缓存为空，当前没有可证明云端同步或恢复的证据" : "本机镜像或 WPS 缓存不能证明云端已经完成同步与恢复", at: backup.cloud.latestAt ?? null, source: "云镜像观测", action: "backup" });
   }
 
   if (latestLlm?.status === "error") {
