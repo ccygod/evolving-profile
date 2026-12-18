@@ -19,6 +19,7 @@ export type EvalRun = {
 };
 
 export const GROUP_LABELS: Record<string, string> = { dev: "开发集", holdout: "留出集", anchor: "历史锚点", out_of_bank: "库外题", trap: "陷阱题" };
+export const GROUP_LABELS_EN: Record<string, string> = { dev: "Dev", holdout: "Holdout", anchor: "Anchors", out_of_bank: "Out of bank", trap: "Traps" };
 export const GROUP_COLORS: Record<string, string> = { dev: "#2563eb", holdout: "#10b981", anchor: "#f59e0b", out_of_bank: "#8b5cf6", trap: "#ef4444" };
 
 /** 趋势图数据：每次运行一行，每个分组一列命中率；默认只画全量（comparable）运行。 */
@@ -71,9 +72,9 @@ export const pct = (value: number | null | undefined, digits = 1) => (value == n
 
 /** 样本太小就不下结论：n 缺失或小于门槛都算样本不足，页面写“样本不足（n=…）”，不画占比条。 */
 export const SAMPLE_MIN_DEFAULT = 10;
-export function sampleState(n: number | null | undefined, min = SAMPLE_MIN_DEFAULT): { insufficient: boolean; label: string } {
-  if (n == null || Number.isNaN(n)) return { insufficient: true, label: "样本不足（n 未知）" };
-  if (n < min) return { insufficient: true, label: `样本不足（n=${n}）` };
+export function sampleState(n: number | null | undefined, min = SAMPLE_MIN_DEFAULT, tx: (zh: string, en: string) => string = (zh) => zh): { insufficient: boolean; label: string } {
+  if (n == null || Number.isNaN(n)) return { insufficient: true, label: tx("样本不足（n 未知）", "Too few samples (n unknown)") };
+  if (n < min) return { insufficient: true, label: tx(`样本不足（n=${n}）`, `Too few samples (n=${n})`) };
   return { insufficient: false, label: `n=${n}` };
 }
 
@@ -96,6 +97,7 @@ export type SwitchFilter = "all" | "set" | "补偿类" | "不变类" | "env" | "
 export const isIneffectiveSwitch = (row: Pick<SwitchRow, "wiring">) => row.wiring?.status === "unwired";
 
 export const WIRING_LABELS: Record<string, string> = { wired: "已接线", partial: "部分接线", unwired: "翻了无效" };
+export const WIRING_LABELS_EN: Record<string, string> = { wired: "Wired", partial: "Partly wired", unwired: "No effect if flipped" };
 
 /** 把登记表的 wiring 按机制 id 并进开关行；状态服务已经给了的不覆盖。 */
 export function mergeWiring<T extends { mechanism: string; wiring?: SwitchWiring | null }>(rows: T[], registry: { mechanisms?: Array<{ id?: string; wiring?: SwitchWiring | null }> } | null | undefined): T[] {
@@ -181,9 +183,9 @@ export function rollbackCommand(row: SwitchRow): string | null {
 
 export type DataGate = { id: string; name: string; current: number | null; threshold: number; unit: string; enables: string; progress: number | null; reached: boolean };
 
-export function gateLabel(gate: DataGate): string {
-  if (gate.current == null) return "无数据文件";
-  if (gate.id === "thompson_gate") return gate.reached ? "已打开" : "未打开";
+export function gateLabel(gate: DataGate, tx: (zh: string, en: string) => string = (zh) => zh): string {
+  if (gate.current == null) return tx("无数据文件", "No data file");
+  if (gate.id === "thompson_gate") return gate.reached ? tx("已打开", "Open") : tx("未打开", "Closed");
   return `${gate.current} / ${gate.threshold} ${gate.unit}`;
 }
 
