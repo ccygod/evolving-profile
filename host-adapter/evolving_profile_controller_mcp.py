@@ -714,6 +714,18 @@ def _capture_mode() -> str:
     return value if value in {'async', 'after_reply', 'before_reply'} else default
 
 
+def _capture_audit(event: str, **fields) -> None:
+    """捕获通道的审计行（复审三级 8）：只记事件、数量与原因类别，不记轨迹正文。写不进去就算了，不影响宿主。"""
+    try:
+        root = _ep_audit_root()
+        root.mkdir(parents=True, exist_ok=True)
+        row = {'at': datetime.datetime.now(datetime.timezone.utc).isoformat(), 'event': event, 'pid': os.getpid(), **fields}
+        with (root / 'mcp-trajectory-capture.jsonl').open('a', encoding='utf-8') as stream:
+            stream.write(json.dumps(row, ensure_ascii=False) + '\n')
+    except Exception:
+        pass
+
+
 def _capture_worker(queue_):
     while True:
         item = queue_.get()
@@ -722,8 +734,9 @@ def _capture_worker(queue_):
                 return
             fn, args, kwargs = item
             fn(*args, **kwargs)
-        except Exception:
-            pass
+        except Exception as error:
+            _capture_audit('capture_failed', count=1, error_type=type(error).__name__,
+                           tool=str(kwargs.get('tool') or (args[0] if args and isinstance(args[0], str) else ''))[:80])
         finally:
             queue_.task_done()
 
@@ -759,6 +772,9 @@ def drain_trajectory_captures(timeout: float | None = None) -> bool:
     deadline = time.monotonic() + max(0.0, timeout)
     while queue_.unfinished_tasks:
         if time.monotonic() >= deadline:
+            # 退出前还没写完的轨迹会随进程丢失：记一行数量与原因（不含正文）
+            _capture_audit('drain_timeout', pending=int(queue_.unfinished_tasks), timeout_s=timeout,
+                           reason='process_exit_before_capture_finished')
             return False
         time.sleep(0.02)
     return True
