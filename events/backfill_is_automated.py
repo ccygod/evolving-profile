@@ -28,17 +28,18 @@ Not recomputable from stored data: Antigravity's "source is not USER_EXPLICIT" r
 Usage (read-only unless --apply)::
 
     python backfill_is_automated.py                       # counts by host / source / category
-    python backfill_is_automated.py --apply --expect-db NAME --manifest m.jsonl
+    python backfill_is_automated.py --apply --expect-db NAME [--manifest m.jsonl]   # default: <state root>/corrections/events-flag-<UTC time>.jsonl
     python backfill_is_automated.py --rollback m.jsonl --expect-db NAME [--apply]
 
 ``--apply`` writes in batches, one transaction each (resumable: re-running skips what is already flagged); the
 manifest gets each event key and its prior value before the batch commits. ``--rollback`` puts the prior value
-back (only for rows still flagged; without ``--apply`` it only counts). The database URL comes from ``--dsn`` or
+back (only rows the manifest records as flipped from false to true; the manifest's database and schema must match the connection; without ``--apply`` it only counts). The database URL comes from ``--dsn`` or
 the API env file used by ``envelope.connect``.
 """
 from __future__ import annotations
 
 import argparse
+import datetime as dt
 import json
 import os
 import re
@@ -165,7 +166,14 @@ def dry_report(conn, schema, args):
     }, flagged
 
 
+def default_manifest(batch_id):
+    """Where the manifest goes when --manifest is not given: ``<state root>/corrections/`` (the place the status service reads)."""
+    root = os.path.expanduser(os.environ.get("EVOLVING_PROFILE_STATE_ROOT") or "~/.evolving-profile")
+    return os.path.join(root, "corrections", batch_id + ".jsonl")
+
+
 def _append(path, lines):
+    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
     with open(path, "a", encoding="utf-8") as fh:
         for line in lines:
             fh.write(json.dumps(line, ensure_ascii=False) + "\n")
@@ -174,14 +182,15 @@ def _append(path, lines):
 
 
 def apply_flags(conn, schema, args, flagged, db):
+    batch_id = "events-flag-" + dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     if args.manifest is None:
-        raise SystemExit("--apply needs --manifest FILE")
+        args.manifest = default_manifest(batch_id)
     if _common.load_block_strip() is None:
         raise SystemExit("the shared host_block_strip module is not available: the adapters' rules would differ; refusing to write")
     if os.path.exists(args.manifest):
-        _append(args.manifest, [{"type": "resume", "database": db}])
+        _append(args.manifest, [{"type": "resume", "database": db, "schema": schema}])
     else:
-        _append(args.manifest, [{"type": "header", "database": db, "schema": schema, "tool": "backfill_is_automated"}])
+        _append(args.manifest, [{"type": "header", "batch_id": batch_id, "database": db, "schema": schema, "tool": "backfill_is_automated"}])
     updated = batches = 0
     skip_reasons = Counter()
     ids = [f[0] for f in flagged]
@@ -203,7 +212,7 @@ def apply_flags(conn, schema, args, flagged, db):
                     continue
                 to_update.append(event_id)
                 lines.append({"type": "event", "event_id": event_id, "host": host, "source_kind": source_kind,
-                              "category": short_kind(category), "prior": {"is_automated": False}})
+                              "category": short_kind(category), "prior": {"is_automated": False}, "set": {"is_automated": True}})
             _append(args.manifest, lines)  # prior values reach disk before the commit
             if to_update:
                 cur.execute("UPDATE {schema}.events SET is_automated = true WHERE event_id = ANY(%s) AND NOT is_automated".format(schema=schema),
@@ -218,18 +227,28 @@ def apply_flags(conn, schema, args, flagged, db):
 
 
 def rollback(conn, schema, args, db):
-    records, header = {}, False
+    records, header, ignored = {}, None, 0
     with open(args.rollback, encoding="utf-8") as fh:
         for line in fh:
             if not line.strip():
                 continue
             rec = json.loads(line)
-            if rec.get("type") == "header":
-                header = True
+            if rec.get("type") == "header" and header is None:
+                header = rec
             elif rec.get("type") == "event":
+                # only rows this batch flipped from false to true may be put back; anything else is not ours to touch
+                if (rec.get("prior") or {}).get("is_automated") is not False or (rec.get("set") or {}).get("is_automated", True) is not True:
+                    ignored += 1
+                    continue
                 records[rec["event_id"]] = rec
-    if not header:
+    if header is None:
         raise SystemExit("manifest has no header; not a backfill_is_automated manifest")
+    if header.get("tool") not in (None, "backfill_is_automated"):
+        raise SystemExit("manifest was written by %r, not by backfill_is_automated" % header.get("tool"))
+    if header.get("database") != db:
+        raise SystemExit("manifest database %r does not match current_database() %r; refusing to roll back" % (header.get("database"), db))
+    if header.get("schema") not in (None, schema):
+        raise SystemExit("manifest schema %r does not match --schema %r; refusing to roll back" % (header.get("schema"), schema))
     ids = sorted(records)
     restored = missing = already = 0
     for start in range(0, len(ids), args.batch_size):
@@ -253,7 +272,8 @@ def rollback(conn, schema, args, db):
         else:
             conn.rollback()
     return {"mode": "rollback" if args.apply else "rollback-dry-run", "database": db, "events_in_manifest": len(ids),
-            "restored" if args.apply else "would_restore": restored, "already_at_prior_value": already, "missing": missing}
+            "restored" if args.apply else "would_restore": restored, "already_at_prior_value": already, "missing": missing,
+            "ignored_not_false_to_true": ignored}
 
 
 def parse_args(argv=None):

@@ -772,6 +772,23 @@ class CorrectionsAndNewStateTests(unittest.TestCase):
         self.assertEqual(files["audit/native-receipt-event-backfill.json"]["rows"], 30)
         self.assertNotIn("audit/unrelated.json", files)
 
+    def test_corrections_lists_events_backfill_manifests_as_batches(self):
+        """复审 B6：事件 is_automated 回填的清单放在 corrections/ 里，要作为一批列出来（含老清单：表头没有批次号）。"""
+        header_old = {"type": "header", "database": "db1", "schema": "ep_events", "tool": "backfill_is_automated"}
+        header_new = dict(header_old, batch_id="events-flag-20261218T000000Z")
+        ev = lambda i: {"type": "event", "event_id": f"e{i}", "prior": {"is_automated": False}}  # noqa: E731
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self._root(tmp)
+            write(root / "corrections/events-flag-old.jsonl", "\n".join(json.dumps(r) for r in [header_old, ev(1), ev(2), {"type": "resume", "database": "db1"}, ev(3)]) + "\n")
+            write(root / "corrections/events-flag-new.jsonl", "\n".join(json.dumps(r) for r in [header_new, ev(1)]) + "\n")
+            out = ep7.corrections_projection(root, connect=lambda dsn, connect_timeout: self._Conn(([], [])))
+        rows = {r["batch"]: r for r in out["batches"]}
+        self.assertEqual(rows["events-flag-20261218T000000Z"]["count"], 1)
+        old = rows["events-flag-old"]  # 没有批次号时用文件名
+        self.assertEqual((old["count"], old["rollbackable"]), (3, True))
+        self.assertIn("事件", old["kind"])
+        self.assertIn("backfill_is_automated.py --rollback", old["rollback_basis"])
+
     def test_corrections_database_down_keeps_other_sources(self):
         def boom(*a, **k):
             raise OSError("down")

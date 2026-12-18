@@ -1665,6 +1665,43 @@ def _journal_files(root: Path) -> list[dict]:
     return out
 
 
+def _events_backfill_batches(root: Path) -> list[dict]:
+    """事件 is_automated 回填（events/backfill_is_automated.py）：它只改 events 表的一个标志，库里没有批次标记，
+    只有清单文件（表头 tool=backfill_is_automated）。清单放在 corrections/ 才读得到；表头没有 batch_id 的老清单用文件名当批次。"""
+    out = []
+    directory = root / "corrections"
+    if not directory.is_dir():
+        return out
+    for path in sorted(directory.glob("*.jsonl")):
+        header, events, resumes = None, 0, 0
+        try:
+            with path.open(encoding="utf-8", errors="replace") as handle:
+                for line in handle:
+                    kind = '"type": "event"' in line[:40] or '"type":"event"' in line[:40]
+                    if kind:
+                        events += 1
+                        continue
+                    try:
+                        row = json.loads(line)
+                    except ValueError:
+                        continue
+                    if not isinstance(row, dict):
+                        continue
+                    if row.get("type") == "header" and header is None:
+                        header = row
+                    elif row.get("type") == "resume":
+                        resumes += 1
+        except OSError:
+            continue
+        if not header or header.get("tool") != "backfill_is_automated":
+            continue
+        stamp = dt.datetime.fromtimestamp(path.stat().st_mtime, dt.timezone.utc).isoformat(timespec="seconds")
+        out.append({"batch": header.get("batch_id") or path.stem, "kind": "事件标志回填（is_automated 由 false 改 true）", "source": f"清单文件：corrections/{path.name}",
+                    "count": events, "first_at": None, "last_at": stamp, "rollbackable": events > 0,
+                    "rollback_basis": f"backfill_is_automated.py --rollback <清单> --expect-db {header.get('database')}（只还原清单里由本批从 false 改成 true 的行；库名不符直接拒绝）；续跑 {resumes} 次"})
+    return out
+
+
 def corrections_projection(root: Path | None = None, connect=None) -> dict:
     """存量修正记录：每批一行（批次、种类、时间、条数、能否回退）。来源有三处，各自独立可用/不可用：
     库里的批次标记（取代/去重裁决 ep_supersession_batch、来源打标 ep_host_generated_batch）、过程记忆基线里的去重批次、状态目录里的日志与回填清单。"""
@@ -1688,12 +1725,13 @@ def corrections_projection(root: Path | None = None, connect=None) -> dict:
                          "representatives": info["representatives"], "first_at": None, "last_at": info["latest"] or None, "rollbackable": True,
                          "rollback_basis": "process-dedupe.py --revert <批次>（按键原样还原）"})
     files = _journal_files(base)
+    rows += _events_backfill_batches(base)
     return ok(batches=rows, files=files,
               sources={"database": {"available": db["available"], "reason": db.get("reason")},
                        "process_dedupe": {"available": dedupe["available"], "reason": dedupe.get("reason")}},
               totals={"batches": len(rows), "rollbackable": sum(1 for r in rows if r["rollbackable"]), "rows_touched": sum(r["count"] for r in rows)},
               note="只读：批次来自库里的批次标记、过程记忆基线与状态目录约定位置（corrections/、audit/ 第一层）的日志文件；"
-                   "事件回填清单取 audit/*backfill*.json。时间为批次内最早/最晚记录时间，去重批次只有最晚更新时间。")
+                   "事件回填清单取 audit/*backfill*.json；事件标志回填（is_automated）的清单放 corrections/，作为一批列出。时间为批次内最早/最晚记录时间，去重批次只有最晚更新时间。")
 
 
 def _truthy_text(value) -> bool:
