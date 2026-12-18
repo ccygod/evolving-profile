@@ -29,6 +29,21 @@ class HostEnvelopeTests(unittest.TestCase):
         self.assertEqual(extract_task_user_request(event), '')
         self.assertEqual(extract_user_request('<task-notification><task-id>b1</task-id><status>ok</status></task-notification>'), '')
 
+    def test_peer_session_message_is_not_a_user_request(self):
+        handback = ('Another Claude session sent a message:\n<agent-message from="a1b2c3">\n'
+                    '[Subagent hand-back] The text below is the final report of a subagent. The report follows:\n'
+                    '  已完成：虚构的任务报告\n</agent-message>')
+        self.assertEqual(extract_user_request(handback), '')
+        self.assertEqual(extract_task_user_request(handback), '')
+        self.assertEqual(extract_user_request('<agent-message from="x">协调者的说明</agent-message>'), '')
+        # Quoted or followed by the user's own words: stays user content.
+        quoted = '这个 <agent-message from="x">报告</agent-message> 是什么意思？'
+        self.assertEqual(extract_user_request(quoted), quoted)
+        trailing = '<agent-message from="x">报告</agent-message>\n帮我根据报告继续'
+        self.assertIn('帮我根据报告继续', extract_user_request(trailing))
+        between = '<agent-message from="x">a</agent-message>\n用户自己的话\n<agent-message from="y">b</agent-message>'
+        self.assertIn('用户自己的话', extract_user_request(between))
+
     def test_quoted_or_partial_envelopes_stay_user_content(self):
         quoted = '这个 <system-reminder> 标签是干什么的？'
         self.assertEqual(extract_task_user_request(quoted), quoted)

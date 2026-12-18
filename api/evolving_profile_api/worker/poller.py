@@ -1115,11 +1115,16 @@ class WorkerPoller:
         """Reset task to pending with a future retry timestamp."""
         table = fq_table("async_operations", schema)
         error_message = error_message[:5000] if len(error_message) > 5000 else error_message
+        # Two leading parameters ($2 retry time, $3 error message) follow the operation id, so the
+        # fence starts at $4. With offset 2 the fence reused $3 for the worker id and the leased
+        # path sent six arguments to a five-placeholder statement: every RetryTaskAt raised by a
+        # leased task failed with asyncpg InterfaceError, the row stayed 'processing' until its
+        # lease expired and was then failed as "lease expired (claim fenced)".
         where, args = self._fenced_where(
             operation_id,
             lease_id=lease_id,
             claim_version=claim_version,
-            parameter_offset=2,
+            parameter_offset=3,
         )
         async with self._backend.acquire() as conn:
             await conn.execute(
@@ -1361,10 +1366,16 @@ class WorkerPoller:
             terminal_success = False
         except DeferOperation as e:
             # Deferral is not a terminal outcome — do not record a completion.
-            await self._defer_all(task, e.exec_date, e.reason)
+            try:
+                await self._defer_all(task, e.exec_date, e.reason)
+            except Exception:
+                await self._release_after_failed_requeue_write(task, "defer")
         except RetryTaskAt as e:
             # Retry is not a terminal outcome — do not record a completion.
-            await self._schedule_retry_all(task, e.retry_at, str(e))
+            try:
+                await self._schedule_retry_all(task, e.retry_at, str(e))
+            except Exception:
+                await self._release_after_failed_requeue_write(task, "retry")
         except Exception as e:
             # exc_info rather than print_exc(): the stderr copy carries no task id
             # and is the first thing lost to log rotation (issue #3218).
@@ -1396,6 +1407,21 @@ class WorkerPoller:
                 )
             except Exception:
                 logger.warning(f"Failed to record worker operation metric for {task.operation_id}", exc_info=True)
+
+    async def _release_after_failed_requeue_write(self, task: ClaimedTask, kind: str) -> None:
+        """A defer/retry write failed: hand the row back now instead of at lease expiry.
+
+        Same rescue as the generic failure branch (issue #3228). Without it the row stays
+        'processing' under a worker that has already forgotten it; the lease reclaim later
+        bumps retry_count and, once the budget is spent, fails it as "lease expired (claim
+        fenced)" -- a transient provider outage turned into a terminal failure.
+        """
+        logger.exception(f"Could not {kind} task {task.operation_id}; reconciling it for re-claim")
+        for operation_id in task.all_operation_ids:
+            try:
+                await self._reclaim_own_processing_tasks(task.schema, operation_id=operation_id)
+            except Exception:
+                logger.exception(f"Could not reconcile task {operation_id}; it stays 'processing'")
 
     async def reclaim_expired_tasks(self, schema: str | None) -> int:
         """Return processing rows whose lease expired to the pending queue.

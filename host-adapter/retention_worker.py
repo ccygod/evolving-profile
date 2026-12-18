@@ -61,6 +61,68 @@ def _enqueue_failed_retain(bank_id, item, error, operation_id=None, source='unkn
         return None
 
 
+# A failed remote operation whose error says the *provider* was unavailable (quota, auth,
+# throttling, 5xx, connection loss, timeout, daily budget) is not a property of the batch:
+# retrying it later is the same work and will succeed once the provider is back. Those
+# failures used to consume the three ordinary retries within minutes and quarantine the batch
+# for good (two Claude Desktop batches during the 2026-12-18 provider arrears). They now wait
+# ``retainOutageRetrySeconds`` between retries and do not spend the ordinary retry budget.
+_OUTAGE_ERROR = re.compile(
+    r"(?:Error code|HTTP|status(?:_code)?)[:= ]*(?:401|402|403|408|429|5\d\d)\b|insufficient[_ ](?:user[_ ])?quota|"
+    r"quota|PermissionDenied|AuthenticationError|RateLimit|APIConnectionError|ConnectError|ServiceUnavailable|"
+    r"InternalServerError|APITimeoutError|account is in good standing|"
+    r"BudgetPaused|daily_token_budget|PrimaryRetryLater|\u989d\u5ea6\u4e0d\u8db3|\u4f59\u989d\u4e0d\u8db3",
+    re.I,
+)
+
+
+def provider_outage(error_message):
+    """Whether a remote operation's stored error says the provider, not the batch, failed."""
+    return bool(error_message) and bool(_OUTAGE_ERROR.search(str(error_message)))
+
+
+def _requeue_outage_quarantines(client, q, config, now):
+    """Give batches held after a provider outage another run once the outage has had time to clear.
+
+    Only groups held by retry exhaustion are considered, only when the remote operation still
+    reports an outage-shaped error, at most ``retainOutageRequeueMax`` times per group, and never
+    for rows whose write policy forbids knowledge retention. The remote operation is retried in
+    place (``/operations/{id}/retry``): the payload already lives server-side, no content is resent.
+    """
+    if not config.get('retainOutageRequeueEnabled', True):
+        return None
+    wait = float(config.get('retainOutageRequeueSeconds', 3600))
+    limit = int(config.get('retainOutageRequeueMax', 2))
+    rows = {r['id']: r for r in q._read()['items']}
+    for op, group in sorted(q.quarantined_operations().items()):
+        if not str(group.get('reason') or '').startswith('retention_retry_exhausted:'):
+            continue
+        if group['outage_requeues'] >= limit:
+            continue
+        try:
+            held_at = datetime.fromisoformat(str(group.get('at')).replace('Z', '+00:00')).timestamp()
+        except Exception:
+            held_at = 0.0
+        if now - held_at < wait:
+            continue
+        members = [rows[i] for i in group['item_ids'] if i in rows]
+        if any(item_write_exclusion(r) or retention_exclusion(r.get('project'), [r.get('session_id')], config) for r in members):
+            continue
+        try:
+            remote = client.operation_status(group['bank_id'], op, timeout=10)
+        except Exception:
+            return None
+        if remote.get('status') not in ('failed', 'cancelled') or not provider_outage(remote.get('error_message')):
+            continue
+        try:
+            client._request('POST', f"/v1/default/banks/{urllib.parse.quote(group['bank_id'],safe='')}/operations/{op}/retry", timeout=10)
+        except Exception:
+            return None
+        count = q.requeue_quarantined_operation(op, 'provider_outage_requeue')
+        return {'operation_id': op, 'bank_id': group['bank_id'], 'requeued_items': count}
+    return None
+
+
 def run_once(config,root):
     threshold_tokens = int(config.get('retainTokenThreshold', 12000))
     client=HindsightClient(config['evolvingProfileApiUrl'],config.get('evolvingProfileApiToken'))
@@ -76,6 +138,7 @@ def run_once(config,root):
     previous=json.loads(state_path.read_text()) if state_path.exists() else {}
     base={k:previous.get(k,0) for k in ('submitted_total','completed_total')}
     base['retry_counts']=previous.get('retry_counts',{})
+    base['outage_retry_counts']=previous.get('outage_retry_counts',{})
     def finish(status,**extra):
         rows=q._read()['items']
         report={**base,'status':status,'at':datetime.now(timezone.utc).isoformat(),'queue_items':len(rows),
@@ -85,11 +148,14 @@ def run_once(config,root):
         atomic(state_path,report);return report
     if not config.get('autoRetain',True): return finish('disabled')
     if previous.get('next_retry_at_epoch',0)>time.time(): return previous
-    statuses={}
+    requeued=_requeue_outage_quarantines(client,q,config,time.time())
+    statuses={};errors={}
     rows=q._read()['items']
     intent_hint=previous.get('intent') or {}
     for bank,op in sorted({(r['bank_id'],r['operation_id']) for r in rows if r.get('operation_id')}):
-        try: statuses[op]=client.operation_status(bank,op,timeout=10).get('status')
+        try:
+            remote=client.operation_status(bank,op,timeout=10)
+            statuses[op]=remote.get('status');errors[op]=remote.get('error_message')
         except RuntimeError as e:
             # A submitted UUID that vanished before its acknowledgement is the
             # lost-ack path below. Do not leave the queue permanently inflight.
@@ -104,13 +170,22 @@ def run_once(config,root):
                 q.quarantine_operation(op, 'knowledge_write_policy_requires_scoped_recovery')
                 return finish('retry_policy_held',operation_id=op,bank_id=bank,
                               reason='knowledge_write_policy_requires_scoped_recovery')
+            if provider_outage(errors.get(op)) and config.get('retainOutageAwareRetry',True):
+                outage_attempts=base['outage_retry_counts'].get(op,0)
+                if outage_attempts<int(config.get('retainOutageMaxRetries',48)):
+                    try:
+                        client._request('POST',f"/v1/default/banks/{urllib.parse.quote(bank,safe='')}/operations/{op}/retry",timeout=10)
+                    except Exception as e:return finish('retry_unavailable',operation_id=op,error=type(e).__name__,next_retry_at_epoch=time.time()+60)
+                    base['outage_retry_counts'][op]=outage_attempts+1
+                    return finish('retry_requested_provider_outage',operation_id=op,bank_id=bank,outage_attempt=outage_attempts+1,
+                                  next_retry_at_epoch=time.time()+float(config.get('retainOutageRetrySeconds',900)))
             attempts=base['retry_counts'].get(op,0)
             if attempts>=config.get('retainWorkerMaxRetries',3):
                 quarantined = q.quarantine_operation(
                     op,
                     f"retention_retry_exhausted:{statuses[op]}",
                 )
-                base['retry_counts'].pop(op,None)
+                base['retry_counts'].pop(op,None);base['outage_retry_counts'].pop(op,None)
                 return finish('retry_quarantined',operation_id=op,bank_id=bank,quarantined_items=quarantined)
             try:
                 client._request('POST',f"/v1/default/banks/{urllib.parse.quote(bank,safe='')}/operations/{op}/retry",timeout=10)
@@ -122,6 +197,8 @@ def run_once(config,root):
         q.reconcile(statuses);base['completed_total']+=completed
     pending_ops=set(q.pending_operations())
     base['retry_counts']={op:cnt for op,cnt in base.get('retry_counts',{}).items() if op in pending_ops}
+    base['outage_retry_counts']={op:cnt for op,cnt in base.get('outage_retry_counts',{}).items() if op in pending_ops}
+    if requeued: return finish('outage_quarantine_requeued',**requeued,next_retry_at_epoch=time.time()+60)
     # Recover a lost acknowledgement before selecting a different batch. The
     # caller-supplied UUID makes a resend idempotent on the actual API.
     intent=previous.get('intent')

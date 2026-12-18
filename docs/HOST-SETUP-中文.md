@@ -60,6 +60,11 @@ MCP 注册不会安装 Hook。先备份 `~/.codex/hooks.json`、项目 Hook 和 
 }
 ```
 
+调度器针对模型供应商故障的可选键（括号内为默认值）：远端留存因供应商不可用（欠费、鉴权、限流、5xx、断连）失败时，
+每隔 `retainOutageRetrySeconds`（900）秒重试，最多 `retainOutageMaxRetries`（48）次，不占用 `retainWorkerMaxRetries`（3）；
+已因这类失败被隔离的批次，在 `retainOutageRequeueSeconds`（3600）秒后原地重试，每批最多 `retainOutageRequeueMax`（2）次。
+把 `retainOutageAwareRetry` / `retainOutageRequeueEnabled` 设为 `false` 即恢复旧行为。
+
 Hook 和留存调度器共用同一配置/队列，只记录允许留存的任务。
 下面是**绝对路径模板**：先将所有 `/absolute/ep` 替换成实际安装目录，检查文件存在，
 再合并事件组。不能原样安装，更不能整文件覆盖用户其他 Hook：

@@ -243,6 +243,9 @@ def create_daemon_control_server(daemon: SchedulerDaemon, host: str = "127.0.0.1
     return ThreadingHTTPServer((host, port), Handler)
 
 
+_EX_TEMPFAIL = 75  # guidance/llm_budget_guard.py: "paused, try again later"
+
+
 def _run_cmd(cmd: list[str], *, cwd: Path | None = None, env: dict[str, str] | None = None, timeout: int = 1800) -> dict[str, Any]:
     import os
     import subprocess
@@ -250,8 +253,18 @@ def _run_cmd(cmd: list[str], *, cwd: Path | None = None, env: dict[str, str] | N
     full_env = {**os.environ, **env} if env else None
     proc = subprocess.run(cmd, cwd=str(cwd) if cwd else None, env=full_env, capture_output=True, text=True, timeout=timeout)
     if proc.returncode != 0:
-        tail = (proc.stderr or proc.stdout or "").strip()[-300:]
-        raise RuntimeError(f"exit_{proc.returncode}:{tail}")
+        text = (proc.stderr or proc.stdout or "").strip()
+        lines = [line.strip() for line in text.splitlines() if line.strip()]
+        final = lines[-1][:200] if lines else ""
+        # The shared budget guard pauses background model work at the daily line; scripts say
+        # so with EX_TEMPFAIL (75) or by letting BudgetPaused escape. That is a scheduled pause,
+        # not a failure: report it as such so it neither counts towards the failure backoff nor
+        # shows up as an error (topic-semantics logged ~145 such "errors" in a week).
+        if proc.returncode == _EX_TEMPFAIL or "BudgetPaused" in final:
+            return {"status": "paused_budget", "tail": final}
+        # Lead with the last line (the exception itself); the caller keeps only 200 characters,
+        # which used to be the middle of a traceback.
+        raise RuntimeError(f"exit_{proc.returncode}:{final} | {text[-300:]}")
     out = (proc.stdout or "").strip()
     last_line = out.splitlines()[-1] if out else ""
     try:
@@ -296,6 +309,7 @@ def _code_dir(root: Path, name: str, legacy: Path) -> Path:
 
 def _run_events_sync_py(py: str, root: Path) -> dict[str, Any]:
     """Cross-platform pure-Python events sync (no zsh / BSD date dependency)."""
+    import os
     from datetime import datetime, timedelta, timezone
 
     ev_dir = _code_dir(root, "events", root / "events")
@@ -311,15 +325,20 @@ def _run_events_sync_py(py: str, root: Path) -> dict[str, Any]:
             errors.append(f"{adapter}:{exc}")
     # Session summaries call the model per changed session; a busy day of long
     # Antigravity sessions exceeded 600 s four times on 11-22/23, so it gets more room.
-    for script, extra, limit in (
-        ("ledger.py", ["--since", since], 600),
-        ("entity_state.py", [], 600),
-        ("summarize.py", ["--level", "session", "--since", since], 2400),
+    # The hourly session summaries must use the same format as the nightly scheduler
+    # (summarize-pending runs with EP_EPISODE_SIX_COLUMN=1). Without it this job rewrote
+    # active sessions in the legacy format, and the post-compaction handoff card read from
+    # those summaries came out degraded with no goal and no "do not" items.
+    summarize_env = {"EP_EPISODE_SIX_COLUMN": os.environ.get("EP_EPISODE_SIX_COLUMN") or "1"}
+    for script, extra, limit, env in (
+        ("ledger.py", ["--since", since], 600, None),
+        ("entity_state.py", [], 600, None),
+        ("summarize.py", ["--level", "session", "--since", since], 2400, summarize_env),
     ):
         sp = ev_dir / script
         if sp.exists():
             try:
-                _run_cmd([py, str(sp), *extra], timeout=limit)
+                _run_cmd([py, str(sp), *extra], timeout=limit, env=env)
             except Exception as exc:
                 errors.append(f"{script}:{exc}")
     if errors:
@@ -422,6 +441,10 @@ def build_production_jobs(data_root: str | Path, *, bank_id: str | None = None) 
         # are rewritten (backed up, never losing stored words). See claude-code/transcript_fidelity_audit.py.
         ScheduledJob("transcript-fidelity", 21600.0, lambda: _run_cmd(
             [py, str(root / "claude-code" / "transcript_fidelity_audit.py")], timeout=900), lane=MAINTENANCE),
+        # Read-only: Codex hooks still trusted, EP MCP still declared, recent rollouts captured
+        # (a config.toml rewrite silently drops the first two). See v6/host_capture_check.py.
+        ScheduledJob("host-capture-check", 3600.0, lambda: _run_cmd(
+            [py, "-m", "v6.host_capture_check", "--state-root", str(root)], timeout=120), lane=MAINTENANCE),
         # Hosts without a native retain hook (Antigravity) reach the Bank through the ledger.
         ScheduledJob("ledger-bank-bridge", 900.0, lambda: _run_cmd([py, "-m", "v6.ledger_bank_bridge"], timeout=600), lane="bank-write"),
         ScheduledJob("incremental-sync", 3600.0, lambda: _run_cmd([py, "-m", "v6.incremental_sync"], timeout=300), lane=MAINTENANCE),

@@ -135,6 +135,15 @@ _CLAUDE_HOST_EVENT = re.compile(
     r"<task-notification>(?=[\s\S]*?<task-id>)(?=[\s\S]*?<status>)[\s\S]*?</task-notification>\s*$"
 )
 
+# Another session's message delivered into this one (a subagent hand-back report, a
+# coordinator note). Claude records it as a user-role turn, but nobody typed it: treated as
+# a request it became the scenario summary's "user request" and raw evidence of what the
+# user asked. Only a message that is nothing but the complete envelope is dropped.
+_CLAUDE_PEER_MESSAGE = re.compile(
+    r"^\s*(?:Another Claude session sent a message:\s*|The coordinator sent a message[^\n]*\n\s*)?"
+    r"<agent-message\b[^>]*>(?:(?!</agent-message>)[\s\S])*</agent-message>\s*$"
+)
+
 
 # Claude Desktop delivers a delegated agent's final report (and messages from
 # other Claude sessions) through UserPromptSubmit as a user-role turn wrapped in
@@ -173,7 +182,7 @@ def strip_claude_host_envelopes(content: str) -> str:
     are removed, so a quoted or partial example stays user content.
     """
     value = str(content or "")
-    if _CLAUDE_HOST_EVENT.match(value):
+    if _CLAUDE_HOST_EVENT.match(value) or _CLAUDE_PEER_MESSAGE.match(value):
         return ""
     while (match := _CLAUDE_LEADING_REMINDER.match(value)):
         value = value[match.end():]

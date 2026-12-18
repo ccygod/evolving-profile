@@ -72,6 +72,15 @@ with the fields below, using a local editor. Do not replace an existing file:
 }
 ```
 
+Optional dispatcher keys for provider outages (defaults shown): a remote retain
+that failed because the model provider was unavailable (quota, auth, throttling,
+5xx, connection loss) is retried every `retainOutageRetrySeconds` (900) up to
+`retainOutageMaxRetries` (48) times without spending `retainWorkerMaxRetries` (3);
+a batch already held after such a failure is retried in place after
+`retainOutageRequeueSeconds` (3600), at most `retainOutageRequeueMax` (2) times.
+`retainOutageAwareRetry` / `retainOutageRequeueEnabled` set to `false` restore the
+previous behaviour.
+
 Hooks and the dispatcher must share the same
 configuration and queue. Capture only tasks the operator permits to be recorded.
 
