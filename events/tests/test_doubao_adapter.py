@@ -23,7 +23,7 @@ HEADER = "# Assignment\n- Agent ID: m_0cwGPU7ArD6\n- Role: main\n- Assigned by: 
 
 def test_first_request_from_assignment_and_later_ones_from_the_trajectory(tmp_path):
     path = make_session(tmp_path, HEADER
-                        + "## [2026-12-10T01:53:02Z] 需求\n怎么删除本机的微信输入法\n\n---\n"
+                        + "## [2026-12-10T01:53:02Z] 需求\n怎么清理本机里旧的拼音输入法\n\n---\n"
                         + "## [2026-12-10T01:58:00Z] 需求\n删掉了，谢谢\n\n---\n", [
                             {"role": "assistant", "content": "我先看一下输入法装在哪。",
                              "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "Bash", "arguments": {}}}]},
@@ -34,7 +34,7 @@ def test_first_request_from_assignment_and_later_ones_from_the_trajectory(tmp_pa
     events = list(doubao.parse(path))
     dialogue = [(e["role"], e["body"], e["occurred_at"]) for e in events if e["event_type"].endswith("_message")]
     assert dialogue == [
-        ("user", "怎么删除本机的微信输入法", "2026-12-10T01:53:02Z"),
+        ("user", "怎么清理本机里旧的拼音输入法", "2026-12-10T01:53:02Z"),
         ("assistant", "我先看一下输入法装在哪。", "2026-12-10T01:53:02Z"),
         ("assistant", "在 /Library/Input Methods 里删除 WeType.app 即可。", "2026-12-10T01:53:02Z"),
         ("user", "删掉了，谢谢", "2026-12-10T01:58:00Z"),
