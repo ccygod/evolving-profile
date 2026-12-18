@@ -274,6 +274,13 @@ python3 host-adapter/mechanism-registry.py check     # 找"有开关没登记 / 
 | `EVOLVING_PROFILE_SPOT_CHECK` | 关 | 启用 `scripts/ep-spot-check.py`（对最近轮次分层随机抽样，由你自己判"好 / 无关 / 有害 / 漏了"）。不设该变量时工具以退出码 3 退出、什么都不读 | 工具拒绝运行 |
 | `EVOLVING_PROFILE_RANDOM_AUDIT` | 关 | 允许 `scripts/ep-random-audit.py plan --apply` 把按哈希选出的 5% 高置信候选（分数 ≥ 0.8）追加进抽审清单（只记编号与置信依据，不记候选正文）；不带 `--apply` 只出报告。不碰读路径 | 只出报告 |
 | `EP_STATUS_PROJECTION_TEXT`、`EP_STATUS_PROJECTION_MAX_BYTES` | `on`、98304 | 状态服务的 7.0 投影每项只给截断的一句话；`off` 只剩编号。每个投影有体积上限（最长的列表逐步折半并带 `truncated: true`） | 只剩编号 |
+| `EVOLVING_PROFILE_API_LLM_ESTIMATE_MISSING_USAGE` | **开** | 成功的模型调用应答里没有 token 用量时，按字符数估算（约 3 字符 1 token，与脚本侧统一入口同一口径）并在账上标 `usage_estimated`；失败的调用从不估算 | 设为 `0`/`false`/`off`/`no`：这类调用照旧记空，每日预算和主备用量都不计入。需重启 API |
+
+### 12.1 主模型与备用模型的 token 用量（`GET /api/ep7/budget` 的 `member_usage`，控制台"主供应商与备用供应商"页）
+
+每次模型调用的账本行都写明它由供应商链里的哪一个成员应答。账本沿用现有两处：API 内部的调用写 `llm_requests`（新键放在 `metadata` 里：`member_slot`、`member_role`、`via_fallback`、`usage_estimated`，不需要迁移），其余调用写 `state/offledger-llm-usage.jsonl`（新键：`provider`、`slot`、`role`、`via_fallback`；失败的调用现在也会从请求体里补上 `model`，不再出现无名模型）。槽位 0 是主供应商，1 起是备用，顺序与设置里 `providers` 的列表一致。`role` 取 `primary`、`fallback` 或 `other`（调用的是链外的东西，如场景覆盖模型、评审接口）。`via_fallback` 为真表示这次调用是前面成员失败后才轮到的，或故障转移模式下由后面的成员应答。走脚本侧统一入口的调用，按"接口地址 + 模型名"对上供应商链。
+
+`member_usage` 有三个窗口（`today`、`d7`、`d14`，按 `EVOLVING_PROFILE_TZ` 的自然日，默认 Asia/Shanghai）。每个窗口给供应商链上每个成员一组（输入、输出、合计 token，调用数、失败数、由回退产生的调用数、token 为估算值的调用数），外加三个特殊组：`fallback_unspecified`（旧记录只能判到"几个同名备用之一"）、`other`（链外模型）、`legacy_unclassified`（"未归类（旧记录）"：旧记录的模型名对不上任何已配置的供应商，或同时对上主和备用；绝不并进主模型），以及用量最大的 12 个模型。备用地址填成文档页面的，标为 `disabled` 并给出原因。API 库或脚本日志读不到时，`complete` 为 false，`sources` 写明哪一处读不到。旧记录没有槽位，按模型名对照当前设置归类。脚本日志只保留约两天，更早的窗口里只有 API 库里的那部分。
 
 ## 13. 数据库迁移
 

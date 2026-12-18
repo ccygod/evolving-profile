@@ -31,6 +31,8 @@ import {ScenarioCoverageSettings} from "./scenario-coverage-settings";
 import {RuntimeLoadStatus} from "./runtime-load-status";
 import { epDateKey, epLocaleTimeString } from "@/lib/time-zone";
 import { fetchRuntimeState } from "@/lib/runtime-state";
+import { useEp7, type Ep7State } from "@/lib/use-ep7";
+import { BudgetMemberSplit, ProviderUsage } from "./member-token-usage";
 type Section = "runtime" | "memory" | "models" | "rag" | "providers" | "scenario" | "backup";
 
 type RuntimeState = any;
@@ -1304,6 +1306,8 @@ function ProviderPanel({ state }: { state: any }) {
   const [dragIndex, setDragIndex] = useState<number | null>(null);
   const [dragOverIndex, setDragOverIndex] = useState<number | null>(null);
   const allItems: any[] = [draft.primary ?? {}, ...(draft.fallbacks ?? [])];
+  // 主、备用各自的 token 用量（状态服务 /api/ep7/budget 的 member_usage）；读不到时卡片上写"未知"。
+  const usageState = useEp7("budget");
   const update = (listIndex: number, field: string, value: string) => {
     if (listIndex === 0) setDraft({ ...draft, primary: { ...draft.primary, [field]: value } });
     else
@@ -1530,6 +1534,10 @@ function ProviderPanel({ state }: { state: any }) {
                 )}
               </div>
             </div>
+            <ProviderUsage
+              state={usageState}
+              slot={value._source_slot === "primary" ? 0 : typeof value._source_slot === "number" ? value._source_slot + 1 : null}
+            />
             <div className="grid gap-3 md:grid-cols-2">
               <label className="space-y-1 text-xs">
                 <span>{inlineUiText("供应商名称")}</span>
@@ -1647,11 +1655,11 @@ function ProviderPanel({ state }: { state: any }) {
       <p className="text-xs text-muted-foreground">
         {inlineUiText("连接测试会发送一次极简对话请求验证模型可用性，不会发送 EP 记忆内容。")}
       </p>
-      <DailyTokenBudgetCard state={state} />
+      <DailyTokenBudgetCard state={state} usageState={usageState} />
     </section>
   );
 }
-function DailyTokenBudgetCard({ state }: { state: any }) {
+function DailyTokenBudgetCard({ state, usageState }: { state: any; usageState: Ep7State }) {
   const english = !useLocale().startsWith("zh");
   const live = state.dailyTokenBudget ?? {};
   const savedCfg = state.runtimeSettings?.daily_token_budget ?? {};
@@ -1781,6 +1789,7 @@ function DailyTokenBudgetCard({ state }: { state: any }) {
           />
         </div>
       </div>
+      <BudgetMemberSplit state={usageState} />
       <div className="grid gap-3 md:grid-cols-3">
         <label className="space-y-1 text-xs">
           <span>{inlineUiText("1. 提醒线（万 tokens）")}</span>

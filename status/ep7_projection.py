@@ -731,11 +731,19 @@ def _ledger_total(value):
 _REVIEW_CALLER = re.compile(r"(review|adjudicat|judge|verdict|audit)", re.I)
 
 
+def _safe(builder) -> dict:
+    try:
+        return builder()
+    except Exception as error:  # noqa: BLE001 - 用量汇总出错不能拖垮整个预算接口
+        return unavailable(f"汇总失败：{type(error).__name__}: {str(error)[:120]}")
+
+
 def budget_projection(root: Path | None = None, days: int = 14) -> dict:
     base = root or state_root()
     path = base / "state/offledger-llm-usage.jsonl"
+    member_usage = _safe(lambda: member_usage_projection(base))
     if not path.is_file():
-        return unavailable("离账用量文件不存在")
+        return unavailable("离账用量文件不存在", member_usage=member_usage)
     cutoff = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=days)).isoformat()
     callers: dict[str, dict] = {}
     per_day: dict[str, int] = {}
@@ -768,7 +776,7 @@ def budget_projection(root: Path | None = None, days: int = 14) -> dict:
                 slot["review"] = bool(_REVIEW_CALLER.search(str(name)))
                 # 统一入口（llm_budget_guard.call_model）写的记录带 priority；没有的是更早的记账方式
                 entry_rows["unified_entry" if record.get("priority") else "no_priority_field"] += 1
-                models[record.get("model") or "unknown"] += 1
+                models[record.get("model") or "（未记录模型名）"] += 1
     except OSError as error:
         return unavailable(f"读取失败：{error}")
     ledger = _read_json(base / "state/llm-token-ledger.json", {}) or {}
@@ -787,7 +795,218 @@ def budget_projection(root: Path | None = None, days: int = 14) -> dict:
               per_day_by_caller=per_day_by_caller, entry_rows=entry_rows,
               review_callers=[n for n, c in callers.items() if c.get("review")],
               per_day=[{"day": d, "tokens": t} for d, t in sorted(per_day.items())], by_model=dict(models.most_common(8)),
-              today_ledger={"day": ledger.get("day"), "tokens": _ledger_total(ledger.get("tokens"))})
+              today_ledger={"day": ledger.get("day"), "tokens": _ledger_total(ledger.get("tokens"))}, member_usage=member_usage)
+
+
+# --------------------------------------------------------------------------- 主/备用模型 token 用量
+
+USAGE_WINDOWS = (("today", 1), ("d7", 7), ("d14", 14))
+UNCLASSIFIED_KEY, FALLBACK_ANY_KEY, OTHER_KEY = "legacy_unclassified", "fallback_unspecified", "other"
+UNCLASSIFIED_LABEL = "未归类（旧记录）"
+_DOC_HOST_PREFIXES = ("docs.", "doc.", "help.", "support.")
+_DOC_PATH_HINTS = ("get-api-key", "/docs", "/doc/", "/help", "/guide", "/zh/", "/en/", "/model-studio")
+USAGE_SQL = (
+    "SELECT (started_at AT TIME ZONE %s)::date::text, COALESCE(model,''), status = 'error', metadata->>'member_slot', "
+    "metadata->>'via_fallback', COALESCE(metadata->>'usage_estimated','') = 'true', COUNT(*), "
+    "COALESCE(SUM(input_tokens),0), COALESCE(SUM(output_tokens),0) "
+    "FROM llm_requests WHERE started_at >= %s GROUP BY 1,2,3,4,5,6"
+)
+
+
+def _usage_tz():
+    try:
+        from zoneinfo import ZoneInfo
+        return ZoneInfo(os.environ.get("EVOLVING_PROFILE_TZ") or "Asia/Shanghai")
+    except Exception:  # noqa: BLE001
+        return dt.timezone(dt.timedelta(hours=8))
+
+
+def endpoint_problem(base_url) -> str | None:
+    """地址明显是网页而不是接口时给出原因（与 API 启动时停用备用供应商的判断同一规则，只读副本）。"""
+    from urllib.parse import urlparse
+    text = str(base_url or "").strip()
+    if not text:
+        return None
+    parsed = urlparse(text)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        return "地址不是 http(s) 地址"
+    host, path = parsed.hostname.lower(), (parsed.path or "").lower()
+    if host.startswith(_DOC_HOST_PREFIXES) or path.endswith((".html", ".htm", ".php")) or any(h in path for h in _DOC_PATH_HINTS):
+        return "地址不是接口地址"
+    return None
+
+
+def provider_chain(root: Path) -> list[dict]:
+    """设置里的供应商链：槽位 0 是主，之后是备用。只取名称、模型、状态，不带地址与密钥。"""
+    settings = _read_json(root / "config/runtime-settings.json", {}) or {}
+    providers = settings.get("providers") if isinstance(settings, dict) else None
+    providers = providers if isinstance(providers, dict) else {}
+    entries = [providers.get("primary")] + list(providers.get("fallbacks") or [])
+    chain = []
+    for slot, entry in enumerate(entries):
+        if not isinstance(entry, dict) or not entry.get("model"):
+            continue
+        problem = endpoint_problem(entry.get("base_url")) if slot > 0 else None
+        chain.append({"slot": slot, "role": "primary" if slot == 0 else "fallback", "name": str(entry.get("name") or "").strip() or None,
+                      "model": str(entry["model"]), "status": "disabled" if problem else "active",
+                      "disabled_reason": f"已停用（{problem}）" if problem else None})
+    return chain
+
+
+def _usage_events_offledger(root: Path, first_day: str, tz) -> list[dict]:
+    path = root / "state/offledger-llm-usage.jsonl"
+    if not path.is_file():
+        return []
+    events = []
+    with path.open(encoding="utf-8", errors="ignore") as stream:
+        for line in stream:
+            try:
+                row = json.loads(line)
+                when = dt.datetime.fromisoformat(str(row["at"]).replace("Z", "+00:00"))
+            except (ValueError, KeyError, TypeError):
+                continue
+            if when.tzinfo is None:
+                when = when.replace(tzinfo=dt.timezone.utc)
+            day = when.astimezone(tz).date().isoformat()
+            if day < first_day:
+                continue
+            slot = row.get("slot")
+            events.append({"day": day, "model": str(row.get("model") or ""), "failed": row.get("status") not in (None, "ok"), "n": 1,
+                           "inp": int(row.get("prompt_tokens") or 0), "out": int(row.get("completion_tokens") or 0),
+                           "slot": slot if isinstance(slot, int) else None, "other": row.get("role") == "other",
+                           "via": bool(row.get("via_fallback")), "est": bool(row.get("estimated"))})
+    return events
+
+
+def _usage_events_db(root: Path, since_utc: dt.datetime, tz_name: str, connect=None) -> tuple[list[dict], dict]:
+    dsn = _dsn(root)
+    if not dsn:
+        return [], {"available": False, "reason": "缺少库连接串"}
+    if connect is None:
+        try:
+            import psycopg2  # type: ignore
+        except ImportError:
+            return [], {"available": False, "reason": "状态服务环境没有 psycopg2"}
+        connect = psycopg2.connect
+    try:
+        conn = connect(dsn, connect_timeout=3)
+    except Exception as error:  # noqa: BLE001
+        return [], {"available": False, "reason": f"连接失败：{type(error).__name__}"}
+    try:
+        conn.set_session(readonly=True, autocommit=True) if hasattr(conn, "set_session") else None
+        cur = conn.cursor()
+        cur.execute("select current_database()")
+        database = cur.fetchone()[0]
+        expect = os.environ.get("EP_STATUS_EXPECT_DB", "evolving_profile")
+        if expect and database != expect:
+            return [], {"available": False, "reason": f"库名不符：{database}"}
+        cur.execute(USAGE_SQL, (tz_name, since_utc))
+        events = []
+        for day, model, failed, slot, via, est, n, inp, out in cur.fetchall():
+            events.append({"day": str(day), "model": model or "", "failed": bool(failed), "n": int(n), "inp": int(inp or 0), "out": int(out or 0),
+                           "slot": int(slot) if slot not in (None, "") and str(slot).lstrip("-").isdigit() else None, "other": False,
+                           "via": str(via).lower() == "true", "est": bool(est)})
+        return events, {"available": True}
+    except Exception as error:  # noqa: BLE001
+        return [], {"available": False, "reason": f"查询失败：{type(error).__name__}: {str(error)[:120]}"}
+    finally:
+        conn.close()
+
+
+def _classify_usage(event: dict, chain: list[dict]) -> str:
+    """调用归到哪一组。新记录自带槽位就直接用；旧记录只有模型名，按当前供应商链对照，对不上的单列，不并进主模型。"""
+    slot = event["slot"]
+    if slot is not None:
+        return "primary" if slot == 0 else f"fallback_{slot}"
+    if event["other"]:
+        return OTHER_KEY
+    hits = [m["slot"] for m in chain if m["model"] == event["model"]]
+    if len(hits) == 1:
+        return "primary" if hits[0] == 0 else f"fallback_{hits[0]}"
+    if len(hits) > 1 and all(h > 0 for h in hits):
+        return FALLBACK_ANY_KEY
+    return UNCLASSIFIED_KEY
+
+
+def _usage_group(key: str, chain: list[dict]) -> dict:
+    base = {"key": key, "slot": None, "role": "other", "label": key, "name": None, "model": None, "status": None, "disabled_reason": None}
+    member = next((m for m in chain if (key == "primary" and m["slot"] == 0) or key == f"fallback_{m['slot']}"), None)
+    if member:
+        base.update(slot=member["slot"], role=member["role"], name=member["name"], model=member["model"], status=member["status"],
+                    disabled_reason=member["disabled_reason"],
+                    label="主模型" if member["slot"] == 0 else f"备用 {member['slot']}")
+    elif key == FALLBACK_ANY_KEY:
+        base.update(role="fallback", label="备用（旧记录，分不出第几个）")
+    elif key.startswith("fallback_") or key == "primary":
+        # 新记录里出现、但现在的设置里已经没有这个槽位（供应商被删了）
+        base.update(role="primary" if key == "primary" else "fallback", label="主模型" if key == "primary" else key.replace("fallback_", "备用 "), status="removed")
+    elif key == OTHER_KEY:
+        base.update(label="链外模型（场景覆盖等）")
+    elif key == UNCLASSIFIED_KEY:
+        base.update(label=UNCLASSIFIED_LABEL)
+    return {**base, "input_tokens": 0, "output_tokens": 0, "total_tokens": 0, "calls": 0, "failed": 0, "fallback_calls": 0, "estimated_calls": 0}
+
+
+def _add_usage(slot: dict, event: dict) -> None:
+    slot["input_tokens"] += event["inp"]
+    slot["output_tokens"] += event["out"]
+    slot["total_tokens"] += event["inp"] + event["out"]
+    slot["calls"] += event["n"]
+    if event["failed"]:
+        slot["failed"] += event["n"]
+    if event["via"]:
+        slot["fallback_calls"] += event["n"]
+    if event["est"]:
+        slot["estimated_calls"] += event["n"]
+
+
+def member_usage_projection(root: Path | None = None, now: dt.datetime | None = None, connect=None, top_models: int = 12) -> dict:
+    """今天、近 7 天、近 14 天（按 Asia/Shanghai 的自然日）里主模型与每个备用模型各用了多少 token。
+    账本来源两处：API 自己的 llm_requests（只读查询）和脚本侧的离账用量文件。任何一处读不到都如实写进 sources 并把 complete 设为 false。"""
+    base = root or state_root()
+    tz = _usage_tz()
+    local_now = (now or dt.datetime.now(dt.timezone.utc)).astimezone(tz)
+    today = local_now.date()
+    first_day = (today - dt.timedelta(days=max(d for _, d in USAGE_WINDOWS) - 1)).isoformat()
+    since_utc = dt.datetime.combine(today - dt.timedelta(days=max(d for _, d in USAGE_WINDOWS) - 1), dt.time.min, tzinfo=tz).astimezone(dt.timezone.utc)
+    chain = provider_chain(base)
+    sources = {}
+    events: list[dict] = []
+    try:
+        offledger = _usage_events_offledger(base, first_day, tz)
+        sources["offledger"] = {"available": (base / "state/offledger-llm-usage.jsonl").is_file(), **({} if (base / "state/offledger-llm-usage.jsonl").is_file() else {"reason": "离账用量文件不存在"})}
+        events += offledger
+    except OSError as error:
+        sources["offledger"] = {"available": False, "reason": f"读取失败：{type(error).__name__}"}
+    db_events, sources["db"] = _usage_events_db(base, since_utc, getattr(tz, "key", "Asia/Shanghai"), connect)
+    events += db_events
+    if not chain:
+        return unavailable("设置里没有供应商链，无法区分主与备用", sources=sources)
+    windows = {}
+    for name, days in USAGE_WINDOWS:
+        start = (today - dt.timedelta(days=days - 1)).isoformat()
+        groups: dict[str, dict] = {}
+        for member in chain:
+            key = "primary" if member["slot"] == 0 else f"fallback_{member['slot']}"
+            groups[key] = _usage_group(key, chain)
+        models: dict[str, dict] = {}
+        for event in events:
+            if event["day"] < start:
+                continue
+            key = _classify_usage(event, chain)
+            _add_usage(groups.setdefault(key, _usage_group(key, chain)), event)
+            label = event["model"] or "（未记录模型名）"
+            row = models.setdefault(label, {"model": label, "roles": [], "input_tokens": 0, "output_tokens": 0, "total_tokens": 0, "calls": 0, "failed": 0, "fallback_calls": 0, "estimated_calls": 0})
+            _add_usage(row, event)
+            if key not in row["roles"]:
+                row["roles"].append(key)
+        ordered = [groups[k] for k in sorted(groups, key=lambda k: (0 if k == "primary" else 1 if k.startswith("fallback_") and k != FALLBACK_ANY_KEY else 2 if k == FALLBACK_ANY_KEY else 3 if k == OTHER_KEY else 4, k))]
+        total = {f: sum(g[f] for g in ordered) for f in ("input_tokens", "output_tokens", "total_tokens", "calls", "failed", "fallback_calls", "estimated_calls")}
+        windows[name] = {"start_day": start, "end_day": today.isoformat(), "groups": ordered, "total": total,
+                         "by_model": sorted(models.values(), key=lambda r: -r["total_tokens"])[:top_models]}
+    complete = all(s.get("available") for s in sources.values())
+    return ok(timezone=getattr(tz, "key", "Asia/Shanghai"), today=today.isoformat(), complete=complete, sources=sources, chain=chain, windows=windows,
+              note="每组的输入、输出、合计是 token；失败的调用若账上记了消耗也计入。旧记录没有槽位字段，按模型名对照当前设置归类，对不上的单列为“未归类（旧记录）”，不并进主模型；脚本侧离账文件只保留近两天，更早的只有 API 库里的部分。")
 
 
 # --------------------------------------------------------------------------- 用量告警（出错词元、供应商欠费类错误）

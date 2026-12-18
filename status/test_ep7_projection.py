@@ -876,6 +876,138 @@ class CorrectionsAndNewStateTests(unittest.TestCase):
             self.assertIn(path, ep7.ROUTES)
 
 
+class MemberUsageTests(unittest.TestCase):
+    """主模型与备用模型各自的 token 汇总（今天、近 7 天、近 14 天，按 Asia/Shanghai 自然日）。"""
+
+    NOW = __import__("datetime").datetime(2026, 12, 18, 6, 0, tzinfo=__import__("datetime").timezone.utc)  # 上海 14:00
+
+    def _root(self, tmp, fallbacks=None, rows=(), env=True):
+        root = Path(tmp)
+        providers = {"primary": {"name": "main-co", "base_url": "https://api.example.test/v1", "model": "big-1", "api_key": "k"},
+                     "fallbacks": fallbacks if fallbacks is not None else [
+                         {"name": "alt-a", "base_url": "https://docs.example.test/zh/get-api-key", "model": "small-1", "api_key": "k"},
+                         {"name": "alt-b", "base_url": "https://llm.example.test/compatible-mode/v1", "model": "small-1", "api_key": "k"}]}
+        write(root / "config/runtime-settings.json", json.dumps({"providers": providers}))
+        write(root / "state/offledger-llm-usage.jsonl", "\n".join(json.dumps(r) for r in rows))
+        if env:
+            write(root / "profiles/evolving-profile-api.env", "EVOLVING_PROFILE_API_DATABASE_URL=postgres://nowhere/x\n")
+        return root
+
+    @staticmethod
+    def _db(rows=None, database="evolving_profile", fail=False):
+        class Cur:
+            def __init__(self): self.last = ""
+            def execute(self, sql, params=None): self.last = sql
+            def fetchone(self): return (database,)
+            def fetchall(self): return list(rows or [])
+        class Conn:
+            def set_session(self, **kwargs): pass
+            def cursor(self): return Cur()
+            def close(self): pass
+        def connect(dsn, connect_timeout=3):
+            if fail:
+                raise OSError("down")
+            return Conn()
+        return connect
+
+    def _usage(self, tmp, db_rows=None, offledger=(), **kwargs):
+        root = self._root(tmp, rows=offledger, **{k: v for k, v in kwargs.items() if k in ("fallbacks", "env")})
+        return ep7.member_usage_projection(root, now=self.NOW, connect=self._db(db_rows, **{k: v for k, v in kwargs.items() if k in ("fail", "database")}))
+
+    @staticmethod
+    def _group(out, window, key):
+        return next(g for g in out["windows"][window]["groups"] if g["key"] == key)
+
+    def test_primary_success_counts_only_primary(self):
+        db = [("2026-12-18", "big-1", False, "0", "false", False, 3, 1000, 200)]
+        with tempfile.TemporaryDirectory() as tmp:
+            out = self._usage(tmp, db)
+        primary = self._group(out, "today", "primary")
+        self.assertEqual((primary["input_tokens"], primary["output_tokens"], primary["total_tokens"], primary["calls"]), (1000, 200, 1200, 3))
+        for key in ("fallback_1", "fallback_2"):
+            self.assertEqual(self._group(out, "today", key)["total_tokens"], 0)
+        self.assertTrue(out["complete"])
+
+    def test_failed_primary_then_fallback_each_side_counts_its_own(self):
+        db = [("2026-12-18", "big-1", True, "0", "false", False, 1, 50, 0),
+              ("2026-12-18", "small-1", False, "2", "true", False, 1, 400, 40)]
+        with tempfile.TemporaryDirectory() as tmp:
+            out = self._usage(tmp, db)
+        primary, second = self._group(out, "today", "primary"), self._group(out, "today", "fallback_2")
+        self.assertEqual((primary["calls"], primary["failed"], primary["total_tokens"], primary["fallback_calls"]), (1, 1, 50, 0))
+        self.assertEqual((second["calls"], second["failed"], second["total_tokens"], second["fallback_calls"]), (1, 0, 440, 1))
+        self.assertEqual(self._group(out, "today", "fallback_1")["calls"], 0)
+
+    def test_estimated_rows_are_flagged(self):
+        rows = [{"at": "2026-12-18T05:00:00+00:00", "model": "big-1", "status": "ok", "prompt_tokens": 90, "completion_tokens": 10,
+                 "slot": 0, "role": "primary", "via_fallback": False, "estimated": True}]
+        with tempfile.TemporaryDirectory() as tmp:
+            out = self._usage(tmp, [], rows)
+        primary = self._group(out, "today", "primary")
+        self.assertEqual((primary["estimated_calls"], primary["total_tokens"]), (1, 100))
+
+    def test_legacy_rows_are_classified_by_model_or_listed_apart(self):
+        db = [("2026-12-18", "big-1", False, None, "", False, 2, 100, 10),      # 旧记录，模型名只对上主模型
+              ("2026-12-18", "small-1", False, None, "", False, 4, 40, 4),     # 两个备用同模型：分不出第几个
+              ("2026-12-18", "mystery-9", False, None, "", False, 5, 7, 1),    # 对不上任何配置
+              ("2026-12-18", "", True, None, "", False, 6, 0, 0)]              # 错误行没有模型名
+        with tempfile.TemporaryDirectory() as tmp:
+            out = self._usage(tmp, db)
+        self.assertEqual(self._group(out, "today", "primary")["calls"], 2)
+        self.assertEqual(self._group(out, "today", "fallback_unspecified")["calls"], 4)
+        legacy = self._group(out, "today", "legacy_unclassified")
+        self.assertEqual((legacy["calls"], legacy["label"]), (11, "未归类（旧记录）"))
+        self.assertEqual(self._group(out, "today", "fallback_1")["calls"], 0)
+
+    def test_windows_use_shanghai_days(self):
+        # 2026-12-17 16:30 UTC 已经是上海 12-18 00:30：算今天；12-17 15:30 UTC 是上海 12-17 23:30：算昨天
+        rows = [{"at": "2026-12-17T16:30:00+00:00", "model": "big-1", "status": "ok", "prompt_tokens": 1, "completion_tokens": 1},
+                {"at": "2026-12-17T15:30:00+00:00", "model": "big-1", "status": "ok", "prompt_tokens": 10, "completion_tokens": 10},
+                {"at": "2026-12-10T15:30:00+00:00", "model": "big-1", "status": "ok", "prompt_tokens": 100, "completion_tokens": 100}]
+        with tempfile.TemporaryDirectory() as tmp:
+            out = self._usage(tmp, [], rows)
+        self.assertEqual(self._group(out, "today", "primary")["total_tokens"], 2)
+        self.assertEqual(self._group(out, "d7", "primary")["total_tokens"], 22)
+        self.assertEqual(self._group(out, "d14", "primary")["total_tokens"], 222)
+
+    def test_doc_page_fallback_is_listed_as_disabled_with_zero_usage(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = self._usage(tmp, [])
+        disabled = self._group(out, "today", "fallback_1")
+        self.assertEqual(disabled["status"], "disabled")
+        self.assertEqual(disabled["disabled_reason"], "已停用（地址不是接口地址）")
+        self.assertEqual(disabled["total_tokens"], 0)
+        self.assertEqual(self._group(out, "today", "fallback_2")["status"], "active")
+
+    def test_db_unreadable_marks_incomplete_but_keeps_script_side_numbers(self):
+        rows = [{"at": "2026-12-18T05:00:00+00:00", "model": "big-1", "status": "ok", "prompt_tokens": 5, "completion_tokens": 5}]
+        with tempfile.TemporaryDirectory() as tmp:
+            out = self._usage(tmp, [], rows, fail=True)
+        self.assertTrue(out["available"])
+        self.assertFalse(out["complete"])
+        self.assertFalse(out["sources"]["db"]["available"])
+        self.assertEqual(self._group(out, "today", "primary")["total_tokens"], 10)
+
+    def test_wrong_database_is_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = self._usage(tmp, [("2026-12-18", "big-1", False, "0", "false", False, 1, 1, 1)], database="other_db")
+        self.assertFalse(out["sources"]["db"]["available"])
+        self.assertEqual(self._group(out, "today", "primary")["total_tokens"], 0)
+
+    def test_budget_projection_carries_usage_and_stays_inside_size_cap(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self._root(tmp, rows=[{"at": "2026-12-18T05:00:00+00:00", "model": "big-1", "status": "ok", "prompt_tokens": 1, "completion_tokens": 1}], env=False)
+            out = ep7.budget_projection(root)
+        self.assertIn("member_usage", out)
+        self.assertLessEqual(ep7._size(ep7.cap(dict(out))), ep7.MAX_BYTES)
+
+    def test_unknown_model_name_label_is_not_a_bare_unknown(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self._root(tmp, rows=[{"at": "2026-12-18T05:00:00+00:00", "status": "error"}], env=False)
+            out = ep7.budget_projection(root)
+        self.assertNotIn("unknown", out["by_model"])
+
+
 class VersionProjectionTests(unittest.TestCase):
     def _run(self, version, manifest):
         with tempfile.TemporaryDirectory() as root:

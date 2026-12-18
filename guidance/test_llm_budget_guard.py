@@ -164,3 +164,65 @@ def test_failed_call_is_never_estimated(tmp_path):
     guard.record_usage("s", None, None, status="error", path=log, prompt_chars=900, completion_chars=900)
     row = json.loads(log.read_text().splitlines()[0])
     assert row["total_tokens"] == 0 and "estimated" not in row
+
+
+def _chain_settings(tmp_path):
+    settings = tmp_path / "runtime-settings.json"
+    settings.write_text(json.dumps({"providers": {
+        "primary": {"name": "main-co", "base_url": "https://api.example.test/v1", "model": "big-1", "api_key": "secret-1"},
+        "fallbacks": [{"name": "alt-a", "base_url": "https://alt.example.test/v1/", "model": "small-1", "api_key": "secret-2"}]}}))
+    return settings
+
+
+def test_usage_row_names_the_chain_member_the_call_was_addressed_to(tmp_path, monkeypatch):
+    import urllib.request
+    monkeypatch.setattr(guard, "STATE_ROOT", tmp_path)
+    (tmp_path / "config").mkdir()
+    (tmp_path / "config" / "runtime-settings.json").write_text(_chain_settings(tmp_path).read_text())
+    guard._tier_cache.update(at=guard.time.monotonic(), tier="ok")
+    log = tmp_path / "usage.jsonl"
+
+    def ask(base, model, body):
+        request = urllib.request.Request(guard.chat_completions_url(base), data=json.dumps({"model": model}).encode())
+        with guard.call_model(request, timeout=5, caller="member_test", priority="foreground", path=log,
+                              opener=lambda r, timeout: FakeResponse(body)) as response:
+            response.read()
+
+    ask("https://api.example.test/v1", "big-1", {"model": "big-1", "usage": {"prompt_tokens": 7, "completion_tokens": 3}})
+    ask("https://alt.example.test/v1", "small-1", {"model": "small-1", "usage": {"prompt_tokens": 5, "completion_tokens": 1}})
+    ask("https://elsewhere.example.test/v1", "judge-9", {"model": "judge-9", "usage": {"prompt_tokens": 2, "completion_tokens": 2}})
+    rows = [json.loads(line) for line in log.read_text().splitlines()]
+    assert [(r["role"], r["slot"], r["via_fallback"], r["provider"]) for r in rows] == [
+        ("primary", 0, False, "main-co"), ("fallback", 1, True, "alt-a"), ("other", None, False, "elsewhere.example.test")]
+    assert "secret" not in log.read_text()
+
+
+def test_failed_call_still_says_which_model_was_asked_for(tmp_path, monkeypatch):
+    import urllib.request
+    monkeypatch.setattr(guard, "STATE_ROOT", tmp_path)
+    log = tmp_path / "usage.jsonl"
+    request = urllib.request.Request("https://api.example.test/v1/chat/completions", data=json.dumps({"model": "big-1"}).encode())
+
+    def boom(r, timeout):
+        raise OSError("down")
+
+    with pytest.raises(OSError):
+        guard.call_model(request, timeout=5, caller="member_test", priority="foreground", path=log, opener=boom)
+    row = json.loads(log.read_text().splitlines()[0])
+    assert row["status"] == "error" and row["model"] == "big-1" and row["total_tokens"] == 0
+
+
+def test_answer_without_model_name_falls_back_to_the_requested_model(tmp_path):
+    import urllib.request
+    guard._tier_cache.update(at=guard.time.monotonic(), tier="ok")
+    log = tmp_path / "usage.jsonl"
+    request = urllib.request.Request("https://api.example.test/v1/chat/completions", data=json.dumps({"model": "big-1"}).encode())
+    with guard.call_model(request, timeout=5, caller="member_test", priority="foreground", path=log,
+                          opener=lambda r, timeout: FakeResponse({"usage": {"prompt_tokens": 1, "completion_tokens": 1}})) as response:
+        response.read()
+    assert json.loads(log.read_text().splitlines()[0])["model"] == "big-1"
+
+
+def test_unreadable_settings_leave_the_row_usable(tmp_path, monkeypatch):
+    monkeypatch.setattr(guard, "STATE_ROOT", tmp_path / "nowhere")
+    assert guard.identify_member("https://x.example.test/v1", "m")["role"] == "other"

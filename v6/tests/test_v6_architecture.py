@@ -412,3 +412,31 @@ def test_autostart_renders_for_macos_windows_and_linux(tmp_path):
     for os_name in ("Darwin", "Windows", "Linux"):
         res = install_autostart(tmp_path / "code", tmp_path / "data", system=os_name, dry_run=True)
         assert res["status"] == "ok" and res["autostart_enabled"] is True and len(res["services"]) == 2
+
+
+def test_model_router_telemetry_names_the_chain_member_and_marks_fallbacks(tmp_path):
+    def opener(req, timeout=10):
+        if "primary.invalid" in req.full_url:
+            raise urllib.error.HTTPError(req.full_url, 500, "boom", {}, None)
+        body = json.loads(req.data.decode("utf-8"))
+        usage = {"prompt_tokens": 12, "completion_tokens": 6} if body["model"] == "m-fallback" else {}
+        return io.BytesIO(json.dumps({"choices": [], "usage": usage}).encode())
+
+    router = ModelRouter(
+        {"default": [ProviderEndpoint("primary", "https://primary.invalid/v1", "k1", "m-primary"),
+                     ProviderEndpoint("fallback", "https://fallback.invalid/v1", "k2", "m-fallback"),
+                     ProviderEndpoint("second", "https://second.invalid/v1", "k3", "m-second")]},
+        telemetry_path=tmp_path / "telemetry.jsonl", opener=opener)
+    router.chat_completions({"messages": [{"role": "user", "content": "hi"}]})
+    rows = [json.loads(line) for line in (tmp_path / "telemetry.jsonl").read_text().splitlines()]
+    failed, served = rows
+    assert (failed["provider"], failed["role"], failed["slot"], failed["via_fallback"]) == ("primary", "primary", 0, False)
+    assert (served["provider"], served["role"], served["slot"], served["via_fallback"]) == ("fallback", "fallback", 1, True)
+    assert (served["prompt_tokens"], served["completion_tokens"]) == (12, 6) and "estimated" not in served
+
+    # a fallback answer without usage is counted by characters and marked as an estimate
+    router2 = ModelRouter({"default": [ProviderEndpoint("only", "https://only.invalid/v1", "k", "m-second")]},
+                          telemetry_path=tmp_path / "t2.jsonl", opener=opener)
+    router2.chat_completions({"messages": [{"role": "user", "content": "hi"}]})
+    row = json.loads((tmp_path / "t2.jsonl").read_text().splitlines()[0])
+    assert row["estimated"] is True and row["prompt_tokens"] > 0 and row["role"] == "primary"

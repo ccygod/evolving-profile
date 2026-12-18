@@ -12,7 +12,7 @@ ever paused. Every such call now goes through :func:`call_model`, which in this 
 3. lets a background call give way while a foreground call is in flight or was just rate limited,
 4. sends the request, retrying 429 / 5xx / timeouts with ``Retry-After`` or exponential backoff
    plus jitter (background only, see ``backoff_delay``),
-5. records caller, priority and token usage in a local log that the API adds to the same daily total.
+5. records caller, priority, token usage and which configured provider (primary / which fallback) the call went to in a local log that the API adds to the same daily total.
 
 ``caller`` (who is calling) and ``priority`` ("foreground" or "background") are required.
 ``chat_completions_url`` builds the endpoint address so that no other file has to spell it out;
@@ -29,6 +29,7 @@ import socket
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
@@ -126,11 +127,93 @@ def normalize_usage(usage: dict | None, *, prompt_chars: int = 0, completion_cha
     return {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0, "estimated": False}
 
 
+# ---------------------------------------------------------------- which configured member answered
+# Each usage row says which entry of the provider chain (settings ``providers``: primary, then the
+# fallbacks in order) the request was addressed to. The match is on endpoint address and model; a call
+# to something outside the chain (a scenario-specific model, a review endpoint) is role "other".
+ROLE_PRIMARY, ROLE_FALLBACK, ROLE_OTHER = "primary", "fallback", "other"
+_providers_cache: dict = {"path": None, "mtime": None, "chain": []}
+
+
+def _norm_base(url) -> str:
+    text = str(url or "").strip().split("?", 1)[0].rstrip("/")
+    for tail in ("/chat/completions", "/completions"):
+        if text.endswith(tail):
+            text = text[: -len(tail)].rstrip("/")
+    return text.lower()
+
+
+def provider_chain(path: Path | None = None) -> list[dict]:
+    """The configured chain as ``[{slot, name, base_url, model}]`` (slot 0 = primary). Never raises.
+
+    Secrets are not kept: only name, address and model leave the settings file."""
+    target = path or (STATE_ROOT / "config" / "runtime-settings.json")
+    try:
+        mtime = target.stat().st_mtime
+    except OSError:
+        return []
+    with _lock:
+        if _providers_cache["path"] == str(target) and _providers_cache["mtime"] == mtime:
+            return list(_providers_cache["chain"])
+    chain: list[dict] = []
+    try:
+        providers = (json.loads(target.read_text(encoding="utf-8")) or {}).get("providers") or {}
+        entries = [providers.get("primary")] + list(providers.get("fallbacks") or [])
+        for slot, entry in enumerate(entries):
+            if isinstance(entry, dict) and entry.get("model") and entry.get("base_url"):
+                chain.append({"slot": slot, "name": str(entry.get("name") or "").strip() or None,
+                              "base_url": str(entry["base_url"]), "model": str(entry["model"])})
+    except Exception:
+        chain = []
+    with _lock:
+        _providers_cache.update(path=str(target), mtime=mtime, chain=chain)
+    return list(chain)
+
+
+def identify_member(url, model, *, chain: list[dict] | None = None) -> dict:
+    """``{provider, slot, role, via_fallback}`` for a request addressed to ``url`` with ``model``."""
+    base = _norm_base(url)
+    model = str(model or "")
+    members = provider_chain() if chain is None else chain
+    for member in members:
+        if _norm_base(member["base_url"]) == base and member["model"] == model:
+            slot = member["slot"]
+            return {"provider": member["name"] or f"slot-{slot}", "slot": slot,
+                    "role": ROLE_PRIMARY if slot == 0 else ROLE_FALLBACK, "via_fallback": slot > 0}
+    host = ""
+    try:
+        host = urllib.parse.urlsplit(str(url or "")).hostname or ""
+    except ValueError:
+        pass
+    return {"provider": host or None, "slot": None, "role": ROLE_OTHER, "via_fallback": False}
+
+
+def _request_identity(request) -> tuple[str, str]:
+    """(address, requested model) of an outgoing request; empty strings when it cannot be read."""
+    url = str(getattr(request, "full_url", "") or "")
+    model = ""
+    body = getattr(request, "data", None)
+    if isinstance(body, (bytes, bytearray, str)):
+        try:
+            value = json.loads(body)
+            if isinstance(value, dict):
+                model = str(value.get("model") or "")
+        except Exception:
+            pass
+    return url, model
+
+
 def record_usage(scope: str, model: str | None, usage: dict | None, *, status: str = "ok", path: Path | None = None,
-                 priority: str | None = None, prompt_chars: int = 0, completion_chars: int = 0) -> None:
+                 priority: str | None = None, prompt_chars: int = 0, completion_chars: int = 0,
+                 request_url: str | None = None, requested_model: str | None = None,
+                 via_fallback: bool | None = None) -> None:
     """Append one call to the usage log. Never raises: accounting must not break the work it measures.
 
-    Failed calls (``status != "ok"``) are never estimated: nothing was returned to count."""
+    Failed calls (``status != "ok"``) are never estimated: nothing was returned to count.
+
+    Besides tokens the row says which chain member the call was addressed to (``provider``, ``slot``,
+    ``role`` primary / fallback / other, ``via_fallback``). ``model`` is the model that answered; when
+    the answer carries none (failed calls, endpoints that leave it out) it is the model that was asked for."""
     counts = normalize_usage(usage, prompt_chars=prompt_chars if status == "ok" else 0,
                              completion_chars=completion_chars if status == "ok" else 0)
     row = {
@@ -141,6 +224,16 @@ def record_usage(scope: str, model: str | None, usage: dict | None, *, status: s
     }
     if counts["estimated"]:
         row["estimated"] = True
+    if not row["model"] and requested_model:
+        row["model"] = requested_model
+    elif requested_model and row["model"] != requested_model:
+        row["requested_model"] = requested_model
+    if request_url or requested_model:
+        member = identify_member(request_url, requested_model or row["model"])
+        if via_fallback is not None:
+            member["via_fallback"] = bool(via_fallback)
+        row.update(provider=member["provider"], slot=member["slot"], role=member["role"],
+                   via_fallback=member["via_fallback"])
     line = json.dumps(row, ensure_ascii=False, separators=(",", ":")) + "\n"
     target = path or USAGE_LOG
     try:
@@ -181,10 +274,12 @@ def _request_chars(request) -> int:
 class _MeteredResponse:
     """Wraps an HTTP response so the first read of its JSON body is recorded as usage."""
 
-    def __init__(self, response, scope: str, path: Path | None, priority: str | None = None, prompt_chars: int = 0):
+    def __init__(self, response, scope: str, path: Path | None, priority: str | None = None, prompt_chars: int = 0,
+                 identity: tuple[str, str] = ("", "")):
         self._response, self._scope, self._path, self._recorded = response, scope, path, False
         self._priority = priority
         self._prompt_chars = prompt_chars
+        self._identity = identity
 
     def read(self, *args):
         data = self._response.read(*args)
@@ -197,7 +292,8 @@ class _MeteredResponse:
             except Exception:
                 pass
             record_usage(self._scope, model, usage, path=self._path, priority=self._priority,
-                         prompt_chars=self._prompt_chars, completion_chars=len(data) if isinstance(data, (bytes, str)) else 0)
+                         prompt_chars=self._prompt_chars, completion_chars=len(data) if isinstance(data, (bytes, str)) else 0,
+                         request_url=self._identity[0], requested_model=self._identity[1])
         return data
 
     def __enter__(self):
@@ -328,6 +424,7 @@ def call_model(request, timeout=None, *, caller: str, priority: str, path: Path 
     background = priority == BACKGROUND
     attempts = max(1, int(max_attempts if max_attempts is not None else (MAX_ATTEMPTS if background else 1)))
     send = opener or urllib.request.urlopen
+    identity = _request_identity(request)
     attempt = 0
     while True:
         attempt += 1
@@ -338,7 +435,8 @@ def call_model(request, timeout=None, *, caller: str, priority: str, path: Path 
         try:
             response = send(request, timeout=timeout)
         except Exception as error:
-            record_usage(caller, None, None, status="error", path=path, priority=priority)
+            record_usage(caller, None, None, status="error", path=path, priority=priority,
+                         request_url=identity[0], requested_model=identity[1])
             retriable = is_retriable(error, retry_timeouts=retry_timeouts)
             if not background and is_retriable(error):
                 _mark_foreground("limited", clock)
@@ -352,7 +450,7 @@ def call_model(request, timeout=None, *, caller: str, priority: str, path: Path 
                     marker.unlink()
                 except OSError:
                     pass
-        return _MeteredResponse(response, caller, path, priority, _request_chars(request))
+        return _MeteredResponse(response, caller, path, priority, _request_chars(request), identity)
 
 
 def guarded_urlopen(request, timeout=None, *, scope: str = "direct", background: bool = True,
