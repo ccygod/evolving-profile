@@ -99,6 +99,8 @@ def main(argv=None):
             p.add_argument("--json", action="store_true", help="把完整结果打印为 JSON")
             p.add_argument("--inventory-reconcile", choices=("on", "off"), default=None,
                            help="盘点题的 research 是否走枚举加对账（设置 EP_RESEARCH_INVENTORY_RECONCILE）；缺省按模块默认值")
+            p.add_argument("--query-rewrite", choices=("on", "off"), default=None,
+                           help="主动检索是否选入 API 的查询改写（设置 EP_RECALL_ALLOW_QUERY_REWRITE）；缺省 on，与线上主动检索一致")
             p.add_argument("--via", choices=("direct", "ep_find"), default="direct",
                            help="direct：按题库 tool 字段直调旧工具（默认）；ep_find：只把问题交给四入口 ep_find")
         if name == "compare":
@@ -113,6 +115,9 @@ def main(argv=None):
         print(json.dumps(out, ensure_ascii=False, indent=1))
         return 2 if out["decision"] == "fail" else 0
 
+    if getattr(args, "query_rewrite", None):
+        import os
+        os.environ["EP_RECALL_ALLOW_QUERY_REWRITE"] = "1" if args.query_rewrite == "on" else "0"
     if getattr(args, "inventory_reconcile", None):
         import os
         os.environ["EP_RESEARCH_INVENTORY_RECONCILE"] = "1" if args.inventory_reconcile == "on" else "0"
