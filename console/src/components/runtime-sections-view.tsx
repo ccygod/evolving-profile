@@ -574,6 +574,18 @@ function NumberField({
     </label>
   );
 }
+/**
+ * 档案列表里的状态要和"当前生效的那一条"对得上：文件里存的 status 是历史快照
+ * （例如当前正在用的档案被标成 archived_configured），所以当前档案一律显示"当前使用"。
+ */
+export function profileStatusLabel(profile: any, current: any, locale: string) {
+  const zh = locale.startsWith("zh");
+  if (modelIdentityMatches(profile, current) && profile?.profile_id === current?.profile_id)
+    return current?.enabled === false ? (zh ? "当前档案（未启用）" : "Current profile (disabled)") : (zh ? "当前使用" : "In use");
+  const status = profile?.status || "configured";
+  if (status === "archived_configured" || status === "configured") return zh ? "备选档案" : "Alternate profile";
+  return enumUiText(status);
+}
 function RetrievalModelsPanel({ state, setState }: any) {
   const jevText = useTranslations("jevConnection");
   const actionText = useTranslations("actionFeedback");
@@ -748,7 +760,7 @@ function RetrievalModelsPanel({ state, setState }: any) {
                     <div className="min-w-0">
                       <div className="truncate font-mono">{profile.profile_id}</div>
                       <div className="truncate text-muted-foreground">
-                        {profile.model} · {enumUiText(profile.status || "configured")}
+                        {profile.model} · {profileStatusLabel(profile, models[kind], locale)}
                       </div>
                     </div>
                     <div className="flex shrink-0 gap-1">
