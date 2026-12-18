@@ -1,3 +1,6 @@
+"""覆盖意图（lib/coverage_intent）：时间窗解析、盘点与定位问法识别、穷举指令。
+
+夹具是虚构问法或对真实问法句式的虚构改写（保留触发分支的句式特征），不含任何真实提问原文。"""
 import datetime as dt
 import unittest
 
@@ -44,7 +47,7 @@ class CoverageIntentTest(unittest.TestCase):
 
     def test_instruction_requests_large_pages(self):
         # Regression: page size defaulted to 10, so a month inventory took 400+ calls.
-        for text in ("从11月1号到现在所有做的事情，梳理一下", "之前涉及教师培训大纲是哪个对话来着"):
+        for text in ("从11月1号到现在所有做的事情，梳理一下", "之前涉及园艺课程提纲是哪个对话来着"):
             out = instruction(detect(text, NOW))
             self.assertIn('"limit": 200', out, text)
             self.assertIn('"max_output_chars": 60000', out, text)
@@ -53,17 +56,17 @@ class CoverageIntentTest(unittest.TestCase):
         self.assertIn('"end_date": "2026-11-21"', out)
 
     def test_detect_routes_inventory_and_windows(self):
-        self.assertIsNotNone(detect("最新给我梳理 1 个月的工作情况", NOW))
-        self.assertIsNotNone(detect("具身智能做过哪些工作，全部列出", NOW))
+        self.assertIsNotNone(detect("麻烦梳理 1 个月来的工作情况", NOW))
+        self.assertIsNotNone(detect("虚构课题甲做过哪些工作，全部列出", NOW))
         self.assertIsNotNone(detect("上周和客户聊了哪些", NOW))
 
     def test_locator_questions_route_to_session_inventory(self):
-        for text in ("之前涉及教师培训大纲是哪个对话来着", "用EP快速找一下之前做的教师和学生培训的大纲放哪了",
+        for text in ("之前涉及园艺课程提纲是哪个对话来着", "用EP快速找一下之前写的园艺和插花课程的提纲放哪了",
                      "上次那个报价表放在哪了", "我们什么时候聊过 GB10 的采购"):
             c = detect(text, NOW)
             self.assertIsNotNone(c, text)
             self.assertTrue(c["locator"], text)
-        text = instruction(detect("之前涉及教师培训大纲是哪个对话来着", NOW))
+        text = instruction(detect("之前涉及园艺课程提纲是哪个对话来着", NOW))
         self.assertIn('"group_by": "session"', text)
         self.assertIn("不要只给语义最相近的一个", text)
 
