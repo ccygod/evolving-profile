@@ -144,14 +144,14 @@ _CACHE: dict[str, tuple[float, dict]] = {}
 _LOCK = threading.Lock()
 
 
-def cached(key: str, builder, ttl: float = CACHE_TTL) -> dict:
+def cached(key: str, builder, ttl: float = CACHE_TTL, limit: int | None = None) -> dict:
     now = time.monotonic()
     with _LOCK:
         hit = _CACHE.get(key)
         if hit and now - hit[0] < ttl:
             return hit[1]
     try:
-        value = cap(builder())
+        value = cap(builder(), limit)
     except Exception as error:  # 投影永远不让状态服务返回 500
         value = unavailable(f"{type(error).__name__}: {str(error)[:200]}")
     with _LOCK:
@@ -1618,7 +1618,7 @@ ROUTES = {
     "/api/ep7/episodes": lambda: cached("episodes", episode_projection, 120),
     "/api/ep7/budget": lambda: cached("budget", budget_projection),
     "/api/ep7/utility": lambda: cached("utility", utility_projection, 60),
-    "/api/ep7/switches": lambda: cached("switches", switches_projection, 60),
+    "/api/ep7/switches": lambda: cached("switches", switches_projection, 60, limit=MAX_BYTES * 6),  # 开关表要给全：一行一个开关，截掉一半会让界面漏开关
     "/api/ep7/handoff": lambda: cached("handoff", handoff_projection, 60),
     "/api/ep7/corrections": lambda: cached("corrections", corrections_projection, 120),
     "/api/ep7/process-journal": lambda: cached("process_journal", process_journal_projection, 30),
