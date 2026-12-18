@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import logging
 import uuid
 from collections.abc import Callable, Iterable
@@ -89,6 +90,11 @@ _request_ctx: ContextVar[dict[str, Any] | None] = ContextVar("hindsight_llm_requ
 # engine code around a specific LLM call; merged into the row's metadata on top
 # of the operation-level LLMTraceContext.metadata.
 _call_metadata_ctx: ContextVar[dict[str, Any] | None] = ContextVar("hindsight_llm_call_metadata_ctx", default=None)
+# Which entry of the provider chain is serving the current call (set by MultiLLMProvider around each
+# member attempt): ``{"slot": 0, "role": "primary"|"fallback", "via_fallback": bool}``.
+_member_ctx: ContextVar[dict[str, Any] | None] = ContextVar("ep_llm_member_ctx", default=None)
+ENV_ESTIMATE_MISSING_USAGE = "EVOLVING_PROFILE_API_LLM_ESTIMATE_MISSING_USAGE"  # default on; 0/false/off/no turns estimating off
+_CHARS_PER_TOKEN = 3  # same rough figure the guidance entry uses when a response carries no usage
 
 
 @dataclass
@@ -175,6 +181,38 @@ def reset_call_metadata(token: Token) -> None:
 def current_call_metadata() -> dict[str, Any] | None:
     """Return the active call's caller metadata, or None."""
     return _call_metadata_ctx.get()
+
+
+def set_member_context(slot: int, *, via_fallback: bool) -> Token:
+    """Bind the chain member serving the current call. Slot 0 is the primary, higher slots are fallbacks."""
+    return _member_ctx.set({"slot": int(slot), "role": "primary" if slot == 0 else "fallback", "via_fallback": bool(via_fallback)})
+
+
+def reset_member_context(token: Token) -> None:
+    _member_ctx.reset(token)
+
+
+def current_member_context() -> dict[str, Any] | None:
+    return _member_ctx.get()
+
+
+def estimate_missing_usage_enabled() -> bool:
+    return os.environ.get(ENV_ESTIMATE_MISSING_USAGE, "1").strip().lower() not in {"0", "false", "off", "no"}
+
+
+def estimate_usage(messages: Any, response: Any) -> tuple[int, int]:
+    """(input, output) tokens estimated from character counts, for responses that report no usage."""
+    def chars(value: Any) -> int:
+        if value is None:
+            return 0
+        if isinstance(value, str):
+            return len(value)
+        try:
+            return len(json.dumps(value, ensure_ascii=False, default=str))
+        except Exception:
+            return len(str(value))
+
+    return -(-chars(messages) // _CHARS_PER_TOKEN), -(-chars(response) // _CHARS_PER_TOKEN)
 
 
 def current_trace_context() -> LLMTraceContext | None:
@@ -458,6 +496,18 @@ class LLMTraceRecorder:
 
         for _k, _v in metadata_patch().items():
             metadata.setdefault(_k, _v)
+        # Which chain member answered (primary / n-th fallback) and whether this call is a fallback
+        # after an earlier member failed; set by MultiLLMProvider, absent for a call outside a chain.
+        member = current_member_context()
+        if member:
+            metadata["member_slot"] = member["slot"]
+            metadata["member_role"] = member["role"]
+            metadata["via_fallback"] = member["via_fallback"]
+        # A success that reports no usage is counted by estimate, and says so.
+        if error is None and not (input_tokens or 0) and not (output_tokens or 0) and estimate_missing_usage_enabled():
+            input_tokens, output_tokens = estimate_usage(messages, response_content)
+            if input_tokens or output_tokens:
+                metadata["usage_estimated"] = True
 
         llm_info: dict[str, Any] = {}
         request_params = current_request_context()

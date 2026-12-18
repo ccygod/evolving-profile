@@ -56,27 +56,28 @@ def append_usage(
     status: str = "ok",
     caller: str | None = None,
     path: Path | None = None,
+    extra: dict[str, Any] | None = None,
 ) -> None:
-    """Append one call in the same line format as ``guidance/llm_budget_guard.record_usage``.
+    """Append one call in the same line format as ``guidance/llm_budget_guard.record_usage``
+    (``extra`` carries the chain-member fields: slot, role, via_fallback).
 
     For tools that run the API's model wrapper in their own process (their calls never reach
     ``llm_requests``). Never raises.
     """
-    line = json.dumps(
-        {
-            "at": datetime.now(timezone.utc).isoformat(),
-            "scope": scope,
-            "caller": caller or scope,
-            "priority": "background",
-            "model": model,
-            "status": status,
-            "prompt_tokens": int(input_tokens or 0),
-            "completion_tokens": int(output_tokens or 0),
-            "total_tokens": int(input_tokens or 0) + int(output_tokens or 0),
-        },
-        ensure_ascii=False,
-        separators=(",", ":"),
-    ) + "\n"
+    row = {
+        "at": datetime.now(timezone.utc).isoformat(),
+        "scope": scope,
+        "caller": caller or scope,
+        "priority": "background",
+        "model": model,
+        "status": status,
+        "prompt_tokens": int(input_tokens or 0),
+        "completion_tokens": int(output_tokens or 0),
+        "total_tokens": int(input_tokens or 0) + int(output_tokens or 0),
+    }
+    if extra:
+        row.update(extra)
+    line = json.dumps(row, ensure_ascii=False, separators=(",", ":")) + "\n"
     target = path or usage_log_path()
     try:
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -102,6 +103,15 @@ class OffLedgerRecorder:
     def record_llm_call(
         self, model: Any = None, scope: Any = None, input_tokens: int = 0, output_tokens: int = 0, error: Any = None, **_: Any
     ) -> None:
+        extra: dict[str, Any] = {}
+        try:
+            from .llm_trace import current_member_context
+
+            member = current_member_context()
+            if member:
+                extra = {"slot": member["slot"], "role": member["role"], "via_fallback": member["via_fallback"]}
+        except Exception:
+            pass
         self.calls += 1
         self.tokens += int(input_tokens or 0) + int(output_tokens or 0)
         append_usage(
@@ -112,4 +122,5 @@ class OffLedgerRecorder:
             status="error" if error is not None else "ok",
             caller=self.caller,
             path=self.path,
+            extra=extra or None,
         )

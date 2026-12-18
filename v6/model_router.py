@@ -71,7 +71,16 @@ class ModelRouter:
             return True
         return b.state == "half_open"
 
-    def _record_success(self, ep: ProviderEndpoint, scope: str, latency_ms: int, usage: dict) -> None:
+    def _member_fields(self, ep: ProviderEndpoint, scope: str, via_fallback: bool) -> dict[str, Any]:
+        """Where ``ep`` sits in the scope's chain: slot 0 is the primary, later slots are fallbacks."""
+        try:
+            slot = self.scopes[scope].index(ep)
+        except (KeyError, ValueError):
+            return {"slot": None, "role": "other", "via_fallback": bool(via_fallback)}
+        return {"slot": slot, "role": "primary" if slot == 0 else "fallback", "via_fallback": bool(via_fallback)}
+
+    def _record_success(self, ep: ProviderEndpoint, scope: str, latency_ms: int, usage: dict,
+                        via_fallback: bool = False, estimated: bool = False) -> None:
         with self._lock:
             b = self._breaker(ep.name)
             b.state = "closed"
@@ -81,9 +90,10 @@ class ModelRouter:
             m["calls"] += 1
             m["input_tokens"] += int(usage.get("prompt_tokens") or 0)
             m["output_tokens"] += int(usage.get("completion_tokens") or 0)
-        self._append_telemetry(scope, ep.name, ep.model, "ok", latency_ms, usage)
+        self._append_telemetry(scope, ep.name, ep.model, "ok", latency_ms, usage,
+                               extra={**self._member_fields(ep, scope, via_fallback), **({"estimated": True} if estimated else {})})
 
-    def _record_failure(self, ep: ProviderEndpoint, scope: str, code: str, latency_ms: int) -> None:
+    def _record_failure(self, ep: ProviderEndpoint, scope: str, code: str, latency_ms: int, via_fallback: bool = False) -> None:
         with self._lock:
             b = self._breaker(ep.name)
             b.consecutive_failures += 1
@@ -93,9 +103,11 @@ class ModelRouter:
                 b.opened_at = self._clock()
             m = self._metrics.setdefault(scope, {"calls": 0, "errors": 0, "input_tokens": 0, "output_tokens": 0})
             m["errors"] += 1
-        self._append_telemetry(scope, ep.name, ep.model, code, latency_ms, {})
+        self._append_telemetry(scope, ep.name, ep.model, code, latency_ms, {},
+                               extra=self._member_fields(ep, scope, via_fallback))
 
-    def _append_telemetry(self, scope: str, provider: str, model: str, status: str, latency_ms: int, usage: dict) -> None:
+    def _append_telemetry(self, scope: str, provider: str, model: str, status: str, latency_ms: int, usage: dict,
+                          extra: dict[str, Any] | None = None) -> None:
         if not self.telemetry_path:
             return
         self.telemetry_path.parent.mkdir(parents=True, exist_ok=True)
@@ -108,11 +120,13 @@ class ModelRouter:
             "latency_ms": latency_ms,
             "prompt_tokens": int(usage.get("prompt_tokens") or 0),
             "completion_tokens": int(usage.get("completion_tokens") or 0),
+            **(extra or {}),
         }
         with self.telemetry_path.open("a", encoding="utf-8") as fh:
             fh.write(json.dumps(row, ensure_ascii=False) + "\n")
 
-    def _call_one(self, ep: ProviderEndpoint, payload: dict[str, Any], scope: str) -> tuple[dict[str, Any], str]:
+    def _call_one(self, ep: ProviderEndpoint, payload: dict[str, Any], scope: str,
+                  via_fallback: bool = False) -> tuple[dict[str, Any], str]:
         req_body = {**payload, "model": ep.model}
         url = ep.base_url.rstrip("/") + "/chat/completions"
         req = urllib.request.Request(
@@ -132,15 +146,20 @@ class ModelRouter:
                 raw = resp.read()
             parsed = json.loads(raw)
             latency_ms = int((self._clock() - t0) * 1000)
-            self._record_success(ep, scope, latency_ms, parsed.get("usage") or {})
+            usage = parsed.get("usage") or {}
+            estimated = not (int(usage.get("prompt_tokens") or 0) or int(usage.get("completion_tokens") or 0))
+            if estimated:
+                # No usage in the answer: count by characters (about 3 per token) and mark the row as an estimate.
+                usage = {"prompt_tokens": -(-len(req.data or b"") // 3), "completion_tokens": -(-len(raw) // 3)}
+            self._record_success(ep, scope, latency_ms, usage, via_fallback=via_fallback, estimated=estimated)
             return parsed, ep.name
         except urllib.error.HTTPError as exc:
             code = f"http_{exc.code}"
-            self._record_failure(ep, scope, code, int((self._clock() - t0) * 1000))
+            self._record_failure(ep, scope, code, int((self._clock() - t0) * 1000), via_fallback)
             raise RuntimeError(f"{ep.name}:{code}") from exc
         except Exception as exc:
             code = type(exc).__name__
-            self._record_failure(ep, scope, code, int((self._clock() - t0) * 1000))
+            self._record_failure(ep, scope, code, int((self._clock() - t0) * 1000), via_fallback)
             raise RuntimeError(f"{ep.name}:{code}") from exc
 
     def chat_completions(self, payload: dict[str, Any], *, scope: str | None = None, mode: str | None = None) -> tuple[dict[str, Any], str]:
@@ -176,9 +195,11 @@ class ModelRouter:
             raise RuntimeError("all_providers_failed:" + ";".join(errors))
 
         errors = []
-        for ep in available:
+        for attempt, ep in enumerate(available):
             try:
-                return self._call_one(ep, payload, resolved_scope)
+                # a later chain member serving in failover mode is a fallback even when the primary was skipped (breaker open)
+                served_as_fallback = attempt > 0 or (routing_mode == "failover" and chain.index(ep) > 0)
+                return self._call_one(ep, payload, resolved_scope, via_fallback=served_as_fallback)
             except Exception as exc:
                 errors.append(str(exc))
 

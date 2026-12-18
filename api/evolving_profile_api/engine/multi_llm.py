@@ -41,6 +41,7 @@ from typing import TYPE_CHECKING, Any
 
 from ..config import LLM_STRATEGY_FAILOVER, LLMStrategyConfig
 from .llm_interface import ProviderRateLimitResetError
+from .llm_trace import reset_member_context, set_member_context
 from .llm_wrapper import LLMProvider, OutputTooLongError
 
 if TYPE_CHECKING:
@@ -617,6 +618,7 @@ class MultiLLMProvider:
                     method_name,
                 )
                 continue
+            member_token = set_member_context(idx, via_fallback=last_exc is not None)
             try:
                 out = await getattr(member, method_name)(**kwargs)
                 if position > 0 and self._breaker.success(f"{idx}"):
@@ -666,6 +668,8 @@ class MultiLLMProvider:
                     e,
                     f"; trying next member ({remaining} left)" if remaining else "; no members left",
                 )
+            finally:
+                reset_member_context(member_token)
         # All members failed; surface the last error. None means every member was skipped
         # (e.g. fallbacks over their daily budget behind a primary that is being waited on).
         if last_exc is None:
