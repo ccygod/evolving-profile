@@ -49,7 +49,7 @@ const NODES: NodeDef[] = [
   N("r-jev", "rag", "static", C[3], 590, Scale, "JEV 审查", "证据与范围", "审查证据是否站得住、范围是否匹配。", "JEV review", "evidence & scope", "Reviews whether evidence holds up and scope matches.", { h: 60, follow: "r-search" }),
   N("r-pack", "rag", "pack", C[4], 590, Package, "RAG 知识包", "外部证据", "这条路线最终交给上下文组装的内容。", "RAG knowledge pack", "external evidence", "What this route finally hands to context assembly.", { h: 60, children: ["r-search"] }),
 
-  N("kb-root", "kb", "static", C[0], 756, BookOpen, "知识库 · 挂载点", "方法论·长文·规则", "人工维护、Git 版本化的本地知识库（默认挂载 个人知识库 / AI培训资料 / comfyui 经验库）。与记忆平面隔离：不进入事实提取与偏好融合。", "Knowledge base", "methods · long-form · rules", "Hand-maintained, Git-versioned local knowledge. Isolated from the memory plane.", { h: 60 }),
+  N("kb-root", "kb", "static", C[0], 756, BookOpen, "知识库 · 挂载点", "方法论·长文·规则", "人工维护、Git 版本化的本地知识库（挂载你自己的 Markdown 知识库）。与记忆平面隔离：不进入事实提取与偏好融合。", "Knowledge base", "methods · long-form · rules", "Hand-maintained, Git-versioned local knowledge. Isolated from the memory plane.", { h: 60 }),
   N("kb-search", "kb", "tool", C[1], 722, Search, "知识检索", "kb_search", "中文整句直接检索，二字词 + 向量混合。", "Knowledge search", "kb_search", "Full Chinese sentences work: character bigrams + vectors.", { h: 52, tools: ["kb_search"] }),
   N("kb-read", "kb", "tool", C[1], 790, FileText, "全文读取", "kb_read", "按 kb_id 或路径读全文 / 指定小节。", "Full read", "kb_read", "Reads a document or section by kb_id or path.", { h: 52, tools: ["kb_read"] }),
   N("kb-fuse", "kb", "static", C[2], 722, Layers, "混合检索", "二字词 + 向量 · RRF", "词法与向量两路结果按名次融合。", "Hybrid retrieval", "bigrams + vectors · RRF", "Lexical and vector results fused by rank.", { h: 52, follow: "kb-search" }),
