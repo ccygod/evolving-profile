@@ -245,6 +245,7 @@ python3 host-adapter/mechanism-registry.py check     # 找"有开关没登记 / 
 | `EVOLVING_PROFILE_OFFLEDGER_LLM_USAGE` | `<状态根>/state/offledger-llm-usage.jsonl` | 进程外模型调用用量日志，API 会计入同一日用量 | — |
 | `EVOLVING_PROFILE_LLM_PRIORITY_DIR` | `<状态根>/state/llm-priority` | 前台调用的在飞标记目录，后台调用据此让路 | — |
 | 预算日用量档（API 设置里的 `warn_tokens`、`downgrade_tokens`、`hard_cap_tokens`） | 代码默认 800 万、1500 万、2500 万 token | 每日后台 token 护栏 | — |
+| 预算 `bypass_date`（API 设置 `daily_token_budget` 里） | 空 | 本地日期 `YYYY-MM-DD`：恰好那一天护栏不暂停也不降档后台任务，过了午夜自动失效。线上档位与上面的默认值不同时请检查它（`GET /v1/default/daily-token-budget` 显示生效的档位与 `bypass_active`） | 留空（或改成别的日期）即保持护栏开启 |
 | `EVOLVING_PROFILE_GUIDANCE_RUN_SECONDS` | 500 | guidance worker 单次运行时间预算 | — |
 | `EVOLVING_PROFILE_PUBLISH_RUN_SECONDS` | 240 | 偏好发布评审的时间预算；超时退出码 79，预算拒绝退出码 75，已付费评审都保留 | — |
 | `EVOLVING_PROFILE_GUIDANCE_KEEP_RUN_FILES` | 未设 | 设 `1` 保留 worker 运行产生的大文件（默认运行结束后清理） | — |

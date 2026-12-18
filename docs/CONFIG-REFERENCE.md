@@ -246,6 +246,7 @@ Commands: `kb-auto-reflect.py run --dry-run` (draft and review, print the patche
 | `EVOLVING_PROFILE_OFFLEDGER_LLM_USAGE` | `<state root>/state/offledger-llm-usage.jsonl` | Usage log of off-process model calls; the API adds it to the same daily total | — |
 | `EVOLVING_PROFILE_LLM_PRIORITY_DIR` | `<state root>/state/llm-priority` | Directory of in-flight foreground markers, which background calls yield to | — |
 | Daily budget tiers (API settings `warn_tokens`, `downgrade_tokens`, `hard_cap_tokens`) | code defaults 8M, 15M, 25M tokens | Daily background-token guard rails | — |
+| Daily budget `bypass_date` (API settings, `daily_token_budget`) | empty | A local date `YYYY-MM-DD`: on exactly that day the guard rails do not pause or downgrade background work; it expires by itself at midnight. Check it when the live tiers differ from the defaults above (`GET /v1/default/daily-token-budget` shows the effective tiers and `bypass_active`). | Leave empty (or set another date) to keep the guard on |
 | `EVOLVING_PROFILE_GUIDANCE_RUN_SECONDS` | 500 | Time budget of one guidance-worker run | — |
 | `EVOLVING_PROFILE_PUBLISH_RUN_SECONDS` | 240 | Time budget of the preference-publication review; timeout exits 79, a budget refusal exits 75, every paid review is kept | — |
 | `EVOLVING_PROFILE_GUIDANCE_KEEP_RUN_FILES` | unset | `1` keeps the large files a worker run produces (by default they are removed when a run ends) | — |
