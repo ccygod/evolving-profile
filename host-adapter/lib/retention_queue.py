@@ -507,6 +507,8 @@ class RetentionQueue:
                     "submitted_at": item.get("submitted_at"),
                     "reason": reason,
                     "at": _utcnow().isoformat(),
+                    **({"outage_requeues": int((item.get("retention_outage_requeue") or {}).get("count") or 0)}
+                       if item.get("retention_outage_requeue") else {}),
                 }
                 item.pop("operation_id", None)
                 item.pop("batch_id", None)
@@ -514,6 +516,59 @@ class RetentionQueue:
                 item["retention_origin_hold"] = reason
                 if reason.startswith("retention_retry_exhausted:"):
                     item["retention_retry_exhausted"] = True
+                changed += 1
+            if changed:
+                self._write(state)
+            return changed
+
+    def quarantined_operations(self):
+        """``{operation_id: {bank_id, reason, at, item_ids, outage_requeues}}`` for held groups."""
+        with self._locked():
+            state = self._read()
+        groups = {}
+        for item in state["items"]:
+            q = item.get("retention_quarantine")
+            if not isinstance(q, dict) or not q.get("operation_id"):
+                continue
+            g = groups.setdefault(q["operation_id"], {
+                "bank_id": item.get("bank_id"), "reason": q.get("reason"), "at": q.get("at"),
+                "item_ids": [], "outage_requeues": int(q.get("outage_requeues") or 0)})
+            g["item_ids"].append(item["id"])
+        return groups
+
+    def requeue_quarantined_operation(self, operation_id: str, reason: str) -> int:
+        """Bind a held group back to its own remote operation (no content is resent).
+
+        Used only for groups held after a provider outage (quota, auth, 5xx, timeout):
+        the remote operation keeps the original payload, so retrying it is the same
+        work, not a new submission. Normal reconcile then removes the rows on
+        ``completed``; a renewed failure re-enters the retry ladder. The number of such
+        requeues is kept on the rows so a group can never loop indefinitely.
+        """
+        if not operation_id:
+            return 0
+        with self._locked():
+            state = self._read()
+            changed = 0
+            for item in state["items"]:
+                q = item.get("retention_quarantine")
+                if not isinstance(q, dict) or q.get("operation_id") != operation_id:
+                    continue
+                item["operation_id"] = operation_id
+                if q.get("batch_id"):
+                    item["batch_id"] = q["batch_id"]
+                item["submitted_at"] = q.get("submitted_at") or _utcnow().isoformat().replace("+00:00", "Z")
+                item["retention_outage_requeue"] = {
+                    "operation_id": operation_id,
+                    "count": int(q.get("outage_requeues") or 0) + 1,
+                    "previous_reason": q.get("reason"),
+                    "reason": reason,
+                    "at": _utcnow().isoformat(),
+                }
+                item.pop("retention_quarantine", None)
+                item.pop("retention_retry_exhausted", None)
+                if str(item.get("retention_origin_hold", "")).startswith("retention_retry_exhausted:"):
+                    item.pop("retention_origin_hold", None)
                 changed += 1
             if changed:
                 self._write(state)
