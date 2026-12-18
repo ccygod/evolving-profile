@@ -1,0 +1,50 @@
+[
+  {
+    "lang": "zh",
+    "query": "我想把这次的经验存进知识库，怎么判断到底值不值得存？",
+    "expect": ["meta/沉淀与提炼说明书.md"],
+    "stratum": "colloquial",
+    "split": "dev",
+    "note": "起步样例：沉淀前的四问判断"
+  },
+  {
+    "lang": "zh",
+    "query": "库里已经有一篇差不多的文章了，是改那篇还是另写一篇？",
+    "expect": ["meta/沉淀与提炼说明书.md"],
+    "stratum": "colloquial",
+    "split": "dev",
+    "note": "起步样例：融合还是新建"
+  },
+  {
+    "lang": "zh",
+    "query": "规则文档怎么改才不会越改越差",
+    "expect": ["meta/防退化通则.md"],
+    "stratum": "exact",
+    "split": "dev",
+    "note": "起步样例：防退化通则的总体问法"
+  },
+  {
+    "lang": "en",
+    "query": "how do I decide whether something is worth saving to the knowledge base?",
+    "expect": ["meta/curation-guide.md"],
+    "stratum": "colloquial",
+    "split": "dev",
+    "note": "Starter sample: the four questions before capturing"
+  },
+  {
+    "lang": "en",
+    "query": "what should I do when the user corrects me or the docs contradict what I see?",
+    "expect": ["meta/curation-guide.md"],
+    "stratum": "colloquial",
+    "split": "dev",
+    "note": "Starter sample: logging friction signals with kb_note"
+  },
+  {
+    "lang": "en",
+    "query": "anti-regression rules for revising rules",
+    "expect": ["meta/anti-regression-rules.md"],
+    "stratum": "exact",
+    "split": "dev",
+    "note": "Starter sample: anti-regression rules, direct phrasing"
+  }
+]
