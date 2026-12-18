@@ -304,8 +304,8 @@ class ScenarioSourceTest(unittest.TestCase):
             self._source(root)
             source = scenario_source.read_session_source(THREAD_ID, root, max_chars=1000)
         roles = ["user", "assistant", "user", "assistant", "user"]
-        texts = ["这5天给哪些客户做方案", "助手说做了三个方案", "我跟云深处有什么关系",
-                 "助手说是项目合作关系", "某市工业大学和具身智能有什么关联"]
+        texts = ["这三天给哪几家客户出过报价", "助手说做了三个方案", "我跟蓝岭公司有什么关系",
+                 "助手说是项目合作关系", "某市理工学院和智能巡检有什么联系"]
         source["messages"] = [{**source["messages"][0], "role": role, "text": value,
                                "evidence_id": f"id{i}", "model_ref": f"m{i + 1}"}
                               for i, (role, value) in enumerate(zip(roles, texts))]
@@ -316,9 +316,9 @@ class ScenarioSourceTest(unittest.TestCase):
             for i, (role, value) in enumerate(zip(roles, texts))]}
         draft = scenario_model.validate_session_state(source, result, model="test-model")
         compact = draft["summaries"]["compact"]
-        self.assertIn("这5天给哪些客户做方案", compact)
-        self.assertIn("我跟云深处有什么关系", compact)
-        self.assertIn("某市工业大学和具身智能有什么关联", compact)
+        self.assertIn("这三天给哪几家客户出过报价", compact)
+        self.assertIn("我跟蓝岭公司有什么关系", compact)
+        self.assertIn("某市理工学院和智能巡检有什么联系", compact)
         self.assertNotIn("助手说是项目合作关系", compact)
         self.assertIn("助手报告", draft["summaries"]["standard"])
 

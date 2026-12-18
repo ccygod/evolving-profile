@@ -130,7 +130,7 @@ class GuidanceEntryRequestTest(unittest.TestCase):
     def test_short_recheck_inherits_bounded_active_context(self):
         request = build_request(
             {"memory_full_prompt": "前一项活动任务：检查 Evolving Profile 的链路与视觉验收。"},
-            "再检查下还有什么问题呗",
+            "再核对下还有没有遗漏呗",
             "entry:test",
         )
 

@@ -85,9 +85,9 @@ class EvolutionRecallPlanningTests(unittest.TestCase):
     def test_procedure_diagnosis_does_not_become_system_taxonomy_from_locate_word(self):
         """A process question mentioning ``定位`` must not require aliases."""
         prompt = (
-            "请总结一次 Hindsight 真实召回/注入问题的完整处理流程："
-            "如何发现、如何定位是召回还是准入还是投递、如何修复、"
-            "如何做同题复测和相邻变体复测，以及失败时如何回退。"
+            "请梳理一次 Hindsight 实际检索/注入故障的完整排查流程："
+            "怎样发现、怎样定位问题出在召回还是准入还是投递、怎样修复、"
+            "怎样做原题复测和相近变体复测，以及失败时怎样回退。"
         )
         self.assertNotIn("system_map", controller.detect_shapes(prompt))
         self.assertTrue(controller.comprehensive_procedure_requested(prompt, controller.detect_shapes(prompt)))
@@ -95,9 +95,9 @@ class EvolutionRecallPlanningTests(unittest.TestCase):
     def test_procedure_audit_does_not_require_alias_relations(self):
         """Contextual audit forcing keeps audit slots but not unrelated aliases."""
         prompt = (
-            "请总结一次 Hindsight 真实召回/注入问题的完整处理流程："
-            "如何发现、如何定位是召回还是准入还是投递、如何修复、"
-            "如何做同题复测和相邻变体复测，以及失败时如何回退。"
+            "请梳理一次 Hindsight 实际检索/注入故障的完整排查流程："
+            "怎样发现、怎样定位问题出在召回还是准入还是投递、怎样修复、"
+            "怎样做原题复测和相近变体复测，以及失败时怎样回退。"
         )
         plan = controller.build_plan(
             prompt,
@@ -484,8 +484,8 @@ class EvolutionRecallPlanningTests(unittest.TestCase):
     def test_origin_to_present_evolution_with_current_state_keeps_bank_history(self):
         """Generic '关键版本/当前状态' wording is not live-authority-only."""
         prompt = (
-            "从 Hindsight 官方下载安装到当前定制 Agent Memory OS，架构经历了哪些阶段变化？"
-            "请说明关键版本、转折、失败边界和当前状态。请只做文字回答。"
+            "从 Hindsight 官方版本安装到当前改造后的 Memory OS，架构经历了哪些阶段演变？"
+            "请讲清重要版本、转折点、失败边界和当前状态。只需文字回答。"
         )
         self.assertTrue(requires_historical_bank_recall(prompt))
         self.assertFalse(is_current_version_query(prompt))
@@ -540,7 +540,7 @@ class EvolutionRecallPlanningTests(unittest.TestCase):
                 {"role": "user", "content": "当前版本加入图谱/星座和 Claim Bundle，需以最新运行状态为准。"},
                 {"role": "user", "content": "Full Prompt 驱动的 Hindsight 记忆链路。"},
             ],
-            "current_user_message": "那当前到底采用哪个版本？",
+            "current_user_message": "那现在到底用的是哪个版本？",
         }
         self.assertTrue(is_current_version_query("当前系统到底采用哪个版本？", contextual_intent=intent))
         self.assertTrue(is_current_runtime_query("当前系统到底采用哪个版本？", contextual_intent=intent))
@@ -551,9 +551,9 @@ class EvolutionRecallPlanningTests(unittest.TestCase):
     def test_long_term_migration_scope_overrides_current_status_words(self):
         """A handoff question must query durable history before live status."""
         prompt = (
-            "小黛之前做过 Codex 文件夹迁移任务。请仅基于长期记忆回答："
-            "具体迁移了什么、当前接管时要核对哪些状态、验证与回退要求是什么？"
-            "请区分已完成事实、待验证事项和计划。"
+            "小林此前负责过一次 Codex 文件夹迁移任务。请只依据长期记忆作答："
+            "具体迁了哪些东西、现在接手时要核对哪些状态、验证与回退要求有哪些？"
+            "请把已完成的事实、待验证的事项和计划分开说。"
         )
         self.assertTrue(requires_historical_bank_recall(prompt))
         self.assertFalse(is_current_runtime_query(prompt))
@@ -561,9 +561,9 @@ class EvolutionRecallPlanningTests(unittest.TestCase):
     def test_historical_scope_blocks_stale_hook_authority_only_header(self):
         """A stale Hook authority hint cannot turn history recall into zero queries."""
         prompt = (
-            "小黛之前做过 Codex 文件夹迁移任务。请仅基于长期记忆回答："
-            "具体迁移了什么、当前接管时要核对哪些状态、验证与回退要求是什么？"
-            "请区分已完成事实、待验证事项和计划。"
+            "小林此前负责过一次 Codex 文件夹迁移任务。请只依据长期记忆作答："
+            "具体迁了哪些东西、现在接手时要核对哪些状态、验证与回退要求有哪些？"
+            "请把已完成的事实、待验证的事项和计划分开说。"
         )
         service = controller.MemoryQueryController.__new__(controller.MemoryQueryController)
         service.config = {}
@@ -591,9 +591,9 @@ class EvolutionRecallPlanningTests(unittest.TestCase):
     def test_version_retention_explanation_keeps_bank_history(self):
         """Version lineage/rollback guidance must not become authority-only."""
         prompt = (
-            "请解释为什么同一功能的不同时间版本不能简单去重成一条，"
-            "以及什么时候应保留旧版本、失败版本和回退版本；"
-            "请用 Hindsight 召回/注入的实际场景说明。"
+            "请说明为何同一功能在不同时间的版本不能被简单合并成一条，"
+            "以及何时应当保留旧版本、失败版本和回退版本；"
+            "请结合 Hindsight 召回/注入的具体场景。"
         )
         self.assertTrue(requires_historical_bank_recall(prompt))
         self.assertFalse(is_current_runtime_query(prompt))
@@ -602,9 +602,9 @@ class EvolutionRecallPlanningTests(unittest.TestCase):
     def test_version_retention_family_admits_historical_lifecycle_evidence(self):
         """Version-lineage evidence is admitted without a project-name allowlist."""
         prompt = (
-            "请解释为什么同一功能的不同时间版本不能简单去重成一条，"
-            "以及什么时候应保留旧版本、失败版本和回退版本；"
-            "请用 Hindsight 召回/注入的实际场景说明。"
+            "请说明为何同一功能在不同时间的版本不能被简单合并成一条，"
+            "以及何时应当保留旧版本、失败版本和回退版本；"
+            "请结合 Hindsight 召回/注入的具体场景。"
         )
         item = {
             "type": "experience",
@@ -621,8 +621,8 @@ class EvolutionRecallPlanningTests(unittest.TestCase):
     def test_generic_version_note_is_not_admitted_by_lineage_family(self):
         """A bare release note must not pass merely because it says Hindsight."""
         prompt = (
-            "请解释为什么同一功能的不同时间版本不能简单去重成一条，"
-            "以及什么时候应保留旧版本、失败版本和回退版本。"
+            "请说明为何同一功能在不同时间的版本不能被简单合并成一条，"
+            "以及何时应当保留旧版本、失败版本和回退版本。"
         )
         item = {"type": "world", "text": "Hindsight 的版本更新记录。"}
         decision = admission_decision(prompt, item, deep=True)
@@ -753,8 +753,8 @@ class EvolutionRecallPlanningTests(unittest.TestCase):
     def test_continuation_policy_skips_second_semantic_planner(self):
         """The deterministic long-context route must not pay a second Qwen hop."""
         query = (
-            "在长任务中，用户说“继续、不要停、把新的补上”时，为什么不能只读取最近三轮？"
-            "请说明应如何使用远距离上下文、活动任务证据和 Full Prompt，同时避免把普通续写误判成同一任务。"
+            "做长任务时，用户说“接着做、别停、把新的也补上”时，为什么不能只看最近三轮？"
+            "请说明怎样运用远距离上下文、活动任务证据和 Full Prompt，同时避免把一般的接续误认为同一个任务。"
         )
         decision = controller.semantic_planner_needed(query)
         self.assertFalse(decision["needed"])
@@ -763,8 +763,8 @@ class EvolutionRecallPlanningTests(unittest.TestCase):
     def test_continuation_policy_admits_method_guidance_without_project_anchor(self):
         """Long-task guidance must survive the Hook gate without a file name."""
         query = (
-            "在长任务中，用户说‘继续、不要停、把新的补上’时，为什么不能只读取最近三轮？"
-            "请说明应如何使用远距离上下文、活动任务证据和 Full Prompt，同时避免把普通续写误判成同一任务。"
+            "做长任务时，用户说‘接着做、别停、把新的也补上’时，为什么不能只看最近三轮？"
+            "请说明怎样运用远距离上下文、活动任务证据和 Full Prompt，同时避免把一般的接续误认为同一个任务。"
         )
         item = {
             "type": "world",
@@ -781,8 +781,8 @@ class EvolutionRecallPlanningTests(unittest.TestCase):
     def test_continuation_policy_does_not_admit_context_heading_alone(self):
         """A bare context/Full Prompt heading remains insufficient."""
         query = (
-            "在长任务中，用户说‘继续、不要停、把新的补上’时，为什么不能只读取最近三轮？"
-            "请说明应如何使用远距离上下文、活动任务证据和 Full Prompt，同时避免把普通续写误判成同一任务。"
+            "做长任务时，用户说‘接着做、别停、把新的也补上’时，为什么不能只看最近三轮？"
+            "请说明怎样运用远距离上下文、活动任务证据和 Full Prompt，同时避免把一般的接续误认为同一个任务。"
         )
         item = {"type": "world", "text": "Full Prompt 与上下文。"}
         decision = admission_decision(query, item, deep=True)
@@ -791,8 +791,8 @@ class EvolutionRecallPlanningTests(unittest.TestCase):
     def test_continuation_policy_coverage_uses_structural_evidence(self):
         """Coverage must recognize task scope/method/outcome markers, not only labels."""
         query = (
-            "在长任务中，用户说‘继续、不要停、把新的补上’时，为什么不能只读取最近三轮？"
-            "请说明应如何使用远距离上下文、活动任务证据和 Full Prompt，同时避免把普通续写误判成同一任务。"
+            "做长任务时，用户说‘接着做、别停、把新的也补上’时，为什么不能只看最近三轮？"
+            "请说明怎样运用远距离上下文、活动任务证据和 Full Prompt，同时避免把一般的接续误认为同一个任务。"
         )
         plan = {
             "full_prompt": query,
@@ -1199,7 +1199,7 @@ class EvolutionRecallPlanningTests(unittest.TestCase):
                 "direct_policy_keywords": ["长期记忆", "Codex迁移", "来源", "回退"],
             },
         }
-        conflict_query = "那这种情况下，旧结论和历史经历分别怎么处理？如果证据不足，应该怎么办？"
+        conflict_query = "这样的话，旧结论和历史经历各自该怎么处置？若证据不够，又该如何？"
         allowed_query = "请接管 Codex 文件夹迁移，并核对来源和回退边界。"
 
         rejected, rejection = controller.qualify_direct_policy(conflict_query, migration)
@@ -1396,7 +1396,7 @@ class EvolutionRecallPlanningTests(unittest.TestCase):
         self.assertWeakBackgroundOnly(decision)
 
     def test_memory_taxonomy_admits_four_layer_boundary_model(self):
-        query = "跨任务继续处理某个历史项目时，怎样判断该优先调用具体经历、当前状态事实、观察还是心智模型？请说明各类记忆的边界，避免把旧结论当成当前事实。"
+        query = "接手某个旧项目的跨任务工作时，该如何判断应优先调用具体经历、当前状态事实、观察还是心智模型？请讲清各类记忆的边界，避免把过期结论当作当前事实。"
         item = {
             "type": "mental_model",
             "text": "Hindsight 四层模型：世界事实可随新证据更新；经历是不可改写的历史事件；观察是带范围与置信度的归纳；心智模型是可版本化刷新但不覆盖底层证据的决策框架。",
@@ -1479,7 +1479,7 @@ class EvolutionRecallPlanningTests(unittest.TestCase):
 
     def test_named_service_issue_admits_concise_historical_failure_evidence(self):
         """A named service incident needs its own lane, without graph words."""
-        query = "Trainer怎么回事啊，Trainer刚才他回复有问题啊。"
+        query = "Trainer这是怎么回事，Trainer刚刚给的答复有问题。"
         record = {
             "type": "world",
             "text": "Trainer存在历史Bug：用户回答仅做文字反馈未写入复习状态，导致后台认为尚未回答；后来已修复并恢复状态。",
@@ -1490,7 +1490,7 @@ class EvolutionRecallPlanningTests(unittest.TestCase):
 
     def test_named_service_issue_rejects_bare_named_service_status(self):
         """A name plus a stable status is not an incident answer by itself."""
-        query = "Trainer怎么回事啊，Trainer刚才他回复有问题啊。"
+        query = "Trainer这是怎么回事，Trainer刚刚给的答复有问题。"
         unrelated = {
             "type": "world",
             "text": "Trainer迁移完成，当前状态已稳定，日常复习由独立服务运行。",
@@ -1592,7 +1592,7 @@ class EvolutionRecallPlanningTests(unittest.TestCase):
 
     def test_colloquial_table_restore_requires_specific_scope_overlap(self):
         """表格/参数恢复 should not admit a generic document policy."""
-        query = "表格怎么没了？我是让你把那些参数放到需求书的表格里啊，表格里原有内容删了，不代表让你把表格也删了"
+        query = "表格怎么不见了？我是让你把那些数值填进需求书的表格里啊，表格里原来的内容清掉，不等于把表格整个删了"
         relevant = {
             "type": "experience",
             "text": "需求书六列表格已恢复，填入参数并保留表头，原有内容未删除。",
@@ -1688,8 +1688,8 @@ class EvolutionRecallPlanningTests(unittest.TestCase):
         must remain governed by its evolution-stage rules.
         """
         query = (
-            "请按时间顺序梳理 Hindsight 从官方下载安装到现在的主要变迁，至少覆盖原始架构、"
-            "Query Controller、Full Prompt、实际注入治理、状态页和当前未完成边界；不要只给最近几条记录。"
+            "请依时间先后整理 Hindsight 自官方版本安装至今的主要演变，至少涉及原始架构、"
+            "Query Controller、Full Prompt、实际注入治理、状态页与当前尚未完成的边界；别只列最近几条。"
         )
         alignment = injection_audit_alignment(query, "Hindsight 在后期完善实际注入治理，并建设 9998 状态页。")
         self.assertFalse(alignment["required"])
@@ -1712,9 +1712,9 @@ class EvolutionRecallPlanningTests(unittest.TestCase):
         sufficient substitute for the user-named execution chain.
         """
         query = (
-            "我要做 Hindsight 的真实验收，给出从真实输入、检查 "
-            "Hook/Controller/Bank/Memory Packet、到状态页复核的最短完整流程；"
-            "同时说明发现异常时应如何回退和复测。"
+            "我要给 Hindsight 做一次实地验收，请给出从真实输入开始、依次检查 "
+            "Hook/Controller/Bank/Memory Packet、最后到状态页复核的最短完整流程；"
+            "另外讲讲发现异常时怎样回退和复测。"
         )
         migration_noise = {
             "type": "world",
@@ -1798,9 +1798,9 @@ class EvolutionRecallPlanningTests(unittest.TestCase):
     def test_timeline_policy_question_does_not_require_unasked_origin_stage(self):
         """A maintenance policy is not a request to reconstruct history."""
         query = (
-            "请梳理同一主题经历多个版本或状态变更时的完整时间线："
-            "哪些历史结论必须保留，哪些可以标记为 superseded，"
-            "如何按证据时间、生效时间、来源和范围去重，避免吞掉有价值的历史过程？"
+            "请整理同一主题经过多次版本或状态变更后的完整时间线："
+            "哪些旧结论一定要留，哪些可以标成 superseded，"
+            "怎样依据证据时间、生效时间、来源和范围去重，避免丢掉有价值的历史过程？"
         )
         plan = controller.build_plan(
             query,
@@ -1828,9 +1828,9 @@ class EvolutionRecallPlanningTests(unittest.TestCase):
         returned by escalation and left only two records in the Packet.
         """
         query = (
-            "如果同一对象在不同时间、来源和范围里出现互相矛盾的状态，"
-            "Hindsight 如何决定哪条旧结论只标记为 superseded、哪条历史经历必须保留？"
-            "请给出判断顺序，并说明证据不足时如何保留 unresolved。"
+            "当同一对象在不同时间、来源和范围下呈现相互冲突的状态时，"
+            "Hindsight 怎样裁定哪条旧结论只需标记为 superseded、哪条历史经历必须保留？"
+            "请列出判断次序，并讲明证据不够时怎样保留 unresolved。"
         )
         record = {
             "id": "supersession-policy",
@@ -1853,9 +1853,9 @@ class EvolutionRecallPlanningTests(unittest.TestCase):
         conflict proposition, rather than a per-question score override.
         """
         query = (
-            "如果同一对象在不同时间、来源和范围里出现互相矛盾的状态，"
-            "Hindsight 如何决定哪条旧结论只标记为 superseded、哪条历史经历必须保留？"
-            "请给出判断顺序，并说明证据不足时如何保留 unresolved。"
+            "当同一对象在不同时间、来源和范围下呈现相互冲突的状态时，"
+            "Hindsight 怎样裁定哪条旧结论只需标记为 superseded、哪条历史经历必须保留？"
+            "请列出判断次序，并讲明证据不够时怎样保留 unresolved。"
         )
         rows = [
             {

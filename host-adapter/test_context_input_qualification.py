@@ -438,7 +438,7 @@ def test_recall_eval_answerer_is_not_applicable_and_hidden_from_search(tmp_path)
     from lib.scope_hypotheses import search_contexts
     sid = str(uuid.uuid4())
     root = tmp_path / 'sessions'
-    rollout(root, sid, text='你在做一个记忆检索测试的作答者 朱老师单坐席电话需求',
+    rollout(root, sid, text='你在做一个记忆检索测试的作答者 赵老师双线路话机需求',
             cwd='/private/var/folders/xx/T/ep-recall-eval-abc123')
     p = ContextIncremental(tmp_path / 'state', root)
     write_runtime_settings(p.root.parent)
@@ -449,7 +449,7 @@ def test_recall_eval_answerer_is_not_applicable_and_hidden_from_search(tmp_path)
     assert p.progress()['failed'] == 0 and p.progress()['not_applicable'] == 1
     index = read_context_index(p.index)
     assert index['sessions'][0]['error_code'] == 'scenario_source_diagnostic'
-    assert search_contexts(index, '朱老师单坐席电话需求')['items'] == []
+    assert search_contexts(index, '赵老师双线路话机需求')['items'] == []
     # An ordinary working folder is the user's own work.
     assert diagnostic_source_reason({'thread_id': sid, 'source_files': []}, {}) is None
 

@@ -57,9 +57,9 @@ def fake_model(answers, seen=None):
 # P1a ----------------------------------------------------------------------------------
 
 def test_a_run_of_closing_marks_stays_in_its_clause():
-    clauses = whole_user_clauses('全都提取！录音音频转文字的连接我不是都发你了吗！！')
-    assert '录音音频转文字的连接我不是都发你了吗！！' in clauses
-    assert '录音音频转文字的连接我不是都发你了吗！' not in clauses
+    clauses = whole_user_clauses('全部导出！会议录像转字幕的链接我不是都给你了吗！！')
+    assert '会议录像转字幕的链接我不是都给你了吗！！' in clauses
+    assert '会议录像转字幕的链接我不是都给你了吗！' not in clauses
     assert '真的吗？！' in whole_user_clauses('真的吗？！好的。')
 
 
