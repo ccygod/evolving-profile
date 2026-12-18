@@ -277,6 +277,25 @@ def test_services_probe(repo):
     assert rc.step_services(env, {"services": [("console", "http://127.0.0.1:9999/", range(200, 400))]})["status"] == "pass"
 
 
+def test_freshness_step(repo):
+    (repo / "scripts").mkdir(exist_ok=True)
+    (repo / "scripts" / "process-freshness.py").write_text("#")
+    env = FakeEnv(repo)
+    clean = {"checked": 3, "stale": 0, "possible": 0, "pending_hot_reload": 1, "processes": []}
+    env.responses["process-freshness.py"] = (0, json.dumps(clean), "")
+    assert rc.step_freshness(env, {})["status"] == "pass"
+    stale = {"checked": 3, "stale": 1, "possible": 1, "processes": [
+        {"name": "worker", "pid": 7, "status": "stale", "fix": "launchctl kickstart -k x", "findings": [
+            {"kind": "code", "scope": "primary", "file": "~/a.py", "newer_by": "2 天", "hint": "h"}]}]}
+    env.responses["process-freshness.py"] = (0, json.dumps(stale), "")
+    out = rc.step_freshness(env, {})
+    assert out["status"] == "warn" and "worker" in out["reason"] and out["detail"]["processes"][0]["fix"].startswith("launchctl")
+    env.responses["process-freshness.py"] = (0, json.dumps({"checked": 0, "stale": 0, "possible": 0, "processes": []}), "")
+    assert rc.step_freshness(env, {})["status"] == "skip"
+    env.responses["process-freshness.py"] = (1, "oops", "boom")
+    assert rc.step_freshness(env, {})["status"] == "fail"
+
+
 def test_backup_coverage(tmp_path, repo):
     state = tmp_path / "st"
     (state / "model-tiers").mkdir(parents=True)

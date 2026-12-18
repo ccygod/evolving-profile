@@ -15,6 +15,7 @@
   version           VERSION 与 CHANGELOG-<主.次>.md 版本头、config/release-manifest.json 的 product_version 是否一致
   migrations        仓库 alembic head 与只读查到的库内版本是否一致（不一致只报告，不处理）
   services          五个常驻服务（API、worker、controller、status、console）的 /health 只读探测
+  freshness         process-freshness.py：常驻进程与 MCP 适配器是否已加载最新代码与配置（未生效只报 warn）
   backup-coverage   7.0 新状态是否都在备份清单或"有意不备份"登记里（ep7_state_paths.py）
 
 每步结果为 pass / fail / warn / skip 之一，并带原因。warn 是"不阻塞但要知道"（例如库内迁移落后于仓库 head，上线时要迁移）。
@@ -72,11 +73,11 @@ DEFAULT_SERVICES = (
 )
 
 STEP_ORDER = ["parity", "secrets", "mechanisms", "llm-single-entry", *[f"unit:{d}" for d in UNIT_DIRS],
-              "eval-gate", "placeholders", "version", "migrations", "services", "backup-coverage"]
+              "eval-gate", "placeholders", "version", "migrations", "services", "freshness", "backup-coverage"]
 STEP_TITLES = {
     "parity": "源码与运行副本对齐", "secrets": "密钥与个人信息扫描", "mechanisms": "机制登记检查",
     "llm-single-entry": "统一模型入口守门", "eval-gate": "记忆侧评测门禁（发版全量）", "placeholders": "文档占位清零",
-    "version": "版本一致", "migrations": "数据库迁移链", "services": "常驻服务健康", "backup-coverage": "7.0 状态备份覆盖",
+    "version": "版本一致", "migrations": "数据库迁移链", "services": "常驻服务健康", "freshness": "进程生效（代码与配置）", "backup-coverage": "7.0 状态备份覆盖",
     **{f"unit:{d}": f"{d} 单元测试" for d in UNIT_DIRS},
 }
 
@@ -439,6 +440,30 @@ def step_services(env: Env, opts):
     return result("services", "pass", f"{len(rows)} 个常驻服务全部响应正常", {"services": rows}, t)
 
 
+def step_freshness(env: Env, opts):
+    t = time.monotonic()
+    script = env.repo / "scripts" / "process-freshness.py"
+    if not script.is_file():
+        return result("freshness", "skip", "仓库里没有 scripts/process-freshness.py", started=t)
+    code, out, err = env.run([env.python, str(script), "--json"], timeout=120)
+    try:
+        report = json.loads(out)
+    except ValueError:
+        return result("freshness", "fail", f"无法解析进程生效检查输出（退出码 {code}）：{(err or out)[:160]}", started=t)
+    if not report.get("checked"):
+        return result("freshness", "skip", "没有找到运行中的常驻进程（非本机部署，或 LaunchAgents 不可读）", started=t)
+    rows = [{"name": p["name"], "pid": p["pid"], "status": p["status"], "fix": p.get("fix"),
+             "findings": [{k: f[k] for k in ("kind", "scope", "file", "newer_by")} for f in p["findings"]]}
+            for p in report.get("processes", []) if p["status"] in ("stale", "possible")]
+    detail = {"checked": report["checked"], "stale": report["stale"], "possible": report["possible"],
+              "pending_hot_reload": report.get("pending_hot_reload", 0), "processes": rows[:20]}
+    if report["stale"] or report["possible"]:
+        names = "、".join(r["name"] for r in rows[:6])
+        return result("freshness", "warn", f"{report['stale']} 个进程未加载最新代码或配置，{report['possible']} 个可能未加载（{names}）；"
+                      "按 detail 里的 fix 让它生效（本检查不重启任何进程）", detail, t)
+    return result("freshness", "pass", f"{report['checked']} 个进程都已加载最新代码与配置", detail, t)
+
+
 def step_backup_coverage(env: Env, opts):
     t = time.monotonic()
     sys.path.insert(0, str(HERE))
@@ -460,7 +485,7 @@ STEPS = {
     "parity": step_parity, "secrets": step_secrets, "mechanisms": step_mechanisms, "llm-single-entry": step_llm_single_entry,
     **{f"unit:{d}": (lambda env, opts, d=d: step_unit(env, opts, d)) for d in UNIT_DIRS},
     "eval-gate": step_eval_gate, "placeholders": step_placeholders, "version": step_version,
-    "migrations": step_migrations, "services": step_services, "backup-coverage": step_backup_coverage,
+    "migrations": step_migrations, "services": step_services, "freshness": step_freshness, "backup-coverage": step_backup_coverage,
 }
 
 
