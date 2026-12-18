@@ -938,6 +938,8 @@ class ToolUsageTests(unittest.TestCase):
             value = ep7.tool_usage_projection(Path(root), legacy_map={"user_recall": "ep_find", "agent_recall": "ep_find"})
         self.assertTrue(value["available"])
         self.assertEqual(value["total_calls"], 3)
+        self.assertEqual(value["empty_returns"]["metric_changed_on"], "2026-12-18")  # 复审三级 5：空返回口径变更日期随接口返回
+        self.assertIn("returned_count", value["empty_returns"]["note"])
         self.assertEqual(value["legacy_name_calls"], 2)
         self.assertEqual(value["entry_calls"], 1)
         self.assertTrue(value["by_tool"]["user_recall"]["legacy_name"])

@@ -1381,6 +1381,13 @@ def _surface_detail(recorded: Counter, inferred: Counter, unrecorded_tools: Coun
                     "窗口越新 unrecorded 占比越低。"}
 
 
+# 活动日志的 returned_count 从这一天起才记真实返回条数；之前统一记 0，"空返回"数里混着旧口径造成的假空返回。
+RETURNED_COUNT_FIXED_ON = "2026-12-18"
+EMPTY_RETURN_NOTE = ("口径变更：2026-12-18 之前活动日志里的 returned_count 一律记 0，所以那之前的调用都会被算成"
+                     "\"空返回\"；此后才记真实返回条数。窗口跨过这一天时，空返回数大多是旧口径造成的，不代表真的没查到东西，"
+                     "请只看这一天之后的部分（empty_returns.since_change）。")
+
+
 def tool_usage_projection(root: Path | None = None, hours: int = 24 * 7, limit: int = 20000, legacy_map: dict | None = None) -> dict:
     """活动日志按工具统计：旧名与四入口可分开看（by_tool）也可合并看（merged：旧名并到它对应的入口）；
     四入口的通道子记录（record_type=facade_channel）单列 by_channel（调用、超时、失败、空返回、耗时）；
@@ -1402,6 +1409,8 @@ def tool_usage_projection(root: Path | None = None, hours: int = 24 * 7, limit: 
     surface_recorded, surface_inferred, unrecorded_tools = Counter(), Counter(), Counter()
     per_prompt: dict[str, list] = {}
     parent_hits: dict[str, list] = {}
+    cutover = dt.datetime.fromisoformat(RETURNED_COUNT_FIXED_ON).replace(tzinfo=dt.timezone.utc)
+    empty_split = {"before": 0, "since": 0}
     for row in _tail_rows(path, limit):
         at = when(row)
         if at is None or at < since:
@@ -1409,6 +1418,8 @@ def tool_usage_projection(root: Path | None = None, hours: int = 24 * 7, limit: 
         tool = str(row.get("tool") or "unknown").rsplit("__", 1)[-1]
         returned = int(row.get("returned_count") or 0)
         failed = bool(row.get("failed"))
+        if returned == 0 and not failed and not row.get("timed_out"):
+            empty_split["before" if at < cutover else "since"] += 1
         if row.get("record_type") == "facade_channel":
             name = str(row.get("channel_tool") or tool.split(":", 1)[-1])
             bucket = channels.setdefault(name, {"calls": 0, "timed_out": 0, "failed": 0, "empty": 0, "returned": 0,
@@ -1481,6 +1492,8 @@ def tool_usage_projection(root: Path | None = None, hours: int = 24 * 7, limit: 
     total = sum(b["calls"] for b in by_tool.values())
     legacy_calls = sum(b["calls"] for b in by_tool.values() if b["legacy_name"])
     return ok(window_hours=hours, total_calls=total, legacy_name_calls=legacy_calls,
+              empty_returns={"metric_changed_on": RETURNED_COUNT_FIXED_ON, "note": EMPTY_RETURN_NOTE,
+                             "before_change": empty_split["before"], "since_change": empty_split["since"]},
               entry_calls=sum(b["calls"] for t, b in by_tool.items() if t in ENTRY_TOOLS),
               channel_rows=sum(b["calls"] for b in channels.values()), by_surface=dict(surfaces),
               surface_detail=_surface_detail(surface_recorded, surface_inferred, unrecorded_tools, total),
