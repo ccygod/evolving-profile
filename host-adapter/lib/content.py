@@ -171,7 +171,7 @@ def skip_relayed_agent_messages(env=None) -> bool:
     return str(env.get(RELAYED_AGENT_MESSAGE_SWITCH) or "on").strip().casefold() not in ("0", "off", "false", "no")
 
 
-def strip_claude_host_envelopes(content: str) -> str:
+def strip_claude_host_envelopes(content: str, *, keep_peer_messages: bool = False) -> str:
     """Drop Claude-host text that arrives in the user turn but the user never wrote.
 
     Claude prepends complete ``<system-reminder>`` blocks to a prompt and reports
@@ -182,7 +182,9 @@ def strip_claude_host_envelopes(content: str) -> str:
     are removed, so a quoted or partial example stays user content.
     """
     value = str(content or "")
-    if _CLAUDE_HOST_EVENT.match(value) or _CLAUDE_PEER_MESSAGE.match(value):
+    # keep_peer_messages: the hook asks for it on the first turn after compaction (and when the
+    # skip switch is off), where a relayed report must still reach selection so the handoff card is delivered.
+    if _CLAUDE_HOST_EVENT.match(value) or (not keep_peer_messages and _CLAUDE_PEER_MESSAGE.match(value)):
         return ""
     while (match := _CLAUDE_LEADING_REMINDER.match(value)):
         value = value[match.end():]
@@ -243,14 +245,14 @@ def normalize_question_reply(content: str) -> str:
 
 
 def extract_user_request(content: str, *, structural_context_only: bool = False,
-                         preserve_question_reply: bool = False) -> str:
+                         preserve_question_reply: bool = False, keep_peer_messages: bool = False) -> str:
     """Return only the user-authored request from a Codex prompt envelope.
 
     Codex can prepend attachment manifests and ambient UI blocks to the actual
     request.  Those fields remain available to the caller through the raw hook
     input, but must not become the semantic recall query or the trace title.
     """
-    value = strip_claude_host_envelopes(strip_memory_tags(str(content or "")))
+    value = strip_claude_host_envelopes(strip_memory_tags(str(content or "")), keep_peer_messages=keep_peer_messages)
     value = _strip_leading_task_metadata(value) if structural_context_only else strip_ambient_context(value)
     matches = list(_USER_REQUEST_MARKER.finditer(value))
     if matches:

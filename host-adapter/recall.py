@@ -3039,7 +3039,9 @@ def main():
         debug_log(config, "Relayed agent message (not user-authored), skipping recall")
         return
     from lib.input_origin import memory_query_text
-    prompt = memory_query_text(extract_user_request(raw_prompt))
+    # A relayed report that reaches this point is one of the two exceptions above (skip switch off,
+    # or first turn after compaction): keep its text so selection still runs.
+    prompt = memory_query_text(extract_user_request(raw_prompt, keep_peer_messages=is_relayed_agent_message(raw_prompt)))
     if not prompt:
         debug_log(config, "Empty prompt, skipping recall")
         return
