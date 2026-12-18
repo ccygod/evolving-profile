@@ -110,6 +110,41 @@ _RETENTION_MAX_BATCHES = 1000
 _RETENTION_BATCH_PAUSE_SECONDS = 0.25
 
 
+# ── failed-consolidation self-heal ────────────────────────────────────────────
+# A memory whose consolidation failed on its own (bisection reached a single memory) is
+# stamped ``consolidation_failed_at`` and excluded from every later run; before this sweep
+# only an explicit bank-wide ``/consolidation/recover`` cleared it. Most such failures are
+# not properties of the memory: during a provider outage the call falls over to a weaker
+# member whose structured output runs past the cap, and the memory is stamped for good.
+# The sweep clears the stamp once it is older than the configured hours, at most N times
+# per memory (counted in the memory's metadata), so a genuinely unprocessable memory stops
+# being retried and a transient one heals without anyone running a script.
+ENV_CONSOLIDATION_FAILED_AUTO_RECOVER_HOURS = "EVOLVING_PROFILE_API_CONSOLIDATION_FAILED_AUTO_RECOVER_HOURS"
+ENV_CONSOLIDATION_FAILED_AUTO_RECOVER_MAX = "EVOLVING_PROFILE_API_CONSOLIDATION_FAILED_AUTO_RECOVER_MAX"
+DEFAULT_CONSOLIDATION_FAILED_AUTO_RECOVER_HOURS = 6.0
+DEFAULT_CONSOLIDATION_FAILED_AUTO_RECOVER_MAX = 2
+CONSOLIDATION_AUTO_RECOVER_KEY = "ep_consolidation_auto_recover"
+
+
+def _failed_recover_settings() -> tuple[float, int]:
+    """(hours, max attempts); either <= 0 disables the sweep."""
+    import os
+
+    try:
+        hours = float(
+            os.environ.get(ENV_CONSOLIDATION_FAILED_AUTO_RECOVER_HOURS, "") or DEFAULT_CONSOLIDATION_FAILED_AUTO_RECOVER_HOURS
+        )
+    except ValueError:
+        hours = DEFAULT_CONSOLIDATION_FAILED_AUTO_RECOVER_HOURS
+    try:
+        limit = int(
+            os.environ.get(ENV_CONSOLIDATION_FAILED_AUTO_RECOVER_MAX, "") or DEFAULT_CONSOLIDATION_FAILED_AUTO_RECOVER_MAX
+        )
+    except ValueError:
+        limit = DEFAULT_CONSOLIDATION_FAILED_AUTO_RECOVER_MAX
+    return hours, limit
+
+
 class MaintenanceLoop:
     """Owns the single periodic maintenance task for a :class:`MemoryEngine`."""
 
@@ -245,6 +280,8 @@ class MaintenanceLoop:
             await self._run_timed("retention", self._run_retention(cfg))
         interval = cfg.consolidation_reconcile_interval_seconds
         if interval > 0 and self._is_due("reconcile", interval):
+            # Clear old failure stamps first so the reconcile right after schedules their banks.
+            await self._run_timed("failed consolidation recover", self._run_failed_consolidation_recover())
             await self._run_timed("consolidation reconcile", self._run_reconcile())
         mm_interval = cfg.mental_model_refresh_tick_seconds
         if mm_interval > 0 and self._is_due("mm_refresh", mm_interval):
@@ -486,6 +523,45 @@ class MaintenanceLoop:
             logger.info(f"Cross-store txn recovery: decided {decided} undecided txn(s)")
 
     # ── consolidation reconcile ──────────────────────────────────────────────
+
+    async def _run_failed_consolidation_recover(self) -> int:
+        """Return memories with an old ``consolidation_failed_at`` to the pending pool (bounded)."""
+        hours, limit = _failed_recover_settings()
+        engine = self._engine
+        if hours <= 0 or limit <= 0 or engine is None or self._cross_store_recovery_enabled():
+            return 0
+        key = CONSOLIDATION_AUTO_RECOVER_KEY
+        attempts = f"(CASE WHEN metadata->>'{key}' ~ '^[0-9]+$' THEN (metadata->>'{key}')::int ELSE 0 END)"
+        try:
+            async with acquire_with_retry(engine._backend, max_retries=1) as conn:
+                result = await conn.execute(
+                    f"""
+                    UPDATE {fq_table("memory_units")}
+                    SET consolidation_failed_at = NULL,
+                        metadata = COALESCE(metadata, '{{}}'::jsonb)
+                            || jsonb_build_object('{key}', ({attempts} + 1)::text, '{key}_at', now()::text)
+                    WHERE consolidation_failed_at IS NOT NULL
+                      AND consolidated_at IS NULL
+                      AND fact_type IN ('experience', 'world')
+                      AND consolidation_failed_at < now() - make_interval(secs => $1)
+                      AND {attempts} < $2
+                    """,
+                    float(hours) * 3600.0,
+                    int(limit),
+                )
+        except Exception as e:
+            logger.warning(f"Failed consolidation recover skipped: {e}")
+            return 0
+        try:
+            recovered = int(str(result).rsplit(" ", 1)[-1])
+        except (ValueError, IndexError):
+            recovered = 0
+        if recovered:
+            logger.info(
+                f"Failed consolidation recover: returned {recovered} memorie(s) older than {hours:g}h "
+                f"to the pending pool (at most {limit} automatic attempt(s) each)"
+            )
+        return recovered
 
     async def _run_reconcile(self) -> None:
         """Re-schedule consolidation for banks with eligible-but-unscheduled facts."""
