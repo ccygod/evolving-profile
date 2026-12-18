@@ -49,20 +49,59 @@ def _marker(session_id):
     return BASE / 'instruction-seen' / safe
 
 
+REDELIVER_AFTER_PROMPTS = 12  # 与适配器账本（lib/injection_layout.REDELIVER_AFTER_PROMPTS）一致：整段说明书最多隔这么多轮重送一次
+
+
+def _read_marker(m):
+    """标记文件内容：{"sha","at","prompts"}。旧版只写一个时间戳，当作"版本不明、已送达 0 轮"。"""
+    try:
+        value = json.loads(m.read_text())
+        if isinstance(value, dict):
+            return {'sha': str(value.get('sha') or ''), 'at': value.get('at'), 'prompts': int(value.get('prompts') or 0)}
+    except Exception:
+        pass
+    return {'sha': None, 'at': None, 'prompts': 0}
+
+
+def _write_marker(m, sha, prompts=0):
+    m.parent.mkdir(parents=True, exist_ok=True)
+    m.write_text(json.dumps({'sha': sha, 'at': time.time(), 'prompts': prompts}))
+
+
 def dedupe_instruction(event, session_id, context):
-    """SessionStart delivers the full instruction and leaves a marker; later events in the same session get a stub.
-    Returns (context, saved_chars)."""
+    """整段说明书在会话里只留一次：送达时写标记，之后各轮换成替身。Returns (context, saved_chars)。
+
+    - SessionStart 整段送达并写标记；
+    - 压缩（PreCompact）会删掉标记；桌面端压缩后不再发 SessionStart，所以标记没了、而本轮输出里又带着整段时，
+      说明整段刚在这一轮送达（适配器账本压缩后会重送一次）：在这里重新写标记，之后各轮才换得成替身；
+    - 整段的版本哈希变了、或距上次整段已过 REDELIVER_AFTER_PROMPTS 轮（适配器的兜底重送）：放行并更新标记，
+      不把适配器有意重送的整段又换成替身。
+    与适配器账本去重并存不冲突：适配器已换成一行标记（自闭合，不匹配 INSTR_RE）时本函数什么也不做。"""
     if os.environ.get('EP_FULL_INSTRUCTION') == '1' or not context:
         return context, 0
     try:
         m = _marker(session_id)
+        full = INSTR_RE.search(context)
+        sha = ''.join(re.findall(r'\bsha256="([^"]*)"', full.group(1))[:1]) if full else ''
         if event == 'session':
-            if INSTR_RE.search(context):
-                m.parent.mkdir(parents=True, exist_ok=True)
-                m.write_text(str(time.time()))
+            if full:
+                _write_marker(m, sha)
+            return context, 0
+        if not full:
             return context, 0
         if not m.exists():
+            _write_marker(m, sha)
             return context, 0
+        state = _read_marker(m)
+        if state['sha'] is not None and state['sha'] != sha:
+            _write_marker(m, sha)
+            return context, 0
+        prompts = state['prompts'] + (1 if event == 'recall' else 0)
+        if prompts >= REDELIVER_AFTER_PROMPTS:
+            _write_marker(m, sha)
+            return context, 0
+        if prompts != state['prompts'] or state['sha'] is None:
+            _write_marker(m, sha if state['sha'] is None else state['sha'], prompts)
         def stub(x):
             attrs = ' '.join(re.findall(r'\b(?:version|sha256)="[^"]*"', x.group(1)))
             return f'<evolving_profile_memory_use_instruction {attrs} deduped="full text delivered at SessionStart of this session"/>'
@@ -114,6 +153,48 @@ def _host_identity():
     return None
 
 
+DESKTOP_SESSIONS_ENV = 'EP_DESKTOP_SESSIONS_DIR'
+
+
+def desktop_session_dir():
+    """Claude 桌面端自己的会话记录目录（每个会话一个 local_*.json，里面有 cliSessionId 与当前 model）。
+    只读；目录或格式不对就当没有。"""
+    given = os.environ.get(DESKTOP_SESSIONS_ENV)
+    if given:
+        return Path(given)
+    return Path.home() / 'Library' / 'Application Support' / 'Claude' / 'claude-code-sessions'
+
+
+def model_from_desktop_session(session_id, root=None):
+    """UserPromptSubmit 的输入没有 model，会话里第一个提问时还没有工具事件、转录里也没有助手消息；
+    桌面端的会话记录在建会话时就写了 model，用 cliSessionId 对上钩子的 session_id 即可取到。"""
+    try:
+        root = Path(root) if root else desktop_session_dir()
+        if not session_id or not root.is_dir():
+            return ''
+        best, best_at = '', -1.0
+        for path in root.glob('*/*/local_*.json'):
+            try:
+                if path.stat().st_size > 2_000_000:
+                    continue
+                record = json.loads(path.read_text(encoding='utf-8'))
+            except Exception:
+                continue
+            if not isinstance(record, dict) or str(record.get('cliSessionId') or '') != str(session_id):
+                continue
+            model = record.get('model')
+            at = float(record.get('lastActivityAt') or 0)
+            if isinstance(model, str) and model.strip() and at >= best_at:
+                best, best_at = model.strip(), at
+        hid = _host_identity()
+        if best and hid is not None:
+            best = hid.resolve_model_id('bridge', {'model': best}, {})
+            best = '' if hid.is_unidentified(best) else best
+        return best
+    except Exception:
+        return ''
+
+
 def session_model(event, incoming, session_id, now=None):
     """主代理这一轮用的模型。UserPromptSubmit 的输入不带 model（近 30 天桌面端 97% 的提问回执因此没有模型），
     所以任何带 model 的主代理事件都把它记进会话缓存，提问事件从缓存取；缓存没有再读转录尾部。
@@ -135,6 +216,11 @@ def session_model(event, incoming, session_id, now=None):
     cached = _read_json(cache).get('model')
     if cached:
         return str(cached), 'session_cache'
+    if AGENT == 'claude-desktop':
+        found = model_from_desktop_session(session_id)
+        if found:
+            _write_json(cache, {'model': found, 'at': time.time(), 'event': 'desktop_session'})
+            return found, 'desktop_session'
     if hid is not None:
         found = hid.model_from_transcript(incoming.get('transcript_path'))
         if found:

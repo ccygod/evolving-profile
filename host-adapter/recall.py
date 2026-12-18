@@ -858,6 +858,79 @@ def start_ham_shadow_canary(hook_input: dict, query: str, v1_results: int) -> No
         return
     threading.Thread(target=ham_shadow_canary, args=(hook_input, query, v1_results), daemon=True).start()
 
+PACKET_FULL_PROMPT_MAX = 200
+
+
+def bounded_packet_full_prompt(text: str, limit: int = PACKET_FULL_PROMPT_MAX) -> str:
+    """记忆包里 <full_prompt> 的回显：内容本就在上下文里，只需让模型知道指的是哪一句。
+    被识别为转述内容（子智能体报告、粘贴、工具输出）的只回显来源类型与长度，不回显正文；其余硬截到 limit 字符。"""
+    flat = " ".join(str(text or "").split())
+    try:
+        from lib.coverage_intent import split_quoted
+        own, kinds = split_quoted(flat)
+        if kinds and len(own) < 4:
+            return f"[转述内容：{'、'.join(dict.fromkeys(kinds))}，共 {len(flat)} 字符，正文已在上下文中，此处不重复]"
+        if kinds:
+            flat = own
+    except Exception:  # noqa: BLE001
+        pass
+    return flat if len(flat) <= limit else flat[:limit].rstrip() + "…"
+
+
+def annotate_hook_relevance(query: str, results: list, evidence_results: list) -> tuple[list, list, dict]:
+    """验收 C2/C3：钩子注入与主动检索共用同一个相关度函数（lib.recall_relevance.shared_relevance）。
+    每个候选在 metadata._ccy_relevance 里记 level/score/置信/词面重合数，回执可直接据此算无关占比；
+    与提问零重合的候选降级标注：预览压到最短并编号，排在其他候选后面；不丢弃、不拒绝。
+    权威快照、身份规则等本地确定性来源不参与。开关 EVOLVING_PROFILE_HOOK_RELEVANCE（demote 默认 / annotate / off）。"""
+    summary = {"mode": "off", "candidates": 0, "demoted": 0}
+    try:
+        from lib import recall_relevance as rr
+        from lib import recall_delivery as rd
+        mode = rr.hook_relevance_mode()
+        summary["mode"] = mode
+        if mode == "off" or not str(query or "").strip():
+            return results, evidence_results, summary
+
+        def handle(items: list, start: int) -> tuple[list, int, int]:
+            out, number, demoted = [], start, 0
+            for item in items:
+                source = str((item.get("metadata") or {}).get("source") or "")
+                if source.endswith("authority") or item.get("type") == "authority_snapshot":
+                    out.append(item)
+                    continue
+                text = str(item.get("text") or item.get("content") or "")
+                info = rr.shared_relevance(query, {"text": text})
+                metadata = dict(item.get("metadata") or {})
+                conf = rd.confidence_for(info["level"], admitted=True)
+                record = {"level": info["level"], "score": info["score"], "confidence": conf, "reason": info["reason"],
+                          "lexical_overlap_terms": info["lexical_overlap_terms"], "zero_overlap": info["zero_overlap"]}
+                item = dict(item)
+                summary["candidates"] += 1
+                if mode in ("demote", "demote_all") and text and (info["zero_overlap"] if mode == "demote" else info["classifier_unrelated"]):
+                    number += 1
+                    demoted += 1
+                    record.update(demoted=True, demoted_number=number, original_text_sha256=hashlib.sha256(text.encode("utf-8")).hexdigest(),
+                                  original_chars=len(text))
+                    key = "text" if "text" in item or "content" not in item else "content"
+                    item[key] = rd.demoted_preview(text, number)
+                metadata["_ccy_relevance"] = record
+                item["metadata"] = metadata
+                out.append(item)
+            return out, number, demoted
+
+        results, n, d1 = handle(list(results), 0)
+        evidence_results, n, d2 = handle(list(evidence_results), n)
+        summary["demoted"] = d1 + d2
+        if summary["demoted"]:
+            def rank(item):
+                return 1 if ((item.get("metadata") or {}).get("_ccy_relevance") or {}).get("demoted") else 0
+            results = sorted(results, key=rank)
+            evidence_results = sorted(evidence_results, key=rank)
+    except Exception:  # noqa: BLE001  相关度标注失败不能影响注入本身
+        summary["error"] = True
+    return results, evidence_results, summary
+
+
 def feedback_item(item: dict) -> dict:
     metadata = item.get("metadata") or {}
     scores = item.get("scores") or {}
@@ -923,6 +996,7 @@ def feedback_item(item: dict) -> dict:
         # route rather than merely claiming a graph was consulted.
         "graph_evidence": dict(metadata.get("_ccy_graph_evidence") or item.get("graph_evidence") or {}),
         "context_coordination": dict(metadata.get("_ccy_context_coordination") or item.get("context_coordination") or {}),
+        **({"relevance": dict(metadata["_ccy_relevance"])} if isinstance(metadata.get("_ccy_relevance"), dict) else {}),
     }
 
 
@@ -1708,7 +1782,8 @@ def format_memory_route_context(value: dict) -> str:
     if coverage and coverage.get('strength')=='weak':
         # 触发文字只在被转述内容里：不改路由，只加一条弱提示
         weak_coverage,coverage=coverage,None
-        payload['coverage_hint']={'window':weak_coverage.get('window'),'source':'quoted','quoted_kinds':weak_coverage.get('quoted_kinds')}
+        payload['coverage_hint']=({'window':weak_coverage.get('window'),'source':'loose'} if weak_coverage.get('weak_source')=='loose'
+            else {'window':weak_coverage.get('window'),'source':'quoted','quoted_kinds':weak_coverage.get('quoted_kinds')})
     if coverage:
         payload['probe_route']=route
         payload['recommended_route']=route='exhaustive'
@@ -4462,6 +4537,15 @@ def main():
     # Canonicalise hook-owned records before the Packet is built.  This is the
     # single identity boundary shared by rendered bundle, transport list and
     # post-Hook delivery receipt.
+    results, evidence_results, hook_relevance_summary = annotate_hook_relevance(semantic_query, results, evidence_results)
+    try:
+        from lib.recall_delivery import fold_same_text, fold_same_text_enabled
+        if fold_same_text_enabled():
+            results, _folded_a = fold_same_text(results)
+            evidence_results, _folded_b = fold_same_text(evidence_results)
+            hook_relevance_summary["same_text_folded"] = len(_folded_a) + len(_folded_b)
+    except Exception:  # noqa: BLE001
+        pass
     results = [canonical_pipeline_item(item) for item in results]
     evidence_results = [canonical_pipeline_item(item) for item in evidence_results]
     mental_section_items = [canonical_pipeline_item(item) for item in mental_section_items]
@@ -4477,7 +4561,7 @@ def main():
         if str(snapshot.get("text") or "").strip()
     ]
     packet_source_items.extend(authority_packet_items)
-    packet_full_prompt = str((executed_query_plan or {}).get("full_prompt") or query or intent_query)
+    packet_full_prompt = bounded_packet_full_prompt(str((executed_query_plan or {}).get("full_prompt") or query or intent_query))
     packet_source = str((executed_query_plan or {}).get("full_prompt_source") or "fallback_context_envelope")
     packet_max_chars=int(config.get("memoryPacketMaxChars", 24000))
     guidance_needed=bool((controller_receipt.get("memory_needs") or {}).get("guidance",{}).get("needed"))
@@ -4579,6 +4663,7 @@ def main():
         "negative_anchor": negative_anchor,
         "scope_admission_note": scope_admission_note,
         "relevance_candidate_count": len(recall_candidates) + len(evidence_candidates),
+        "hook_relevance": hook_relevance_summary,
         "relevance_admitted_count": len(results) + len(evidence_results),
         "relevance_rejected_count": len(relevance_rejected) + len(evidence_relevance_rejected),
         "relevance_deferred_for_token_budget_count": len(controller_deferred_candidates),
@@ -4651,6 +4736,7 @@ def main():
         "bank_id": bank_id,
         "injected_ids": injected_ids,
         "injected_items": injected_items,
+        "hook_relevance": hook_relevance_summary,
         # These are the authoritative counts used by the UI.  Do not infer
         # them later from a subset of controller results: Hook-owned authority
         # snapshots and governed identity facts are real injected context too.
