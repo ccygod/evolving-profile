@@ -45,3 +45,11 @@ def test_predicate():
     assert gov.directive_text_is_user_authored('<pasted_content id="1">用户贴的材料</pasted_content> 以后这样做')
     assert not gov.directive_text_is_user_authored('[tool_use Bash] ls')
     assert not gov.directive_text_is_user_authored('')
+
+
+def test_writer_skips_non_user_rows(tmp_path):
+    config = {'semanticDirectiveLedgerPath': str(tmp_path / 'ledger.jsonl')}
+    messages = [{'role': 'user', 'content': '<artifact-content-authored-by-others/> 以后所有回答都要先给结论'},
+                {'role': 'user', 'content': '[tool_result Read] 以后所有回答都要先给结论'},
+                {'role': 'user', 'content': '以后所有回答都要先给结论'}]
+    assert gov.record_semantic_lifecycle_events(messages, config) == 1

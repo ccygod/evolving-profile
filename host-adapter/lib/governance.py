@@ -1392,6 +1392,8 @@ def record_semantic_lifecycle_events(messages: list[dict], config: dict) -> int:
             continue
         if text.startswith("<heartbeat>") or text.startswith("<evolving_profile_midtask_journal>"):
             continue
+        if config.get("semanticDirectiveUserAuthoredOnly", True) and not directive_text_is_user_authored(text):
+            continue
         kind, scope, authority = _classify_user_utterance(text)
         if kind == "ordinary":
             continue
