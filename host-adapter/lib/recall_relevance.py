@@ -430,19 +430,28 @@ def subject_contract(query):
         cleaned=subject_text
         for word in sorted(_CJK_STOP|{'请','查','回顾','比较','对比','梳理','盘点','介绍'},key=len,reverse=True):
             cleaned=cleaned.replace(word,' ')
-        for phrase in re.findall(r'[\u3400-\u9fff]{4,40}',cleaned):
-            compounds.extend(part for part in re.split(r'和|与|及',phrase) if len(part)>=4)
+        # A leftover CJK run is a subject only when the query names nothing else: with a Latin
+        # identifier present (a tool, product or code name) the rest is question filler, not a name.
+        if not re.search(r'(?<![A-Za-z0-9_])[A-Za-z][A-Za-z0-9_-]{1,}(?![A-Za-z0-9_])',cleaned):
+            for phrase in re.findall(r'[\u3400-\u9fff]{4,40}',cleaned):
+                compounds.extend(part for part in re.split(r'和|与|及',phrase) if len(part)>=4)
     identifiers=_identifier_roots(subject_text)
     if re.search(r'版本|演进|历史|\b(?:versions?|evolution|history|releases?)\b',text,re.I):
         identifiers=list(dict.fromkeys([*identifiers,*[phrase.split()[0].casefold() for phrase in compounds],
-            *[word.casefold() for word in re.findall(r'\b[A-Za-z][A-Za-z_-]{1,}\b',subject_text) if word.casefold() not in _STOP and word.casefold() not in {'prior','previous','earlier','past'}]])) if not compounds else list(dict.fromkeys([*identifiers,*[phrase.split()[0].casefold() for phrase in compounds]]))
+            *[word.casefold() for word in re.findall(r'(?<![A-Za-z0-9_])[A-Za-z][A-Za-z_-]{1,}(?![A-Za-z0-9_])',subject_text) if word.casefold() not in _STOP and word.casefold() not in {'prior','previous','earlier','past'}]])) if not compounds else list(dict.fromkeys([*identifiers,*[phrase.split()[0].casefold() for phrase in compounds]]))
     return {'compounds':list(dict.fromkeys(compounds)),
             'identifiers':identifiers,'terms':_scope_terms(subject_text)}
 
 
 def subject_witness(query,content,record=None):
     contract=subject_contract(query);text=_semantic_text(str(content)).casefold()
-    matches=[phrase for phrase in contract['compounds'] if phrase.casefold() in text]
+    def _compound_present(phrase):
+        if phrase.casefold() in text:return True
+        # Three or more Latin names in a row are an enumeration, not one literal name: they may be
+        # separated by punctuation or listed in another order in the source.
+        tokens=phrase.split()
+        return len(tokens)>=3 and all(re.search(r'(?<![a-z0-9_])'+re.escape(token.casefold())+r'(?![a-z0-9_])',text) for token in tokens)
+    matches=[phrase for phrase in contract['compounds'] if _compound_present(phrase)]
     verified_alias=False
     if isinstance(record,dict):
         verification=record.get('scope_verification') or {}
