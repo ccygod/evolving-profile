@@ -89,6 +89,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "overrides": [],
     # 治理层开关与阈值（I1–I8、I11），默认值与说明见 lib/kb_governance.py 的 GOV_DEFAULTS；不写这一项等于全部取默认
     "governance": {},
+    # 自动复盘（lib/kb_auto_reflect.py）：摩擦信号攒够后自动起草按条修订、交另一家模型互审、过机械闸门后直接生效，
+    # 人只保留撤销。不写这一项等于全部取 DEFAULTS（默认开）；关掉写 {"enabled": false}。
+    "auto_reflect": {},
     # 请求类型路由：命中 patterns（“A+B”为组合词）且不含 exclude 时，提示先读 read 里的方法论文档。
     # 例：{"id": "explain", "name": "讲解知识", "patterns": [...], "exclude": [...],
     #      "read": [{"mount": "ai-training", "path": "...", "section": "..."}], "note": "..."}
@@ -1902,7 +1905,11 @@ def review_list() -> dict:
     recent = []
     res = _git(m["path"], "log", "-30", "--format=%H%x09%h%x09%ad%x09%s", "--date=iso-strict")
     prefix = w.get("commit_prefix", "kb(review):")
-    window = float(w.get("undo_window_hours") or 24)
+    ar = _ar()
+    try:
+        auto = ar.auto_commits(sys.modules[__name__]) if ar else set()
+    except Exception:  # noqa: BLE001
+        auto = set()
     for line in res.stdout.splitlines():
         full, short, at, msg = (line.split("\t") + ["", "", "", ""])[:4]
         if msg.startswith(prefix):
@@ -1912,7 +1919,9 @@ def review_list() -> dict:
                 age_h = 1e9
             pname = re.search(r"(?:accept|merge|apply-config) (\S+\.md)", msg)
             note = _read_note(root, pname.group(1)) if pname else {}
-            recent.append({"commit": short, "at": at, "message": msg, "undoable": age_h <= window,
+            window = _undo_window(cfg, short, auto)
+            recent.append({"commit": short, "at": at, "message": msg, "undoable": age_h <= window, "undo_window_hours": window,
+                           "auto_reflect": bool(ar and ar.is_auto_commit(sys.modules[__name__], short, auto)),
                            "kind": "config" if " apply-config " in msg else None,
                            "explain": note.get("explain"), "rationale": note.get("rationale")})
     return {"inbox": items, "rejected": rejected, "stale": stale, "lint": lint, "recent_actions": recent,
@@ -2144,6 +2153,17 @@ def _clear_review_state(path: str) -> None:
         REVIEW_STATE_PATH.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
+def _undo_window(cfg: dict, commit: str, commits: set | None = None) -> float:
+    """撤销窗口（小时）：自动复盘生效的修订单独放长（auto_reflect.undo_window_hours，默认 7 天），其余照旧 write.undo_window_hours。"""
+    ar = _ar()
+    if ar:
+        try:
+            return ar.undo_window_hours(sys.modules[__name__], cfg, commit, commits)
+        except Exception:  # noqa: BLE001
+            pass
+    return float((cfg.get("write") or {}).get("undo_window_hours") or 24)
+
+
 def review_undo(commit: str, host: str = "console") -> dict:
     cfg = load_config()
     m = _primary(cfg)
@@ -2155,7 +2175,7 @@ def review_undo(commit: str, host: str = "console") -> dict:
     if not msg.startswith(w.get("commit_prefix", "kb(review):")):
         raise ValueError("only_review_commits_can_be_undone")
     age_h = (_dt.datetime.now(_dt.timezone.utc) - _dt.datetime.fromisoformat(at)).total_seconds() / 3600
-    if age_h > float(w.get("undo_window_hours") or 24):
+    if age_h > _undo_window(cfg, commit):
         raise ValueError("undo_window_expired")
     snap = None
     if " apply-config " in msg:
@@ -2983,7 +3003,16 @@ def review_pending() -> dict:
     if not cfg.get("mounts"):
         return {"count": 0, "items": []}
     items = _pending_items(cfg)
-    return {"count": len(items), "items": items, "friction": friction_summary()}
+    fr = friction_summary()
+    ar = _ar()
+    nxt = None
+    if ar:
+        try:
+            nxt = ar.due(sys.modules[__name__], friction=fr)
+            nxt = {"state": nxt["state"], "text": nxt["text"], "enabled": nxt["state"] != "disabled"}
+        except Exception:  # noqa: BLE001
+            nxt = None
+    return {"count": len(items), "items": items, "friction": fr, "auto_reflect": nxt}
 
 
 FRICTION_BADGE_MIN = 5            # 未处理的摩擦信号攒到这个数，控制台「飞轮与元认知」标签显示红色角标、提示复盘
@@ -2998,29 +3027,38 @@ def friction_summary(days: int = 30) -> dict:
     cache = KP_ROOT / "friction-cache.json"
     try:
         c = json.loads(cache.read_text(encoding="utf-8"))
-        if time.time() - float(c.get("ts") or 0) < FRICTION_CACHE_TTL_S and c.get("days") == days:
+        if time.time() - float(c.get("ts") or 0) < FRICTION_CACHE_TTL_S and c.get("days") == days and "fingerprint" in c["value"]:
             return c["value"]
     except (OSError, ValueError, KeyError, TypeError):
         pass
-    cfg = load_config()
-    if not cfg.get("mounts"):
-        return {"count": 0, "threshold": FRICTION_BADGE_MIN, "ripe": False, "by_kind": {}}
-    sig = _meta_signals(Path(_primary(cfg)["path"]).expanduser(), _since(days).isoformat())
-    by_kind: dict[str, int] = {}
-    for n in sig["notes"]:
-        if not n["resolved"] and n.get("kind") != "praise":
-            k = "user_marker" if n.get("source") == "user_marker" else n.get("kind") or "gap"
-            by_kind[k] = by_kind.get(k, 0) + 1
-    if sig.get("post_edits"):
-        by_kind["post_edit"] = len(sig["post_edits"])
-    count = sum(by_kind.values())
-    value = {"count": count, "threshold": FRICTION_BADGE_MIN, "ripe": count >= FRICTION_BADGE_MIN, "by_kind": by_kind}
+    value = friction_compute(days)
     try:
         cache.parent.mkdir(parents=True, exist_ok=True)
         cache.write_text(json.dumps({"ts": time.time(), "days": days, "value": value}, ensure_ascii=False), encoding="utf-8")
     except OSError:
         pass
     return value
+
+
+def friction_compute(days: int = 30) -> dict:
+    """friction_summary 的计算本体（不读写缓存）。fingerprint 是这批未处理信号的指纹：信号没变，自动复盘不重复花模型。"""
+    cfg = load_config()
+    if not cfg.get("mounts"):
+        return {"count": 0, "threshold": FRICTION_BADGE_MIN, "ripe": False, "by_kind": {}, "fingerprint": ""}
+    sig = _meta_signals(Path(_primary(cfg)["path"]).expanduser(), _since(days).isoformat())
+    by_kind: dict[str, int] = {}
+    keys = []
+    for n in sig["notes"]:
+        if not n["resolved"] and n.get("kind") != "praise":
+            k = "user_marker" if n.get("source") == "user_marker" else n.get("kind") or "gap"
+            by_kind[k] = by_kind.get(k, 0) + 1
+            keys.append(str(n.get("id")))
+    if sig.get("post_edits"):
+        by_kind["post_edit"] = len(sig["post_edits"])
+        keys += [f"{p.get('commit')}:{p.get('file')}" for p in sig["post_edits"]]
+    count = sum(by_kind.values())
+    fp = hashlib.sha1("\n".join(sorted(keys)).encode()).hexdigest()[:12] if keys else ""
+    return {"count": count, "threshold": FRICTION_BADGE_MIN, "ripe": count >= FRICTION_BADGE_MIN, "by_kind": by_kind, "fingerprint": fp}
 
 
 def lag_metrics(days: int = 90) -> dict:
@@ -3827,7 +3865,8 @@ def hook_probe(prompt: str, check_id: str | None = None, host: str = "hook", bud
         lines.append("- 本轮像是用户在纠正你：先就地改正；若暴露的是规则没覆盖、没被调用或与实际冲突，用 kb_note（kind=correction，rules 填涉及的条目编号）记一条，复盘时据此按条修订。")
     reflect = bool(REFLECT_RE.search(text))
     if reflect:
-        lines.append("- 本轮涉及元认知复盘：调用 kb_reflect 拿近 30 天的使用信号，再按说明书第七节对元认知文档提融合修订（附信号证据，不放宽旧门禁，黄金题集不能下降）。")
+        lines.append("- 本轮涉及元认知复盘：调用 kb_reflect 拿近 30 天的使用信号，再按说明书第七节对元认知文档提融合修订（附信号证据，不放宽旧门禁，黄金题集不能下降）。"
+                     "平时信号攒够会自动复盘，这次按用户要求立即做；提案直接生效，不需要等人审。")
     if triggered or sediment or reflect or intents:
         audit("probe", "hook_probe", host=host, check_id=check_id or None, triggered=[m["id"] for m, _ in triggered],
               sediment=sediment, reflect=reflect, intents=[it["id"] for it, _ in intents], starts=starts,
@@ -4011,12 +4050,23 @@ def flywheel(days: int = 30) -> dict:
         lag = lag_metrics(max(int(days), 90))
     except Exception:
         lag = None
+    fr = friction_summary()
     return {"plane": PLANE, "window_days": days, "phase": phase, "stages": stages, "meta_docs": docs, "suggestions": mr.get("suggestions") or [],
-            "lag": lag, "friction": friction_summary(),
+            "lag": lag, "friction": fr, "auto_reflect": _auto_reflect_summary(fr),
             "ledger": mr.get("ledger"), "replay": mr.get("replay"),
             "golden_series": [{"at": g.get("at"), "reason": g.get("reason_label") or g.get("reason"), "cases": g.get("cases"), "hit_at_1": g.get("hit_at_1"),
                                "hit_at_3": g.get("hit_at_3"), "mrr": g.get("mrr")} for g in golden],
             "timeline": events[:60], "suggestions": mr.get("suggestions") or [], "how_to_revise": mr.get("how_to_revise")}
+
+
+def _auto_reflect_summary(friction: dict) -> dict | None:
+    ar = _ar()
+    if not ar:
+        return None
+    try:
+        return ar.status_summary(sys.modules[__name__], friction=friction)
+    except Exception as error:  # noqa: BLE001
+        return {"enabled": True, "next": {"state": "error", "text": f"状态读取失败：{type(error).__name__}"}, "runs": []}
 
 
 REASON_LABELS = {
@@ -4731,7 +4781,8 @@ def meta_review(days: int = 30) -> dict:
         "zero_triage": _gov_zero_triage(days),
         "evidence_docs": EVIDENCE_DOCS,
         "how_to_revise": ("据此修订元认知时：先 kb_read 目标文档和《RSI 防退化与跨模型演进通则》（kb-20261213-004），"
-                          "提完补丁请用另一家的模型审（你是 Claude 就交给 Codex，反之亦然）：同一模型自审会放过自己的盲区；"
+                          "信号攒够门槛时系统会自动复盘（lib/kb_auto_reflect.py）：自动起草按条补丁、交另一家模型互审、过机械闸门后直接生效，人只保留撤销；"
+                          "你在对话里按用户要求复盘时同样直接用 kb_propose 提，不需要等人审，也可以改为让系统立即跑一次（kb-auto-reflect.py run --force，同一套起草、异家族互审、闸门）；"
                           "有起源案例的条目再用 meta-replay.py 做“无补丁 / 有补丁”各 3 次对照；"
                           "并按议题读 evidence_docs 里对应的调研依据（评测 006、按条修订 007、写入护栏 008、钩子 009、生命周期与冷门 010、燃料回放与硬化 kb-20261214-003、因果度量 kb-20261216-001、调研核实 002、信号归因与证据闸门 003、规则放在哪 004、记忆巩固 005）；"
                           "已编号的元认知文档（[g-..]/[r-..]）只能用 kb_propose 的 ops 按条修订（ADD/NARROW/MERGE/DEPRECATE，每批 ≤3 条；新增要过证据闸门，条目到上限后进一条必须退一条），body 写修订理由，target_kb_id 填目标 kb_id，sources 写明依据的信号；只基于单一信号的修改标为候选、不升格；"
@@ -4775,7 +4826,48 @@ def inbox_autoapply(host: str = "auto") -> dict:
             blocked.append({"path": rel, "reason": reason})
     if applied or blocked:
         audit("write", "auto_apply", host=host, applied=applied, blocked=blocked)
+    if host in ("auto", "schedule"):  # 检索前的新鲜度检查、控制台轮询、每晚刷新：顺带看一眼要不要自动复盘
+        _auto_reflect_tick(host)
     return {"ok": True, "applied": applied, "blocked": blocked}
+
+
+def _ar():
+    """自动复盘（lib/kb_auto_reflect.py）：懒加载，加载失败时知识平面照常工作。"""
+    try:
+        from . import kb_auto_reflect as ar
+    except ImportError:
+        try:
+            import kb_auto_reflect as ar  # type: ignore
+        except ImportError:
+            return None
+    return ar
+
+
+def _auto_reflect_tick(trigger: str) -> dict | None:
+    ar = _ar()
+    if not ar:
+        return None
+    try:
+        return ar.maybe_trigger(sys.modules[__name__], trigger=trigger)
+    except Exception as error:  # noqa: BLE001  检查失败不能挡住检索或自动生效
+        audit("write", "auto_reflect_check_error", host=trigger, error=f"{type(error).__name__}:{str(error)[:200]}")
+        return None
+
+
+def auto_reflect_status() -> dict:
+    """自动复盘的状态与最近记录（控制台「飞轮与元认知」用）。只读。"""
+    ar = _ar()
+    if not ar:
+        return {"enabled": False, "next": {"state": "unavailable", "text": "自动复盘模块不可用"}, "runs": []}
+    return ar.status_summary(sys.modules[__name__])
+
+
+def auto_reflect_run(dry_run: bool = True, force: bool = False, trigger: str = "manual") -> dict:
+    """手动跑一次自动复盘（默认 dry-run：只起草与互审、不写入）。正式运行用 dry_run=false。"""
+    ar = _ar()
+    if not ar:
+        return {"ok": False, "error": "auto_reflect_unavailable"}
+    return ar.run(sys.modules[__name__], trigger=trigger, dry_run=bool(dry_run), force=bool(force))
 
 
 def _gov_zero_triage(days: int) -> dict | None:
@@ -4806,6 +4898,7 @@ ACTIONS = {
     "rule_ledger": rule_ledger,
     "lag_metrics": lag_metrics,
     "friction_summary": friction_summary,
+    "auto_reflect_status": auto_reflect_status, "auto_reflect_run": auto_reflect_run,
     "ledger_label": ledger_label,
     "replay_case_add": replay_case_add,
     "paired_summary": paired_summary,

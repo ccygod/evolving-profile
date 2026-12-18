@@ -1503,6 +1503,55 @@
       "origin": "PRD 工作流 I（知识库治理）"
     },
     {
+      "last_verified": "2026-12-18",
+      "verified_basis": "新增时登记：单测覆盖门槛触发、防重入与上限、互审驳回、黄金题自动撤销、同家族标注、开关关闭",
+      "id": "kb_auto_reflect",
+      "name": "知识库自动复盘（自动起草、异家族互审、直接生效、只留撤销）",
+      "category": "知识库治理",
+      "locations": [
+        {
+          "file": "host-adapter/lib/kb_auto_reflect.py",
+          "symbol": "DEFAULTS"
+        },
+        {
+          "file": "host-adapter/lib/knowledge_plane.py",
+          "symbol": "_auto_reflect_tick"
+        },
+        {
+          "file": "host-adapter/kb-auto-reflect.py",
+          "symbol": "main"
+        }
+      ],
+      "does": "摩擦信号达到控制台“该复盘”的门槛时，后台自动起草元认知文档的按条修订，交另一家模型互审，过证据闸门、机械检查、黄金题回归后直接生效；驳回的不生效、不转人工；控制台可撤销（默认 7 天）",
+      "compensates": "宿主模型不会在信号攒够时主动复盘（以前要用户在对话里开口）；同一模型自审会放过自己的盲区（互审由另一家模型做）",
+      "kind": "product_feature",
+      "judgement": "替模型做判断",
+      "switch": {
+        "type": "config",
+        "file": "host-adapter/lib/kb_auto_reflect.py",
+        "key": "auto_reflect.enabled",
+        "marker": "auto_reflect.enabled",
+        "off": "知识平面配置写 \"auto_reflect\": {\"enabled\": false}；默认开（用户 2026-12-18 明确要求）",
+        "related": [
+          "auto_reflect.daily_max_runs",
+          "auto_reflect.daily_token_cap",
+          "auto_reflect.undo_window_hours",
+          "auto_reflect.golden_guard"
+        ]
+      },
+      "default_on_tiers": [
+        "strong",
+        "medium",
+        "weak"
+      ],
+      "origin": "用户 2026-12-18：知识库不要人工审核，复盘与互审自动执行，人只保留撤销",
+      "wiring": {
+        "status": "wired",
+        "effect_of_flipping": "关掉后 inbox_autoapply 不再检查门槛、不起后台进程、不调模型；控制台显示“自动复盘已关闭”，人主动复盘照常",
+        "note": "触发复用已有入口：inbox_autoapply 在 host=auto（检索前的新鲜度检查、控制台每分钟的角标轮询）与 host=schedule（主库每晚的刷新脚本）时调 kb_auto_reflect.maybe_trigger，到点起脱离父进程的 kb-auto-reflect.py run；没有新装定时任务。模型调用经 llm_entry.call_model（调用方 kb_auto_reflect.draft / kb_auto_reflect.review）。"
+      }
+    },
+    {
       "last_verified": "2026-12-17",
       "verified_basis": "M5 并入后补登（确认位置与开关存在）",
       "id": "utility_k1",
