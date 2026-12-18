@@ -170,6 +170,24 @@ python3 host-adapter/mechanism-registry.py check     # 找"有开关没登记 / 
 
 命令：`kb-auto-reflect.py run --dry-run`（走完起草与互审，打印补丁，不写入）、`kb-auto-reflect.py run [--force]`（正式运行）、`due`、`status`、`models`。
 
+### 7.2 元认知文档角色（知识平面 `config.json` 的 `roles` 段；缺省按 frontmatter 与约定解析，代码在 `host-adapter/lib/kb_roles.py`）
+
+| 名字 | 默认 | 作用 |
+| --- | --- | --- |
+| `guide` | 无（解析 `kb_role: guide` 或约定） | `{mount, kb_id 或 path}`：沉淀与提炼说明书 |
+| `anti_regression` | 无（解析 `kb_role: anti_regression` 或约定） | 防退化通则 |
+| `extra_meta_docs` | `[]` | 其他要登记的元认知文档 `{mount, kb_id 或 path, role}`；不在主库的按该库自己的流程修订 |
+| `evidence_docs` | `[]`（解析 `kb_role: evidence`，再退到元认知文档里引用的文档） | 修订时要读的调研依据 `{kb_id, topic}` |
+
+`ep kb-roles` 查看解析结果与缺什么；从零开始见 [KB-GETTING-STARTED-中文.md](KB-GETTING-STARTED-中文.md)。
+
+### 7.3 冷启动挖摩擦（知识平面 `config.json` 的 `friction` 段，只给 `mine-friction.py` 用）
+
+| 名字 | 默认 | 作用 |
+| --- | --- | --- |
+| `rule_hints` | `[]`（用通用说法匹配说明书条目正文自动派生） | `[{rules: [条目编号], pattern: 正则}]`：请求里出现这些说法时可能涉及的条目 |
+| `strong_terms` | `[]` | 额外的“这轮在用知识库”强词（挂载库名与配套 skill 名自动加入） |
+
 ## 8. 效用闭环（`config/utility.json`）
 
 | 名字 | 默认 | 作用 | 关掉的后果 |
