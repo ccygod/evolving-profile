@@ -3082,6 +3082,41 @@
         "effect_of_flipping": "关掉后子代理报告重新被当用户提问检索",
         "note": "只影响 UserPromptSubmit 钩子"
       }
+    },
+    {
+      "id": "directive_ledger_user_authored_only",
+      "name": "直接用户规则只认用户原话",
+      "category": "读路径",
+      "locations": [
+        {
+          "file": "host-adapter/lib/governance.py",
+          "symbol": "directive_text_is_user_authored"
+        }
+      ],
+      "does": "读语义指令账本注入直接用户规则时，跳过正文以工具结果、宿主通知、压缩摘要等信封开头的行（账本原样保留）",
+      "compensates": "历史写入把用户角色消息里的工具结果和宿主通知记成了 global/role 直接用户规则，读侧会把它们当跨任务约束注入",
+      "kind": "data_contract",
+      "judgement": "限制",
+      "switch": {
+        "type": "config",
+        "file": "host-adapter/lib/governance.py",
+        "key": "semanticDirectiveUserAuthoredOnly",
+        "off": "false"
+      },
+      "default_on_tiers": [
+        "strong",
+        "medium",
+        "weak"
+      ],
+      "tier_note": "数据正确性约束，与模型档无关；账本清洗或写侧完全拦住后可下线",
+      "origin": "读取路径体检 2026-12-18",
+      "last_verified": "2026-12-18",
+      "verified_basis": "近 48 小时钩子回执里有工具结果被当直接用户规则注入",
+      "wiring": {
+        "status": "wired",
+        "effect_of_flipping": "关掉后账本里的工具结果行重新可能被注入",
+        "note": "只影响钩子与入口的直接规则前缀"
+      }
     }
   ]
 }
