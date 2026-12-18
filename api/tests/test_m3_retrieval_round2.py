@@ -293,6 +293,20 @@ def test_merge_arm_lists_rrf_rewards_agreement_and_rewrites_scores():
     assert [m.id for m in qr.merge_arm_lists([], [], "bm25_score", "rrf", 0)] == []
 
 
+def test_merge_arm_lists_base_weight_keeps_original_top_hit():
+    def lists():
+        return [_r("a", bm25_score=9.0), _r("b", bm25_score=8.0)], [
+            [_r("c", bm25_score=0.2), _r("d", bm25_score=0.1)],
+            [_r("c", bm25_score=0.3), _r("d", bm25_score=0.1)],
+        ]
+
+    base, extra = lists()
+    assert qr.merge_arm_lists(base, extra, "bm25_score", "rrf", 0)[0].id == "c"  # equal weights: agreeing variants win
+    base, extra = lists()
+    weighted = qr.merge_arm_lists(base, extra, "bm25_score", "rrf", 0, base_weight=2.0)
+    assert weighted[0].id == "a" and {m.id for m in weighted} == {"a", "b", "c", "d"}
+
+
 # --------------------------------------------------------------------------- D6 / D7
 
 

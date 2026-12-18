@@ -8225,10 +8225,11 @@ class MemoryEngine(MemoryEngineInterface):
             others = [r.results_by_fact_type.get(ft) for r in good]
             others = [o for o in others if o]
             base.semantic = merge_arm_lists(base.semantic, [o.semantic for o in others], "similarity", "max", thinking_budget)
-            base.bm25 = merge_arm_lists(base.bm25, [o.bm25 for o in others], "bm25_score", "rrf", thinking_budget)
-            base.graph = merge_arm_lists(base.graph, [o.graph for o in others], "activation", "rrf", thinking_budget)
+            base_weight = float(max(1, len(others)))  # the original query weighs as much as all variants together
+            base.bm25 = merge_arm_lists(base.bm25, [o.bm25 for o in others], "bm25_score", "rrf", thinking_budget, base_weight)
+            base.graph = merge_arm_lists(base.graph, [o.graph for o in others], "activation", "rrf", thinking_budget, base_weight)
             if base.value or any(o.value for o in others):
-                base.value = merge_arm_lists(base.value, [o.value for o in others], "_votes", "rrf", 0)
+                base.value = merge_arm_lists(base.value, [o.value for o in others], "_votes", "rrf", 0, base_weight)
                 for rank, item in enumerate(base.value, start=1):
                     item.value_rank = rank
         after = {x.id for ft in fact_types if (r := multi_result.results_by_fact_type.get(ft)) for lst in (r.semantic, r.bm25, r.graph, r.temporal or [], r.value) for x in lst}

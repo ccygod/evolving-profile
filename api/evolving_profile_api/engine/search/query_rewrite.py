@@ -198,13 +198,20 @@ async def rewrite_query(llm_config: Any, query: str, *, n: int, timeout: float, 
 RRF_K = 60
 
 
-def merge_arm_lists(base: list[Any], extras: list[list[Any]], score_attr: str, mode: str, limit: int) -> list[Any]:
+def merge_arm_lists(
+    base: list[Any], extras: list[list[Any]], score_attr: str, mode: str, limit: int, base_weight: float = 1.0
+) -> list[Any]:
     """Merge one arm's ranked lists (original query first, then each variant's), best first.
 
     ``mode="max"``: scores share a scale (dense cosine similarity) — keep each memory's best.
     ``mode="rrf"``: scores do not (keyword rank, graph activation, value rank) — sum 1/(k+rank)
     over the lists; the sum is written back to ``score_attr`` so every later sort sees one scale.
     Ties break by id. Truncated to ``limit`` (0 = keep all).
+
+    ``base_weight`` scales the original query's votes in ``rrf`` mode. With the default 1.0 every
+    variant counts as much as the original, so three variants that agree can push the original
+    query's own top hit out of the response. Callers pass the number of variant lists so that the
+    original query weighs as much as all variants together.
     """
     lists = [lst for lst in [base, *extras] if lst]
     if not lists:
@@ -221,8 +228,9 @@ def merge_arm_lists(base: list[Any], extras: list[list[Any]], score_attr: str, m
         votes: dict[str, float] = {}
         keep: dict[str, Any] = {}
         for lst in lists:
+            weight = base_weight if base and lst is base else 1.0
             for rank, item in enumerate(lst, start=1):
-                votes[item.id] = votes.get(item.id, 0.0) + 1.0 / (RRF_K + rank)
+                votes[item.id] = votes.get(item.id, 0.0) + weight / (RRF_K + rank)
                 keep.setdefault(item.id, item)
         merged = sorted(keep.values(), key=lambda r: (-votes[r.id], r.id))
         for item in merged:
