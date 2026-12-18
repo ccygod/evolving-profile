@@ -435,6 +435,10 @@ def build_production_jobs(data_root: str | Path, *, bank_id: str | None = None) 
         # are rewritten (backed up, never losing stored words). See claude-code/transcript_fidelity_audit.py.
         ScheduledJob("transcript-fidelity", 21600.0, lambda: _run_cmd(
             [py, str(root / "claude-code" / "transcript_fidelity_audit.py")], timeout=900), lane=MAINTENANCE),
+        # Read-only: Codex hooks still trusted, EP MCP still declared, recent rollouts captured
+        # (a config.toml rewrite silently drops the first two). See v6/host_capture_check.py.
+        ScheduledJob("host-capture-check", 3600.0, lambda: _run_cmd(
+            [py, "-m", "v6.host_capture_check", "--state-root", str(root)], timeout=120), lane=MAINTENANCE),
         # Hosts without a native retain hook (Antigravity) reach the Bank through the ledger.
         ScheduledJob("ledger-bank-bridge", 900.0, lambda: _run_cmd([py, "-m", "v6.ledger_bank_bridge"], timeout=600), lane="bank-write"),
         ScheduledJob("incremental-sync", 3600.0, lambda: _run_cmd([py, "-m", "v6.incremental_sync"], timeout=300), lane=MAINTENANCE),
