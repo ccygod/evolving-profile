@@ -3,7 +3,7 @@
 import { Fragment, useState } from "react";
 import { Check, ChevronDown, ChevronRight, Copy, Search } from "lucide-react";
 import { useEp7 } from "@/lib/use-ep7";
-import { enableCommand, filterSwitches, gateLabel, isIneffectiveSwitch, rollbackCommand, WIRING_LABELS, WIRING_LABELS_EN, type DataGate, type Json, type SwitchFilter, type SwitchRow } from "@/lib/ep7";
+import { enableCommand, filterSwitches, gateLabel, isIneffectiveSwitch, rollbackCommand, switchNameGroups, WIRING_LABELS, WIRING_LABELS_EN, type DataGate, type Json, type SwitchFilter, type SwitchRow } from "@/lib/ep7";
 import { Badge, Empty, FilterChip, Gate, PageHeader, Section, Stat, TABLE_CLASS, TONE_CALLOUT, TruncatedNotice } from "@/components/ep7-ui";
 import { useTx, type Tx } from "@/lib/ui-text";
 import { cn } from "@/lib/utils";
@@ -70,6 +70,7 @@ function SwitchTable({ rows }: { rows: SwitchRow[] }) {
       <tbody>{shown.map((row) => {
         const key = `${row.mechanism}:${row.name ?? row.type}`;
         const enable = enableCommand(row);
+        const names = switchNameGroups(row);
         const rollback = rollbackCommand(row);
         const expanded = open === key;
         return <Fragment key={key}>
@@ -96,7 +97,8 @@ function SwitchTable({ rows }: { rows: SwitchRow[] }) {
             <div><b>{tx("做什么：", "What it does: ")}</b>{row.does ?? "—"}</div>
             {row.compensates && <div><b>{tx("补的短板：", "Compensates for: ")}</b>{row.compensates}</div>}
             {row.note && <div><b>{tx("备注：", "Note: ")}</b>{row.note}</div>}
-            {row.aliases.length > 0 && <div><b>{tx("别名：", "Aliases: ")}</b><span className="font-mono">{row.aliases.join(tx("、", ", "))}</span></div>}
+            {names.synonyms.length > 0 && <div data-testid="switch-synonyms"><b>{tx("同义名：", "Synonyms: ")}</b><span className="font-mono">{names.synonyms.join(tx("、", ", "))}</span></div>}
+            {names.related.length > 0 && <div data-testid="switch-related"><b>{tx("相关参数：", "Related parameters: ")}</b><span className="font-mono">{names.related.join(tx("、", ", "))}</span></div>}
             {row.env_override && <div><b>{tx("环境变量覆盖：", "Env override: ")}</b><span className="font-mono">{row.env_override.join(tx("、", ", "))}</span></div>}
             {enable && <div><div className="mb-1 flex items-center gap-2"><b>{tx("启用命令", "Enable command")}</b><CopyButton text={enable} label={tx("复制", "Copy")} /></div><pre className="overflow-x-auto whitespace-pre-wrap rounded-md border border-border bg-background p-2 font-mono text-[11px]" data-testid="enable-command">{enable}</pre></div>}
             {rollback && <div><div className="mb-1 flex items-center gap-2"><b>{tx("回退命令", "Rollback command")}</b><CopyButton text={rollback} label={tx("复制", "Copy")} /></div><pre className="overflow-x-auto whitespace-pre-wrap rounded-md border border-border bg-background p-2 font-mono text-[11px]">{rollback}</pre></div>}

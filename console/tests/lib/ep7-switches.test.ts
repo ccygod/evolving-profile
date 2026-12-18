@@ -127,3 +127,15 @@ describe("tool usage helpers", () => {
     expect(switchRows(undefined)).toEqual([]);
   });
 });
+
+import { switchNameGroups } from "@/lib/ep7";
+describe("switch name groups", () => {
+  it("reads the legacy aliases array as synonyms", () => {
+    expect(switchNameGroups({ aliases: ["EP_OLD", "EP_LEGACY"] })).toEqual({ synonyms: ["EP_OLD", "EP_LEGACY"], related: [] });
+  });
+  it("reads split synonyms and related parameters", () => {
+    expect(switchNameGroups({ aliases: [], synonyms: ["EP_OLD"], related_params: ["EP_LIMIT", "EP_OLD"] })).toEqual({ synonyms: ["EP_OLD"], related: ["EP_LIMIT"] });
+    expect(switchNameGroups({ aliases: { synonyms: ["a"], related: ["b"] } })).toEqual({ synonyms: ["a"], related: ["b"] });
+    expect(switchNameGroups({ aliases: null })).toEqual({ synonyms: [], related: [] });
+  });
+});

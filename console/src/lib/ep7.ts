@@ -83,11 +83,26 @@ export function sampleState(n: number | null | undefined, min = SAMPLE_MIN_DEFAU
 export type SwitchRow = {
   mechanism: string; mechanism_name: string | null; category: string | null; class: "补偿类" | "不变类"; type: "env" | "config" | "code" | "none";
   name: string | null; file: string | null; current: string | null; default: string | null; is_set: boolean; source: string | null;
-  aliases: string[]; how_off: string | null; note: string | null; does: string | null; compensates: string | null; restart: string | null;
+  /** 旧形状：同义名与相关参数混在一起；新形状拆成 synonyms / related_params（也接受对象形状 {synonyms, related}）。 */
+  aliases?: string[] | { synonyms?: string[] | null; related?: string[] | null; related_params?: string[] | null } | null;
+  synonyms?: string[] | null; related_params?: string[] | null; related?: string[] | null;
+  how_off: string | null; note: string | null; does: string | null; compensates: string | null; restart: string | null;
   enable_value: string | null; name_in_use?: string; env_override?: string[] | null;
   /** 登记表里的接线状态：wired 翻了生效；partial 只有一部分生效；unwired 没有任何读取方，翻了无效。缺省表示登记表没写。 */
   wiring?: SwitchWiring | null;
 };
+
+const nameList = (value: unknown): string[] =>
+  Array.isArray(value) ? value.filter((item): item is string => typeof item === "string" && item.length > 0) : [];
+
+/** 开关的其他名字：兼容旧的 aliases 数组和拆分后的"同义名 / 相关参数"两种形状。 */
+export function switchNameGroups(row: Partial<SwitchRow>): { synonyms: string[]; related: string[] } {
+  const legacy = row.aliases;
+  const nested = legacy && !Array.isArray(legacy) && typeof legacy === "object" ? legacy : null;
+  const synonyms = nameList(row.synonyms).length ? nameList(row.synonyms) : nested ? nameList(nested.synonyms) : nameList(legacy);
+  const related = [...nameList(row.related_params), ...nameList(row.related), ...(nested ? [...nameList(nested.related_params), ...nameList(nested.related)] : [])];
+  return { synonyms: [...new Set(synonyms)], related: [...new Set(related)].filter((name) => !synonyms.includes(name)) };
+}
 
 export type SwitchWiring = { status: "wired" | "partial" | "unwired"; effect_of_flipping?: string | null; note?: string | null };
 
