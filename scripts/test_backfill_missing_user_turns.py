@@ -76,9 +76,12 @@ def test_apply_submits_one_document_per_session_with_source_marker_and_writes_re
     call = client.calls[0]
     assert call["bank_id"] == "test-bank" and call["document_id"].startswith("claude-desktop-backfill-")
     assert call["metadata"]["session_ids"] == SID and call["metadata"]["source"] == bf.SOURCE and call["metadata"]["backfill"] == "true"
+    assert call["metadata"]["source_attribution_required"] == "role_quote_v1" and call["metadata"]["retention_write_policy"] == "per_turn_v1"
     assert "补录" in call["context"] and SID in call["context"]
     messages = json.loads(call["content"])
     assert [m["role"] for m in messages] == ["user", "assistant"] and messages[0]["content"] == USER  # 提醒块已剥
+    assert all(m["write_policy"]["knowledge_allowed"] is True and m["write_policy"]["version"] == 1 for m in messages)
+    assert all(m["source_record"]["session_id"] == SID for m in messages)
     manifest = json.loads(Path(out["submitted"]["manifest_path"]).read_text())
     assert manifest["bank_id"] == "test-bank" and manifest["documents"][0]["document_id"] == call["document_id"]
     assert "content" not in manifest["documents"][0]
@@ -115,3 +118,12 @@ def test_revert_is_dry_run_by_default_then_deletes_listed_documents_only(tmp_pat
     _, done = run(["--revert", path, "--apply"], client, capsys)
     assert done["deleted"] == plan["would_delete"] and [m for m, _ in client.requests] == ["DELETE"]
     assert "test-bank" in client.requests[0][1]
+
+
+def test_explicit_no_memory_instruction_in_the_turn_is_skipped_and_apply_refuses(tmp_path, capsys):
+    text = "请不要把这段写入记忆，这是虚构的原话"
+    manifest = make_manifest(tmp_path, sha=hashlib.sha256(text.encode()).hexdigest()[:12], chars=len(text))
+    client = FakeClient()
+    code, out = run(["--manifest", str(manifest), "--projects-dir", str(make_projects(tmp_path, text)),
+                     "--out-dir", str(tmp_path / "out"), "--apply"], client, capsys)
+    assert code == 2 and out["skipped"][0]["reason"] == "write_policy_prohibited" and not client.calls
