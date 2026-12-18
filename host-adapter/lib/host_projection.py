@@ -38,7 +38,9 @@ AUDIT_ONLY_KEYS = frozenset({
 _MEMORY_FIELDS = ('id', 'type', 'text', 'state', 'occurred_start', 'occurred_end', 'mentioned_at',
                   'document_id', 'authority', 'invalidation_reason',
                   # annotate 档的逐条标注（legacy 档的行没有这些键，投影结果不变）
-                  'confidence', 'source_authority', 'time', 'downgrade_reason', 'lifecycle')
+                  'confidence', 'source_authority', 'time', 'downgrade_reason', 'lifecycle',
+                  # 同文折叠（recall_delivery.fold_same_text）：被折叠副本的条数与编号，不给就等于静默丢副本
+                  'same_text_count', 'same_text_ids')
 _MEMORY_METADATA_FIELDS = ('source_role', 'statement_kind', 'origin_agent', 'project')
 _PREFERENCE_FIELDS = ('id', 'revision', 'content_sha256', 'section_id', 'model_id', 'model_title', 'primary_category',
                       'text', 'content', 'applies_when', 'exceptions', 'effect_on_action', 'use_mode', 'reason')

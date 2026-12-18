@@ -4539,7 +4539,7 @@ def main():
     # post-Hook delivery receipt.
     results, evidence_results, hook_relevance_summary = annotate_hook_relevance(semantic_query, results, evidence_results)
     try:
-        from lib.recall_delivery import fold_same_text, fold_same_text_enabled
+        from lib.recall_delivery import fold_same_text_for_hook as fold_same_text, fold_same_text_enabled
         if fold_same_text_enabled():
             results, _folded_a = fold_same_text(results)
             evidence_results, _folded_b = fold_same_text(evidence_results)
