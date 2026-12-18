@@ -35,13 +35,39 @@ def backup_sets(directory: Path) -> list[tuple[datetime, list[Path]]]:
     return sorted(result, reverse=True)
 
 
+ORPHAN_AGE_HOURS = 48
+
+
+def orphan_files(directory: Path, now: datetime | None = None) -> list[Path]:
+    """Files of a backup run that never completed (no completion marker, no checksum manifest, not a ``.partial``) and
+    that nothing has touched for ORPHAN_AGE_HOURS. A failed run used to leave its database dump (often 1 GB) behind for
+    ever, because only complete sets were ever pruned. A run still in progress writes ``.partial`` files or is younger."""
+    now = now or datetime.now()
+    groups: dict[str, list[Path]] = {}
+    for file in directory.iterdir():
+        match = STAMP.match(file.name) if file.is_file() else None
+        if match:
+            groups.setdefault(match.group(1), []).append(file)
+    out = []
+    for files in groups.values():
+        names = [f.name for f in files]
+        if any(n.startswith(("evolving-profile-complete-", "SHA256SUMS-")) for n in names):
+            continue
+        if any(n.endswith(".partial") or ".partial." in n for n in names):
+            continue
+        newest = max(f.stat().st_mtime for f in files)
+        if now.timestamp() - newest > ORPHAN_AGE_HOURS * 3600:
+            out.extend(files)
+    return out
+
+
 def prune(directory: Path, days: int, maximum: int, minimum: int, dry_run: bool) -> list[Path]:
     sets = backup_sets(directory)
     protected = sets[:minimum]
     candidates = sets[minimum:]
     cutoff = datetime.now() - timedelta(days=days)
     removable = [(when, files) for index, (when, files) in enumerate(candidates, start=minimum) if when < cutoff or index >= maximum]
-    targets = [file for _, files in removable for file in files]
+    targets = [file for _, files in removable for file in files] + orphan_files(directory)
     if not dry_run:
         for file in targets:
             file.unlink()
