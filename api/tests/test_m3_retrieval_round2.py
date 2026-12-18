@@ -427,11 +427,25 @@ def test_round2_switches_default_off_and_parse(monkeypatch):
         assert getattr(cfg, name) is False, name
     assert cfg.recall_query_rewrite_min_top_score == 0.89 and cfg.recall_query_rewrite_variants == 3
     assert cfg.recall_alias_max_terms == 12 and cfg.recall_query_rewrite_daily_calls == 300
+    assert cfg.recall_query_rewrite_expected_seconds == 5.0 and cfg.recall_query_rewrite_time_budget == 20.0
     monkeypatch.setenv("EVOLVING_PROFILE_API_RECALL_QUERY_REWRITE", "true")
     monkeypatch.setenv("EVOLVING_PROFILE_API_RECALL_QUERY_REWRITE_VARIANTS", "2")
     monkeypatch.setenv("EVOLVING_PROFILE_API_RECALL_POOL_FOLLOWS_BUDGET", "true")
     cfg2 = config_mod.HindsightConfig.from_env()
     assert cfg2.recall_query_rewrite and cfg2.recall_query_rewrite_variants == 2 and cfg2.recall_pool_follows_budget
+
+
+def test_recall_request_rewrite_optin_fields_default_off():
+    from pydantic import ValidationError
+
+    from evolving_profile_api.api.http import RecallRequest
+
+    req = RecallRequest(query="q")
+    assert req.allow_query_rewrite is False and req.time_budget_seconds is None
+    on = RecallRequest(query="q", allow_query_rewrite=True, time_budget_seconds=9.5)
+    assert on.allow_query_rewrite is True and on.time_budget_seconds == 9.5
+    with pytest.raises(ValidationError):
+        RecallRequest(query="q", time_budget_seconds=-1)
 
 
 def test_scoring_now_precedence_and_default():
@@ -651,9 +665,18 @@ async def test_query_rewrite_with_fake_model_adds_candidates_and_reports(memory,
     assert baseline.coverage["arm_candidates"]["bm25"] == 0
 
     m3config(**force)
-    on = await memory.recall_async(bank_id=bank, query="numbers for next season", request_context=request_context)
+    # switch on but the request did not opt in: no call, and the signal says why
+    unopted = await memory.recall_async(bank_id=bank, query="numbers for next season", request_context=request_context)
+    assert unopted.signals["query_rewrite"] == {"triggered": False, "skipped_reason": "not_opted_in"} and not fake.calls
+    # opted in but the caller's time budget cannot absorb the expected extra seconds
+    tight = await memory.recall_async(bank_id=bank, query="numbers for next season", request_context=request_context,
+                                      allow_query_rewrite=True, time_budget_seconds=1.0)
+    assert tight.signals["query_rewrite"]["skipped_reason"] == "over_time_budget" and not fake.calls
+    assert tight.signals["query_rewrite"]["triggered"] is False
+    on = await memory.recall_async(bank_id=bank, query="numbers for next season", request_context=request_context,
+                                   allow_query_rewrite=True, time_budget_seconds=60.0)
     info = on.signals["query_rewrite"]
-    assert info["decision"]["trigger"] and info["status"] == "ok" and info["variants_retrieved"] == 2
+    assert info["triggered"] is True and info["decision"]["trigger"] and info["status"] == "ok" and info["variants_retrieved"] == 2
     assert info["variants"] == ["quarterly forecasting sheet", "forecast numbers"] and info["tokens"] == 321
     assert info["new_candidates"] >= 0 and on.coverage["arm_candidates"]["bm25"] == 1
     assert target in [r.id for r in on.results] and len(fake.calls) == 1
@@ -663,14 +686,18 @@ async def test_query_rewrite_with_fake_model_adds_candidates_and_reports(memory,
     fake.calls.clear()
     m3config(recall_query_rewrite=True, recall_query_rewrite_min_top_score=0.0, recall_query_rewrite_min_agreement=0,
              recall_query_rewrite_min_candidates=0, recall_coverage_report=True)
-    quiet = await memory.recall_async(bank_id=bank, query="quarterly forecasting sheet", request_context=request_context)
+    quiet = await memory.recall_async(bank_id=bank, query="quarterly forecasting sheet", request_context=request_context,
+                                      allow_query_rewrite=True)
     assert quiet.signals["query_rewrite"]["decision"]["trigger"] is False and not fake.calls
+    assert quiet.signals["query_rewrite"]["skipped_reason"] == "not_low_confidence"
 
     # a failing model leaves the first-round result as it was
     monkeypatch.setattr(memory, "_llm_config", _FakeLLM(error=RuntimeError("paused")))
     m3config(**force)
-    failed = await memory.recall_async(bank_id=bank, query="numbers for next season", request_context=request_context)
+    failed = await memory.recall_async(bank_id=bank, query="numbers for next season", request_context=request_context,
+                                       allow_query_rewrite=True)
     assert failed.signals["query_rewrite"]["status"] == "error"
+    assert failed.signals["query_rewrite"]["skipped_reason"] == "error" and failed.signals["query_rewrite"]["triggered"] is False
     assert [r.id for r in failed.results] == [r.id for r in baseline.results]
     async with pool.acquire() as conn:
         await _clean(conn, bank)

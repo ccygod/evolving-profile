@@ -55,7 +55,7 @@ def test_code_exports_the_ep7_surface_with_declared_response_models():
     assert "page" in _params(spec, pages)
     assert _response_ref(spec, pages) == "#/components/schemas/MentalModelPagesResponse"
     schemas = spec["components"]["schemas"]
-    assert {"as_of", "include_superseded"} <= set(schemas["RecallRequest"]["properties"])
+    assert {"as_of", "include_superseded", "allow_query_rewrite", "time_budget_seconds"} <= set(schemas["RecallRequest"]["properties"])
     assert "coverage" in schemas["RecallResponse"]["properties"]
     assert {"toc", "page", "markdown", "page_entries"} <= set(schemas["MentalModelPagesResponse"]["properties"])
 
