@@ -60,3 +60,26 @@ export function usageSplit(usage: MemberUsage | null, window: UsageWindowName = 
 export function shareText(part: number, total: number): string {
   return total > 0 ? `${((part / total) * 100).toFixed(part / total >= 0.1 ? 0 : 1)}%` : "—";
 }
+
+export type UsageRowKind = "primary" | "fallback" | "fallback_unspecified" | "other" | "legacy";
+export type UsageRow = { key: string; kind: UsageRowKind; slot: number | null; name: string | null; model: string | null; disabled: boolean; value: number };
+
+/** 用量构成的行：主供应商、每个备用供应商各一行（设置里有几个就几行，用量为 0 也列出），
+ *  再加上有用量时才出现的三类：旧记录里分不出第几个的备用、链外模型、未归类旧记录。 */
+export function usageRows(usage: MemberUsage | null, window: UsageWindowName = "today"): UsageRow[] | null {
+  if (!usage) return null;
+  const rows: UsageRow[] = [];
+  const extra: Record<"fallback_unspecified" | "other" | "legacy", number> = { fallback_unspecified: 0, other: 0, legacy: 0 };
+  for (const group of usage.windows[window].groups) {
+    if (group.slot !== null && group.slot !== undefined && (group.role === "primary" || group.role === "fallback")) {
+      rows.push({ key: group.key, kind: group.role, slot: Number(group.slot), name: group.name, model: group.model, disabled: group.status === "disabled", value: group.total_tokens });
+    } else if (group.role === "fallback") extra.fallback_unspecified += group.total_tokens;
+    else if (group.key === "legacy_unclassified") extra.legacy += group.total_tokens;
+    else extra.other += group.total_tokens;
+  }
+  rows.sort((a, b) => (a.slot ?? 0) - (b.slot ?? 0));
+  for (const kind of ["fallback_unspecified", "other", "legacy"] as const) {
+    if (extra[kind] > 0) rows.push({ key: kind, kind, slot: null, name: null, model: null, disabled: false, value: extra[kind] });
+  }
+  return rows;
+}

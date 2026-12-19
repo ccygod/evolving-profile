@@ -2,7 +2,7 @@
 
 import { useLocale } from "next-intl";
 import { formatCount, formatDateTime, useTx, type Tx } from "@/lib/ui-text";
-import { groupForSlot, memberUsageOf, shareText, usageSplit, type MemberUsage, type UsageGroup, type UsageWindowName } from "@/lib/member-usage";
+import { groupForSlot, memberUsageOf, shareText, usageSplit, type MemberUsage, type UsageGroup, type UsageWindowName, usageRows } from "@/lib/member-usage";
 import type { Ep7State } from "@/lib/use-ep7";
 
 const UNKNOWN = (tx: Tx) => tx("未知", "Unknown");
@@ -48,32 +48,47 @@ function incompleteSources(usage: MemberUsage): string {
   return Object.entries(usage.sources).filter(([, source]) => !source.available).map(([name, source]) => `${name === "db" ? "API" : name === "offledger" ? "script" : name}${source.reason ? `: ${source.reason}` : ""}`).join("; ");
 }
 
-/** 每日预算那块：今天总量里主、备用各占多少，另列链外与旧记录。 */
+const FALLBACK_BARS = ["bg-violet-500 dark:bg-violet-400", "bg-amber-500 dark:bg-amber-400", "bg-rose-500 dark:bg-rose-400", "bg-emerald-500 dark:bg-emerald-400", "bg-indigo-500 dark:bg-indigo-400"];
+
+/** 每日预算那块：今天总量按主供应商、每个备用供应商分别列出，并写明各自的供应商名和模型。 */
 export function BudgetMemberSplit({ state }: { state: Ep7State }) {
   const tx = useTx();
   const locale = useLocale();
   const usage = memberUsageOf(state.data);
   const split = usageSplit(usage, "today");
+  const members = usageRows(usage, "today");
   if (state.loading && !usage) return <p className="text-xs text-muted-foreground" data-testid="budget-split">{tx("读取主备用量中…", "Reading primary/fallback usage…")}</p>;
-  if (!usage || !split) return <p role="status" className="text-xs text-amber-800 dark:text-amber-300" data-testid="budget-split" data-state="unknown">{tx("主模型与备用各用了多少：未知（状态服务读不到）。", "Primary vs fallback usage: unknown (status service unreachable).")}</p>;
-  const rows: Array<{ key: string; label: string; value: number; bar: string }> = [
-    { key: "primary", label: tx("主模型", "Primary"), value: split.primary, bar: "bg-sky-500 dark:bg-sky-400" },
-    { key: "fallback", label: tx("备用", "Fallbacks"), value: split.fallback, bar: "bg-violet-500 dark:bg-violet-400" },
-    { key: "other", label: tx("链外模型", "Outside the chain"), value: split.other, bar: "bg-teal-500 dark:bg-teal-400" },
-    { key: "legacy", label: tx("未归类（旧记录）", "Unclassified (old records)"), value: split.legacy, bar: "bg-zinc-400 dark:bg-zinc-500" },
-  ];
+  if (!usage || !split || !members) return <p role="status" className="text-xs text-amber-800 dark:text-amber-300" data-testid="budget-split" data-state="unknown">{tx("主供应商与各备用供应商各用了多少：未知（状态服务读不到）。", "Usage per provider: unknown (the status service could not be read).")}</p>;
+  const rows = members.map((row) => {
+    const label = row.kind === "primary" ? tx("主供应商", "Primary")
+      : row.kind === "fallback" ? `${tx("备用供应商 ", "Fallback ")}${row.slot}`
+      : row.kind === "fallback_unspecified" ? tx("备用（旧记录，分不出第几个）", "Fallback (old records, slot unknown)")
+      : row.kind === "other" ? tx("链外模型", "Outside the chain")
+      : tx("未归类（旧记录）", "Unclassified (old records)");
+    const bar = row.kind === "primary" ? "bg-sky-500 dark:bg-sky-400"
+      : row.kind === "fallback" ? FALLBACK_BARS[((row.slot ?? 1) - 1) % FALLBACK_BARS.length]
+      : row.kind === "fallback_unspecified" ? "bg-fuchsia-400 dark:bg-fuchsia-500"
+      : row.kind === "other" ? "bg-teal-500 dark:bg-teal-400" : "bg-zinc-400 dark:bg-zinc-500";
+    const detail = [row.name, row.model].filter(Boolean).join(" · ");
+    return { ...row, label, bar, detail };
+  });
   return <div className="space-y-1.5" data-testid="budget-split" data-state="ready">
     <div className="flex flex-wrap items-baseline justify-between gap-x-3 text-xs">
-      <span className="font-medium">{tx("今天用量构成", "Today's usage by role")}<span className="ml-1 font-normal text-muted-foreground">{usage.today}{tx("（上海时间）", " (Asia/Shanghai)")}</span></span>
+      <span className="font-medium">{tx("今天用量构成", "Today's usage by provider")}<span className="ml-1 font-normal text-muted-foreground">{usage.today}{tx("（上海时间）", " (Asia/Shanghai)")}</span></span>
       <span className="font-mono tabular-nums text-muted-foreground">{tx("合计", "Total")} {formatCount(split.total, locale)}</span>
     </div>
     <div className="flex h-2 w-full overflow-hidden rounded-full bg-muted" role="img" aria-label={rows.map((row) => `${row.label} ${shareText(row.value, split.total)}`).join(", ")}>
       {rows.filter((row) => row.value > 0).map((row) => <div key={row.key} className={row.bar} style={{ width: `${(row.value / split.total) * 100}%` }} />)}
     </div>
-    <ul className="grid gap-x-4 gap-y-0.5 text-xs sm:grid-cols-2">
-      {rows.map((row) => <li key={row.key} className="flex flex-wrap items-center justify-between gap-x-2" data-testid={`budget-split-${row.key}`}>
-        <span className="flex items-center gap-1.5 whitespace-nowrap"><span className={`inline-block h-2 w-2 shrink-0 rounded-sm ${row.bar}`} />{row.label}</span>
-        <span className="ml-auto font-mono tabular-nums">{formatCount(row.value, locale)} <span className="text-muted-foreground">{shareText(row.value, split.total)}</span></span>
+    <ul className="space-y-0.5 text-xs">
+      {rows.map((row) => <li key={row.key} className="flex flex-wrap items-center justify-between gap-x-3" data-testid={`budget-split-${row.key}`}>
+        <span className="flex min-w-0 flex-wrap items-center gap-x-1.5">
+          <span className={`inline-block h-2 w-2 shrink-0 rounded-sm ${row.bar}`} />
+          <span className="whitespace-nowrap font-medium">{row.label}</span>
+          {row.detail && <span className="break-all font-mono text-[11px] text-muted-foreground">{row.detail}</span>}
+          {row.disabled && <span className="whitespace-nowrap rounded border border-amber-300 px-1 text-[10px] text-amber-800 dark:border-amber-700 dark:text-amber-300">{tx("已停用", "disabled")}</span>}
+        </span>
+        <span className="ml-auto whitespace-nowrap font-mono tabular-nums">{formatCount(row.value, locale)} <span className="text-muted-foreground">{shareText(row.value, split.total)}</span></span>
       </li>)}
     </ul>
     {!usage.complete && <p className="text-[11px] text-amber-800 dark:text-amber-300">{tx("有账本没读到，数字可能偏低：", "Part of the ledger could not be read, so figures may be low: ")}{incompleteSources(usage)}</p>}

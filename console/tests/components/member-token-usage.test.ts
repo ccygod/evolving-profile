@@ -3,7 +3,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { NextIntlClientProvider } from "next-intl";
 import { BudgetMemberSplit, ProviderUsage } from "@/components/member-token-usage";
-import { groupForSlot, memberUsageOf, shareText, usageSplit } from "@/lib/member-usage";
+import { groupForSlot, memberUsageOf, shareText, usageRows, usageSplit } from "@/lib/member-usage";
 
 const group = (key: string, slot: number | null, role: string, over: Record<string, unknown> = {}) => ({
   key, slot, role, label: key, name: null, model: "m", status: "active", disabled_reason: null,
@@ -92,6 +92,24 @@ describe("daily budget split", () => {
     expect(html).toContain("未归类（旧记录）");
     expect(html).toContain("上海时间");
     expect(html).toContain("dark:");
+  });
+  it("lists the primary and every fallback on its own row, with provider name and model", () => {
+    const three = budget();
+    three.member_usage.windows.today = windowOf([
+      group("primary", 0, "primary", { name: "prov-a", model: "model-a", total_tokens: 900 }),
+      group("fallback_1", 1, "fallback", { name: "prov-b", model: "model-b", status: "disabled" }),
+      group("fallback_2", 2, "fallback", { name: "prov-c", model: "model-c", total_tokens: 60 }),
+      group("fallback_3", 3, "fallback", { name: "prov-d", model: "model-d", total_tokens: 40 }),
+      group("fallback_unspecified", null, "fallback", { total_tokens: 0 }),
+    ]) as never;
+    const rows = usageRows(memberUsageOf(three))!;
+    expect(rows.map((row) => [row.kind, row.slot, row.value])).toEqual([["primary", 0, 900], ["fallback", 1, 0], ["fallback", 2, 60], ["fallback", 3, 40]]);
+    const html = render("zh-CN", createElement(BudgetMemberSplit, { state: state(three) }));
+    for (const text of ["主供应商", "备用供应商 1", "备用供应商 2", "备用供应商 3", "prov-a · model-a", "prov-d · model-d", "已停用"]) expect(html).toContain(text);
+    expect(html).not.toContain("分不出第几个");
+    const english = render("en", createElement(BudgetMemberSplit, { state: state(three) }));
+    expect(english).toContain("Fallback 3");
+    expect(english).not.toMatch(/[㐀-鿿]/u);
   });
   it("shows unknown when usage cannot be read", () => {
     const html = render("en", createElement(BudgetMemberSplit, { state: state(null, { error: "HTTP 500" }) }));
