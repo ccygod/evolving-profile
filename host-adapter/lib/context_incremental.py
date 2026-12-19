@@ -482,6 +482,63 @@ def _reassessment_plan(db, index, session_root, session_ids, runtime_permission,
 
 
 RETIRED_BY_USER = 'scenario_retired_by_user'
+BUDGET_PAUSED_CODE = 'scenario_budget_paused'
+BUDGET_PAUSE_RETRY_SECONDS = 1800
+
+
+def refund_budget_paused_jobs(state_root, *, apply=False):
+    """Give back attempts that budget pauses spent, for jobs stuck because of them.
+
+    A job qualifies when it is ``failed`` or ``waiting_source`` and every recorded failure of it was
+    a ``BudgetPaused``. It is queued again with zero attempts; the old state is kept as evidence and
+    a job is refunded at most once. Dry run by default.
+    """
+    root = Path(state_root).expanduser() / 'context'
+    path, index_path = root / 'context-incremental.sqlite', root / 'context-index.json'
+    result = {'schema': 'evolving-profile.summary-budget-refund.v1', 'dry_run': not apply, 'refunded': []}
+    if not path.is_file():
+        return {**result, 'status': 'state_unavailable'}
+    with context_index_lock(path), context_index_lock(index_path):
+        db = sqlite3.connect(path.resolve().as_uri() + '?mode=rw', uri=True, timeout=30)
+        db.row_factory = sqlite3.Row
+        try:
+            db.execute('BEGIN IMMEDIATE')
+            chosen = []
+            for row in db.execute("SELECT * FROM jobs WHERE status IN ('failed','waiting_source') AND attempts>0").fetchall():
+                kinds = []
+                for (text,) in db.execute('SELECT evidence FROM job_evidence WHERE session_id=? ORDER BY rowid', (row['session_id'],)):
+                    try:
+                        kinds.append(json.loads(text))
+                    except ValueError:
+                        continue
+                if any(item.get('kind') == 'budget_pause_refund' for item in kinds):
+                    continue
+                failures = [item for item in kinds if str(item.get('kind', '')).startswith('summary_job_')
+                            and item.get('kind') not in {'summary_job_budget_deferred', 'summary_job_fallback_deferred'}]
+                if failures and all((item.get('failure_detail') or {}).get('exception') == 'BudgetPaused' for item in failures):
+                    chosen.append(dict(row))
+            for row in chosen:
+                result['refunded'].append({'session_id': row['session_id'], 'prior_status': row['status'], 'attempts': row['attempts']})
+                if apply:
+                    _record_job_evidence(db, row, 'budget_pause_refund')
+                    db.execute("""UPDATE jobs SET status='pending',attempts=0,due=0,error_code=NULL,source_check_pending=0,
+                        prior_status=NULL,token=NULL,lease_until=0 WHERE session_id=?""", (row['session_id'],))
+            if apply and chosen:
+                ids = {row['session_id'] for row in chosen}
+                def project(index):
+                    for entry in index['sessions']:
+                        if entry.get('session_id') in ids:
+                            entry.update(status='raw_available_summary_pending')
+                            entry.pop('error_code', None)
+                    return index
+                update_context_index(index_path, project)
+            db.commit() if apply else db.rollback()
+            return {**result, 'status': 'ok'}
+        except Exception:
+            db.rollback()
+            raise
+        finally:
+            db.close()
 
 
 def retire_summary_jobs(state_root, session_ids, *, apply=False):
@@ -1257,7 +1314,7 @@ class ContextIncremental:
         return 'paused'
 
     def fail(self, job, code, *, now=None, terminal=False, protected=False, failure_detail=None, qualification=None,
-             fallback_refund=False):
+             fallback_refund=False, budget_paused=False):
         now = time.time() if now is None else now
         status = 'protected' if protected else 'failed' if terminal or job['attempts'] >= 3 else 'retrying'
         if not protected and code in SOURCE_NOT_APPLICABLE_CODES: status = 'source_not_applicable'
@@ -1278,7 +1335,11 @@ class ContextIncremental:
                     from .provider_breaker import PROBE_INTERVAL_SECONDS
                     status, attempts, due = 'retrying', max(0, job['attempts'] - 1), now + PROBE_INTERVAL_SECONDS
                     _record_job_evidence(db, current, 'summary_job_fallback_deferred', qualification, failure_detail=failure_detail)
-            if current:
+            if budget_paused and not protected:
+                status, attempts, due = 'retrying', max(0, job['attempts'] - 1), now + BUDGET_PAUSE_RETRY_SECONDS
+                if current:
+                    _record_job_evidence(db, current, 'summary_job_budget_deferred', qualification, failure_detail=failure_detail)
+            elif current:
                 _record_job_evidence(db, current, 'summary_job_' + status, qualification, failure_detail=failure_detail)
             changed = db.execute('UPDATE jobs SET status=?,due=?,lease_until=0,token=NULL,error_code=?,attempts=? WHERE session_id=? AND revision=? AND token=?',
                 (status, due, code, attempts, job['session_id'], job['revision'], job['token'])).rowcount
@@ -1557,6 +1618,11 @@ class ContextIncremental:
             # Same code as before (routing depends on it); the real exception type and HTTP status
             # are kept in the failure detail so the next diagnosis does not start from zero.
             detail = {'exception': type(error).__name__, 'http_status': getattr(error, 'code', None)}
+            if type(error).__name__ == 'BudgetPaused':
+                # The daily token guard paused background model work. That says nothing about this
+                # session, so it must not spend one of the job's three attempts: three pauses in a
+                # row used to turn a healthy session into a permanent failure.
+                return {'status': self.fail(job, BUDGET_PAUSED_CODE, now=now, failure_detail=detail, budget_paused=True)}
             import traceback as _tb
             try:
                 from .scenario_review_catalog import dump_binding_diagnostic

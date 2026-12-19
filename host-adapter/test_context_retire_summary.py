@@ -62,3 +62,49 @@ def test_scope_must_be_explicit_and_bounded(tmp_path):
         retire_summary_jobs(tmp_path / 'state', [str(uuid.uuid4()) for _ in range(33)])
     with pytest.raises(ValueError):
         retire_summary_jobs(tmp_path / 'state', ['not-a-uuid'])
+
+
+def _evidence(worker, sid, kind, exception=None):
+    db = sqlite3.connect(worker.db_path)
+    value = {'kind': kind, 'prior': {}}
+    if exception:
+        value['failure_detail'] = {'exception': exception, 'http_status': None}
+    db.execute('INSERT INTO job_evidence(session_id,evidence) VALUES(?,?)', (sid, json.dumps(value)))
+    db.commit(); db.close()
+
+
+def test_attempts_spent_only_on_budget_pauses_are_given_back_once(tmp_path):
+    from lib.context_incremental import refund_budget_paused_jobs
+    paused, mixed, clean = str(uuid.uuid4()), str(uuid.uuid4()), str(uuid.uuid4())
+    worker = _state(tmp_path, [(paused, 'waiting_source', 'scenario_provider_unavailable'),
+                               (mixed, 'failed', 'scenario_provider_unavailable'), (clean, 'failed', 'x')])
+    for kind in ('summary_job_retrying', 'summary_job_retrying', 'summary_job_failed'):
+        _evidence(worker, paused, kind, 'BudgetPaused')
+    _evidence(worker, paused, 'source_qualification_reassessment')
+    _evidence(worker, mixed, 'summary_job_retrying', 'BudgetPaused')
+    _evidence(worker, mixed, 'summary_job_failed', 'ValueError')
+    plan = refund_budget_paused_jobs(tmp_path / 'state')
+    assert plan['dry_run'] and [r['session_id'] for r in plan['refunded']] == [paused]
+    assert _job(worker, paused)['attempts'] == 3
+    refund_budget_paused_jobs(tmp_path / 'state', apply=True)
+    job = _job(worker, paused)
+    assert (job['status'], job['attempts'], job['error_code']) == ('pending', 0, None)
+    assert _job(worker, mixed)['status'] == 'failed' and _job(worker, clean)['status'] == 'failed'
+    rows = {r['session_id']: r for r in json.loads(worker.index.read_text())['sessions']}
+    assert rows[paused]['status'] == 'raw_available_summary_pending' and 'error_code' not in rows[paused]
+    db = sqlite3.connect(worker.db_path)
+    db.execute("UPDATE jobs SET status='failed',attempts=3 WHERE session_id=?", (paused,)); db.commit(); db.close()
+    assert refund_budget_paused_jobs(tmp_path / 'state', apply=True)['refunded'] == []
+
+
+def test_a_budget_pause_does_not_spend_an_attempt(tmp_path):
+    from lib.context_incremental import BUDGET_PAUSED_CODE
+    sid = str(uuid.uuid4())
+    worker = _state(tmp_path, [(sid, 'running', None)])
+    db = sqlite3.connect(worker.db_path)
+    db.execute("UPDATE jobs SET attempts=2,token='t' WHERE session_id=?", (sid,)); db.commit(); db.close()
+    job = _job(worker, sid)
+    status = worker.fail(job, BUDGET_PAUSED_CODE, now=1000.0, failure_detail={'exception': 'BudgetPaused'}, budget_paused=True)
+    after = _job(worker, sid)
+    assert status == 'retrying' and (after['status'], after['attempts'], after['error_code']) == ('retrying', 1, BUDGET_PAUSED_CODE)
+    assert after['due'] >= 1000.0 + 1800

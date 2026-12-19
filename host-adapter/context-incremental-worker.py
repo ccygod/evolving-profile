@@ -6,7 +6,7 @@ import os
 import time
 from pathlib import Path
 
-from lib.context_incremental import ContextIncremental, reassess_source_jobs, retire_summary_jobs, summary_runtime_permission
+from lib.context_incremental import ContextIncremental, reassess_source_jobs, refund_budget_paused_jobs, retire_summary_jobs, summary_runtime_permission
 
 
 def load_provider(path, settings_path=None):
@@ -35,6 +35,8 @@ def main():
     parser.add_argument('--resume-remaining-budget', action='store_true', help='Explicit scoped recovery of eligible waiting jobs using only their remaining attempts')
     parser.add_argument('--retire-summary', action='store_true', help='Take the exact failed --session-id jobs out of the summary pipeline (user decision); dry run unless --apply-retire')
     parser.add_argument('--apply-retire', action='store_true')
+    parser.add_argument('--refund-budget-paused', action='store_true', help='Requeue jobs whose every failure was a budget pause; dry run unless --apply-refund')
+    parser.add_argument('--apply-refund', action='store_true')
     parser.add_argument('--process', action='store_true', help='Explicitly allow configured-provider background summaries')
     parser.add_argument('--coverage-source', action='store_true', help='Exact selected source coverage; shadow by default, no historical batch migration')
     parser.add_argument('--coverage-max-leases',type=int,default=64,help='At most 64 bounded decoder leases in one worker')
@@ -67,6 +69,12 @@ def main():
     if args.process and args.discover_only: parser.error('choose process or discover-only')
     if args.apply_reassessment and not args.reassess_source: parser.error('apply requires reassess-source')
     if args.resume_remaining_budget and not args.reassess_source: parser.error('remaining budget recovery requires reassess-source')
+    if args.apply_refund and not args.refund_budget_paused: parser.error('apply-refund requires refund-budget-paused')
+    if args.refund_budget_paused:
+        if args.process or args.watch or args.status or args.discover_only or args.reassess_source or args.coverage_source or args.retire_summary:
+            parser.error('refund-budget-paused cannot be combined with other actions')
+        print(json.dumps(refund_budget_paused_jobs(args.state_root, apply=args.apply_refund), ensure_ascii=False, sort_keys=True))
+        return 0
     if args.apply_retire and not args.retire_summary: parser.error('apply-retire requires retire-summary')
     if args.retire_summary:
         if args.process or args.watch or args.status or args.discover_only or args.reassess_source or args.coverage_source:
