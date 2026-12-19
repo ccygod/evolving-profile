@@ -4183,6 +4183,50 @@
       },
       "class": "crutch",
       "class_basis": "default"
+    },
+    {
+      "id": "eval_sealed_set",
+      "name": "评测的封印组与暴露账本",
+      "category": "评测",
+      "locations": [
+        {
+          "file": "host-adapter/lib/sealed_eval.py",
+          "symbol": "aggregate"
+        },
+        {
+          "file": "host-adapter/lib/sealed_eval.py",
+          "symbol": "run"
+        },
+        {
+          "file": "host-adapter/memory-eval.py",
+          "symbol": "_run_sealed"
+        },
+        {
+          "file": "scripts/ep-health-watch.py",
+          "symbol": "check_sealed_eval"
+        }
+      ],
+      "does": "memory-eval.py run --group sealed 跑题库目录下独立的封印题文件（缺省 sealed-v1.jsonl，不进主题库，默认不跑）：终端、结果文件、compare、stats 只出聚合数字（答对数、比例、Wilson 区间、与上次的配对差值和精确 McNemar、按题型小计，每格少于 10 题不单列），逐题结果另存带“不得用于调试”文件头的 rows 文件只供统计函数读；每跑一次在 sealed-ledger.jsonl 记一行，用满上限后提示换批并由每日健康检查发通知，超过上限仍可跑但标为已过期批次",
+      "compensates": "留出集被反复逐题查看后，按它的涨跌决定改动去留会间接过拟合，分数偏高（R1：静态封印集只出聚合、用满 10–15 次退役）",
+      "kind": "data_contract",
+      "judgement": "固定流程",
+      "switch": {
+        "type": "env",
+        "key": "EP_EVAL_SEALED_LIMIT",
+        "off": "无需关闭：不带 --group sealed 时评测与之前逐字一致；该变量只改换批上限（缺省 12）"
+      },
+      "default_on_tiers": [],
+      "tier_note": "与宿主模型无关；有了按月从新对话自动出题的前瞻留出集、且不再按单批题的涨跌决定改动去留时可下线",
+      "origin": "WP-814（7.0 后 R1 调研）",
+      "last_verified": "2026-12-19",
+      "verified_basis": "单元测试（虚构题）：聚合输出与结果文件不含题号、题面、出处；账本计数；到上限提示与过期标记；健康检查告警",
+      "wiring": {
+        "status": "wired",
+        "effect_of_flipping": "调小 EP_EVAL_SEALED_LIMIT 会更早提示换批；不跑封印组时没有任何影响",
+        "note": "题目与账本在 <状态根>/eval/memory-golden/；首跑由调度者执行并计入账本"
+      },
+      "class": "crutch",
+      "class_basis": "default"
     }
   ]
 }

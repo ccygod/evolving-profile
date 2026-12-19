@@ -690,6 +690,42 @@ def check_injection_probe(state_path=None, now=None):
                   consecutive_failures=data.get("consecutive_failures"), last_ok_at=data.get("last_ok_at"))
 
 
+# ---------------------------------------------------------------- sealed eval exposure (WP-814)
+SEALED_LEDGER = EP / "eval" / "memory-golden" / "sealed-ledger.jsonl"
+
+
+def check_sealed_eval(ledger_path=None):
+    """Sealed-set exposure ledger: every `memory-eval.py run --group sealed` appends one row. Once the current batch
+    has been used `limit` times (default 12, recorded on each row) the scores leak too much and the batch should be
+    replaced; this check turns that into a warn alert so the usual notification channel reminds the user. A missing
+    ledger means the sealed set was never run (ok). Only counts are reported, never questions."""
+    path = Path(ledger_path or SEALED_LEDGER)
+    if not path.exists():
+        return result("ok", [], present=False)
+    rows = []
+    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(row, dict) and row.get("batch"):
+            rows.append(row)
+    if not rows:
+        return result("ok", [], present=True, used=0)
+    batch = rows[-1]["batch"]
+    used = sum(1 for r in rows if r.get("batch") == batch)
+    try:
+        cap = int(rows[-1].get("limit") or 12)
+    except (TypeError, ValueError):
+        cap = 12
+    alerts = []
+    if used >= cap:
+        alerts.append(alert("sealed_eval:retire_due", "warn",
+                            f"这批封印题该换了：{batch} 已用 {used} 次（上限 {cap}）"
+                            + ("，之后的结果已标为已过期批次" if used > cap else "")))
+    return result(worst(alerts), alerts, present=True, batch=batch, used=used, limit=cap, remaining=max(0, cap - used))
+
+
 # ---------------------------------------------------------------- orchestration
 def run_check(name, fn, *args):
     try:
@@ -794,6 +830,7 @@ def main() -> int:
     checks["protected_paths"] = run_check("protected_paths", check_protected_paths)
     checks["injection_probe"] = run_check("injection_probe", check_injection_probe)
     checks["ops_config"] = run_check("ops_config", check_ops_config)
+    checks["sealed_eval"] = run_check("sealed_eval", check_sealed_eval)
 
     alerts = [a for c in checks.values() for a in c["alerts"]]
     status = worst(alerts)

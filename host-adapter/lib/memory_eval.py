@@ -32,6 +32,8 @@ except ImportError:  # 作为顶层模块加载
 
 EVAL_VERSION = "memory-eval.v1"
 GROUPS = ("dev", "holdout", "out_of_bank", "anchor", "trap")
+SEALED_GROUP = "sealed"  # 封印组：只在独立题库文件里，只在显式 --group sealed 时跑（WP-814）
+VALID_GROUPS = GROUPS + (SEALED_GROUP,)
 KINDS = ("fact", "preference", "process", "timeline", "task")
 CHECKS = ("source_hit", "contains", "abstain", "judge")
 TOOLS = ("user_recall", "user_research", "user_preference", "agent_recall", "kb_search")
@@ -117,7 +119,7 @@ def validate_question(q) -> list[str]:
         if not isinstance(q.get(field), str) or not q.get(field, "").strip():
             errors.append(f"{field}_missing")
     group, kind, check, tool = q.get("group"), q.get("kind"), q.get("check"), q.get("tool")
-    if group not in GROUPS:
+    if group not in VALID_GROUPS:
         errors.append(f"bad_group:{group}")
     if kind not in KINDS:
         errors.append(f"bad_kind:{kind}")
@@ -143,10 +145,10 @@ def validate_question(q) -> list[str]:
     sources = exp.get("source_ids") or []
     if not _is_str_list(sources):
         errors.append("expected.source_ids_bad_item")
-    if group in ("out_of_bank", "trap"):
+    if group in ("out_of_bank", "trap") or (group == SEALED_GROUP and check == "abstain"):
         if sources:
             errors.append("source_ids_must_be_empty_for_" + str(group))
-    elif group in GROUPS and not sources:
+    elif group in VALID_GROUPS and not sources:
         errors.append("source_ids_required")
     if check == "source_hit" and not sources:
         errors.append("source_hit_needs_source_ids")
@@ -159,6 +161,26 @@ def validate_question(q) -> list[str]:
         errors.append("needs_memory_must_be_true")
     if "points" in q:  # 可选的原子要点（WP-804）；没有这个字段的题校验结果不变
         errors += ["points." + e for e in points_errors(q["points"])]
+    if "twin" in q:  # 封印组“库里没有”的孪生题标记（WP-814）
+        errors += ["twin." + e for e in twin_errors(q["twin"])]
+    return errors
+
+
+TWIN_ROLES = ("answerable", "absent")
+TWIN_TYPES = ("near_miss", "false_premise", "wrong_subject", "retracted", "unresolved_conflict", "deleted_evidence")
+
+
+def twin_errors(twin) -> list[str]:
+    """孪生题标记的格式问题：{"pair": 配对键, "role": answerable|absent, "type": TWIN_TYPES 之一}。"""
+    if not isinstance(twin, dict) or set(twin) - {"pair", "role", "type"}:
+        return ["bad_shape"]
+    errors = []
+    if not isinstance(twin.get("pair"), str) or not twin["pair"].strip():
+        errors.append("pair_missing")
+    if twin.get("role") not in TWIN_ROLES:
+        errors.append(f"bad_role:{twin.get('role')}")
+    if twin.get("type") not in TWIN_TYPES:
+        errors.append(f"bad_type:{twin.get('type')}")
     return errors
 
 
@@ -321,6 +343,8 @@ def select_questions(questions: list[dict], *, groups: Iterable[str] | None = No
     if groups:
         allowed = set(groups)
         out = [q for q in out if q["group"] in allowed]
+    elif any(q.get("group") == SEALED_GROUP for q in out):  # 封印题只在显式 --group sealed 时跑（WP-814）
+        out = [q for q in out if q.get("group") != SEALED_GROUP]
     if ids:
         wanted = set(ids)
         out = [q for q in out if q["id"] in wanted]
@@ -1128,8 +1152,10 @@ def _inventory_switch() -> bool:
 def evaluate(questions: list[dict], readers: dict, *, bank_path: Path, results_dir: Path, baseline=None,
              repeats: int = DEFAULT_REPEATS, k: int = DEFAULT_BASELINE_K, label: str | None = None,
              source_aliases=None, write: bool = True, progress=None, kind: str = "run",
-             use_previous: bool = True, derived_aliases=None, equivalents: str | None = None) -> dict:
-    """equivalents：等价出处旁挂文件（见 resolve_equivalents）；缺省 auto，文件不在时一切照旧。"""
+             use_previous: bool = True, derived_aliases=None, equivalents: str | None = None,
+             previous: dict | None = None) -> dict:
+    """equivalents：等价出处旁挂文件（见 resolve_equivalents）；缺省 auto，文件不在时一切照旧。
+    previous：调用方自带的上次结果 {题号: 对错}（封印组用自己的逐题文件）；给了就不去结果目录里找。"""
     eq_path = resolve_equivalents(equivalents, bank_path)
     eq_meta = None
     if eq_path:
@@ -1140,7 +1166,10 @@ def evaluate(questions: list[dict], readers: dict, *, bank_path: Path, results_d
     meta_config = build_config(readers, baseline, repeats=repeats, k=k)
     if eq_meta:  # 只在用到旁挂文件时进配置，没有时 config_hash 与旧结果一致
         meta_config["equivalents_sha256"] = eq_meta["sha256"]
-    previous, prev_file = latest_outcomes(results_dir, [q["id"] for q in questions]) if use_previous else ({}, None)
+    if previous is not None:
+        prev_file = None
+    else:
+        previous, prev_file = latest_outcomes(results_dir, [q["id"] for q in questions]) if use_previous else ({}, None)
     started = time.time()
     rows = run_questions(questions, readers, baseline=baseline, previous=previous, repeats=repeats,
                          source_aliases=source_aliases, progress=progress, derived_aliases=derived_aliases)

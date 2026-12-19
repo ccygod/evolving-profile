@@ -7,6 +7,13 @@
   memory-eval.py noise [--limit N] ...                       同一版本连跑两次估噪声底
   memory-eval.py stats A B [--cluster-by session|origin_ref|none]   配对统计：精确 McNemar、聚类 Wilson、配对差值区间
   memory-eval.py clusters [--group holdout] [--cluster-by origin_ref]  题目是否扎堆出自少数会话（只出比例）
+  memory-eval.py run --group sealed [--label 名]               封印组（WP-814）：只出聚合数字，记暴露账本
+  memory-eval.py sealed status                               封印组本批题数、已用次数、剩余次数（只读）
+
+封印组（WP-814）：题目在 <状态根>/eval/memory-golden/sealed-v1.jsonl（--bank 可改），不进主题库，
+默认不跑；--group sealed 不能与其他组混跑。终端、结果文件、compare、stats 都只出聚合数字，不出题号、题面、
+出处与错因；逐题结果另存 results/sealed/<时间戳>.rows.json，只供统计函数读取。每跑一次记一行
+sealed-ledger.jsonl；用满上限（缺省 12 次，EP_EVAL_SEALED_LIMIT 可改）提示换批，超过仍可跑但标“已过期批次”。
 
 等价出处与要点（WP-804）：题库同目录若有 golden-equivalents.jsonl（或 --equivalents 路径 / 环境变量 EP_EVAL_EQUIVALENTS），
 按其中登记的等价出处与要点判分；--equivalents off 关闭。文件不在时评测与之前完全一致。
@@ -28,6 +35,7 @@ if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 
 from lib import memory_eval as me  # noqa: E402
+from lib import sealed_eval as se  # noqa: E402
 
 
 def _split(value):
@@ -91,9 +99,101 @@ def _print_summary(result):
           f"（约 {m['payload_tokens_est']['p50']} token）；读路径出错 {m['errors']} 题")
 
 
+def _sealed_status(args):
+    st = se.status(se.bank_path(args.bank), se.ledger_path())
+    if args.json:
+        print(json.dumps(st, ensure_ascii=False, indent=1))
+        return 0
+    size = f"{st['questions']} 题" if st["bank_exists"] else "题库文件不存在"
+    print(f"封印批次 {st['batch']}：{size}（可答 {st['answerable']}，库里没有 {st['absent']}）；"
+          f"已用 {st['used']} 次，上限 {st['limit']}，剩余 {st['remaining']} 次")
+    if st["expired"]:
+        print(f"!!! 已过期批次：{se.RETIRE_MESSAGE}")
+    elif st["retire_due"]:
+        print(f"!!! {se.RETIRE_MESSAGE}")
+    return 0
+
+
+def _load_any(ref, results_dir):
+    """compare / stats 的结果文件：先找结果目录，再找封印组子目录。"""
+    path = Path(ref)
+    if not path.is_file():
+        name = ref if ref.endswith(".json") else ref + ".json"
+        for d in (results_dir, se.results_dir(results_dir)):
+            if (d / name).is_file():
+                path = d / name
+                break
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def _count_only(line):
+    """封印组进度只打 [i/n]，不打题号与对错。"""
+    head = str(line).split("]", 1)[0]
+    print(head + "]" if head.startswith("[") else "…", file=sys.stderr)
+
+
+def _notify(title, message):
+    """本机通知（与每日健康检查同一做法）；没有 osascript 时静默跳过。"""
+    import shutil
+    import subprocess
+    if not shutil.which("osascript"):
+        return
+    esc = lambda s: s.replace("\\", " ").replace('"', "'")[:230]  # noqa: E731
+    subprocess.run(["osascript", "-e", f'display notification "{esc(message)}" with title "{esc(title)}"'],
+                   capture_output=True, timeout=15)
+
+
+def _run_sealed(args, results_dir, *, make_env=None, notify=_notify):
+    groups = _split(args.group)
+    if set(groups) != {se.SEALED_GROUP}:
+        print("--group sealed 不能与其他组混跑", file=sys.stderr)
+        return 1
+    if args.cmd == "noise" or args.ids or args.limit:
+        print("封印组只支持整批 run（不支持 noise、--ids、--limit）", file=sys.stderr)
+        return 1
+    bank = se.bank_path(args.bank)
+    if not bank.is_file():
+        print(f"封印题库不存在：{bank}", file=sys.stderr)
+        return 1
+    questions, problems = me.load_bank(bank)
+    chosen = me.select_questions(questions, groups=[se.SEALED_GROUP])
+    if problems:
+        print(f"封印题库有 {len(problems)} 道不合格的题，已跳过（validate --bank 看明细）", file=sys.stderr)
+    st = se.status(bank, se.ledger_path())
+    if args.dry_run:
+        print(f"dry-run：封印组 {bank.name} 将评测 {len(chosen)} 题；已用 {st['used']}/{st['limit']} 次。"
+              "不调用读路径、不写结果、不记账本")
+        return 0
+    if not chosen:
+        print("封印题库里没有 group=sealed 的题", file=sys.stderr)
+        return 1
+    env = (make_env or me.LiveEnvironment)(k=args.k)
+    try:
+        if args.via == "ep_find":
+            from lib.tool_facade_eval import facade_readers
+            readers = facade_readers(env)
+        else:
+            readers = env.readers()
+        result = se.run(chosen, readers, bank=bank, results_base=results_dir,
+                        baseline=None if args.no_baseline else env.naive_baseline, repeats=args.repeats, k=args.k,
+                        label=args.label, source_aliases=env.source_aliases, derived_aliases=env.derived_aliases,
+                        progress=None if args.quiet else _count_only, notify=notify)
+    finally:
+        env.close()
+    for line in se.format_summary(result):
+        print(line)
+    if args.json:
+        print(json.dumps(result, ensure_ascii=False, indent=1))
+    return 0
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description="EP 记忆侧评测")
     sub = ap.add_subparsers(dest="cmd", required=True)
+    sp = sub.add_parser("sealed", help="封印组暴露账本（只读）")
+    sp.add_argument("action", choices=("status",))
+    sp.add_argument("--bank")
+    sp.add_argument("--json", action="store_true")
     for name in ("validate", "run", "noise", "compare", "stats", "clusters"):
         p = sub.add_parser(name)
         p.add_argument("--bank")
@@ -129,7 +229,20 @@ def main(argv=None):
         if name == "compare":
             p.add_argument("--rule", choices=("table", "evalue"), default="table")
     args = ap.parse_args(argv)
+    if args.cmd == "sealed":
+        return _sealed_status(args)
     results_dir = Path(args.results_dir) if args.results_dir else me.default_results_dir()
+
+    if args.cmd in ("compare", "stats"):
+        ra, rb = _load_any(args.a, results_dir), _load_any(args.b, results_dir)
+        if se.is_sealed_result(ra) or se.is_sealed_result(rb):
+            if not (se.is_sealed_result(ra) and se.is_sealed_result(rb)):
+                print("封印组结果只能和封印组结果比较", file=sys.stderr)
+                return 1
+            sdir = se.results_dir(results_dir)
+            out = se.compare(ra, rb, sdir) if args.cmd == "compare" else se.paired_stats(ra, rb, sdir)
+            print(json.dumps(out, ensure_ascii=False, indent=1))
+            return 2 if args.cmd == "compare" and out.get("decision") == "fail" else 0
 
     if args.cmd == "compare":
         out = me.compare_results(me.load_result(args.a, results_dir), me.load_result(args.b, results_dir), rule=args.rule)
@@ -153,6 +266,8 @@ def main(argv=None):
     if getattr(args, "inventory_reconcile", None):
         import os
         os.environ["EP_RESEARCH_INVENTORY_RECONCILE"] = "1" if args.inventory_reconcile == "on" else "0"
+    if args.cmd in ("run", "noise") and se.is_sealed_selection(_split(args.group)):
+        return _run_sealed(args, results_dir)
     bank, questions, problems = _load(args)
     eq_path = me.resolve_equivalents(args.equivalents, bank)
     if args.cmd == "validate":

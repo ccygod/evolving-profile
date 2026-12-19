@@ -58,7 +58,8 @@ def main(argv=None, *, build_model=None) -> int:
         return 1
     questions, _ = me.load_bank(bank)
     chosen = me.select_questions(questions, groups=_split(args.group), ids=_split(args.ids), limit=args.limit)
-    chosen = [q for q in chosen if q["group"] not in ("out_of_bank", "trap")]
+    chosen = [q for q in chosen if q["group"] not in ("out_of_bank", "trap")
+              and not (q["group"] == me.SEALED_GROUP and q["check"] == "abstain")]  # 封印组里“库里没有”的题本来就没有答案
     prefixes = _split(args.models) or [DEFAULT_PREFIX]
     with_needles = sum(1 for q in chosen if (q.get("expected") or {}).get("must_include"))
     calls = bs.estimate_calls(len(chosen), len(prefixes), args.tries, bool(args.judge),
