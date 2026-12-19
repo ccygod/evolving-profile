@@ -2855,7 +2855,7 @@
       "orange": "Items waiting",
       "red": "Waiting too long"
     },
-    "colorRule": "Colour rule: green at 0; orange while items wait; red when the oldest has waited 14 days or more, or a high-priority item has waited 3 days or more. Leaving them is fine: automatic processes carry on, and after 30 days the system handles an item itself and keeps a record.",
+    "colorRule": "Colour rule: green at 0; orange while items wait; red when the oldest has waited 14 days or more, or a high-priority item has waited 3 days or more. Leaving them is fine: automatic processes carry on, and when an item expires the system handles it itself and keeps a record (blind comparisons and fresh revisions expire after 14 days, questions about your long-term habits after 30).",
     "listTitle": "Waiting items",
     "listHint": "Each item says why it needs you. Use “Copy prompt” and send it to any AI assistant; to clear everything at once use the button on the right.",
     "copyAll": "Copy the prompt for all items",
@@ -2874,7 +2874,8 @@
       "judge": "Right or wrong",
       "pick2": "Pick one of two",
       "pick3": "Pick one of three",
-      "spot": "Spot the problem"
+      "spot": "Spot the problem",
+      "pick4": "Choose one of four"
     },
     "status": {
       "pending": "Waiting",
@@ -2889,7 +2890,9 @@
       "user_only": "Only you know",
       "high_impact": "Wide impact",
       "incident": "Something went wrong",
-      "calibration": "Calibration sample"
+      "calibration": "Calibration sample",
+      "delayed": "Delayed look-back",
+      "consistency": "Re-check sample"
     },
     "historyTitle": "Records",
     "historyHint": "Completed, expired and system-handled items. Click a row to see the questions, your answers and the improvement summary.",
@@ -2910,10 +2913,23 @@
     "createdAt": "Queued",
     "submittedBy": "Submitted by",
     "rulesTitle": "Triage rules",
-    "rulesHint": "EP uses this table to decide what needs your judgement; what it can judge well itself stays out of the queue. Each rule can be turned off and its thresholds tuned (human-checkup.json), and each states when it can be retired.",
+    "rulesHint": "EP uses this table to decide what needs your judgement; what it can judge well itself stays out of the queue. Each rule can be turned off and its thresholds tuned (human-checkup.json), and each states when it can be retired. Each rule also shows its current frequency: after many answers in a row that agree with yours it asks less often, and after a disagreement or a model change it goes back to asking every time.",
     "ruleWhen": "When it is queued",
     "ruleExit": "Retirement condition",
     "ruleOff": "Off",
+    "weekValue": "{items}/{itemCap} items · {questions}/{questionCap} questions",
+    "claimLeft": "At most {cap} questions per round: the copied prompt covers {questions} this time; {left} items ({leftQuestions} questions) are left for next time.",
+    "ruleFrequency": "Current frequency",
+    "freqStreak": "{streak}/{step} in agreement",
+    "freqOff": "Step-down off",
+    "ruleExpire": "Expires after {days} days",
+    "freq": {
+      "all": "Every time",
+      "half": "Half the time",
+      "quarter": "A quarter of the time",
+      "calibrationOnly": "Calibration sample only",
+      "percent": "{pct}% of the time"
+    },
     "rulesEmpty": "The triage rule table could not be read."
   }
 }

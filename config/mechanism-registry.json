@@ -4135,7 +4135,7 @@
       "kind": "product_feature",
       "judgement": "给信息",
       "compensates": "自动通道（知识库自动复盘、偏好升级、夜间对照裁判）自己判断不好的少数事项没有人工校准来源；只看疑难件会让校准失真",
-      "does": "每日检查按分诊规则表 config/human-checkup.json 读已接入的事件源（知识库自动复盘生效/自动退回、偏好新提炼与升级为长期、夜间带/不带记忆对照裁判分歧），只把系统拿不准、只有用户知道、影响面大、出过事的事项和 4% 校准抽样入队；滚动 7 天最多 10 条、留高弃低、同一对象合并、30 天过期由系统保留自动结果；控制台“人工体检”显示条数与红/橙/绿并给每条可复制的提示词；Agent 经 MCP 工具 human_checkup 或 ep checkup 领题、提交、按建议改善（判“改错了”的修订自动走知识库撤销通道）、结项留记录。只提醒和记录，不拦任何自动流程",
+      "does": "每日检查按分诊规则表 config/human-checkup.json 读已接入的事件源（知识库自动复盘生效/自动退回、偏好新提炼与升级为长期、夜间带/不带记忆对照裁判分歧），只把系统拿不准、只有用户知道、影响面大、出过事的事项和 4% 校准抽样入队；滚动 7 天最多 10 条、留高弃低、同一对象合并、30 天过期由系统保留自动结果；控制台“人工体检”显示条数与红/橙/绿并给每条可复制的提示词；Agent 经 MCP 工具 human_checkup 或 ep checkup 领题、提交、按建议改善（判“改错了”的修订自动走知识库撤销通道）、结项留记录。只提醒和记录，不拦任何自动流程。WP-815：类别频率状态机（state/human-checkup/frequency.json）——某规则连续 20 次与用户判断一致就降一级入队比例（全部→一半→四分之一→只走校准抽样），降频后最近 10 次里 2 次不一致、裁判/执行模型换了、或手动复位（ep checkup freq-reset）恢复全问；每周按条数（10）与题数（15）双封顶，一次领题最多 10 题；过期按类别（情境类 14 天、长期习惯 30 天、校准 14 天）；偏好题只在冲突或单会话证据时问、先贴带日期原话、四选一（含“以前常这样，以后想改”→记为历史，走标取代通道不删）；出题助手只原样转述（现场补测默认关）；新增“被换掉的在用记忆”“延迟回看”两条规则与“自我一致性抽测”（默认关）",
       "locations": [
         {
           "file": "host-adapter/lib/human_checkup.py",
@@ -4168,18 +4168,23 @@
         "off": "off（缺省 on：只提醒和记录，不改变任何自动行为；关闭后不入队、MCP 不列出 human_checkup、控制台显示已关闭）",
         "related": [
           "config/human-checkup.json rules[].enabled",
-          "config/human-checkup.json queue.weekly_cap"
+          "config/human-checkup.json queue.weekly_cap",
+          "config/human-checkup.json queue.weekly_question_cap",
+          "config/human-checkup.json queue.max_questions_per_claim",
+          "config/human-checkup.json frequency.enabled（类别频率状态机，缺省 true；false 时各规则恒为全部入队，与 WP-811 选择逐条一致）",
+          "config/human-checkup.json prompt.live_questions（出题助手现场补测，缺省 false）",
+          "config/human-checkup.json rules[self_consistency].enabled（自我一致性抽测，缺省 false）"
         ]
       },
       "default_on_tiers": [],
-      "tier_note": "与宿主模型档无关。各分诊规则的退场条件写在 config/human-checkup.json 的 rules[].exit（例：裁判与人工一致率连续 50 对 ≥85% 后，judge_disagreement 下调为只抽样；偏好升级判定与人工连续 30 次一致后只抽样）；全部规则都退到只抽样后，整个队列只剩校准抽样与久无校准兜底",
-      "origin": "WP-811（用户提出：系统挑出需要人判断的事，攒成队列，有空就清）",
+      "tier_note": "与宿主模型档无关。退场是逐级降频而不是直接关：各规则连续 20 次人机一致（零错误时只能证明一致率约 ≥86%）才降一级入队比例，最低降到只走校准抽样；降频后熔断回升（最近 10 次里 2 次不一致、换裁判/执行模型、提示词大改手动复位）。各规则 exit 写在 config/human-checkup.json；校准抽样最多减半，有其他稳定人工校准来源后可关；全部规则都降到只走校准抽样后，整个队列只剩少量校准与延迟回看",
+      "origin": "WP-811（用户提出：系统挑出需要人判断的事，攒成队列，有空就清）；WP-815 按调研 R8/R9 修订（降频状态机、偏好题重做、出题助手收紧、按题数控量、按类别过期、两条新规则、自我一致性抽测）",
       "last_verified": "2026-12-19",
-      "verified_basis": "单元测试（虚构数据）：host-adapter/test_human_checkup.py（分诊、合并、名额、过期、颜色、盲测不泄露、提交校验、撤销建议、结项记录、开关关闭不入队不列工具）、status/test_checkup_projection.py、scripts/test_ep_sample_gates_watch.py",
+      "verified_basis": "单元测试（虚构数据）：host-adapter/test_human_checkup.py（分诊、合并、名额、过期、颜色、盲测不泄露、提交校验、撤销建议、结项记录、开关关闭不入队不列工具）、status/test_checkup_projection.py、scripts/test_ep_sample_gates_watch.py；WP-815 追加：频率状态机降级/回升/落盘/模型换了复位、偏好四种入队情形与四选项回写、提示词禁止项、题数封顶与剩余提示、按类别过期、两条新规则、自我一致性不回写、旧格式条目兼容；console/tests/components/human-checkup-view.test.ts",
       "wiring": {
         "status": "wired",
         "effect_of_flipping": "设 off：每日检查不再入队与提醒，MCP tools/list 与之前逐字一致，控制台栏目显示“已关闭”；已有队列文件保留不删",
-        "note": "已接入 3 个事件源；裁判体检人机分歧、注入记忆抽样、待核实却高频使用的记忆等事件源留了答案去向（memory 类写抽检判断文件），入队尚未接"
+        "note": "已接入 5 个事件源（知识库自动复盘、偏好新提炼与升级、夜间对照、知识库取代账本、偏好自动去重）；“延迟回看”读自动复盘批次＋机制触发日志＋知识库检索命中；Postgres 记忆的取代/冷存档与效用降级真正生效处尚未接，留了入队函数 enqueue_retired_in_use；裁判体检人机分歧、注入记忆抽样等仍未接"
       },
       "class": "crutch",
       "class_basis": "default"

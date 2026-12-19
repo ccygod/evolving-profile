@@ -1,19 +1,36 @@
 {
   "schema": "ep.human-checkup.config.v1",
-  "note": "人工体检待测队列的分诊规则表。EP 在事件发生（自动复盘生效、偏好升级、夜间对照出结果、自动退回等）后按这张表决定：这件事要不要请用户亲自判断。只有系统自己判断不好的才进队列；队列只是提醒，不拦任何自动流程。总开关：环境变量 EP_HUMAN_CHECKUP=off 关闭（默认开）。每条规则都能单独关（enabled=false），阈值都在 params 里。",
+  "note": "人工体检待测队列的分诊规则表。EP 在事件发生（自动复盘生效、偏好升级、夜间对照出结果、自动退回、记忆被取代等）后按这张表决定：这件事要不要请用户亲自判断。只有系统自己判断不好的才进队列；队列只是提醒和记录，不拦任何自动流程。总开关：环境变量 EP_HUMAN_CHECKUP=off 关闭（默认开）。每条规则都能单独关（enabled=false），阈值都在 params 里；when / exit 里的 {名字} 会在控制台显示时换成实际数值。",
   "queue": {
     "weekly_cap": 10,
+    "weekly_question_cap": 15,
+    "max_questions_per_claim": 10,
     "expire_days": 30,
     "first_scan_lookback_days": 7,
     "max_questions_per_item": 3,
     "color": {
       "red_after_wait_days": 14,
       "red_high_priority_after_days": 3,
-      "rule": "0 条为绿；有待测为橙；最老一条等了 red_after_wait_days 天及以上、或有高优先级（3）的条目等了 red_high_priority_after_days 天及以上，为红"
+      "rule": "0 条为绿；有待测为橙；最老一条等了 14 天及以上、或有高优先级的条目等了 3 天及以上，为红"
     },
-    "over_cap": "一周（滚动 7 天）入队满 weekly_cap 条后，新来的比本周最低优先级的待测项高就替换掉它，否则新来的不入队；被替换或不入队的都记一笔“系统自行处理”",
-    "expired": "过期未测的条目由系统保留自动结果（不撤销、不改动），记一笔“系统自行处理：已过期”",
+    "over_cap": "一周（滚动 7 天）入队满 10 条或 15 道题后，新来的比本周优先级更低的待测项高就替换掉它们，否则新来的不入队；被替换或不入队的都记一笔“系统自行处理”",
+    "claim": "一次领题（含“复制全部”）最多 10 道题，多出来的留到下次，提示词里会写明还剩几条",
+    "expired": "过期未测的条目由系统保留自动结果（不撤销、不改动），记一笔“系统自行处理：已过期”。过期天数按类别分：依赖当时情境记忆的（盲测、刚发生的修订）14 天，关于你长期习惯的 30 天，校准抽样 14 天",
     "merge": "同一对象（同一次修订、同一条偏好、同一对回答）已在队列里时合并成一条，优先级取高的"
+  },
+  "prompt": {
+    "live_questions": false,
+    "live_max": 2,
+    "note": "live_questions：是否允许出题助手现场用 EP 检索补出“挑问题”题（默认关：助手只原样转述系统给的题）"
+  },
+  "frequency": {
+    "enabled": true,
+    "agree_streak_to_step_down": 20,
+    "levels": [1.0, 0.5, 0.25, 0.0],
+    "recover_window": 10,
+    "recover_disagree": 2,
+    "reset_on_model_change": true,
+    "note": "类别频率状态机（九条规则共用，状态存 state/human-checkup/frequency.json）：某类连续 20 次与你的判断一致，入队比例降一级（全部 → 一半 → 四分之一 → 只走校准抽样）；降频后最近 10 次里 2 次不一致、裁判或执行模型换了、或手动复位（提示词大改时用 ep checkup freq-reset），恢复到全部入队。levels 可按规则在 rules[].frequency.levels 覆盖。"
   },
   "rules": [
     {
@@ -21,96 +38,142 @@
       "category": "incident",
       "enabled": true,
       "priority": 3,
+      "expire_days": 14,
       "when": "知识库自动复盘的一批修订被系统自动退回（黄金题回归退回），或生效后被撤销",
       "reason": "这条修订刚被系统自动退回过，想请你看看退回得对不对",
       "params": {},
-      "exit": "自动退回与人工判断连续 20 次一致（一致率 ≥95%）后关掉本条，只留校准抽样"
+      "exit": "你连续 {step} 次都认为退回得对，就改成只问一半；再连续 {step} 次一致再减半，最后只靠校准抽样偶尔问。降频后最近 {recover_window} 次里有 {recover_disagree} 次和你不一致、换了裁判或执行模型、或提示词大改，就恢复全问"
     },
     {
       "id": "flip_flop_rule",
       "category": "incident",
       "enabled": true,
       "priority": 3,
-      "when": "同一条规则条目在 window_days 天内被自动改了 min_changes 次及以上（来回改）",
+      "expire_days": 14,
+      "when": "同一条规则 {window_days} 天内被系统自动改了 {min_changes} 次及以上（来回改）",
       "reason": "同一条规则最近被系统来回改了好几次，系统自己拿不定主意",
       "params": {"window_days": 30, "min_changes": 2},
-      "exit": "连续 60 天没有出现来回改，或人工判断显示来回改都是正常细化（连续 10 次判为“改得对”）后下调为只抽样"
+      "exit": "你连续 {step} 次都认为来回改是正常细化，就改成只问一半；再连续 {step} 次一致再减半，最后只靠校准抽样偶尔问。降频后最近 {recover_window} 次里有 {recover_disagree} 次和你不一致、换了裁判或执行模型、或提示词大改，就恢复全问"
     },
     {
       "id": "weak_evidence_high_impact",
       "category": "uncertain",
       "enabled": true,
       "priority": 2,
-      "when": "自动复盘的一批修订只凭不超过 max_sources 条信号，却改了不少于 min_changes 处，或改的是全局性文档",
+      "expire_days": 14,
+      "when": "自动复盘的一批修订只凭 {max_sources} 条或更少的依据，却改了 {min_changes} 处及以上，或改的是全局性文档",
       "reason": "这次修订证据不多但改动不小，系统拿不准",
       "params": {"max_sources": 1, "min_changes": 2},
-      "exit": "人工判断与系统的一致率连续两个月 ≥90% 后，把 max_sources 降到 0（即只看零证据修订）或关掉本条"
+      "exit": "你连续 {step} 次都认为改得对，就改成只问一半；再连续 {step} 次一致再减半，最后只靠校准抽样偶尔问。降频后最近 {recover_window} 次里有 {recover_disagree} 次和你不一致、换了裁判或执行模型、或提示词大改，就恢复全问"
     },
     {
       "id": "high_impact_revision",
       "category": "high_impact",
       "enabled": true,
       "priority": 2,
-      "when": "自动复盘改的是全局性文档（路径或标题含 global_doc_markers 之一），或一批改了不少于 min_changes 处",
+      "expire_days": 14,
+      "when": "自动复盘改的是全局性文档（路径或标题含{global_doc_markers}之一），或一批改了 {min_changes} 处及以上",
       "reason": "这次修订影响面大，改的是全局规则或一次改了很多处",
       "params": {"min_changes": 5, "global_doc_markers": ["说明书", "通则", "全局", "meta/", "README"]},
-      "exit": "全局文档的自动修订连续 20 次被判“改得对”后改为只抽样"
+      "exit": "你连续 {step} 次都认为改得对，就改成只问一半；再连续 {step} 次一致再减半，最后只靠校准抽样偶尔问。降频后最近 {recover_window} 次里有 {recover_disagree} 次和你不一致、换了裁判或执行模型、或提示词大改，就恢复全问"
     },
     {
       "id": "taste_rule",
       "category": "user_only",
       "enabled": true,
       "priority": 2,
-      "when": "自动修订的文字涉及口味与取舍（含 taste_markers 之一）",
+      "expire_days": 14,
+      "when": "自动修订的文字涉及口味与取舍（含{taste_markers}之一）",
       "reason": "这条修订涉及你的口味和取舍，只有你知道对不对",
       "params": {"taste_markers": ["偏好", "喜欢", "习惯", "风格", "口味", "取舍", "宁可", "优先"]},
-      "exit": "同类修订连续 10 次被判“改得对”后改为只抽样"
+      "exit": "你连续 {step} 次都认为改得对，就改成只问一半；再连续 {step} 次一致再减半，最后只靠校准抽样偶尔问。降频后最近 {recover_window} 次里有 {recover_disagree} 次和你不一致、换了裁判或执行模型、或提示词大改，就恢复全问"
     },
     {
       "id": "preference_long_term",
       "category": "user_only",
       "enabled": true,
       "priority": 2,
-      "when": "新提炼出、或刚自动升级为长期（stable）层级的偏好",
-      "reason": "系统把这条当成了你的长期习惯，只有你知道是不是",
-      "params": {"tiers": ["stable"]},
-      "exit": "升级判定与人工判断连续 30 次一致后只抽样；模型能稳定区分“一次性要求”和“长期习惯”时下线"
+      "expire_days": 30,
+      "when": "新提炼出、或刚自动升级为长期习惯的偏好，并且它和已有偏好冲突、或依据只来自一次对话；依据来自多次对话又没有冲突的，系统自己判断，不问你；拿不到你的原话的也不问",
+      "reason": "系统把这条当成了你的长期习惯，但依据不够或和别的偏好打架，只有你知道是不是",
+      "params": {"tiers": ["stable"], "max_quotes": 3, "quote_chars": 80, "conflict_prefilter": true},
+      "exit": "你连续 {step} 次都认可系统的判断，就改成只问一半；再连续 {step} 次一致再减半，最后只靠校准抽样偶尔问。降频后最近 {recover_window} 次里有 {recover_disagree} 次和你不一致、换了裁判或执行模型、或提示词大改，就恢复全问；模型能稳定分清“一次性要求”和“长期习惯”时可整条关掉"
     },
     {
       "id": "judge_disagreement",
       "category": "uncertain",
       "enabled": true,
       "priority": 2,
-      "when": "夜间“带记忆 / 不带记忆”对照里，裁判换顺序后意见相反，或两边分差小于 tie_band（接近平局），或多次判定不一致",
+      "expire_days": 14,
+      "when": "夜间“带记忆 / 不带记忆”对照里，裁判换顺序后意见相反、或两边分差小于 {tie_band} 分（接近平局）、或多次判定不一致",
       "reason": "两个回答哪个更好，系统的裁判自己也说不准",
       "params": {"tie_band": 0.25},
-      "exit": "裁判与人工判断一致率连续 50 对 ≥85% 后，把本条入队比例下调到只抽样"
+      "exit": "裁判和你连续 {step} 次选得一样，就改成只问一半；再连续 {step} 次一致再减半，最后只靠校准抽样偶尔问。降频后最近 {recover_window} 次里有 {recover_disagree} 次和你不一致、换了裁判或执行模型、或提示词大改，就恢复全问"
     },
     {
       "id": "calibration_sample",
       "category": "calibration",
       "enabled": true,
       "priority": 1,
-      "when": "系统很有把握、按上面规则不进队列的事项里，按 rate 比例随机抽（同一对象抽中与否是固定的），每周最多 max_per_week 条（量大的事件源不会把名额占满）",
+      "expire_days": 14,
+      "when": "系统很有把握、按上面规则不进队列的事项里随机抽 {rate}（同一件事抽中与否是固定的），每周最多 {max_per_week} 条",
       "reason": "抽查：系统对这条很有把握，随机抽来看看它的把握准不准",
       "params": {"rate": 0.04, "max_per_week": 2},
-      "exit": "常驻：这是防止只看疑难件而让校准失真的机制；人工与系统长期一致时可把 rate 降到 0.02"
+      "frequency": {"levels": [1.0, 0.5]},
+      "exit": "抽查结果连续 {step} 次都和系统一致，抽样比例减半（最多减到一半）；降频后最近 {recover_window} 次里有 {recover_disagree} 次不一致或换了模型就恢复；有其他稳定的人工校准来源后可整条关掉"
     },
     {
       "id": "idle_calibration",
       "category": "calibration",
       "enabled": true,
       "priority": 1,
-      "when": "队列连续 idle_days 天没有任何新条目、也没有任何校准抽样时，从近期“系统有把握”的事项里主动抽 batch 条",
+      "expire_days": 14,
+      "when": "队列连续 {idle_days} 天没有任何新条目、也没有校准抽样时，从近期系统有把握的事项里抽 {batch} 条",
       "reason": "好一阵没有需要你判断的事了，抽几条系统有把握的来校准一下",
       "params": {"idle_days": 30, "batch": 2},
-      "exit": "可关；有其他稳定的人工校准来源后关掉"
+      "frequency": {"levels": [1.0, 0.5]},
+      "exit": "抽查结果连续 {step} 次都和系统一致，每次少抽一半；有其他稳定的人工校准来源后可整条关掉"
+    },
+    {
+      "id": "retired_in_use",
+      "category": "high_impact",
+      "enabled": true,
+      "priority": 2,
+      "expire_days": 14,
+      "when": "系统自动把一条记忆标为已取代或降到冷存档，而它近 {hit_window_days} 天里被检索用到过 {min_hits} 次及以上（事后告诉你，不拦；判“换错了”就走现有恢复通道）",
+      "reason": "系统刚把一条最近还在用的记忆换掉了，想请你看看换得对不对",
+      "params": {"hit_window_days": 30, "min_hits": 1},
+      "exit": "你连续 {step} 次都认为换得对，就改成只问一半；再连续 {step} 次一致再减半，最后只靠校准抽样偶尔问。降频后最近 {recover_window} 次里有 {recover_disagree} 次和你不一致、换了裁判或执行模型、或提示词大改，就恢复全问"
+    },
+    {
+      "id": "delayed_review",
+      "category": "delayed",
+      "enabled": true,
+      "priority": 1,
+      "expire_days": 14,
+      "when": "一条自动修订生效满 {after_days} 天、期间实际被用到 {min_fires} 次及以上时回看一次（拿不到使用次数就只按天数，并在题里注明）；超过 {dormant_days} 天还不够次数的不再问",
+      "reason": "一条自动修订已经用了一阵子，想请你说说它帮上忙了还是添乱了",
+      "params": {"after_days": 14, "min_fires": 5, "dormant_days": 60},
+      "exit": "你连续 {step} 次都说帮上忙了，就改成只问一半；再连续 {step} 次一致再减半，最后只靠校准抽样偶尔问。降频后最近 {recover_window} 次里有 {recover_disagree} 次说添乱、换了裁判或执行模型、或提示词大改，就恢复全问"
+    },
+    {
+      "id": "self_consistency",
+      "category": "consistency",
+      "enabled": false,
+      "priority": 1,
+      "expire_days": 14,
+      "when": "每月最多一次，把你 {min_age_days} 天前答过的一道题原样再问一次，只用来估计你自己判断的稳定度；结果单独存，不改任何东西（默认关）",
+      "reason": "复核抽样：再看一道题",
+      "params": {"min_age_days": 30, "every_days": 30},
+      "frequency": {"levels": [1.0]},
+      "exit": "攒够 30 次重答、你自己的稳定度心里有数后可关掉"
     }
   ],
   "never_enqueue": [
     "有客观检查可判的：测试、构建、带出处的事实核对（交给评测与黄金题）",
     "影响小且可随时撤销的改动（单处、非全局、证据足的修订）",
+    "依据来自多次对话、又和别的偏好不冲突的长期习惯（系统自己能判断）",
     "系统置信高且没被校准抽样抽中的"
   ],
-  "wired_sources": ["知识库自动复盘（auto-reflect-runs）", "偏好新提炼与升级（guidance unit_revisions）", "夜间带/不带记忆对照（utility pair_results / pair_meta）"]
+  "wired_sources": ["知识库自动复盘（auto-reflect-runs）", "偏好新提炼与升级（guidance unit_revisions）", "夜间带/不带记忆对照（utility pair_results / pair_meta）", "知识库取代账本（merge-ledger）", "偏好自动去重（consolidation-log）"]
 }

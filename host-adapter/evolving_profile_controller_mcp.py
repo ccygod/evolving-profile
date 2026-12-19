@@ -1066,15 +1066,16 @@ HUMAN_CHECKUP_TOOL = {
     'name': 'human_checkup',
     'description': '人工体检待测队列：EP 挑出的、需要用户本人判断的事（自动修订对不对、两个回答哪个好、某条是不是长期习惯）。'
                    '只在用户把控制台“人工体检”里的提示词发给你时使用：start 领题 → 按提示词格式把题给用户 → 用户答完逐条 submit → '
-                   '按返回的 followups 改善（undo 类用 action=undo）→ complete 写改善摘要。不许替用户作答，盲测题不许透露哪边用了记忆。',
+                   '按返回的 followups 改善（标了 auto 的用 action=apply）→ complete 写改善摘要。题面原样转述，不许替用户作答、不许改写题面或加自己的看法，'
+                   '作答前不许透露系统或裁判的结论，盲测题不许透露哪边用了记忆。',
     'inputSchema': {'type': 'object', 'additionalProperties': False, 'properties': {
-        'action': {'type': 'string', 'enum': ['status', 'start', 'submit', 'undo', 'complete', 'show']},
+        'action': {'type': 'string', 'enum': ['status', 'start', 'submit', 'apply', 'undo', 'complete', 'show']},
         'ids': {'type': ['array', 'string'], 'items': {'type': 'string'}, 'description': 'start 用：编号列表，或 "all"'},
-        'item_id': {'type': 'string', 'description': 'submit / undo / complete / show 用'},
+        'item_id': {'type': 'string', 'description': 'submit / apply / complete / show 用'},
         'answers': {'type': 'object', 'description': 'submit 用：{"q1":"A","q2":{"choice":"B","note":"用户补充"}}，每题都要答'},
         'comment': {'type': 'string', 'description': 'submit 用：用户的自由评语原话'},
         'live': {'type': 'array', 'items': {'type': 'object'}, 'description': 'submit 用：现场补测题 [{id,question,ep_returned,answer,note}]'},
-        'qid': {'type': 'string', 'description': 'undo 用：题号'},
+        'qid': {'type': 'string', 'description': 'apply 用：题号（执行该题标了 auto 的改善：撤销修订 / 记为历史习惯 / 恢复被换掉的记忆；undo 是旧名字）'},
         'summary': {'type': 'string', 'description': 'complete 用：做了哪些改善（一两句话）'},
         'check_id': {'type': 'string'}}, 'required': ['action']},
     'annotations': {'readOnlyHint': False, 'destructiveHint': False, 'idempotentHint': False, 'openWorldHint': False},
@@ -1099,21 +1100,22 @@ def _human_checkup_call(args):
     try:
         if action == 'status':
             view = _hc.overview()
-            return {k: view[k] for k in ('count', 'color', 'oldest_wait_days', 'week_used', 'weekly_cap', 'items', 'prompt_all')}
+            return {k: view.get(k) for k in ('count', 'color', 'oldest_wait_days', 'week_used', 'weekly_cap', 'week_questions',
+                                             'weekly_question_cap', 'claim', 'items', 'prompt_all')}
         if action == 'start':
             return _hc.start(args.get('ids') or 'all', host=host)
         if action == 'submit':
             return _hc.submit(str(args.get('item_id') or ''), args.get('answers') or {}, comment=str(args.get('comment') or ''),
                               live=args.get('live'), host=host)
-        if action == 'undo':
-            return _hc.undo(str(args.get('item_id') or ''), str(args.get('qid') or ''), host=host)
+        if action in ('apply', 'undo'):
+            return _hc.apply_followup(str(args.get('item_id') or ''), str(args.get('qid') or ''), host=host)
         if action == 'complete':
             return _hc.complete(str(args.get('item_id') or ''), str(args.get('summary') or ''), host=host)
         if action == 'show':
             return _hc.history_record(str(args.get('item_id') or '')) or {'ok': False, 'error': 'not found'}
     except _hc.CheckupError as exc:
         return {'ok': False, 'error': str(exc), 'retryable_with_corrected_arguments': True}
-    return {'ok': False, 'error': 'action must be one of status/start/submit/undo/complete/show'}
+    return {'ok': False, 'error': 'action must be one of status/start/submit/apply/undo/complete/show'}
 
 
 _KB_HOST_MAP = (('claude', 'claude'), ('antigravity', 'antigravity'), ('agy', 'antigravity'), ('gemini', 'antigravity'),
