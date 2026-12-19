@@ -515,6 +515,13 @@ def build_production_jobs(data_root: str | Path, *, bank_id: str | None = None) 
         ScheduledJob("utility-nightly", 600.0, lambda: _run_cmd(
             [py, str(host_adapter / "utility-nightly.py"), "--state-root", str(root)],
             cwd=host_adapter, env={"EVOLVING_PROFILE_STATE_ROOT": str(root)}, timeout=5400), lane="utility"),
+        # Features that wait for enough samples (utility replay pairs, shadow decisions, labels...) are
+        # tracked here so nobody has to remember to come back and ask: one row of counts per day, a
+        # snapshot for the console, and a local notification the first time a gate is reached or when
+        # one has not moved for 7 days. Read-only on the data; it never turns anything on.
+        ScheduledJob("sample-gates", 86400.0, lambda: _run_cmd(
+            [py, str(root / "bin" / "ep-sample-gates-watch.py"), "--root", str(root)],
+            env={"EVOLVING_PROFILE_STATE_ROOT": str(root)}, timeout=300), lane=MAINTENANCE),
         # Hosts without a native retain hook (Antigravity) reach the Bank through the ledger.
         ScheduledJob("ledger-bank-bridge", 900.0, lambda: _run_cmd([py, "-m", "v6.ledger_bank_bridge"], timeout=600), lane="bank-write"),
         ScheduledJob("incremental-sync", 3600.0, lambda: _run_cmd([py, "-m", "v6.incremental_sync"], timeout=300), lane=MAINTENANCE),
