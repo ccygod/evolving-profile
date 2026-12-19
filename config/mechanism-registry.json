@@ -57,6 +57,10 @@
       {
         "pattern": "^EP_(EVENTS_DIR|STATUS_EXPECT_DB)$",
         "reason": "路径与目标库断言（events 模块所在目录、状态面板期望的数据库名），不是机制开关"
+      },
+      {
+        "pattern": "^EP_BLIND_SCREEN$",
+        "reason": "盲答筛选脚本（eval-blind-screen.py）默认的模型连接环境变量前缀（<前缀>_BASE_URL/_API_KEY/_MODEL），不是开关；脚本默认演练、--apply 才调模型"
       }
     ],
     "config_key_ignore": [
@@ -3666,6 +3670,44 @@
       },
       "tier_note": "测量机制，与宿主模型档无关；不随模型变强下线。整体队列攒够、类别级归因上线后可再议 debug_share",
       "verified_basis": "新增：host-adapter/test_utility_scale_split.py 覆盖整体队列不看事后信号、排错队列不进 pair_results 与整体统计"
+    },
+    {
+      "id": "eval_equivalent_source_pool",
+      "name": "评测的等价出处池与要点判分",
+      "category": "评测",
+      "locations": [
+        {
+          "file": "host-adapter/lib/memory_eval.py",
+          "symbol": "resolve_equivalents"
+        },
+        {
+          "file": "host-adapter/lib/memory_eval.py",
+          "symbol": "apply_pool_and_points"
+        },
+        {
+          "file": "scripts/eval-gate.py",
+          "symbol": "equivalents_check"
+        }
+      ],
+      "does": "记忆侧评测读题库同目录的旁挂文件 golden-equivalents.jsonl：登记过的题，命中池里任一等价出处（可标记忆库或知识库通道，知识库通道另读一次 kb_search）也算 source_hit 通过，并标 via_equivalent 供审计；给了 2–6 个原子要点的题另报要点召回（0–1），汇总同报旧口径二值答对数（含/不含等价出处）与新口径平均要点召回。题库本身不改",
+      "compensates": "标准答案只认一条出处、出题时走错通道，等价的正确返回被判错（池化空洞）；二值判分对小改进不敏感",
+      "kind": "data_contract",
+      "judgement": "固定流程",
+      "switch": {
+        "type": "env",
+        "key": "EP_EVAL_EQUIVALENTS",
+        "off": "off（缺省 auto：旁挂文件存在才生效；文件不在时评测与之前逐字一致）"
+      },
+      "default_on_tiers": [],
+      "tier_note": "与宿主模型无关；题库按多路检索结果合并出题、标准答案自带等价出处与要点后可下线",
+      "origin": "WP-804（7.0 后 R1 调研）",
+      "last_verified": "2026-12-18",
+      "verified_basis": "单元测试（虚构题）：旁挂缺失或关闭时结果逐字不变、记忆库与知识库两种通道的等价出处、要点召回、门禁校验",
+      "wiring": {
+        "status": "wired",
+        "effect_of_flipping": "设 off：不读旁挂文件，判分回到只认题库原出处；旁挂文件放进题库目录（auto）后 memory-eval.py run 与 eval-gate.py run 都按它判分",
+        "note": "旁挂文件由用户决定是否启用（放进 <状态根>/eval/memory-golden/）；评测结果 meta.equivalents 记文件名与哈希，config_hash 随之变化"
+      }
     }
   ]
 }

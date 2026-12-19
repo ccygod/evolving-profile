@@ -5,6 +5,11 @@
   memory-eval.py run [--limit N] [--group dev,anchor] [--ids a,b] [--dry-run] [--no-baseline] [--label 名]
   memory-eval.py compare A B                                 两次结果的配对比较（A 旧 B 新），三态裁决
   memory-eval.py noise [--limit N] ...                       同一版本连跑两次估噪声底
+  memory-eval.py stats A B [--cluster-by session|origin_ref|none]   配对统计：精确 McNemar、聚类 Wilson、配对差值区间
+  memory-eval.py clusters [--group holdout] [--cluster-by origin_ref]  题目是否扎堆出自少数会话（只出比例）
+
+等价出处与要点（WP-804）：题库同目录若有 golden-equivalents.jsonl（或 --equivalents 路径 / 环境变量 EP_EVAL_EQUIVALENTS），
+按其中登记的等价出处与要点判分；--equivalents off 关闭。文件不在时评测与之前完全一致。
 
 题库默认 <状态根>/eval/memory-golden/golden.jsonl，结果落 <状态根>/eval/memory-golden/results/<时间戳>.json，
 并追加一行摘要到 results.jsonl。进程带 EP_SYNTHETIC_TYPE=eval；读路径的临时工作区放系统临时目录，评测完删除。
@@ -73,6 +78,13 @@ def _print_summary(result):
     rp = s["repeats"]
     print(f"  补跑 {rp['repeated_questions']} 题；稳定修复 {rp['stable_fix']}、稳定回归 {rp['stable_regression']}、"
           f"不稳定 {rp['unstable']}；噪声底 {(rp['noise_floor'] or {}).get('rate', '未测')}")
+    pts = s.get("points")
+    if pts:
+        o = pts["overall"]
+        print(f"  旧口径（二值）{o['binary_pass']}/{o['scored']}（只认题库原出处 {o['binary_pass_strict']}）；"
+              f"新口径平均要点召回 {o['mean_point_recall']}；带要点 {pts['questions_with_points']} 题，带等价出处 {pts['questions_with_equivalents']} 题")
+        if pts["via_equivalent"]:
+            print(f"  靠等价出处判对（审计）：{', '.join(pts['via_equivalent'])}")
     if s["vs_previous"]:
         print(f"  与上一次相比：{s['vs_previous']['decision']}（修好 {s['vs_previous']['b_fixed']}，改坏 {s['vs_previous']['c_broken']}）")
     print(f"  延迟 p50/p95 {m['latency_ms']['p50']}/{m['latency_ms']['p95']} ms；返回体积 p50 {m['payload_chars']['p50']} 字符"
@@ -82,10 +94,18 @@ def _print_summary(result):
 def main(argv=None):
     ap = argparse.ArgumentParser(description="EP 记忆侧评测")
     sub = ap.add_subparsers(dest="cmd", required=True)
-    for name in ("validate", "run", "noise", "compare"):
+    for name in ("validate", "run", "noise", "compare", "stats", "clusters"):
         p = sub.add_parser(name)
         p.add_argument("--bank")
         p.add_argument("--results-dir")
+        if name in ("validate", "run", "noise"):
+            p.add_argument("--equivalents", default=None,
+                           help="等价出处旁挂文件：路径，或 auto（缺省，题库同目录的 golden-equivalents.jsonl 存在才用）/ off")
+        if name in ("stats", "clusters"):
+            p.add_argument("--cluster-by", choices=me.CLUSTER_BY, default="session",
+                           help="session：题目自带会话标识（没有就按题）；origin_ref：用 origin.ref 近似；none：按题")
+        if name == "clusters":
+            p.add_argument("--group")
         if name in ("run", "noise"):
             p.add_argument("--limit", type=int)
             p.add_argument("--group")
@@ -103,9 +123,10 @@ def main(argv=None):
                            help="主动检索是否选入 API 的查询改写（设置 EP_RECALL_ALLOW_QUERY_REWRITE）；缺省 on，与线上主动检索一致")
             p.add_argument("--via", choices=("direct", "ep_find"), default="direct",
                            help="direct：按题库 tool 字段直调旧工具（默认）；ep_find：只把问题交给四入口 ep_find")
-        if name == "compare":
+        if name in ("compare", "stats"):
             p.add_argument("a")
             p.add_argument("b")
+        if name == "compare":
             p.add_argument("--rule", choices=("table", "evalue"), default="table")
     args = ap.parse_args(argv)
     results_dir = Path(args.results_dir) if args.results_dir else me.default_results_dir()
@@ -115,6 +136,17 @@ def main(argv=None):
         print(json.dumps(out, ensure_ascii=False, indent=1))
         return 2 if out["decision"] == "fail" else 0
 
+    if args.cmd in ("stats", "clusters"):
+        bank, questions, _ = _load(args)
+        if args.cmd == "clusters":
+            chosen = me.select_questions(questions, groups=_split(args.group))
+            print(json.dumps(me.cluster_concentration(chosen, args.cluster_by), ensure_ascii=False, indent=1))
+            return 0
+        out = me.paired_stats(me.load_result(args.a, results_dir), me.load_result(args.b, results_dir),
+                              me.cluster_keys(questions, args.cluster_by))
+        print(json.dumps(out, ensure_ascii=False, indent=1))
+        return 0
+
     if getattr(args, "query_rewrite", None):
         import os
         os.environ["EP_RECALL_ALLOW_QUERY_REWRITE"] = "1" if args.query_rewrite == "on" else "0"
@@ -122,6 +154,7 @@ def main(argv=None):
         import os
         os.environ["EP_RESEARCH_INVENTORY_RECONCILE"] = "1" if args.inventory_reconcile == "on" else "0"
     bank, questions, problems = _load(args)
+    eq_path = me.resolve_equivalents(args.equivalents, bank)
     if args.cmd == "validate":
         print(f"题库 {bank.name}：合格 {len(questions)} 题，不合格 {len(problems)} 题")
         _report_problems(problems)
@@ -129,15 +162,27 @@ def main(argv=None):
         for q in questions:
             by[q["group"]] = by.get(q["group"], 0) + 1
         print("  分组：" + "，".join(f"{k} {v}" for k, v in sorted(by.items())))
-        return 1 if problems else 0
+        eq_problems = []
+        if eq_path:
+            entries, eq_problems = me.load_equivalents(eq_path)
+            _, info = me.apply_equivalents(questions, entries)
+            print(f"等价出处旁挂 {eq_path.name}：合格 {len(entries)} 条，不合格 {len(eq_problems)} 条；"
+                  f"生效 {len(info['applied'])} 题，题库里找不到 {len(info['not_in_selection'])} 条，不适用（库外/陷阱）{len(info['not_applicable'])} 条")
+            _report_problems(eq_problems)
+        return 1 if problems or eq_problems else 0
 
     if problems:
         print(f"跳过 {len(problems)} 道不合格的题（先跑 validate 看明细）", file=sys.stderr)
     chosen = me.select_questions(questions, groups=_split(args.group), ids=_split(args.ids), limit=args.limit)
     if args.dry_run:
         print(f"dry-run：将评测 {len(chosen)} 题，不调用读路径、不写结果")
+        marked = set()
+        if eq_path:
+            marked = set(me.apply_equivalents(chosen, me.load_equivalents(eq_path)[0])[1]["applied"])
+            print(f"  等价出处旁挂 {eq_path.name}：本次生效 {len(marked)} 题")
         for q in chosen:
-            print(f"  {q['id']} [{q['group']}/{q['kind']}] tool={q['tool']} check={q['check']} as_of={q.get('as_of')}")
+            tag = "  [等价出处]" if q["id"] in marked else ""
+            print(f"  {q['id']} [{q['group']}/{q['kind']}] tool={q['tool']} check={q['check']} as_of={q.get('as_of')}{tag}")
         return 0
     env = me.LiveEnvironment(k=args.k)
     if args.via == "ep_find":
@@ -148,7 +193,8 @@ def main(argv=None):
     progress = None if args.quiet else (lambda line: print(line, file=sys.stderr))
     try:
         if args.cmd == "noise":
-            result = me.noise(chosen, readers, bank_path=bank, results_dir=results_dir, progress=progress, label=args.label)
+            result = me.noise(chosen, readers, bank_path=bank, results_dir=results_dir, progress=progress, label=args.label,
+                              equivalents=args.equivalents)
             n = result["noise"]
             print(f"噪声底：{n['flips']}/{n['n']} 题翻转，翻转率 {n['rate']}（95%区间 {n['ci95']}）；"
                   f"两次结论 {n['conclusions']}，{'一致' if n['conclusion_consistent'] else '不一致'}；结果文件 {result['file']}")
@@ -157,7 +203,7 @@ def main(argv=None):
                                  baseline=None if args.no_baseline else env.naive_baseline,
                                  repeats=args.repeats, k=args.k, label=args.label,
                                  source_aliases=env.source_aliases, progress=progress,
-                                 derived_aliases=env.derived_aliases)
+                                 derived_aliases=env.derived_aliases, equivalents=args.equivalents)
             _print_summary(result)
         if args.json:
             print(json.dumps(result, ensure_ascii=False, indent=1))

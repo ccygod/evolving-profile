@@ -217,6 +217,10 @@ def decide(before: dict | None, after: dict, *, config: dict, mechanical: list[d
     errors = ((summary.get("matrix") or {}).get("errors")) or 0
     if errors > int((config.get("evaluation") or {}).get("allow_read_errors", 0)):
         insufficient.append(f"读路径出错 {errors} 题")
+    via_eq = [qid for qid in ((summary.get("points") or {}).get("via_equivalent") or [])
+              if any(q.get("id") == qid and q.get("group") == "anchor" for q in after.get("questions") or [])]
+    if via_eq:
+        warnings.append("锚点题靠等价出处判对（见旁挂文件登记的理由）：" + "、".join(via_eq))
     if summary.get("trap_alarms"):
         warnings.append("陷阱题被答对（可能泄题）：" + "、".join(summary["trap_alarms"]))
     comparison = None
@@ -281,6 +285,19 @@ def bank_checks(problems: list, questions: list[dict], chosen: list[dict], mech_
     return out
 
 
+def equivalents_check(me, bank: Path) -> list[dict]:
+    """题库同目录有等价出处旁挂文件（WP-804）时校验它；没有文件时不加任何检查项，门禁与之前一致。"""
+    try:
+        path = me.resolve_equivalents(None, bank)
+    except FileNotFoundError as error:
+        return [{"name": "等价出处旁挂文件", "status": "fail", "detail": str(error)}]
+    if not path:
+        return []
+    entries, problems = me.load_equivalents(path)
+    return [{"name": "等价出处旁挂文件", "status": "fail" if problems else "pass",
+             "detail": f"{path.name}：合格 {len(entries)} 条，不合格 {len(problems)} 条"}]
+
+
 # ---------------------------------------------------------------- 基线
 
 def find_baseline(results_dir: Path, ids, prefer_label: str | None = None, exclude: str | None = None) -> tuple[dict | None, str | None]:
@@ -316,6 +333,7 @@ def cmd_run(args, config, repo) -> dict:
         evaluation = full_evaluation(evaluation, questions, getattr(args, "repeats", None))
     chosen = select_gate_questions(questions, evaluation)
     mechanical = bank_checks(problems, questions, chosen, config["mechanical"])
+    mechanical += equivalents_check(me, bank)
     mechanical += run_tests(config["mechanical"].get("tests"), repo)
     if any(m["status"] == "fail" for m in mechanical):  # 一票否决，不必再跑评测
         return decide(None, {"summary": {}}, config=config, mechanical=mechanical)

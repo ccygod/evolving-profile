@@ -117,6 +117,15 @@ python3 memory-eval.py compare A.json B.json            # 两次结果的配对�
 - 小样本区间用 Wilson；小样本比例的收缩估计用 Beta 先验（`beta_shrink`），避免"1/1 = 100%"这类读数。
 - 锚点题没过一律阻断；陷阱题被答对一律告警。
 
+### 5.1 等价出处、原子要点与聚类统计
+
+- **等价出处池**：题库同目录的旁挂文件 `golden-equivalents.jsonl`（也可 `--equivalents <路径>` 或环境变量 `EP_EVAL_EQUIVALENTS` 指定，`off` 关闭）给某道题追加"也算找到"的出处，不改题库。每行一题：
+  `{"id": "...", "add_sources": ["记忆 id", {"ref": "挂载名:路径.md", "channel": "kb"}], "points": [...], "reason": "...", "registered": "YYYY-MM-DD"}`。
+  `kb` 通道的出处会让这道题另读一次 `kb_search`。只靠池子判对的题列在 `summary.points.via_equivalent`（锚点题还会在门禁里给出警告），`outcome_strict` 保留旧结果。**没有旁挂文件时，所有结果与之前逐字节一致。**
+- **原子要点**：题目（字段 `points`）或旁挂条目可给 2–6 个要点，每个要点写可接受的出处（`sources`）和/或关键字符串（`any`）。这样的题另报连续的要点召回 `point_recall`（0–1）；没给要点的题仍按二值。汇总同时报旧口径二值答对数（含/不含等价出处）与新口径平均要点召回。
+- **统计**：`memory-eval.py stats A B [--cluster-by session|origin_ref|none]` 输出只看结果不同题的精确 McNemar、按会话聚类修正的 Wilson 区间（用设计效应折算有效样本量，仍是 Wilson）、二值与要点分配对差值的聚类自助法区间。聚类键取题目的 `session_id`（或 `origin.session_id`），没有就按题。只有一个聚类时自助法不给区间，而不是给一个假的窄区间。`memory-eval.py clusters --group holdout` 看某组题是否扎堆（只出比例）。
+- **盲答筛选**：`eval-blind-screen.py` 在不给任何记忆的条件下让模型答题，标出"不靠记忆也能答对"的题（它们会让分数虚高）。默认只演练，`--apply` 才经统一的、受每日预算护栏管控的模型入口调用模型。
+
 ## 6. 为什么要留出集
 
 调参和改动都是在看过的数据上做的，天然会对这批题过拟合。留出集的作用是：**参数只看开发集定，留出集单独报分**，
