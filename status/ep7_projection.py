@@ -261,8 +261,20 @@ def eval_projection(root: Path | None = None, limit: int = 30) -> dict:
     anchor_history = Counter()
     for run in comparable:
         anchor_history.update(run["anchors_failed"])
+    # Anchor failures come from the newest run that actually ran the anchor group. The newest
+    # comparable run is often a dev-only run with no anchors in it, which read as "0 failed".
+    # A smoke or --ids run touches only a few anchors, so it does not count: the run has to be
+    # comparable, or cover (nearly) the largest anchor group seen with at least that many questions.
+    def _anchor_cases(run):
+        return ((run.get("groups") or {}).get("anchor") or {}).get("cases") or 0
+    most = max((_anchor_cases(run) for run in runs), default=0)
+    with_anchors = [run for run in runs if _anchor_cases(run) and (
+        run["comparable"] or (_anchor_cases(run) >= 0.8 * most and (run.get("questions") or 0) >= _anchor_cases(run)))]
+    anchor_run = with_anchors[-1] if with_anchors else None
     return ok(runs=runs, latest=latest["file"], previous=previous["file"] if previous else None,
-              anchors_failed=latest["anchors_failed"],
+              anchors_failed=anchor_run["anchors_failed"] if anchor_run else [],
+              anchors_run={"file": anchor_run["file"], "at": anchor_run.get("at"),
+                           "cases": anchor_run["groups"]["anchor"].get("cases")} if anchor_run else None,
               anchor_failure_runs=[{"id": key, "runs": count, "of": len(comparable)}
                                    for key, count in sorted(anchor_history.items())],
               group_order=["dev", "holdout", "anchor", "out_of_bank", "trap"], skipped=skipped,
@@ -2109,7 +2121,7 @@ def overview_projection() -> dict:
         "delivery": {"available": t["available"], "headline": f"近 {t['window_days']} 天 {t['totals'].get('injection', 0)} 次投递" if t["available"] else None},
         "receipt": {"available": t["available"], "headline": f"平均投递 {t['injected_avg']} 条" if t["available"] else None},
         "outcome": {"available": o["available"], "headline": f"30 天 {o['window_total']} 条信号" if o["available"] else None},
-        "eval": {"available": e["available"], "headline": f"{len(e.get('runs') or [])} 次运行 · 锚点未过 {len(e.get('anchors_failed') or [])}" if e["available"] else None},
+        "eval": {"available": e["available"], "headline": (f"{len(e.get('runs') or [])} 次运行 · " + (f"锚点未过 {len(e.get('anchors_failed') or [])}" if e.get("anchors_run") else "锚点未跑")) if e["available"] else None},
         "rules": {"available": k["available"], "headline": f"规则 {k.get('rule_ledger', {}).get('rules', 0)} 条" if k["available"] else None},
         "registry": {"available": v["available"], "headline": f"机制 {v['counts']['total']} · 补偿类 {v['counts']['compensating']}" if v["available"] else None},
         "tiers": {"available": v["available"], "headline": f"{len(v.get('tier_rules') or [])} 条分档规则" if v["available"] else None},
