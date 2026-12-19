@@ -202,7 +202,7 @@ def test_load_router_from_data_root_and_production_jobs(tmp_path):
         "retention-worker", "context-worker", "antigravity-rollout", "ledger-rollout", "guidance-worker",
         "topic-catalog", "topic-semantics", "context-links", "events-sync", "incremental-sync", "entity-graph",
         "entity-state", "artifact-index", "ontology-hygiene", "sqlite-hygiene", "pg-analyze", "ledger-bank-bridge",
-        "events-retention", "memory-tiering", "transcript-fidelity", "host-capture-check",
+        "events-retention", "memory-tiering", "transcript-fidelity", "host-capture-check", "outcome-signals",
     }
     # Without a bank there is nothing to tier, so the job is not scheduled.
     import os as _os

@@ -445,6 +445,13 @@ def build_production_jobs(data_root: str | Path, *, bank_id: str | None = None) 
         # (a config.toml rewrite silently drops the first two). See v6/host_capture_check.py.
         ScheduledJob("host-capture-check", 3600.0, lambda: _run_cmd(
             [py, "-m", "v6.host_capture_check", "--state-root", str(root)], timeout=120), lane=MAINTENANCE),
+        # Outcome signals (corrections, re-asks, failed tests after a turn) are what utility replay,
+        # preference validation and the flywheel count. The extractor is deterministic and
+        # incremental, but nothing ever scheduled it: the table stopped growing the day it was
+        # last run by hand, so every "wait until there are enough samples" gate waited on nothing.
+        ScheduledJob("outcome-signals", 3600.0, lambda: _run_cmd(
+            [py, str(host_adapter / "outcome-signals.py"), "extract", "--since-days", "3"],
+            cwd=host_adapter, timeout=600), lane=MAINTENANCE),
         # Hosts without a native retain hook (Antigravity) reach the Bank through the ledger.
         ScheduledJob("ledger-bank-bridge", 900.0, lambda: _run_cmd([py, "-m", "v6.ledger_bank_bridge"], timeout=600), lane="bank-write"),
         ScheduledJob("incremental-sync", 3600.0, lambda: _run_cmd([py, "-m", "v6.incremental_sync"], timeout=300), lane=MAINTENANCE),
