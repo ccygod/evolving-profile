@@ -511,6 +511,8 @@ def merge_undo(kp, ledger_id: str, host: str = "console") -> dict:
     kp.REVIEW_STATE_PATH.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
     _append(_path(kp, LEDGER_FILE), {"at": kp._now(), "type": "undo", "id": ledger_id, "host": host, "reverted": reverted, "aliases_removed": removed})
     kp.audit("write", "merge_undo", host=host, id=ledger_id, ok=True, reverted=reverted)
+    if hasattr(kp, "_rev_after_undo"):  # 修订血缘：关闭对应修订的生效时间窗，按开关处理后代（开关全关时什么都不写）
+        kp._rev_after_undo(reverted, host)
     kp.index_build(prim["id"], vectors=True)
     return {"ok": True, "id": ledger_id, "reverted": reverted, "aliases_removed": removed}
 
@@ -601,6 +603,10 @@ def dependency_review(kp, implicit: bool = False, docs: list[dict] | None = None
             pending.append({"path": key, "title": d["title"], "changed_upstream": hit[0], "direct": direct,
                             "upstream_changed_at": _dt.datetime.fromtimestamp(hit[1]).astimezone().isoformat(timespec="seconds"),
                             "line": f"{d['rel']}：上游 {hit[0]} 在它最后一次修订之后变更过，{'直接' if direct else '经传递'}依赖，待复核"})
+    rv = kp._rev() if hasattr(kp, "_rev") else None
+    if rv:  # 撤销的修订在生效期间写出、只按时间窗圈到的文档：并入同一条待复核通道（开关 revision_lineage_cleanup 关时为空）
+        have = {x["path"] for x in pending}
+        pending += [x for x in rv.review_items(kp, cfg) if x["path"] not in have]
     return {"implicit": implicit, "docs": len(docs), "edges": len(edges), "declared_downstream": len(ups),
             "pending": sorted(pending, key=lambda x: x["path"])}
 

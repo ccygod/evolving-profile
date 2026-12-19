@@ -815,6 +815,9 @@ def search(query: str, mounts: list[str] | None = None, type: str | None = None,
     # 每个候选块的文档归属与分层；过期 / 被取代的默认不进候选
     meta: dict[int, tuple] = {}
     tiers: dict[int, str] = {}
+    _rv = _rev()
+    lineage_adj = _rv.search_adjust(sys.modules[__name__], cfg) if _rv else {}  # 开关关时为空：检索逐字不变
+    lineage_w: dict[int, float] = {}
     eff: dict[int, tuple] = {}  # 生效的状态 / 易变性：人工覆写 > 文档自己写的 > 按挂载点 fm_map 派生
     cand = list(set(lexical) | set(vector))
     for i in range(0, len(cand), 500):
@@ -830,6 +833,8 @@ def search(query: str, mounts: list[str] | None = None, type: str | None = None,
                 continue
             meta[cid] = (did, tier)
             tiers[cid] = tier
+            if lineage_adj and f"{dmount}:{drel}" in lineage_adj:
+                lineage_w[cid] = lineage_adj[f"{dmount}:{drel}"][0]
     tier_w = {"archive": 1.0 if include_archived else float(rcfg.get("archive_weight", 0.5)),
               "draft": float(rcfg.get("draft_weight", 0.85))}
     fused: dict[int, float] = {}
@@ -839,7 +844,7 @@ def search(query: str, mounts: list[str] | None = None, type: str | None = None,
             for rank, cid in enumerate(sorted(scores, key=lambda c: -scores[c])):
                 fused[cid] = fused.get(cid, 0.0) + weight / (60 + rank + 1)
         for cid in fused:
-            fused[cid] *= tier_w.get(tiers.get(cid, ""), 1.0)
+            fused[cid] *= tier_w.get(tiers.get(cid, ""), 1.0) * lineage_w.get(cid, 1.0)
             chunk_score[cid] = fused[cid]
     else:
         # 文档级 z 分数加权融合：每路取文档最好的一块，再按该路分数分布标准化后加权。
@@ -866,7 +871,7 @@ def search(query: str, mounts: list[str] | None = None, type: str | None = None,
         doc_raw = {d: lw * zl(bl.get(d)) + vw * zv(bv.get(d)) for d in set(bl) | set(bv)}
         floor = min(doc_raw.values(), default=0.0)
         for cid, (d, tier) in meta.items():
-            fused[cid] = (doc_raw[d] - floor + 0.01) * tier_w.get(tier, 1.0)
+            fused[cid] = (doc_raw[d] - floor + 0.01) * tier_w.get(tier, 1.0) * lineage_w.get(cid, 1.0)
             chunk_score[cid] = lw * zl(lexical.get(cid)) + vw * zv(vector.get(cid))
     per_doc = max(1, int(rcfg.get("chunks_per_doc") or 1))
     ordered = sorted(fused, key=lambda c: (-fused[c], -chunk_score.get(c, 0.0)))
@@ -896,6 +901,7 @@ def search(query: str, mounts: list[str] | None = None, type: str | None = None,
             **({"volatility": volatility} if volatility else {}),
             **({"freshness_note": "易过期内容：用于当前判断前先核对是否仍然成立。"} if volatility == "high" else {}),
             **({"override_note": ov_note or "状态由 EP 侧人工覆写，原文件未标"} if status_src == "override" else {}),
+            **({"lineage_note": lineage_adj[f"{mount}:{rel}"][1]} if lineage_adj and f"{mount}:{rel}" in lineage_adj else {}),
         })
         if len(items) >= limit:
             break
@@ -2078,6 +2084,12 @@ def _accept_merge(root: Path, m: dict, w: dict, src: Path, merge_rel: str, host:
 
 def _gov_after_accept(m: dict, inbox_rel: str, res: dict, host: str) -> None:
     """生效后的治理动作（合并账本、补别名、取代标记、增量矛盾查）。任何失败都不影响提案已经生效这件事。"""
+    rv = _rev()
+    if rv:  # 修订登记与派生产物写入记录（revisions 开关全关时不写任何文件）
+        try:
+            rv.after_accept(sys.modules[__name__], m, inbox_rel, res, host)
+        except Exception as error:  # noqa: BLE001
+            audit("write", "revision_lineage_error", host=host, path=inbox_rel, error=str(error)[:300])
     gov = _gov()
     if not gov:
         return
@@ -2172,13 +2184,22 @@ def _clear_review_state(path: str) -> None:
 
 def _undo_window(cfg: dict, commit: str, commits: set | None = None) -> float:
     """撤销窗口（小时）：自动复盘生效的修订单独放长（auto_reflect.undo_window_hours，默认 7 天），其余照旧 write.undo_window_hours。"""
+    hours = None
     ar = _ar()
     if ar:
         try:
-            return ar.undo_window_hours(sys.modules[__name__], cfg, commit, commits)
+            hours = ar.undo_window_hours(sys.modules[__name__], cfg, commit, commits)
         except Exception:  # noqa: BLE001
             pass
-    return float((cfg.get("write") or {}).get("undo_window_hours") or 24)
+    if hours is None:
+        hours = float((cfg.get("write") or {}).get("undo_window_hours") or 24)
+    rv = _rev()
+    if rv and rv.recording_enabled(cfg):  # 观察中的修订：撤销窗口至少覆盖观察期，自动回滚与手动撤销都不会因窗口过期失败
+        try:
+            hours = max(hours, rv.undo_window_floor(sys.modules[__name__], cfg, commit))
+        except Exception:  # noqa: BLE001
+            pass
+    return hours
 
 
 def review_undo(commit: str, host: str = "console") -> dict:
@@ -2235,6 +2256,7 @@ def review_undo(commit: str, host: str = "console") -> dict:
             fh.write(json.dumps({"at": _now(), "commit": commit, "title": msg, "host": host,
                                  "files": [f for f in touched if not f.startswith(inbox_dir)][:10]}, ensure_ascii=False) + "\n")
         index_build(m["id"], vectors=True)
+        _rev_after_undo([commit], host)
     return {"ok": ok, "log": (res.stdout + res.stderr)[-3000:]}
 
 
@@ -4970,6 +4992,7 @@ def inbox_autoapply(host: str = "auto") -> dict:
         audit("write", "auto_apply", host=host, applied=applied, blocked=blocked)
     if host in ("auto", "schedule"):  # 检索前的新鲜度检查、控制台轮询、每晚刷新：顺带看一眼要不要自动复盘
         _auto_reflect_tick(host)
+        _revision_watch_tick(host)
     return {"ok": True, "applied": applied, "blocked": blocked}
 
 
@@ -4993,6 +5016,50 @@ def _auto_reflect_tick(trigger: str) -> dict | None:
         return ar.maybe_trigger(sys.modules[__name__], trigger=trigger)
     except Exception as error:  # noqa: BLE001  检查失败不能挡住检索或自动生效
         audit("write", "auto_reflect_check_error", host=trigger, error=f"{type(error).__name__}:{str(error)[:200]}")
+        return None
+
+
+def _rev():
+    """修订血缘（lib/revision_lineage.py）：懒加载，加载失败时知识平面照常工作。"""
+    try:
+        from . import revision_lineage as rv
+    except ImportError:
+        try:
+            import revision_lineage as rv  # type: ignore
+        except ImportError:
+            return None
+    return rv
+
+
+def _rev_watch():
+    try:
+        from . import revision_watch as rw
+    except ImportError:
+        try:
+            import revision_watch as rw  # type: ignore
+        except ImportError:
+            return None
+    return rw
+
+
+def _rev_after_undo(commits: list, host: str) -> None:
+    rv = _rev()
+    if not rv:
+        return
+    try:
+        rv.on_undone(sys.modules[__name__], list(commits), host=host)
+    except Exception as error:  # noqa: BLE001  撤销已经成功，血缘处理失败只记一笔
+        audit("write", "revision_lineage_error", host=host, commits=list(commits)[:5], error=str(error)[:300])
+
+
+def _revision_watch_tick(trigger: str) -> dict | None:
+    rw = _rev_watch()
+    if not rw:
+        return None
+    try:
+        return rw.maybe_tick(sys.modules[__name__])
+    except Exception as error:  # noqa: BLE001  巡检失败不能挡住检索或自动生效
+        audit("write", "revision_watch_error", host=trigger, error=f"{type(error).__name__}:{str(error)[:200]}")
         return None
 
 

@@ -570,6 +570,7 @@ def gather(kp, a: dict, cfg: dict) -> dict:
     named = [str(r) for n in open_notes for r in (n.get("rules") or []) if KB_ID_RE.fullmatch(str(r))]
     docs = target_docs(kp, cfg, named)
     ct = content_targets(kp, cfg, a, open_notes, docs) if a.get("content_docs", True) else {"docs": {}, "external": [], "note_targets": {}}
+    watch_deferred = _watch_defer(kp, cfg, docs, ct["docs"])
     rule_docs = kp._meta_doc_rules(cfg)
     friction = kp.friction_compute(days)
     recent = [b for r in read_runs(kp, 50)[-10:] for b in (r.get("batches") or []) if b.get("status") not in APPLIED]
@@ -577,7 +578,53 @@ def gather(kp, a: dict, cfg: dict) -> dict:
     return {"root": root, "open_notes": open_notes, "deferred_notes": deferred, "post_edits": sig.get("post_edits") or [],
             "meta_review": mr, "docs": docs, "content_docs": ct["docs"], "external": ct["external"], "note_targets": ct["note_targets"],
             "rule_docs": rule_docs, "friction": friction, "recent_rejected": recent[-10:], "recent_disputed": disputed[-10:],
-            "budget": int(((cfg.get("write") or {}).get("rule_budget")) or 0)}
+            "budget": int(((cfg.get("write") or {}).get("rule_budget")) or 0),
+            **({"watch_deferred": watch_deferred} if watch_deferred else {})}
+
+
+def _rw():
+    try:
+        from . import revision_watch as rw
+    except ImportError:
+        try:
+            import revision_watch as rw  # type: ignore
+        except ImportError:
+            return None
+    return rw
+
+
+def _watch_defer(kp, cfg: dict, *doc_maps: dict) -> list[str]:
+    """revisions.revision_watch = on 时：同一篇文档已有修订在观察期内，本次不对它起草（与 J9 冷却同一思路：同类同时只观察一条）。
+    就地从 doc_maps 里拿掉，返回被暂缓的 kb_id。off / shadow 时什么都不做。"""
+    rw = _rw()
+    if not rw or rw.rl.watch_mode(cfg) != "on":
+        return []
+    try:
+        busy = rw.busy_targets(kp, cfg)
+    except Exception:  # noqa: BLE001
+        return []
+    if not busy:
+        return []
+    mid = kp._primary(cfg)["id"]
+    out = []
+    for dm in doc_maps:
+        for kid in list(dm):
+            if rw.rl.artifact_key(mid, dm[kid]["rel"]) in busy:
+                dm.pop(kid)
+                out.append(kid)
+    return out
+
+
+def _suppressed(kp, cfg: dict, patch: dict, content_body: str | None) -> dict | None:
+    """revisions.revision_watch = on 时：同一改动在“近期不再重提”期内（之前被自动回滚过）就不再提交。"""
+    rw = _rw()
+    if not rw or rw.rl.watch_mode(cfg) != "on":
+        return None
+    try:
+        fp = rw.proposal_fingerprint(kp, cfg, patch["target_kb_id"], ops=patch.get("ops"), content_body=content_body)
+        return rw.suppressed(kp, fp)
+    except Exception:  # noqa: BLE001
+        return None
 
 
 def all_docs(ctx: dict) -> dict:
@@ -1047,6 +1094,10 @@ def apply_patch(kp, a: dict, cfg: dict, run: dict, patch: dict, batch: dict, con
     explain += (f"\n\n（自动复盘生效，无人工审核；{int(float(a['undo_window_hours']) // 24)} 天内可在控制台「知识库 → 飞轮与元认知 → 自动复盘记录」"
                 "或「审核与撤销」一键撤销。）")
     title = (TITLE_PREFIX + str(patch.get("title") or "按条修订")).strip()[:60]
+    sup = _suppressed(kp, cfg, patch, content_body)
+    if sup:
+        batch.update(status="suppressed", reason=f"同一改动在 {str(sup.get('at'))[:10]} 被自动回滚过（{sup.get('rev')}），{str(sup.get('until'))[:10]} 前不再重提")
+        return
     before = _golden_snapshot(kp, f"auto-reflect:before {run['id']}") if a.get("golden_guard", True) else None
     try:
         if content_body is not None:
