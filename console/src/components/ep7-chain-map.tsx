@@ -35,6 +35,7 @@ export function Ep7ChainMap() {
   const overview = useEp7("overview");
   if (!currentBank) return null;
   const nodes = (overview.data?.nodes ?? {}) as Record<string, Json>;
+  const hostCapture = overview.data?.host_capture as Record<string, Json> | undefined;
   const main = CHAIN_NODES.filter((node) => node.kind === "main");
   const support = CHAIN_NODES.filter((node) => node.kind === "support");
   return <section className={cn("p-5", SURFACE_CLASS)} data-testid="ep7-chain-map">
@@ -46,6 +47,11 @@ export function Ep7ChainMap() {
       </div>
       {overview.data?.available === false && <span className={cn("rounded-md border px-2 py-1 text-xs", TONE_CALLOUT.warn)}>{tx("角标暂不可用：", "Badges unavailable: ")}{overview.data.reason}</span>}
     </div>
+    {hostCapture?.available !== false && (hostCapture?.status === "attention" || hostCapture?.status === "unknown") && typeof hostCapture?.headline === "string" &&
+      <div className={cn("mb-3 rounded-md border px-3 py-2 text-xs leading-relaxed", TONE_CALLOUT.warn)} data-testid="ep7-host-capture-alert">
+        <span className="font-semibold">{tx("有宿主的对话没有进记忆库：", "A host is not feeding memory: ")}</span>{hostCapture.headline}
+        <span className="text-muted-foreground">{tx("（每小时检查一次；在该宿主里重新信任 EP 钩子并重启它）", " (checked hourly; re-trust the EP hooks in that host and restart it)")}</span>
+      </div>}
     <div className="flex flex-wrap items-stretch gap-2 overflow-x-auto pb-1" data-testid="ep7-chain-main">
       {main.map((node, index) => <Fragment key={node.id}>
         <NodeCard node={node} badge={nodes[node.badgeKey]} bank={currentBank} loading={overview.loading} />

@@ -2052,6 +2052,44 @@ def version_projection() -> dict:
               note=None if consistent else "VERSION 与 release-manifest.json 不一致或缺一项：两者原样返回，不替你选一个。")
 
 
+HOST_CAPTURE_STALE_SECONDS = 3 * 3600
+
+
+def host_capture_projection() -> dict:
+    """Summary of the hourly host-capture check, so a host that silently stopped feeding EP is visible.
+
+    Only counts and event names are returned; session ids and paths stay in the report file.
+    """
+    path = state_root() / "state" / "host-capture-check.json"
+    try:
+        report = json.loads(path.read_text(encoding="utf-8"))
+        checked = dt.datetime.fromisoformat(str(report["checked_at"]).replace("Z", "+00:00"))
+    except FileNotFoundError:
+        return unavailable("宿主入库检查还没有跑过")
+    except Exception as error:
+        return unavailable(f"宿主入库检查报告读不了：{type(error).__name__}")
+    hosts = []
+    for row in report.get("hosts") or []:
+        if not isinstance(row, dict) or row.get("status") != "attention":
+            continue
+        found = row.get("findings") or {}
+        parts = []
+        if found.get("mcp_missing"):
+            parts.append("EP 工具注册丢失")
+        if found.get("untrusted_hooks"):
+            parts.append(f"{len(found['untrusted_hooks'])} 个钩子未被信任")
+        missed = (found.get("uncaptured_sessions") or {}).get("count")
+        if missed:
+            parts.append(f"{missed} 个会话没入库")
+        hosts.append({"host": str(row.get("host"))[:40], "problems": parts})
+    age = (dt.datetime.now(dt.timezone.utc) - checked).total_seconds()
+    stale = age > HOST_CAPTURE_STALE_SECONDS
+    status = "attention" if hosts else ("unknown" if stale else "ok")
+    headline = "；".join(f"{h['host']}：{'、'.join(h['problems']) or '需要处理'}" for h in hosts) or (
+        "宿主入库检查超过 3 小时没有更新" if stale else None)
+    return ok(status=status, hosts=hosts, headline=headline, checked_at=report["checked_at"], stale=stale)
+
+
 def overview_projection() -> dict:
     """全链路图各节点的角标：只摘各投影的一两个数。"""
     e, t, o, s = (cached(key, fn) for key, fn in (("eval", eval_projection), ("trace", trace_projection),
@@ -2062,7 +2100,7 @@ def overview_projection() -> dict:
     latest = next((run for run in reversed(e.get("runs") or []) if run.get("comparable")), None) if e.get("available") else None
     alert = cached("usage_alert", usage_alert, 30)
     fresh = cached("freshness", freshness_projection, 60)
-    return ok(version=version_projection(), budget_alert=alert,
+    return ok(version=version_projection(), budget_alert=alert, host_capture=cached("host_capture", host_capture_projection, 60),
               freshness={"available": fresh["available"], "stale_processes": fresh.get("stale"), "possible_processes": fresh.get("possible"),
                          "checked": fresh.get("checked"), "headline": fresh.get("headline"), "detail_route": "/api/ep7/freshness"}, nodes={
         "write": {"available": s["available"], "headline": f"现行 {s['active']} / 总 {s['total']}" if s["available"] else None},
@@ -2098,6 +2136,7 @@ ROUTES = {
     "/api/ep7/handoff": lambda: cached("handoff", handoff_projection, 60),
     "/api/ep7/corrections": lambda: cached("corrections", corrections_projection, 120),
     "/api/ep7/process-journal": lambda: cached("process_journal", process_journal_projection, 30),
+    "/api/ep7/host-capture": lambda: cached("host_capture", host_capture_projection, 60),
     "/api/ep7/version": lambda: cached("version", version_projection, 30),
     "/api/ep7/tool-usage": lambda: cached("tool_usage", tool_usage_projection, 30),
 }
