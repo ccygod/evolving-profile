@@ -99,7 +99,7 @@ def build_report(state_root: Path, kb_root: Path | None, days: int = 30, now: "d
     graph = fgr.build_graph(graph_rules, w["cases"], w["golden"])
     rep["j10_graph"] = fgr.graph_stats(graph)
     # J12 / J13
-    rep["j12_sunset"] = fc.sunset_report(w["ledger"], live_ids, cfg, now)
+    rep["j12_sunset"] = fc.sunset_report(w["ledger"], live_ids, cfg, now, rule_texts={k: v.get("text", "") for k, v in w["rules"].items()})
     rep["j13_resident"] = fc.resident_control_report(items, w["ledger"])
     # J6
     sig_db = Path(state_root) / "eval" / "outcome-signals" / "signals.sqlite"

@@ -70,11 +70,11 @@ def make_repo(tmp_path, *, with_unregistered=True, drop_switch=False):
         "scan": {"roots": ["pkg"], "exclude_globs": ["**/test_*.py"], "key_regex": "[\"']((?:EP)_[A-Z0-9_]+)[\"']",
                  "switch_suffix": "(MODE|ENABLED|GATE)$", "infra_patterns": []},
         "mechanisms": [
-            {"id": "alpha", "name": "a", "kind": "model_workaround", "locations": [{"file": "pkg/mod.py", "symbol": "beta_gate"}],
+            {"id": "alpha", "name": "a", "kind": "model_workaround", "class": "crutch", "locations": [{"file": "pkg/mod.py", "symbol": "beta_gate"}],
              "switch": {"type": "env", "key": "EP_ALPHA_MODE"}, "default_on_tiers": ["weak"], "last_verified": "2026-01-01", "compensates": "x"},
-            {"id": "beta", "name": "b", "kind": "resource_limit", "locations": [{"file": "pkg/mod.py", "symbol": "gone_function"}],
+            {"id": "beta", "name": "b", "kind": "resource_limit", "class": "crutch", "locations": [{"file": "pkg/mod.py", "symbol": "gone_function"}],
              "switch": {"type": "env", "key": "EP_BETA_ENABLED"}, "default_on_tiers": ["weak"], "last_verified": "2026-01-01", "compensates": "y"},
-            {"id": "delta", "name": "d", "kind": "data_contract", "locations": [{"file": "pkg/mod.py", "symbol": "beta_gate"}],
+            {"id": "delta", "name": "d", "kind": "data_contract", "class": "fuse", "locations": [{"file": "pkg/mod.py", "symbol": "beta_gate"}],
              "switch": {"type": "env", "key": "EP_DELTA_ENABLED"}, "default_on_tiers": [], "last_verified": "2026-01-01", "compensates": "z"},
         ],
     }

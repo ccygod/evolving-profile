@@ -1,6 +1,7 @@
 {
   "schema": "evolving-profile.mechanism-registry.v1",
   "note": "EP 7.0 J14：所有'替模型做判断或限制它怎么做'的机制逐个登记。kind：model_workaround=补偿模型短板（受 J12 日落管）；safety_invariant=安全/隐私硬约束；resource_limit=资源与上下文预算；data_contract=数据正确性约束；product_feature=产品功能（非补偿）。switch.type：env=环境变量，config=配置键，code=代码常量（marker 是文件里可检索的标记），none=目前没有开关（待补，check 会列为提示）。default_on_tiers=该机制默认生效的能力档（见 config/model-tiers.json）。last_verified 初值均是 2026-12-17 的首次盘点（只确认代码位置与开关存在），不是换代对照。",
+  "class_note": "WP-812 三分类（R7）：class=wall 承重墙（权限、删除、不可逆、数据不丢这类硬边界，不自动退场，必须写 class_why 说明为什么是硬边界）；fuse 保险丝（很少触发、一出事后果严重，退场前必须过主动故障探针）；crutch 拐杖（补模型短板，每次换模型默认已多余，要用对照证明还有用）。class_basis 记初判依据：rule:* 为确定性规则（见 host-adapter/lib/mechanism_class.py），default 为拿不准、默认归拐杖待复核，manual 为人工指定。J12 的 90 天未复查自动休眠只对 crutch 生效。",
   "tiers": [
     "strong",
     "medium",
@@ -132,6 +133,8 @@
       "does": "按字面与概念关联给候选定相关度；legacy 档低相关候选直接拒绝，annotate 档只标置信度与降级原因",
       "compensates": "弱模型会被字面上不相关的候选带偏、把背景当答案",
       "kind": "model_workaround",
+      "class": "crutch",
+      "class_basis": "rule:model_workaround",
       "judgement": "替模型做判断",
       "switch": {
         "type": "config",
@@ -171,6 +174,8 @@
       "does": "一次召回最多给 max_results 条、总字符不超 char_budget，超出按比例压缩而不是丢条目",
       "compensates": "弱模型上下文短、长列表里抓不住重点",
       "kind": "model_workaround",
+      "class": "crutch",
+      "class_basis": "rule:model_workaround",
       "judgement": "限制",
       "switch": {
         "type": "config",
@@ -207,6 +212,8 @@
       "does": "超长正文压到 preview_chars 内，保留开头句与和问题重合度高的句子",
       "compensates": "上下文预算",
       "kind": "resource_limit",
+      "class": "crutch",
+      "class_basis": "rule:context_budget",
       "judgement": "限制",
       "switch": {
         "type": "config",
@@ -249,6 +256,8 @@
       "does": "每轮注入里只展开与本轮提问相关的候选偏好，无关的只列编号；固定块跨轮不变、已送达的只留标记",
       "compensates": "每轮注入与本轮无关的偏好会稀释注意力",
       "kind": "model_workaround",
+      "class": "crutch",
+      "class_basis": "rule:model_workaround",
       "judgement": "替模型做判断",
       "switch": {
         "type": "config",
@@ -291,6 +300,8 @@
       "does": "Controller 对每条候选做准入/拒绝/延后决定，Hook 只采纳绑定到本轮、本版本的决定，缺失时回退旧路径",
       "compensates": "宿主模型不会自己核对候选是否属于本任务范围；防跨轮、跨版本的旧决定被误用",
       "kind": "model_workaround",
+      "class": "crutch",
+      "class_basis": "rule:model_workaround",
       "judgement": "替模型做判断",
       "switch": {
         "type": "config",
@@ -326,6 +337,8 @@
       "does": "每轮追加目录探针与'必须调用 user_recall/user_research/user_preference'的路径指示，并把 check_id 绑定到之后的工具调用",
       "compensates": "弱模型不会自己判断要不要查记忆、该查哪一类，容易跳过或查错工具",
       "kind": "model_workaround",
+      "class": "crutch",
+      "class_basis": "rule:model_workaround",
       "judgement": "替模型做判断",
       "switch": {
         "type": "config",
@@ -360,6 +373,8 @@
       "does": "每个会话注入一段固定的记忆使用说明（何时查、怎么查、怎么引用证据、冲突怎么裁决）",
       "compensates": "弱模型不会自己遵循'先查偏好、关键结论回读原文'这类流程",
       "kind": "model_workaround",
+      "class": "crutch",
+      "class_basis": "rule:model_workaround",
       "judgement": "固定流程",
       "switch": {
         "type": "config",
@@ -394,6 +409,8 @@
       "does": "按词权重、任务类别、领域冲突给偏好打分，只送前 N 条（默认 6）",
       "compensates": "弱模型注入的偏好太多会稀释；也防跨领域偏好误用",
       "kind": "model_workaround",
+      "class": "crutch",
+      "class_basis": "rule:model_workaround",
       "judgement": "替模型做判断",
       "switch": {
         "type": "config",
@@ -424,6 +441,8 @@
       "does": "入口注入块总长限 6500 字（agent 入口 12000 字）、取候选 token 上限 5000",
       "compensates": "上下文预算",
       "kind": "resource_limit",
+      "class": "crutch",
+      "class_basis": "rule:context_budget",
       "judgement": "限制",
       "switch": {
         "type": "code",
@@ -453,6 +472,8 @@
       "does": "同一会话里已送达且未变化的偏好 12 轮内不再重发，压缩或重启后清空",
       "compensates": "重复注入让弱模型略读整块",
       "kind": "model_workaround",
+      "class": "crutch",
+      "class_basis": "rule:model_workaround",
       "judgement": "限制",
       "switch": {
         "type": "code",
@@ -482,6 +503,8 @@
       "does": "12 字以内的追问在已有活动任务时按追问处理，沿用任务状态",
       "compensates": "短句本身缺主体，检索用它直接查会偏",
       "kind": "model_workaround",
+      "class": "crutch",
+      "class_basis": "rule:model_workaround",
       "judgement": "替模型做判断",
       "switch": {
         "type": "code",
@@ -511,6 +534,9 @@
       "does": "从提示里判定用户是否限定了记忆工具范围或明确不要记忆，决定本轮哪些工具可用",
       "compensates": "保证用户禁令被确定性执行，不依赖模型自己读懂",
       "kind": "safety_invariant",
+      "class": "wall",
+      "class_basis": "rule:safety_invariant+hard_boundary",
+      "class_why": "用户说了“不要用记忆/历史”，就必须确定性地不查不注入；靠模型自己读懂，一次漏掉就违背用户意愿，且已注入的内容无法收回",
       "judgement": "替模型做判断",
       "switch": {
         "type": "none",
@@ -542,6 +568,8 @@
       "does": "检测'最近一个月做过什么'这类盘点意图，把路由改成 exhaustive 并附覆盖契约",
       "compensates": "模型倾向用几条检索结果就当作全部",
       "kind": "model_workaround",
+      "class": "crutch",
+      "class_basis": "rule:model_workaround",
       "judgement": "替模型做判断",
       "switch": {
         "type": "none",
@@ -568,6 +596,8 @@
       "does": "结果为空或太窄时，给出允许的放宽检索路径（只许放宽到配置的下限）",
       "compensates": "弱模型不知道结果为空时该怎么放宽、会放弃或乱放宽",
       "kind": "model_workaround",
+      "class": "crutch",
+      "class_basis": "rule:model_workaround",
       "judgement": "固定流程",
       "switch": {
         "type": "config",
@@ -596,6 +626,9 @@
       "does": "只有三类可以硬过滤：逐字重复、权限/作用域硬拒绝、已撤回",
       "compensates": "安全与隐私边界，不是补模型能力",
       "kind": "safety_invariant",
+      "class": "wall",
+      "class_basis": "rule:safety_invariant+hard_boundary",
+      "class_why": "权限拒绝与已撤回的内容不能被任何模型看到；这是访问边界，不是能力短板，模型再强也不该替它做决定",
       "judgement": "限制",
       "switch": {
         "type": "none",
@@ -627,6 +660,8 @@
       "does": "被新值取代的旧记录默认不返回（include_superseded=true 可打开）；归纳依据被取代时标待复核",
       "compensates": "模型分不清哪条是现行值，容易引用过期事实",
       "kind": "data_contract",
+      "class": "fuse",
+      "class_basis": "rule:data_contract+fuse_terms",
       "judgement": "替模型做判断",
       "switch": {
         "type": "env",
@@ -659,6 +694,8 @@
       "does": "给每条记忆标来源权威等级（用户陈述/确认/助手陈述未确认…），低权威不能取代高权威",
       "compensates": "防助手自己的推测覆盖用户原话；不是补模型能力",
       "kind": "data_contract",
+      "class": "fuse",
+      "class_basis": "rule:data_contract+fuse_terms",
       "judgement": "限制",
       "switch": {
         "type": "none",
@@ -686,6 +723,8 @@
       "does": "心智模型按条目有稳定 id、按页切分，增量刷新只给最相关章节全文",
       "compensates": "整篇 10 万字重写会让刷新超时、超输出上限（E8）",
       "kind": "resource_limit",
+      "class": "crutch",
+      "class_basis": "default",
       "judgement": "限制",
       "switch": {
         "type": "env",
@@ -719,6 +758,8 @@
       "does": "纪要必须六栏齐全、每条有至少一个来源锚点且锚点真实存在、枚举合法，不合格的条目被拒",
       "compensates": "摘要模型会漏栏、编锚点、把'进行中'抹成笼统结论",
       "kind": "model_workaround",
+      "class": "crutch",
+      "class_basis": "rule:model_workaround",
       "judgement": "限制",
       "switch": {
         "type": "env",
@@ -752,6 +793,8 @@
       "does": "把待提醒候选分成静默记账/后台预加载/断点轻简报（一次最多 3 条）/强打断四档",
       "compensates": "模型自己没有计时器，不会在合适时机主动提醒；强打断单独开关",
       "kind": "product_feature",
+      "class": "crutch",
+      "class_basis": "default",
       "judgement": "替模型做判断",
       "switch": {
         "type": "env",
@@ -786,6 +829,8 @@
       "does": "从对话抽取'之后要做'的意图，到期时取出提醒",
       "compensates": "模型跨会话记不住承诺",
       "kind": "product_feature",
+      "class": "crutch",
+      "class_basis": "default",
       "judgement": "替模型做判断",
       "switch": {
         "type": "env",
@@ -815,6 +860,8 @@
       "does": "压缩后重新注入的结构化交接卡限 1200 字（禁令不截断）",
       "compensates": "上下文预算",
       "kind": "resource_limit",
+      "class": "crutch",
+      "class_basis": "rule:context_budget",
       "judgement": "限制",
       "switch": {
         "type": "env",
@@ -847,6 +894,8 @@
       "does": "Stop 时若本轮声明需要记忆检索但没做，提醒一次再放行",
       "compensates": "弱模型声明要查却没查就收尾",
       "kind": "model_workaround",
+      "class": "crutch",
+      "class_basis": "rule:model_workaround",
       "judgement": "固定流程",
       "switch": {
         "type": "code",
@@ -875,6 +924,8 @@
       "does": "拦截模型绕过 EP 去读本地原生记忆文件替代检索",
       "compensates": "模型图省事用本地摘要冒充 EP 检索",
       "kind": "model_workaround",
+      "class": "crutch",
+      "class_basis": "rule:model_workaround",
       "judgement": "限制",
       "switch": {
         "type": "none",
@@ -905,6 +956,8 @@
       "does": "候选偏好必须带来源引用、过评审合同才能发布为生效偏好；不合格 held",
       "compensates": "防抽取模型把推测写成偏好（写规则宁缺毋滥）",
       "kind": "data_contract",
+      "class": "crutch",
+      "class_basis": "default",
       "judgement": "限制",
       "switch": {
         "type": "none",
@@ -936,6 +989,8 @@
       "does": "按独立线程数、来源族、被纠正次数、年龄给偏好定保守置信与状态（被纠正即撤回）",
       "compensates": "防单次出现的推测被当成稳定偏好",
       "kind": "data_contract",
+      "class": "crutch",
+      "class_basis": "default",
       "judgement": "替模型做判断",
       "switch": {
         "type": "none",
@@ -963,6 +1018,8 @@
       "does": "查全默认输出限 24000 字、绝对上限 60000，每节默认 10 条",
       "compensates": "上下文预算",
       "kind": "resource_limit",
+      "class": "crutch",
+      "class_basis": "rule:context_budget",
       "judgement": "限制",
       "switch": {
         "type": "code",
@@ -996,6 +1053,8 @@
       "does": "证据页每页最多 60 条；回读来源每页 1..20 段，要更多须翻页（next_cursor）",
       "compensates": "防一次吞入过长来源撑爆上下文",
       "kind": "resource_limit",
+      "class": "crutch",
+      "class_basis": "rule:context_budget",
       "judgement": "限制",
       "switch": {
         "type": "code",
@@ -1029,6 +1088,8 @@
       "does": "日 token 预算进入 downgrade/hard_cap 档时暂停后台模型调用，前台优先",
       "compensates": "预算保护，不是补模型能力",
       "kind": "resource_limit",
+      "class": "fuse",
+      "class_basis": "rule:resource_limit+fuse_terms",
       "judgement": "限制",
       "switch": {
         "type": "env",
@@ -1057,6 +1118,8 @@
       "does": "对偏好嵌入做均值中心化再比相似度（raw 为不中心化）",
       "compensates": "嵌入各向异性造成的相似度虚高，不是补宿主模型",
       "kind": "product_feature",
+      "class": "crutch",
+      "class_basis": "default",
       "judgement": "替模型做判断",
       "switch": {
         "type": "env",
@@ -1085,6 +1148,9 @@
       "does": "接入各宿主时把访问模式写成 read-only，宿主侧只能读取记忆",
       "compensates": "安全边界：任何宿主模型都不能经 MCP 直接写记忆",
       "kind": "safety_invariant",
+      "class": "wall",
+      "class_basis": "rule:safety_invariant+hard_boundary",
+      "class_why": "宿主模型经 MCP 只能读不能写记忆库；放开即越权写入，错误写入会污染之后所有检索且难以完整回退",
       "judgement": "限制",
       "switch": {
         "type": "env",
@@ -1115,6 +1181,8 @@
       "does": "网关/模型调用失败记为“未评审”（可重试），不再记成评审不通过。纯缺陷修复，只影响新评审。",
       "compensates": "网关/模型调用失败被记成评审不通过，候选被误丢",
       "kind": "data_contract",
+      "class": "fuse",
+      "class_basis": "rule:data_contract+fuse_terms",
       "judgement": "限制",
       "switch": {
         "type": "config",
@@ -1147,6 +1215,8 @@
       "does": "发布评审从全有或全无改为分项打分＋通过线。打开后评审提示词变化，评审缓存签名随之变化，已缓存的候选会重评一次（约 300 条，按旧口径约 2.5M tokens；新口径证据预检不过的不调模型）。默认关，预算重置后由调度者打开。",
       "compensates": "评审模型全有或全无的判定过粗，一项不过全丢",
       "kind": "model_workaround",
+      "class": "crutch",
+      "class_basis": "rule:model_workaround",
       "judgement": "替模型做判断",
       "switch": {
         "type": "config",
@@ -1175,6 +1245,8 @@
       "does": "评审不过的候选写入可复审队列（带原因和“缺什么就能过”），而不是静默丢弃。",
       "compensates": "评审不过的候选静默丢弃，无法补证据后重评",
       "kind": "product_feature",
+      "class": "crutch",
+      "class_basis": "default",
       "judgement": "固定流程",
       "switch": {
         "type": "config",
@@ -1207,6 +1279,8 @@
       "does": "写入三道防线：一次性指令不升格、“暂时/这次”不记成永久、推断型需两个独立信号；拿不准落情境层。只影响新发布。",
       "compensates": "抽取模型把一次性指令/'暂时'说法/单一推断写成永久偏好",
       "kind": "model_workaround",
+      "class": "crutch",
+      "class_basis": "rule:model_workaround",
       "judgement": "限制",
       "switch": {
         "type": "config",
@@ -1240,6 +1314,8 @@
       "does": "评审报告与已有条目冲突且不能条件并存时，自动把旧条目标记为被取代（保留、可回退）。默认关：只把裁决写进队列。",
       "compensates": "新旧偏好冲突时靠人工逐条裁决，旧值长期并存",
       "kind": "data_contract",
+      "class": "crutch",
+      "class_basis": "default",
       "judgement": "替模型做判断",
       "switch": {
         "type": "config",
@@ -1268,6 +1344,8 @@
       "does": "读取接口（注入与 user_preference）给每条偏好附带 governance 字段（短句、作用域、层级、证据强度等）。会改变读取结果，默认关。",
       "compensates": "宿主模型看不出偏好的作用域、层级与证据强度",
       "kind": "product_feature",
+      "class": "crutch",
+      "class_basis": "default",
       "judgement": "固定流程",
       "switch": {
         "type": "config",
@@ -1296,6 +1374,9 @@
       "does": "用户明确的禁令与“忘掉某事”作为硬谓词，任何时候都给相关宿主、不参与相关度筛选。会改变读取结果，默认关。",
       "compensates": "禁令、'忘掉某事'被相关度筛选漏掉",
       "kind": "safety_invariant",
+      "class": "wall",
+      "class_basis": "rule:safety_invariant+hard_boundary",
+      "class_why": "用户的禁令和“忘掉某事”必须每次生效；被相关度筛掉一次就等于违背用户的明确指令，后果不可撤回",
       "judgement": "限制",
       "switch": {
         "type": "config",
@@ -1332,6 +1413,8 @@
       "does": "用户禁令按确定性规则分两档：全局红线（与具体动作无关，上限 8 条，超出按最近确认时间取）每轮常驻；动作边界类（排版、生图、提交发布、报销等）只在本轮请求命中对应动作标签时整批带出；拿不准的归动作边界类。打开时取代 pref_hard_predicates_always 的“全部禁令每轮都给”。会改变读取结果，默认关。",
       "compensates": "全部禁令每轮常驻时无关规矩（多为文档排版）挤占上下文、拉低推理；只靠相关度筛选又可能漏掉红线",
       "kind": "safety_invariant",
+      "class": "fuse",
+      "class_basis": "rule:override",
       "judgement": "替模型做判断",
       "switch": {
         "type": "config",
@@ -1361,6 +1444,8 @@
       "does": "助手专属补偿规则默认不注入给其他宿主（只给登记的目标宿主）。会改变读取结果，默认关。",
       "compensates": "某助手的补偿规则注入给其他宿主造成误导",
       "kind": "data_contract",
+      "class": "crutch",
+      "class_basis": "default",
       "judgement": "限制",
       "switch": {
         "type": "config",
@@ -1389,6 +1474,8 @@
       "does": "会改提案写入；默认关",
       "compensates": "无：报告或清单类，不替模型做判断",
       "kind": "product_feature",
+      "class": "crutch",
+      "class_basis": "default",
       "judgement": "固定流程",
       "switch": {
         "type": "config",
@@ -1415,6 +1502,8 @@
       "does": "会拒绝提案；默认关",
       "compensates": "知识库沉淀靠模型逐篇自查重复、矛盾与过期，漏查或不查",
       "kind": "data_contract",
+      "class": "crutch",
+      "class_basis": "default",
       "judgement": "替模型做判断",
       "switch": {
         "type": "config",
@@ -1441,6 +1530,8 @@
       "does": "纯报告，默认开",
       "compensates": "无：报告或清单类，不替模型做判断",
       "kind": "product_feature",
+      "class": "crutch",
+      "class_basis": "default",
       "judgement": "固定流程",
       "switch": {
         "type": "config",
@@ -1471,6 +1562,8 @@
       "does": "纯报告，默认开",
       "compensates": "无：报告或清单类，不替模型做判断",
       "kind": "product_feature",
+      "class": "crutch",
+      "class_basis": "default",
       "judgement": "固定流程",
       "switch": {
         "type": "config",
@@ -1501,6 +1594,8 @@
       "does": "只出清单，默认关",
       "compensates": "无：报告或清单类，不替模型做判断",
       "kind": "product_feature",
+      "class": "crutch",
+      "class_basis": "default",
       "judgement": "固定流程",
       "switch": {
         "type": "config",
@@ -1532,6 +1627,8 @@
       "does": "消耗预算，默认关",
       "compensates": "知识库沉淀靠模型逐篇自查重复、矛盾与过期，漏查或不查",
       "kind": "model_workaround",
+      "class": "crutch",
+      "class_basis": "rule:model_workaround",
       "judgement": "替模型做判断",
       "switch": {
         "type": "config",
@@ -1566,6 +1663,8 @@
       "does": "摩擦信号达到控制台“该复盘”的门槛时，后台自动起草元认知文档的按条修订，交另一家模型互审，过证据闸门、机械检查、黄金题回归后直接生效；驳回的不生效、不转人工；控制台可撤销（默认 7 天）",
       "compensates": "宿主模型不会在信号攒够时主动复盘（以前要用户在对话里开口）；同一模型自审会放过自己的盲区（互审由另一家模型做）",
       "kind": "product_feature",
+      "class": "crutch",
+      "class_basis": "default",
       "judgement": "替模型做判断",
       "switch": {
         "type": "config",
@@ -1619,6 +1718,8 @@
       "does": "每晚（Asia/Shanghai 00:10–05:00，一晚一次）挑至多 12 轮真实历史轮次，带/不带当时注入的记忆各重答一次，由不同家族的裁判盲评，结果写信用库（K4 写回按现有设计）；累计 >= 200 次配对后才作为净值证据",
       "compensates": "无：测量机制，不替模型做判断",
       "kind": "product_feature",
+      "class": "crutch",
+      "class_basis": "default",
       "judgement": "固定流程",
       "switch": {
         "type": "env",
@@ -1664,6 +1765,8 @@
       "does": "单条样本 >= credits.min_samples 且过净值门（gate_open）才接管排序",
       "compensates": "补排序对新记忆没有曝光机会、逐条效用未知的短板",
       "kind": "product_feature",
+      "class": "crutch",
+      "class_basis": "default",
       "judgement": "替模型做判断",
       "switch": {
         "type": "config",
@@ -1700,6 +1803,8 @@
       "does": "n >= demotion.min_samples 且累计分 <= 阈值且区间分离",
       "compensates": "补变质记忆一直占用注入位的短板",
       "kind": "product_feature",
+      "class": "crutch",
+      "class_basis": "default",
       "judgement": "替模型做判断",
       "switch": {
         "type": "config",
@@ -1731,6 +1836,8 @@
       "does": "影子决策 >= 200 条且优于固定策略才允许启用",
       "compensates": "补固定注入策略不分任务状态的短板",
       "kind": "product_feature",
+      "class": "crutch",
+      "class_basis": "default",
       "judgement": "替模型做判断",
       "switch": {
         "type": "config",
@@ -1767,6 +1874,8 @@
       "does": "标签 >= 500 条才允许训练",
       "compensates": "补规则门闸难以逐条判断候选价值的短板",
       "kind": "product_feature",
+      "class": "crutch",
+      "class_basis": "default",
       "judgement": "替模型做判断",
       "switch": {
         "type": "config",
@@ -1793,6 +1902,8 @@
       "name": "内部路由器（ep_find 未指定 kinds 时判定查哪几类）",
       "category": "工具入口",
       "kind": "model_workaround",
+      "class": "crutch",
+      "class_basis": "rule:model_workaround",
       "judgement": "替模型做判断",
       "compensates": "模型要预先猜对该调哪个检索工具：T1 实测 28 个提问先空后换工具才命中，477 份过程历史意图只有 2 份走到过程记忆",
       "does": "一句话提问 -> 查哪几类来源（事实/偏好/过程/知识库/纪要）与单点还是查全；显式 kinds/mode/exhaustive 一律以调用方为准；拿不准多查几类并合并，主路径没有可靠候选时并查邻近路径",
@@ -1826,6 +1937,8 @@
       "name": "工具暴露方式三态（legacy/both/facade）",
       "category": "工具入口",
       "kind": "product_feature",
+      "class": "crutch",
+      "class_basis": "default",
       "judgement": "给信息",
       "compensates": "30 个工具的说明占用大、模型选错；切换期需要新旧并存与回退",
       "does": "legacy 只暴露旧工具；both 新旧都暴露且旧工具描述前加改用提示；facade 只暴露四入口，旧名照常可调",
@@ -1858,6 +1971,8 @@
       "name": "四入口通道卫生（取代链、时点、纪要降级、跨通道去重与紧凑行）",
       "category": "工具入口",
       "kind": "data_contract",
+      "class": "crutch",
+      "class_basis": "default",
       "judgement": "给信息",
       "compensates": "ep_find 并查多通道时各通道对取代链与时点的遵守不一：盘点通道（SQL 扫描）不过滤已被取代的记忆单元、纪要与原文片段不带取代信息、同一来源经不同通道重复返回、逐条字段重复使体积比直调大 73%",
       "does": "默认不返回已被取代的记录（盘点通道按 id 只读补查取代链）；问历史值或显式 include_superseded 时旧值放进 history[] 并指向取代它的记录；带 as_of 时不能原生按时点检索的通道按条目时间后过滤；纪要标 summary、不与一手记录争位；同一来源跨通道只留一条（also_via）；发给宿主时公共字段提到包头、文档 id 换别名、非主通道长预览取关键句",
@@ -1898,6 +2013,8 @@
       "name": "四入口通道独立时限",
       "category": "工具入口",
       "kind": "resource_limit",
+      "class": "crutch",
+      "class_basis": "default",
       "judgement": "限制",
       "compensates": "ep_find 多查过程类与纪要类后整体 P90 从 6 秒涨到 13 秒以上，慢通道拖住整个回答",
       "does": "主通道（计划里第一类）默认不限时，其余通道默认 4 秒；超时的通道标 timeout、整体 outcome=partial，coverage.timed_out/incomplete 写明哪条通道没查完，next 建议单独补查",
@@ -1931,6 +2048,8 @@
       "name": "四入口活动日志通道子记录",
       "category": "工具入口",
       "kind": "product_feature",
+      "class": "crutch",
+      "class_basis": "default",
       "judgement": "给信息",
       "compensates": "经 ep_find 间接调到的旧实现只在返回的 coverage 里，切换后无法按通道统计用量与选错率",
       "does": "每次四入口调用在活动日志里按通道追加子记录（tool=<入口>:<旧实现>、record_type=facade_channel、耗时、返回条数、是否超时；参数只记名字/类型/长度）",
@@ -1960,6 +2079,8 @@
       "name": "宿主上限有序降级",
       "category": "注入路径",
       "kind": "resource_limit",
+      "class": "crutch",
+      "class_basis": "rule:context_budget",
       "judgement": "限制",
       "compensates": "宿主单次注入上限（Claude 1 万字）超出后整块被落盘、模型只看到 2KB 预览",
       "does": "超限时按固定顺序降级：已送达固定块换标记→旧四步→任务状态值→低置信预览→偏好改编号→丢低置信候选→硬截断；头部绑定与尾部路由永不丢，末尾加一行说明",
@@ -1996,6 +2117,8 @@
       "name": "按模型档投递（J15）",
       "category": "注入路径",
       "kind": "model_workaround",
+      "class": "crutch",
+      "class_basis": "rule:model_workaround",
       "judgement": "限制",
       "compensates": "不同能力档的模型对注入量与措辞的承受度不同",
       "does": "按归一后的宿主模型定档（强/中/弱，认不出按中），决定召回页大小、预算、低置信预览长度、使用说明长短、偏好展开条数与路由措辞；回合记录写 delivery_tier 与依据",
@@ -2033,6 +2156,8 @@
       "name": "压缩后交接卡",
       "category": "注入路径",
       "kind": "model_workaround",
+      "class": "crutch",
+      "class_basis": "rule:model_workaround",
       "judgement": "给信息",
       "compensates": "上下文压缩后模型丢失任务现场",
       "does": "压缩后的首个 SessionStart / UserPromptSubmit 把交接卡（目标、进展、待办、未决）放在固定前缀之后的锚点位",
@@ -2069,6 +2194,8 @@
       "name": "交接卡回执落盘",
       "category": "注入路径",
       "kind": "data_contract",
+      "class": "crutch",
+      "class_basis": "default",
       "judgement": "给信息",
       "compensates": "交接卡生成后即丢弃，没法事后查某次压缩给了模型什么、给了多少、来源是什么",
       "does": "每次生成交接卡后向 audit/handoff-card-receipts.jsonl 追加一行元数据（时间、会话 id 哈希、宿主、来源、各栏条数与字符数、正文哈希）；失败不影响交接卡",
@@ -2103,6 +2230,8 @@
       "name": "交接卡回执带正文",
       "category": "注入路径",
       "kind": "data_contract",
+      "class": "crutch",
+      "class_basis": "default",
       "judgement": "给信息",
       "compensates": "回执只存元数据时，查不到某张交接卡的具体正文",
       "does": "打开后回执里多存一份卡片正文，便于事后复盘某次压缩到底给了什么",
@@ -2133,6 +2262,8 @@
       "name": "宿主归因请求头与 clientInfo 推宿主",
       "category": "工具入口",
       "kind": "data_contract",
+      "class": "crutch",
+      "class_basis": "default",
       "judgement": "给信息",
       "compensates": "统计与评测分不清请求来自哪个宿主、哪个模型、是否合成流量",
       "does": "客户端与控制器直连 API 的请求带 X-EP-Host / X-EP-Host-Model（合成流量加 X-EP-Synthetic）；控制器宿主兜底改为 unidentified:mcp_controller，initialize.clientInfo 先只记录",
@@ -2162,6 +2293,8 @@
       "name": "读路径历史效用标注（K4）",
       "category": "注入路径",
       "kind": "product_feature",
+      "class": "crutch",
+      "class_basis": "default",
       "judgement": "给信息",
       "compensates": "模型看不到某条记忆以往是帮了忙还是误导",
       "does": "annotate 档每页候选按信用库加 utility_hint（只标注、不过滤、不改序）；信用库不存在时不建连接",
@@ -2195,6 +2328,8 @@
       "name": "过程经验加载时机（H3）",
       "category": "注入路径",
       "kind": "model_workaround",
+      "class": "crutch",
+      "class_basis": "rule:model_workaround",
       "judgement": "替模型做判断",
       "compensates": "常驻排障经验占上下文、且在没有故障时误导",
       "does": "prepare_agent_process_context：任务开始只给成功经验，phase=recover/diagnose 时按故障特征挑排障经验；报出挑掉的条数",
@@ -2224,6 +2359,8 @@
       "name": "多源冲突裁决顺序（H9）",
       "category": "注入路径",
       "kind": "model_workaround",
+      "class": "crutch",
+      "class_basis": "rule:model_workaround",
       "judgement": "替模型做判断",
       "compensates": "模型在多源冲突时按出现顺序或文字多少取舍",
       "does": "当前指令 > 安全与遗忘 > 环境实测 > 技能与偏好 > 背景；过程经验提示标 source_class 并附顺序，落败方不删",
@@ -2262,6 +2399,8 @@
       "name": "技能层提炼门槛（H2）",
       "category": "写入路径",
       "kind": "data_contract",
+      "class": "crutch",
+      "class_basis": "default",
       "judgement": "限制",
       "compensates": "模型把一次偶然技巧当规律写进技能层",
       "does": "进技能层要同时满足：意外度、两次独立实例、失败到成功对照；没过的留整理层，不删",
@@ -2299,6 +2438,8 @@
       "name": "过程记忆相关度备忘",
       "category": "注入路径",
       "kind": "resource_limit",
+      "class": "crutch",
+      "class_basis": "default",
       "judgement": "限制",
       "compensates": "同一查询重复判过程记忆相关度的开销",
       "does": "缓存过程记忆相关度判断结果",
@@ -2328,6 +2469,8 @@
       "name": "状态投影附摘要句",
       "category": "状态面板",
       "kind": "product_feature",
+      "class": "crutch",
+      "class_basis": "default",
       "judgement": "给信息",
       "compensates": "只看 id 的状态投影不可读",
       "does": "EP 7 状态投影每项附截断的一句话",
@@ -2356,6 +2499,8 @@
       "name": "API 召回管线开关组（M3）",
       "category": "检索管线",
       "kind": "product_feature",
+      "class": "crutch",
+      "class_basis": "default",
       "judgement": "给信息",
       "compensates": "召回漏检：别名、改写、候选池、嵌入一致性",
       "does": "别名扩展、查询改写、候选池跟随预算、嵌入模型校验等，全部默认关，按评测开（充分性信号与跨层核对已拆成独立条目，二者没有读取方）",
@@ -2392,6 +2537,8 @@
       "name": "钩子点名与内部路由器对齐（C9）",
       "category": "注入路径",
       "kind": "model_workaround",
+      "class": "crutch",
+      "class_basis": "rule:model_workaround",
       "judgement": "替模型做判断",
       "compensates": "钩子把偏好询问、Agent 过程经验问题一律点名 user_recall，模型照着点名查错通道",
       "does": "钩子判为 recall/research 时复用 lib/tool_router 的偏好/过程信号，改点 user_preference 或 agent_recall；回包保留 probe_route 原判",
@@ -2420,6 +2567,8 @@
       "name": "逐轮变化行移出固定前缀（C8）",
       "category": "注入路径",
       "kind": "resource_limit",
+      "class": "crutch",
+      "class_basis": "default",
       "judgement": "限制",
       "compensates": "固定前缀里逐轮变化的计数与提示让宿主前缀缓存失效",
       "does": "知识平面\"本轮…\"提示行与导航地图计数行移到中段，信息不删",
@@ -2459,6 +2608,8 @@
       "does": "新候选发布前与已生效偏好做冲突预筛与裁决",
       "compensates": "同一用户的偏好会随时间互相矛盾，模型无法自行分辨哪条现行",
       "kind": "data_contract",
+      "class": "crutch",
+      "class_basis": "default",
       "judgement": "限制",
       "switch": {
         "type": "config",
@@ -2491,6 +2642,8 @@
       "does": "发布与重评时把来源会话的纠正、返工等信号写进证据权重",
       "compensates": "评审模型看不到事后用户是否纠正过",
       "kind": "data_contract",
+      "class": "crutch",
+      "class_basis": "default",
       "judgement": "限制",
       "switch": {
         "type": "config",
@@ -2523,6 +2676,8 @@
       "does": "让事后信号参与通过与否的判定",
       "compensates": "同上；默认关，只记证据",
       "kind": "data_contract",
+      "class": "crutch",
+      "class_basis": "default",
       "judgement": "限制",
       "switch": {
         "type": "config",
@@ -2553,6 +2708,8 @@
       "does": "day/week/project 层由下层六栏条目确定性合并，不对摘要再做摘要",
       "compensates": "逐层用模型再摘要会累积失真",
       "kind": "model_workaround",
+      "class": "crutch",
+      "class_basis": "rule:model_workaround",
       "judgement": "限制",
       "switch": {
         "type": "env",
@@ -2585,6 +2742,8 @@
       "does": "纪要之后再用模型抽取事件触发类意图",
       "compensates": "确定性规则只认带时间用语的条目",
       "kind": "model_workaround",
+      "class": "crutch",
+      "class_basis": "rule:model_workaround",
       "judgement": "限制",
       "switch": {
         "type": "env",
@@ -2614,6 +2773,8 @@
       "does": "没有纪要时从最近原始事件确定性拼出最小交接卡",
       "compensates": "压缩后模型丢失近期目标与禁令",
       "kind": "model_workaround",
+      "class": "crutch",
+      "class_basis": "rule:model_workaround",
       "judgement": "限制",
       "switch": {
         "type": "env",
@@ -2643,6 +2804,8 @@
       "does": "中段与结尾的系统提醒块只有对上本会话送达记录才剥，默认关（沿用旧剥法）",
       "compensates": "宿主把提醒块追加进用户消息，会被当成用户原话入库",
       "kind": "model_workaround",
+      "class": "crutch",
+      "class_basis": "rule:model_workaround",
       "judgement": "限制",
       "switch": {
         "type": "env",
@@ -2674,6 +2837,8 @@
       "does": "只留开关，不实现；状态报告里回显开关值与 implemented=false",
       "compensates": "无：PRD 要求只留开关，不主动启用",
       "kind": "product_feature",
+      "class": "crutch",
+      "class_basis": "default",
       "judgement": "固定流程",
       "switch": {
         "type": "config",
@@ -2693,6 +2858,8 @@
     {
       "category": "检索管线",
       "kind": "product_feature",
+      "class": "crutch",
+      "class_basis": "default",
       "judgement": "给信息",
       "default_on_tiers": [],
       "tier_note": "检索质量类，不随宿主模型档",
@@ -2731,6 +2898,8 @@
     {
       "category": "检索管线",
       "kind": "product_feature",
+      "class": "crutch",
+      "class_basis": "default",
       "judgement": "给信息",
       "default_on_tiers": [],
       "tier_note": "检索质量类，不随宿主模型档",
@@ -2765,6 +2934,8 @@
     {
       "category": "写入路径",
       "kind": "safety_invariant",
+      "class": "fuse",
+      "class_basis": "rule:safety_invariant",
       "judgement": "限制",
       "default_on_tiers": [],
       "tier_note": "写入侧约束，不随宿主模型档",
@@ -2803,6 +2974,8 @@
     {
       "category": "写入路径",
       "kind": "resource_limit",
+      "class": "fuse",
+      "class_basis": "rule:resource_limit+fuse_terms",
       "judgement": "固定流程",
       "default_on_tiers": [],
       "tier_note": "写入侧机制，不随宿主模型档",
@@ -2851,6 +3024,8 @@
       "does": "盘点类提问在语义检索之外并行跑全量枚举通道，合并去重并返回覆盖情况；默认页记忆行最多 40 条 80 字、实体名最多 600 个，追加部分不超过 2 万字（max_output_chars 可收紧），其余按 coverage.next_offset / page_with 翻页",
       "compensates": "语义检索按预算只给前几十条，盘点类问题漏项",
       "kind": "model_workaround",
+      "class": "crutch",
+      "class_basis": "rule:model_workaround",
       "judgement": "限制",
       "switch": {
         "type": "env",
@@ -2880,6 +3055,8 @@
       "name": "过程记忆轨迹捕获挪到回复之后",
       "category": "写入路径",
       "kind": "resource_limit",
+      "class": "crutch",
+      "class_basis": "default",
       "judgement": "限制",
       "compensates": "每次 MCP 工具调用在回复写出前同步整库重写过程记忆（0.5–4 秒），宿主在等待中回收进程会留下半截临时文件",
       "does": "回复先写出并 flush，再由后台线程顺序执行轨迹捕获；正常断开、热重载、父进程消失、SIGTERM/SIGHUP 时先等手头写入完成（上限 EVOLVING_PROFILE_PROCESS_CAPTURE_DRAIN_S，默认 10 秒）",
@@ -2917,6 +3094,8 @@
       "name": "自动提炼限频入口",
       "category": "写入路径",
       "kind": "resource_limit",
+      "class": "crutch",
+      "class_basis": "default",
       "judgement": "限制",
       "compensates": "每次工具调用都整库读一遍过程记忆做自动提炼（约 0.5 秒）",
       "does": "MCP 适配器的轨迹捕获改调 auto_promote_if_due：同一存储路径在一个进程内最短间隔内跳过；批量回灌仍调原方法不限频",
@@ -2951,6 +3130,8 @@
       "name": "过程记忆场景定位的上下文索引缓存",
       "category": "读路径",
       "kind": "resource_limit",
+      "class": "crutch",
+      "class_basis": "default",
       "judgement": "给信息",
       "compensates": "每次 agent_recall/agent_research 都重新解析约 120 MB 的上下文索引（约 0.7 秒）",
       "does": "agent_process_scenario_followup 改用 read_context_index_cached（按 mtime/大小/inode 失效，空闲 5 分钟释放）",
@@ -2988,6 +3169,8 @@
       "name": "任务恢复检查点只展开主会话自己的操作",
       "category": "注入路径",
       "kind": "data_contract",
+      "class": "crutch",
+      "class_basis": "default",
       "judgement": "给信息",
       "compensates": "Claude Code 子智能体的工具调用带着父会话的 session_id，写进父会话的工具过程日志；压缩后父会话收到的检查点把子智能体的编辑、测试当成自己做到一半的活",
       "does": "写入时按钩子输入的 agent_id / agent_type 给事件打来源标记；生成检查点和日志快照时只展开主会话自己的操作，子智能体的合并成一行计数；超出条数或体积上限时先淘汰最旧的子智能体事件",
@@ -3030,6 +3213,8 @@
       "does": "提问里要有\"盘点/枚举加过往活动\"、\"时间段加盘点动词加对象\"或会话定位问法才判强路由（必须先调 ep_exhaustive_search）；其余只含盘点字样的降为一两行建议",
       "compensates": "旧门槛（盘点词加\"做/工作/项目\"）把做事指令误判成盘点，强路由抽样约九成误判，模型被无谓要求穷举",
       "kind": "model_workaround",
+      "class": "crutch",
+      "class_basis": "rule:model_workaround",
       "judgement": "替模型做判断",
       "switch": {
         "type": "env",
@@ -3062,6 +3247,8 @@
       "does": "钩子注入的候选用与主动检索同一个 classify_candidate 标注相关度并写进回执；词面零重合的候选预览压到最短并编号、排在后面，不丢弃",
       "compensates": "钩子准入与主动检索两套判定一致率仅 72.8%，注入里约四成候选与提问无关却占满预览",
       "kind": "model_workaround",
+      "class": "crutch",
+      "class_basis": "rule:model_workaround",
       "judgement": "给信息",
       "switch": {
         "type": "env",
@@ -3090,6 +3277,8 @@
       "does": "一次返回里正文相同的候选只留一条，其余记为计数与编号",
       "compensates": "库里保留跨范围的同文副本，会在一次返回里挤占名额",
       "kind": "model_workaround",
+      "class": "crutch",
+      "class_basis": "rule:model_workaround",
       "judgement": "限制",
       "switch": {
         "type": "env",
@@ -3128,6 +3317,8 @@
       "does": "整条只有 <agent-message> 信封（子代理交回报告、其他会话来信）的 UserPromptSubmit 不跑召回与入口指导，入口记录标为 agent_generated；压缩后首轮照旧走原路径以送交接卡",
       "compensates": "宿主把模型输出当用户回合送进钩子：报告全文被当检索词跑深度召回（8～41 秒、零结果、钩子超时），并被记成用户原话",
       "kind": "data_contract",
+      "class": "crutch",
+      "class_basis": "default",
       "judgement": "固定流程",
       "switch": {
         "type": "env",
@@ -3162,6 +3353,8 @@
       "does": "读语义指令账本注入直接用户规则时，跳过正文以工具结果、宿主通知、压缩摘要等信封开头的行（账本原样保留）",
       "compensates": "历史写入把用户角色消息里的工具结果和宿主通知记成了 global/role 直接用户规则，读侧会把它们当跨任务约束注入",
       "kind": "data_contract",
+      "class": "fuse",
+      "class_basis": "rule:data_contract+fuse_terms",
       "judgement": "限制",
       "switch": {
         "type": "config",
@@ -3201,6 +3394,8 @@
       "does": "备用模型成员地址明显是网页时启动即停用并写错误日志；连续失败三次的备用成员暂停一段时间（逐次翻倍，到期放一次探测），主模型永不受限",
       "compensates": "填错地址或失效的备用成员每次被轮到都先失败一次再换下一个，白耗一次往返且只留一行警告",
       "kind": "resource_limit",
+      "class": "crutch",
+      "class_basis": "default",
       "judgement": "限制",
       "switch": {
         "type": "env",
@@ -3239,6 +3434,8 @@
       "does": "说明书、防退化通则、参考库演进规范、证据文档按 配置 roles → frontmatter kb_role → 约定 的顺序解析，代码不写死库名与编号；没有库时钩子不注入、各入口返回起步指引；ep kb-init 生成起步主库",
       "compensates": "无：给信息不下结论（告诉模型文档在哪、缺什么）",
       "kind": "product_feature",
+      "class": "crutch",
+      "class_basis": "default",
       "judgement": "给信息",
       "switch": {
         "type": "none",
@@ -3258,6 +3455,8 @@
       "name": "模型应答没有用量时按字符估算（并标记）",
       "category": "运行与预算",
       "kind": "product_feature",
+      "class": "crutch",
+      "class_basis": "default",
       "judgement": "给信息",
       "compensates": "部分供应商的应答不带 token 用量，账上记成空，主备用量与每日预算少算",
       "does": "成功的调用没有输入、输出 token 时，按字符数估算（约每 3 字符 1 token，与脚本侧统一入口同一口径）写进账，并在记录的 metadata 里标 usage_estimated；失败的调用不估算",
@@ -3292,6 +3491,8 @@
       "name": "EP 自有开关文件（<状态根>/config/switches.env）",
       "category": "运行与预算",
       "kind": "product_feature",
+      "class": "crutch",
+      "class_basis": "default",
       "judgement": "固定流程",
       "compensates": "钩子、MCP 适配器与调度脚本的开关只从进程环境读，而进程环境来自宿主配置（Claude Code settings、Codex config）或 LaunchAgent，EP 自己没有一层能设，功能做好了也一直关着",
       "does": "各进程入口（钩子六个入口、MCP 适配器、events 调度脚本、ep 命令）启动时读开关文件，只补进程环境里还没有的键（宿主或 LaunchAgent 显式值永远优先）；调度守护进程不改自己的环境，每次派生子进程时重读文件补给子进程。只收 EP_ / EVOLVING_PROFILE_ 开头的功能开关，密钥、连接串、地址、路径类的键或值一律跳过；文件不存在、读不了或有坏行都不让进程失败。状态服务把它作为一层显示在 LaunchAgent 之下、启动脚本默认值之上。ep switch list/get/set/unset 读写，写前备份（留 10 份）",
@@ -3344,6 +3545,8 @@
       "name": "样本门槛进度与到线提醒",
       "category": "运行与预算",
       "kind": "product_feature",
+      "class": "crutch",
+      "class_basis": "default",
       "judgement": "给信息",
       "compensates": "无：进度看板与提醒，不替模型做判断。要等样本攒够才能启用的功能以前只能靠用户记着回来问",
       "does": "每天记下各道样本门槛（K1 配对、K4/K6 单条记忆样本、K7 影子决策、K8 标签、K9 每宿主配对、F10、B7、H7、I6、I11、J8、J13、J14、B6、D11）的当前数，算近 7 天速度与预计到线日期；第一次到线发一次本机通知，连续 7 天不涨发一次卡住提醒（每道门每 14 天最多一次）。只读数据源、不调模型、不打开任何开关，auto_action 只是描述",
@@ -3398,6 +3601,8 @@
       "does": "升稳定层前折算独立证据：同会话只算一次、间隔不足 24 小时只算一次；升跨项目要≥2 个不同项目，升全局还要≥2 类任务",
       "compensates": "抽取/发布环节把同一段工作里的重复表达当成多次独立印证",
       "kind": "model_workaround",
+      "class": "crutch",
+      "class_basis": "rule:model_workaround",
       "judgement": "限制",
       "switch": {
         "type": "config",
@@ -3432,6 +3637,8 @@
       "does": "两条证据/偏好算同一条，必须约束对象相同且方向相同（取已有结构化字段，缺失判不确定）；方向相反标潜在冲突",
       "compensates": "把说的是两件事（或方向相反）的两句话当作同一偏好的第二次印证",
       "kind": "model_workaround",
+      "class": "crutch",
+      "class_basis": "rule:model_workaround",
       "judgement": "限制",
       "switch": {
         "type": "config",
@@ -3466,6 +3673,8 @@
       "does": "原话含‘这次/暂时/for now’、带上下文约束的‘先’或临时外因，而提取结果标成长期/跨项目时，降为仅本次/本会话并记录命中词",
       "compensates": "抽取模型把‘正在做’说成‘一直这样’，把一次性指令抬成长期规则",
       "kind": "model_workaround",
+      "class": "crutch",
+      "class_basis": "rule:model_workaround",
       "judgement": "限制",
       "switch": {
         "type": "config",
@@ -3502,6 +3711,8 @@
       "does": "已排好序的候选里，后面的与前面保留条文字高度重复（字符 3 元组 Jaccard/包含度 ≥ 阈值，默认 0.9；数字、日期、版本号或否定词不同的不算）就折叠，在保留条后写“另有 N 条相近”并保留编号；不丢内容、不设条数上限、不调模型",
       "compensates": "前 20 条里约四分之一是近似重复，占掉字数预算，正确的那条被挤出传输预算",
       "kind": "resource_limit",
+      "class": "crutch",
+      "class_basis": "default",
       "judgement": "限制",
       "switch": {
         "type": "env",
@@ -3532,6 +3743,8 @@
       "does": "单条内容超过总字数预算的一个比例（默认 25%）时截到该比例，截在句子或段落边界，并标明“已截短，可按编号回读全文”；省下的预算顺延给后面的候选",
       "compensates": "一条很长的情景纪要吃掉大半预算，后面的候选被整条推迟",
       "kind": "resource_limit",
+      "class": "crutch",
+      "class_basis": "rule:context_budget",
       "judgement": "限制",
       "switch": {
         "type": "env",
@@ -3548,6 +3761,8 @@
       "name": "记忆包句内表态排版（WP-802）",
       "category": "注入路径",
       "kind": "model_workaround",
+      "class": "crutch",
+      "class_basis": "rule:model_workaround",
       "judgement": "给信息",
       "compensates": "模型不看数字分和来源标签，笃定句后面挂“未核实”标签会被忽略，拿不准的记忆容易被当成事实用；九成以上候选落在低置信档，标签本身也没区分度",
       "does": "钩子记忆包每条只留日期和一个可回读编号（read_source 的 memory_id），去掉角色标签、claim、其余证据编号、完整时间戳与关联路径；拿不准的条目在句首写“（待核实）……可能……”，按来源性质选说法（中英各一套，按正文语言选），拿得准的照常陈述；包头说明压成三种情况的用法。只改怎么写，不改准入、排序、条数与预算，分数仍留在内部字段与审计日志",
@@ -3590,6 +3805,8 @@
     {
       "category": "效用闭环",
       "kind": "product_feature",
+      "class": "crutch",
+      "class_basis": "default",
       "default_on_tiers": [],
       "last_verified": "2026-12-18",
       "origin": "7.0 后调研 R4（小样本因果评估）：平局浪费样本、按事后信号选样估计整体效果系统性偏负",
@@ -3632,6 +3849,8 @@
     {
       "category": "效用闭环",
       "kind": "product_feature",
+      "class": "crutch",
+      "class_basis": "default",
       "default_on_tiers": [],
       "last_verified": "2026-12-18",
       "origin": "7.0 后调研 R4（小样本因果评估）：平局浪费样本、按事后信号选样估计整体效果系统性偏负",
@@ -3692,6 +3911,8 @@
       "does": "记忆侧评测读题库同目录的旁挂文件 golden-equivalents.jsonl：登记过的题，命中池里任一等价出处（可标记忆库或知识库通道，知识库通道另读一次 kb_search）也算 source_hit 通过，并标 via_equivalent 供审计；给了 2–6 个原子要点的题另报要点召回（0–1），汇总同报旧口径二值答对数（含/不含等价出处）与新口径平均要点召回。题库本身不改",
       "compensates": "标准答案只认一条出处、出题时走错通道，等价的正确返回被判错（池化空洞）；二值判分对小改进不敏感",
       "kind": "data_contract",
+      "class": "crutch",
+      "class_basis": "default",
       "judgement": "固定流程",
       "switch": {
         "type": "env",
@@ -3707,6 +3928,99 @@
         "status": "wired",
         "effect_of_flipping": "设 off：不读旁挂文件，判分回到只认题库原出处；旁挂文件放进题库目录（auto）后 memory-eval.py run 与 eval-gate.py run 都按它判分",
         "note": "旁挂文件由用户决定是否启用（放进 <状态根>/eval/memory-golden/）；评测结果 meta.equivalents 记文件名与哈希，config_hash 随之变化"
+      }
+    },
+    {
+      "id": "judge_checkup_gate",
+      "name": "J7 裁判体检与失守门禁",
+      "category": "知识库治理",
+      "locations": [
+        {
+          "file": "host-adapter/lib/judge_checkup.py",
+          "symbol": "def gate"
+        },
+        {
+          "file": "host-adapter/lib/kb_auto_reflect.py",
+          "symbol": "judge_gate"
+        },
+        {
+          "file": "host-adapter/judge-checkup.py",
+          "symbol": "tick"
+        }
+      ],
+      "does": "往虚构好答案里程序化掺入 6 类已知缺陷（25–30 条，含极端缺陷子集），交给异家族裁判判；极端缺陷全抓、综合抓住率 >= 0.8、打分方差 > 0 三条任一不过即失守。门禁打开时，体检失守或过期（默认 14 天、或换了裁判未重测）则自动复盘暂停新的自动生效并自动重测，连续失守换下一个异家族裁判；恢复有效后自动继续。不产生待审队列",
+      "compensates": "当裁判的模型可能静默退化（恒定打高分、漏抓明显错误），而自动修订不设人工审核，裁判是唯一把关者",
+      "kind": "safety_invariant",
+      "class": "fuse",
+      "class_basis": "manual:很少触发、一出事（裁判失灵仍放行自动修订）后果严重",
+      "judgement": "替模型做判断",
+      "switch": {
+        "type": "config",
+        "file": "host-adapter/lib/flywheel_common.py",
+        "key": "flywheel.judge_checkup_gate",
+        "marker": "judge_checkup_gate",
+        "off": "保持 false（默认）：自动复盘不看体检结果；flywheel.judge_checkup_schedule（默认 false）管每周定时体检",
+        "related_config": [
+          "flywheel.judge_checkup_schedule",
+          "flywheel.judge_checkup_valid_days",
+          "flywheel.judge_checkup_min_catch_rate"
+        ]
+      },
+      "default_on_tiers": [],
+      "tier_note": "与宿主模型档无关；作用对象是当裁判的模型",
+      "origin": "WP-812（7.0 后 R7 第 5 条）",
+      "last_verified": "2026-12-19",
+      "verified_basis": "单元测试（假裁判）：样本覆盖 6 类缺陷与极端子集、三条判定、过期与换裁判视为无效、门禁关时自动复盘行为不变、门禁开时暂停并自动重测、连续失守轮换裁判",
+      "sunset": "退场条件：若连续 12 次（约一季度）体检都以大余量通过（极端缺陷全抓、抓住率 >= 0.95、改写翻转率 < 5%），且裁判换代后首测也通过，可把门禁降为只记录；体检本身作为“墓碑探针”保留",
+      "wiring": {
+        "status": "wired",
+        "effect_of_flipping": "judge_checkup_gate 打开：体检无效时 kb_auto_reflect.due/run 返回 judge_checkup 并自动安排重测；judge_checkup_schedule 打开：守护进程 judge-checkup 任务每周跑一次",
+        "note": "守护进程每 6 小时调一次 judge-checkup.py tick，两个开关都关时立即 idle，不调模型"
+      }
+    },
+    {
+      "id": "mechanism_fire_log",
+      "name": "机制与常驻规则触发日志（J10 前提）",
+      "category": "运行与预算",
+      "locations": [
+        {
+          "file": "host-adapter/lib/mechanism_fires.py",
+          "symbol": "def record"
+        },
+        {
+          "file": "host-adapter/recall.py",
+          "symbol": "memory_policy_classifier"
+        },
+        {
+          "file": "host-adapter/retain.py",
+          "symbol": "completion_gate"
+        }
+      ],
+      "does": "登记在册的机制在某一轮实际起作用（被注入、被命中、拦了什么）时，往 audit/mechanism-fires/YYYY-MM-DD.jsonl 追加一行：时间、标识、宿主、是否改变了输出（拿不到记未知）。只记录不改行为；mechanism-registry.py fires 汇总近 N 天各项触发次数",
+      "compensates": "无：测量机制，不替模型做判断。补的是“哪些规则一直等不来自然样本、需要主动探针”无从得知",
+      "kind": "product_feature",
+      "class": "crutch",
+      "class_basis": "default",
+      "judgement": "给信息",
+      "switch": {
+        "type": "env",
+        "key": "EVOLVING_PROFILE_MECHANISM_FIRE_LOG",
+        "off": "设 0 / off 不记录（默认开）"
+      },
+      "default_on_tiers": [
+        "strong",
+        "medium",
+        "weak"
+      ],
+      "tier_note": "测量机制，与宿主模型档无关",
+      "origin": "WP-812（7.0 后 R7 第 6 条：先建触发命中日志）",
+      "last_verified": "2026-12-19",
+      "verified_basis": "单元测试：开关关时不写文件、写入失败不抛错、按日滚动、汇总与 never_fired",
+      "sunset": "退场条件：J10 的分歧区配对重放改为直接读回执轨迹（turn-traces）就能判断机制是否起作用时，本日志可停",
+      "wiring": {
+        "status": "partial",
+        "effect_of_flipping": "设 0：三处接入点不再写日志",
+        "note": "已接入 memory_policy_classifier、hook_relevance_annotate、completion_gate；其余机制待接（见 WP-812 报告）"
       }
     }
   ]
