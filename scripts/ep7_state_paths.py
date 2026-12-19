@@ -61,6 +61,8 @@ BACKUP_TREES = {
     "eval/memory-golden/results": {".json", ".jsonl"},        # 评测结果，保留全部
     "eval/utility/replay": {".json", ".jsonl"},                # 配对重放结果
     "audit/turn-traces": {".jsonl", ".gz"},                    # 只追加的轮次轨迹（含压缩归档）
+    "audit/mechanism-fires": {".jsonl", ".gz"},                # 机制与常驻规则触发日志（J10，只追加，含压缩归档）
+    "eval/judge-checkup": {".json", ".jsonl"},                 # J7 裁判体检结果与状态（门禁据此判断有效期）
     "model-tiers": {".json", ".jsonl"},                        # 校准、榜单先验、告警
     "guidance-v1/preference-backfill": {".json", ".jsonl"},    # 偏好回填工作目录（含按批回退所需的前像）
     "eval/spot-check": {".json", ".jsonl"},                    # 人工抽检判断与随机抽审清单（只追加）
@@ -98,6 +100,8 @@ PROTECTED = (
     "eval/outcome-signals/signals.sqlite",
     "eval/utility",
     "audit/turn-traces",
+    "audit/mechanism-fires",
+    "eval/judge-checkup",
     "model-tiers",
     "mechanisms",
     "knowledge-plane/merge-ledger.jsonl",
@@ -134,6 +138,7 @@ NOT_BACKED_UP = {
     "eval/storage-bench": "存储基准的一次性产物",
     "knowledge-plane/governance-report.json": "治理报告缓存，kb-governance.py report --write-cache 可重建",
     "mechanisms/launchd.out.log": "日志",
+    "eval/judge-checkup/spawn.log": "门禁触发的重测子进程输出日志",
     "model-tiers/launchd.out.log": "日志",
     "model-tiers/launchd.err.log": "日志",
     "process-memory/records.search-view.sqlite": "过程记忆检索视图，派生物，process-search-view.py build 可重建",
@@ -142,7 +147,8 @@ NOT_BACKED_UP = {
 }
 
 # 7.0 状态所在的顶层区域；覆盖检查只在这些区域里找"存在但没被备份"的文件。
-SCAN_ROOTS = ("eval/memory-golden", "eval/outcome-signals", "eval/utility", "audit/turn-traces", "model-tiers",
+SCAN_ROOTS = ("eval/memory-golden", "eval/outcome-signals", "eval/utility", "audit/turn-traces", "audit/mechanism-fires",
+              "eval/judge-checkup", "model-tiers",
               "mechanisms", "guidance-v1/preference-backfill", "retain-failed", "eval/spot-check",
               "process-memory", "intents", "guidance-v1/preference-conflicts", "proactive")
 SCAN_SKIP_MARKERS = (".pre-", ".bak", ".tmp", ".lock", "-wal", "-shm", ".DS_Store")

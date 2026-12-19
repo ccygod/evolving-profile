@@ -36,6 +36,19 @@ FW_DEFAULTS: dict[str, Any] = {
     "discover_enabled": False,       # J6 夜间自发现（影子）
     "discover_reask_hours": 48,      # J6 同一问题换助手重问的时间窗
     "inject_audit_enabled": False,   # J7 缺陷注入体检（影子）
+    # ---- J7 裁判体检（lib/judge_checkup.py）
+    "judge_checkup_gate": False,     # 体检失守或过期时自动复盘暂停新的自动生效并自动重测（不产生待审队列）
+    "judge_checkup_schedule": False,  # 守护进程每周跑一次体检
+    "judge_checkup_interval_days": 7,
+    "judge_checkup_valid_days": 14,  # 体检有效期；超过或换了裁判模型而未重测视为过期
+    "judge_checkup_min_catch_rate": 0.8,
+    "judge_checkup_min_score_variance": 0.0,  # 打分方差必须大于它
+    "judge_checkup_samples": 28,     # 已知缺陷样本数（25–30）
+    "judge_checkup_controls": 6,     # 无缺陷对照（只记误报率）
+    "judge_checkup_paraphrases": 6,  # 改写措辞复测（只记翻转率）
+    "judge_checkup_rotate_after": 2,  # 连续失守几次换下一个异家族裁判
+    "judge_checkup_retest_hours": 6,  # 门禁触发的自动重测至少间隔
+    "judge_checkup_max_tokens": 80000,  # 单次体检词元上限（与全局每日护栏叠加）
     "replay_runs": 3,                # J3 每例运行次数
     "replay_snapshot_enabled": True, # J3 回放结果里附冻结快照（只加字段，不改判定）
     "judge_rotation_days": 7,        # J8 裁判轮换周期

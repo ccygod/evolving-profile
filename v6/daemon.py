@@ -522,6 +522,13 @@ def build_production_jobs(data_root: str | Path, *, bank_id: str | None = None) 
         ScheduledJob("sample-gates", 86400.0, lambda: _run_cmd(
             [py, str(root / "bin" / "ep-sample-gates-watch.py"), "--root", str(root)],
             env={"EVOLVING_PROFILE_STATE_ROOT": str(root)}, timeout=300), lane=MAINTENANCE),
+        # J7 judge check-up: plants known defects in good answers and checks that the cross-family
+        # judge still catches them. The script decides on its own: it runs weekly only when
+        # flywheel.judge_checkup_schedule is on, re-tests early when flywheel.judge_checkup_gate is on
+        # and the last check-up is stale or failed, and returns "idle" otherwise (no model call).
+        ScheduledJob("judge-checkup", 21600.0, lambda: _run_cmd(
+            [py, str(host_adapter / "judge-checkup.py"), "--state-root", str(root), "tick"],
+            cwd=host_adapter, env={"EVOLVING_PROFILE_STATE_ROOT": str(root)}, timeout=1800), lane="judge"),
         # Hosts without a native retain hook (Antigravity) reach the Bank through the ledger.
         ScheduledJob("ledger-bank-bridge", 900.0, lambda: _run_cmd([py, "-m", "v6.ledger_bank_bridge"], timeout=600), lane="bank-write"),
         ScheduledJob("incremental-sync", 3600.0, lambda: _run_cmd([py, "-m", "v6.incremental_sync"], timeout=300), lane=MAINTENANCE),
