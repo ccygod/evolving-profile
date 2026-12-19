@@ -481,6 +481,63 @@ def _reassessment_plan(db, index, session_root, session_ids, runtime_permission,
         'model_calls': 0, 'plan_sha256': digest, **payload}
 
 
+RETIRED_BY_USER = 'scenario_retired_by_user'
+
+
+def retire_summary_jobs(state_root, session_ids, *, apply=False):
+    """Take exact sessions out of the summary pipeline by the user's decision.
+
+    A failed job that can never be retried would otherwise stay reported as a fault forever. A
+    retired job becomes ``source_not_applicable`` with a ``scenario_retired_by_user`` code; its
+    previous state is kept as job evidence, the raw source is not touched, and attempts are not
+    reset. Only ``failed`` jobs can be retired, at most 32 per call. Dry run by default.
+    """
+    ids = sorted({str(uuid.UUID(sid)) for sid in session_ids or []})
+    if not ids or len(ids) > 32:
+        raise ValueError('retire_explicit_scope_required')
+    root = Path(state_root).expanduser() / 'context'
+    path, index_path = root / 'context-incremental.sqlite', root / 'context-index.json'
+    if not path.is_file():
+        return {'schema': 'evolving-profile.summary-retire.v1', 'dry_run': not apply, 'status': 'state_unavailable',
+                'retired': [], 'skipped': [{'session_id': sid, 'reason': 'no_job'} for sid in ids]}
+    with context_index_lock(path), context_index_lock(index_path):
+        db = sqlite3.connect(path.resolve().as_uri() + '?mode=rw', uri=True, timeout=30)
+        db.row_factory = sqlite3.Row
+        try:
+            db.execute('BEGIN IMMEDIATE')
+            retired, skipped = [], []
+            for sid in ids:
+                row = db.execute('SELECT * FROM jobs WHERE session_id=?', (sid,)).fetchone()
+                if row is None:
+                    skipped.append({'session_id': sid, 'reason': 'no_job'})
+                elif row['status'] != 'failed':
+                    skipped.append({'session_id': sid, 'reason': 'not_failed', 'status': row['status']})
+                else:
+                    retired.append({'session_id': sid, 'prior_error_code': row['error_code'], 'attempts': row['attempts']})
+                    if apply:
+                        _record_job_evidence(db, dict(row), 'retired_by_user')
+                        db.execute("""UPDATE jobs SET status='source_not_applicable',error_code=?,source_check_pending=0,
+                            prior_status=NULL,token=NULL,lease_until=0 WHERE session_id=?""", (RETIRED_BY_USER, sid))
+            if apply and retired:
+                chosen = {item['session_id'] for item in retired}
+                at = _utc(time.time())
+                def project(index):
+                    for entry in index['sessions']:
+                        if entry.get('session_id') in chosen:
+                            entry.update(status='raw_available_summary_source_not_applicable', error_code=RETIRED_BY_USER,
+                                         retired={'by': 'user', 'at': at, 'prior_status': 'raw_available_summary_failed'})
+                    return index
+                update_context_index(index_path, project)
+            db.commit() if apply else db.rollback()
+            return {'schema': 'evolving-profile.summary-retire.v1', 'dry_run': not apply, 'status': 'ok',
+                    'retired': retired, 'skipped': skipped}
+        except Exception:
+            db.rollback()
+            raise
+        finally:
+            db.close()
+
+
 def reassess_source_jobs(state_root, session_root, *, session_ids=None, apply=False, expected_plan_sha256=None,
                          resume_remaining_budget=False):
     """Read-only by default; scoped reviewed recovery never resets attempts."""

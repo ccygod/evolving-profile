@@ -6,7 +6,7 @@ import os
 import time
 from pathlib import Path
 
-from lib.context_incremental import ContextIncremental, reassess_source_jobs, summary_runtime_permission
+from lib.context_incremental import ContextIncremental, reassess_source_jobs, retire_summary_jobs, summary_runtime_permission
 
 
 def load_provider(path, settings_path=None):
@@ -33,6 +33,8 @@ def main():
     parser.add_argument('--apply-reassessment', action='store_true', help='Apply only a reviewed exact-session reassessment plan')
     parser.add_argument('--expected-plan-sha256', help='Required dry-run digest for reassessment apply')
     parser.add_argument('--resume-remaining-budget', action='store_true', help='Explicit scoped recovery of eligible waiting jobs using only their remaining attempts')
+    parser.add_argument('--retire-summary', action='store_true', help='Take the exact failed --session-id jobs out of the summary pipeline (user decision); dry run unless --apply-retire')
+    parser.add_argument('--apply-retire', action='store_true')
     parser.add_argument('--process', action='store_true', help='Explicitly allow configured-provider background summaries')
     parser.add_argument('--coverage-source', action='store_true', help='Exact selected source coverage; shadow by default, no historical batch migration')
     parser.add_argument('--coverage-max-leases',type=int,default=64,help='At most 64 bounded decoder leases in one worker')
@@ -65,6 +67,16 @@ def main():
     if args.process and args.discover_only: parser.error('choose process or discover-only')
     if args.apply_reassessment and not args.reassess_source: parser.error('apply requires reassess-source')
     if args.resume_remaining_budget and not args.reassess_source: parser.error('remaining budget recovery requires reassess-source')
+    if args.apply_retire and not args.retire_summary: parser.error('apply-retire requires retire-summary')
+    if args.retire_summary:
+        if args.process or args.watch or args.status or args.discover_only or args.reassess_source or args.coverage_source:
+            parser.error('retire-summary cannot be combined with other actions')
+        try:
+            receipt = retire_summary_jobs(args.state_root, args.session_id, apply=args.apply_retire)
+        except ValueError as error:
+            parser.error(str(error))
+        print(json.dumps(receipt, ensure_ascii=False, sort_keys=True))
+        return 0
     if args.reassess_source:
         if args.process or args.watch or args.status or args.discover_only:
             parser.error('reassessment cannot be combined with worker execution')
