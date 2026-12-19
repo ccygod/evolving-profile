@@ -212,7 +212,7 @@ class AuditLogger:
             response = entry.response
             metadata = dict(entry.metadata)
             if entry.action == "recall" and isinstance(response, dict):
-                response, archive_metadata = compact_recall_response(response, self._trace_archive)
+                response, archive_metadata = recall_audit_payload(response, metadata, self._trace_archive)
                 metadata.update(archive_metadata)
             async with acquire_with_retry(pool, max_retries=1) as conn:
                 await conn.execute(
@@ -234,6 +234,19 @@ class AuditLogger:
                 )
         except Exception as e:
             logger.warning(f"Audit log write failed for action={entry.action}: {e}")
+
+
+def recall_audit_payload(response: dict, metadata: dict, archive: Any) -> tuple[dict, dict]:
+    """What a recall writes to the audit row, and what it sends to the trace archive.
+
+    Synthetic traffic (evaluation runs, hook probes) keeps its final results in the audit row but its
+    detailed trace is dropped instead of archived: one evaluation run of a few hundred questions used
+    to add well over a gigabyte of traces nobody reads, and the archive has no expiry.
+    """
+    if metadata.get("synthetic") and "trace" in response:
+        trimmed = {key: value for key, value in response.items() if key != "trace"}
+        return trimmed, {"trace_archive": {"status": "skipped_synthetic", "synthetic": str(metadata["synthetic"])}}
+    return compact_recall_response(response, archive)
 
 
 def _synthetic_mark() -> str | None:

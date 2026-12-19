@@ -239,3 +239,38 @@ def test_audit_logger_writes_compact_recall_json_and_recoverable_receipt(tmp_pat
     assert stored_metadata["recall_trace_archive"]["status"] == "archived"
     archive = archive_module.RecallTraceArchive(tmp_path)
     assert archive.read_trace(stored_response["trace_archive"]) == response["trace"]
+
+
+def test_synthetic_recall_keeps_results_but_archives_no_trace():
+    from evolving_profile_api.engine.audit import recall_audit_payload
+
+    class _Archive:
+        calls = 0
+
+        def archive_trace(self, trace):
+            _Archive.calls += 1
+            raise AssertionError("synthetic traffic must not reach the archive")
+
+    response = {"results": [{"id": "r1"}], "trace": {"steps": ["x"] * 10}}
+    trimmed, meta = recall_audit_payload(response, {"synthetic": "eval"}, _Archive())
+    assert trimmed == {"results": [{"id": "r1"}]} and _Archive.calls == 0
+    assert meta["trace_archive"]["status"] == "skipped_synthetic"
+    assert "trace" in response  # the caller's object is left alone
+
+
+def test_real_recall_still_goes_through_the_archive():
+    from evolving_profile_api.engine import audit
+
+    seen = {}
+
+    def fake(response, archive):
+        seen["called"] = True
+        return dict(response), {}
+
+    original = audit.compact_recall_response
+    audit.compact_recall_response = fake
+    try:
+        audit.recall_audit_payload({"results": [], "trace": {}}, {}, object())
+    finally:
+        audit.compact_recall_response = original
+    assert seen == {"called": True}
