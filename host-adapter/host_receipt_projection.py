@@ -52,6 +52,8 @@ def read_native_context_receipts(path, session_id, deadline_seconds=.6):
                 text='\n'.join(c.get('text','') for c in payload.get('content') or [] if isinstance(c,dict))
                 if '<evolving_profile_memories>' not in text or '<evolving_profile_memory_packet' not in text:continue
                 ids=list(dict.fromkeys(re.findall(r'claim=([A-Za-z0-9:_-]+)',text)))
+                if not ids:  # 句内表态排版（lib/hedged_format）：条目首行是 - [日期｜id=编号]
+                    ids=list(dict.fromkeys(re.findall(r'(?m)^- \[(?:[^\]\n｜]*｜)?id=([A-Za-z0-9:_-]+)(?:\+\d+)?\]$',text)))
                 cache['receipts'][cache['turn']]={
                     'state':'native_context_observed','session_id':session_id,'turn_id':cache['turn'],
                     'observed_at':value.get('timestamp'),'visible_record_ids':ids,'visible_record_count':len(ids),

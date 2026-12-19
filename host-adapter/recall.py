@@ -4608,6 +4608,13 @@ def main():
         if guidance_needed else 0
     )
     guidance_preferred_types=["mental_model","observation"] if guidance_needed else []
+    # WP-802：句内表态排版（默认关）。只改每条怎么写，不改给哪些、给几条。
+    try:
+        from lib.hedged_format import hedged_format_enabled
+        hedged_format = hedged_format_enabled(resolve_host_id("recall", CURRENT_HOOK_INPUT or {}), config)
+    except Exception:  # noqa: BLE001  开关读不出按关处理
+        hedged_format = False
+    hedged_args = {"hedged_format": True} if hedged_format else {}
     memory_packet = build_memory_packet(
         full_prompt=packet_full_prompt,
         items=packet_source_items,
@@ -4624,6 +4631,7 @@ def main():
         # or any admitted bundle was deferred by transport budget.
         validated_coverage=dict((controller_receipt or {}).get("coverage_receipt") or {}),
         **pack_switch_kwargs(config),
+        **hedged_args,
     )
     # Packet includes fact, evidence, graph and guidance sections in one
     # provenance-preserving structure.  Do not append the old formatter after
@@ -4688,6 +4696,7 @@ def main():
         "guidance_preferred_types":guidance_preferred_types,
         "validated_coverage":dict((controller_receipt or {}).get("coverage_receipt") or {}),
         **pack_switch_kwargs(config),
+        **hedged_args,
     }, config)
 
     append_recall_audit(config, {
@@ -4704,6 +4713,7 @@ def main():
         "scope_admission_note": scope_admission_note,
         "relevance_candidate_count": len(recall_candidates) + len(evidence_candidates),
         "hook_relevance": hook_relevance_summary,
+        **({"hedged_format": True} if hedged_format else {}),
         "relevance_admitted_count": len(results) + len(evidence_results),
         "relevance_rejected_count": len(relevance_rejected) + len(evidence_relevance_rejected),
         "relevance_deferred_for_token_budget_count": len(controller_deferred_candidates),
