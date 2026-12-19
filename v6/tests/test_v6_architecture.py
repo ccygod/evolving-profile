@@ -203,7 +203,10 @@ def test_load_router_from_data_root_and_production_jobs(tmp_path):
         "topic-catalog", "topic-semantics", "context-links", "events-sync", "incremental-sync", "entity-graph",
         "entity-state", "artifact-index", "ontology-hygiene", "sqlite-hygiene", "pg-analyze", "ledger-bank-bridge",
         "events-retention", "memory-tiering", "transcript-fidelity", "host-capture-check", "outcome-signals", "injection-probe", "random-audit", "preference-promote",
+        "utility-nightly",
     }
+    nightly = next(j for j in jobs if j.name == "utility-nightly")
+    assert nightly.lane == "utility" and nightly.interval_seconds <= 900
     # Without a bank there is nothing to tier, so the job is not scheduled.
     import os as _os
     saved = _os.environ.pop("EVOLVING_PROFILE_BANK_ID", None)

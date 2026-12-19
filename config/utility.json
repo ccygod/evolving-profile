@@ -1,6 +1,6 @@
 {
   "schema": "ep.utility.v1",
-  "description": "效用闭环（EP 7.0.0 工作流 K）配置。K1 重放默认只 dry-run；K5/K7/K8 默认关；K6 默认只出建议清单。",
+  "description": "效用闭环（EP 7.0.0 工作流 K）配置。K1 重放由守护进程每晚在上海时间 00:10–05:00 跑一次（EP_UTILITY_NIGHTLY=0 关闭），手动命令仍默认 dry-run；K5/K7/K8 默认关；K6 默认只出建议清单。",
   "paths": {
     "credits_db": "eval/utility/credits.sqlite",
     "replay_dir": "eval/utility/replay",
@@ -34,6 +34,17 @@
     "request_timeout_s": 180,
     "model_env": {"base_url": "EP_UTILITY_REPLAY_BASE_URL", "api_key": "EP_UTILITY_REPLAY_API_KEY", "model": "EP_UTILITY_REPLAY_MODEL"},
     "judge_env": {"base_url": "EP_UTILITY_JUDGE_BASE_URL", "api_key": "EP_UTILITY_JUDGE_API_KEY", "model": "EP_UTILITY_JUDGE_MODEL"}
+  },
+  "nightly": {
+    "note": "K1 夜间调度（host-adapter/utility-nightly.py，v6 守护进程 utility-nightly 任务）。总开关 EP_UTILITY_NIGHTLY=0；EP_UTILITY_NIGHTLY_MAX_TURNS / _MAX_TOKENS 只能调小。执行模型默认取运行设置主供应商，裁判取不同家族的已配置供应商；找不到则当晚跳过。",
+    "timezone": "Asia/Shanghai",
+    "window_start": "00:10",
+    "window_end": "05:00",
+    "max_runtime_s": 4800,
+    "probe_timeout_s": 30,
+    "probe_max_tokens": 16,
+    "followup_rounds": 1,
+    "evidence_target_pairs": 200
   },
   "judge": {
     "require_different_family": true,
@@ -78,7 +89,7 @@
     "min_labels_to_train": 500
   },
   "mechanisms": [
-    {"id": "K1", "fills": "无：测量机制，不替模型做判断", "off_switch": "不运行 utility-replay.py run；默认 dry-run", "data_gate": "累计 >= 200 次配对后才作为净值证据"},
+    {"id": "K1", "fills": "无：测量机制，不替模型做判断", "off_switch": "EP_UTILITY_NIGHTLY=0 关闭夜间调度；手动 utility-replay.py 默认 dry-run", "data_gate": "累计 >= 200 次配对后才作为净值证据"},
     {"id": "K5", "fills": "补排序对新记忆没有曝光机会、逐条效用未知的短板", "off_switch": "thompson_ranking.enabled=false（默认）", "data_gate": "单条样本 >= credits.min_samples 且过净值门（gate_open）才接管排序"},
     {"id": "K6", "fills": "补变质记忆一直占用注入位的短板", "off_switch": "demotion.apply_enabled=false（默认只出清单）", "data_gate": "n >= demotion.min_samples 且累计分 <= 阈值且区间分离"},
     {"id": "K7", "fills": "补固定注入策略不分任务状态的短板", "off_switch": "policy_router.enabled=false（默认）；shadow_only=true 只记录", "data_gate": "影子决策 >= 200 条且优于固定策略才允许启用"},
