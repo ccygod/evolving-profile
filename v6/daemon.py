@@ -452,6 +452,17 @@ def build_production_jobs(data_root: str | Path, *, bank_id: str | None = None) 
         ScheduledJob("outcome-signals", 3600.0, lambda: _run_cmd(
             [py, str(host_adapter / "outcome-signals.py"), "extract", "--since-days", "3"],
             cwd=host_adapter, timeout=600), lane=MAINTENANCE),
+        # The injection chain can break without any error reaching the person (a host update drops
+        # the hook, the MCP adapter stops listing tools). The probe runs the real hook entries with a
+        # synthetic prompt in the probe workspace, calls no model, and raises a health alert when a
+        # step fails. Half-hourly keeps its receipts small.
+        ScheduledJob("injection-probe", 1800.0, lambda: _run_cmd(
+            [py, str(root / "bin" / "ep-injection-probe.py"), "--interval-seconds", "1800"], timeout=180), lane=MAINTENANCE),
+        # Draws 5% of high-confidence recall candidates into the spot-check queue, so that what gets
+        # reviewed is not only what was already accepted. Deterministic, append-only, no model.
+        ScheduledJob("random-audit", 86400.0, lambda: _run_cmd(
+            [py, str(root / "bin" / "ep-random-audit.py"), "plan", "--apply"],
+            env={"EVOLVING_PROFILE_RANDOM_AUDIT": "1"}, timeout=300), lane=MAINTENANCE),
         # Hosts without a native retain hook (Antigravity) reach the Bank through the ledger.
         ScheduledJob("ledger-bank-bridge", 900.0, lambda: _run_cmd([py, "-m", "v6.ledger_bank_bridge"], timeout=600), lane="bank-write"),
         ScheduledJob("incremental-sync", 3600.0, lambda: _run_cmd([py, "-m", "v6.incremental_sync"], timeout=300), lane=MAINTENANCE),
