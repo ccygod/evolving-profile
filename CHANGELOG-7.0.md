@@ -169,6 +169,15 @@
 - **控制台的知识库页只陈述事实**：横幅写攒了几条信号、什么类型、自动复盘现在的状态或下一次触发条件、上次结果、几批可撤销；去掉所有"等你审核、要你采纳、请到对话里说"之类的文案，角标由红改琥珀并提示"会自动复盘"；每次运行下列出每条信号的终局与"撤销这次结案"按钮。
 - **主模型与备用模型分别显示 token 用量**：每次模型调用的账本行都带应答的模型名、供应商标识、角色（主、第几备用、链外）、是否由回退产生，输入与输出 token 分开记；API 内的调用把这些写进 `llm_requests.metadata`（不迁移），脚本侧统一入口与 v6 模型路由的遥测写进各自的行。失败的调用补上请求里的模型名（原先的 `unknown` 就是这些没带模型名的失败与无名应答）。应答没有用量时按字符估算并标 `usage_estimated`（新开关 `EVOLVING_PROFILE_API_LLM_ESTIMATE_MISSING_USAGE`，默认开，已登记）。`/api/ep7/budget` 新增 `member_usage`：今天、近 7 天、近 14 天，主与每个备用各自的输入、输出、合计、调用、失败、由回退产生的次数，旧记录按模型名尽力归类、归不了的单列"未归类（旧记录）"。控制台"主供应商与备用供应商"页每个供应商卡片显示今天与近 7 天用量，每日预算护栏显示今天总量里主与备用各占多少；读不到显示"未知"，备用地址填成文档页面的显示"已停用（地址不是接口地址）"。状态服务需重启，API 与统一入口所在的脚本进程需重启才开始写新字段。
 
+### 后台调度、开关文件与样本门槛
+
+- **EP 自有开关文件**：新增 `<状态根>/config/switches.env` 与 `ep switch list|get|set|unset`。钩子、MCP 适配器、纪要脚本与后台调度在启动时读它，只补进程环境里没有的开关，宿主与 LaunchAgent 的显式设置始终优先；只接受 `EP_` / `EVOLVING_PROFILE_` 开头的功能开关，密钥、地址、路径类一律拒收。此前钩子侧的开关只能写在宿主配置里。关闭这一层：进程环境设 `EVOLVING_PROFILE_SWITCH_FILE=off`。
+- **夜间配对重放接进调度（K1）**：每晚在 Asia/Shanghai 00:10–05:00 之间跑一次（状态文件先占住当晚，重启不重跑）；执行模型与裁判自动取不同家族，找不到异家族裁判就跳过并写明原因；先探活、受每日预算护栏约束、每晚有轮数与词元上限；降级执行仍默认关。关闭：`EP_UTILITY_NIGHTLY=0`。
+- **样本门槛进度**：新增 `/api/ep7/gates` 与控制台“样本门槛进度”，逐项给出当前值、门槛、近 7 天速度、预计到线日期或卡住原因；每日检查在某项首次到线时发本机通知，连续 7 天不涨提醒一次。只报告，不自动打开任何功能。
+- **此前没有调度方的任务现在按周期运行**：结果信号提取（每小时）、注入链路探针（每 30 分钟，不调模型）、5% 随机抽审入清单（每天）、情境层偏好升级（每天）。
+- **偏好**：读取附带治理字段改为默认开；仍绑定具体项目的偏好不升稳定层；“禁令常驻”保持默认关（需要先加作用域筛选）。
+- **四入口仍不切换**：留出集对照中经四入口的命中明显低于直调且更慢，默认保持 `legacy`。
+
 ### 评测与发版
 
 - **评测地基**：记忆侧评测运行器、统计准入、每轮轨迹、结果信号表、硬门禁（提交钩子不会自动安装）。运行器新增 `--bank <名>`（解析到状态目录里的题库）、`--inventory-reconcile on|off`、盘点题的"集合召回"判分（命中项/应有项、漏项率、完全不漏题数）与状态反转题的两种判分口径；逐次记录只留编号与计数，不写题面与答案。
@@ -690,3 +699,5 @@
 - **Console round four.** Dark mode follows the toggle (class-based, with a compatibility layer for old light-only styles), shared page components, bilingual EP 7.0 pages (other languages fall back to English), provenance and lifecycle badges in memory table rows, a narrow-width layout, a switch page that shows synonyms and related parameters, and a knowledge-base page that states facts instead of asking the user to review or accept anything.
 - **Primary and fallback token usage.** Every model-call ledger row now says which chain member answered (model, provider, role primary / n-th fallback / outside the chain, whether it was served as a fallback) with input and output tokens kept apart; failed calls get the requested model name (the old `unknown` bucket was exactly those). Answers without usage are estimated by characters and flagged (`EVOLVING_PROFILE_API_LLM_ESTIMATE_MISSING_USAGE`, on, registered). `/api/ep7/budget` gains `member_usage` (today, 7 and 14 days per member; old rows are classified by model name and the rest listed as "unclassified, old records", never merged into the primary) and the console provider page shows it per provider and in the daily budget card, "unknown" when unreadable. Restart the status service, the API and script processes.
 - **Evidence boundary.** All findings come from one user's machine and a self-built question bank; no third-party reproduction; this log gives directions and methods, not the author's absolute scores or counts. Hit rate measures "the expected source appears in the returned candidates", not "the model answered correctly".
+
+- Late additions: an EP-owned switch file (`ep switch`), the nightly paired utility replay is now scheduled (cross-family judge, budget-guarded), a sample-gate progress view with notifications, and several previously unscheduled maintenance jobs now run on the daemon. The four-entry tool surface stays on `legacy`: a held-out comparison showed lower hit rate through the facade.
