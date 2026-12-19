@@ -3708,6 +3708,107 @@
         "effect_of_flipping": "设 off：不读旁挂文件，判分回到只认题库原出处；旁挂文件放进题库目录（auto）后 memory-eval.py run 与 eval-gate.py run 都按它判分",
         "note": "旁挂文件由用户决定是否启用（放进 <状态根>/eval/memory-golden/）；评测结果 meta.equivalents 记文件名与哈希，config_hash 随之变化"
       }
+    },
+    {
+      "last_verified": "2026-12-19",
+      "verified_basis": "新增时登记：单测（虚构文档）覆盖显式血缘与传递、时间窗圈定、预演不写任何文件、两档处理、检索降权、并入待复核通道、开关关时检索逐字一致且不写文件",
+      "id": "revision_lineage_cleanup",
+      "name": "修订血缘：撤销时沿血缘处理后代",
+      "category": "知识库治理",
+      "locations": [
+        {
+          "file": "host-adapter/lib/revision_lineage.py",
+          "symbol": "cleanup"
+        },
+        {
+          "file": "host-adapter/lib/knowledge_plane.py",
+          "symbol": "_rev_after_undo"
+        },
+        {
+          "file": "host-adapter/revision-lineage.py",
+          "symbol": "preview"
+        }
+      ],
+      "does": "知识平面每次自动生效登记为一条带编号与生效时间窗的修订，生效的文档记下写入时生效的修订集合与显式血缘；撤销一条修订时，有显式血缘的后代标“待重建”（检索降权、带说明、进重建队列），只按时间窗圈到的标“待复核”并入 dependency_review 的待复核通道；原文与原始记录不删",
+      "compensates": "只撤规则不撤派生物，坏修订生效期间写出的内容会继续被检索与注入（R7：仅撤源规则只恢复 17% 的退化）",
+      "kind": "data_contract",
+      "judgement": "固定流程",
+      "switch": {
+        "type": "config",
+        "file": "host-adapter/lib/revision_lineage.py",
+        "key": "revisions.revision_lineage_cleanup",
+        "marker": "revision_lineage_cleanup",
+        "off": "知识平面配置 revisions.revision_lineage_cleanup=false（默认）：撤销照旧，不打标记、检索不降权；两个 revisions 开关都关时不写任何登记文件",
+        "related": [
+          "revisions.demote_factor",
+          "revisions.window_affects"
+        ]
+      },
+      "default_on_tiers": [],
+      "tier_note": "与宿主模型无关，属数据正确性约束",
+      "sunset": "退场条件：派生产物改为写入时就带完整来源版本、检索层能按版本直接过滤已撤销来源（血缘成为存储层的一等字段）后，本旁挂账本可下线；或连续 90 天开着却没有一次撤销圈到后代（标记数为 0），说明派生路径很少依赖自动修订，可关",
+      "origin": "WP-813（7.0 后 R7 调研第 2 节第 2 条）",
+      "wiring": {
+        "status": "wired",
+        "effect_of_flipping": "打开后：review_undo / merge_undo 成功即关闭对应修订的时间窗并处理后代；kb_search 对待重建文档乘 demote_factor 并附 lineage_note；dependency_review 多出 source=revision_lineage 的待复核条目",
+        "note": "重建队列（rebuild-queue.jsonl）目前只排队与降权，没有自动重建执行器；待复核条目进入 dependency_review，与 I4 上游变更的待复核同一通道"
+      }
+    },
+    {
+      "last_verified": "2026-12-19",
+      "verified_basis": "新增时登记：单测（虚构文档、打桩数据源）覆盖观察 / 排队 / 已验证状态机、CUSUM 与熔断触发回滚、回滚记录与近期不再重提、手动恢复、影子模式不动数据、off 不写文件；scripts/revision-watch-sim.py 给出默认参数下的误回滚率与发现速度",
+      "id": "revision_watch",
+      "name": "新修订观察期与自动回滚",
+      "category": "知识库治理",
+      "locations": [
+        {
+          "file": "host-adapter/lib/revision_watch.py",
+          "symbol": "tick"
+        },
+        {
+          "file": "host-adapter/lib/knowledge_plane.py",
+          "symbol": "_revision_watch_tick"
+        },
+        {
+          "file": "host-adapter/lib/kb_auto_reflect.py",
+          "symbol": "_watch_defer"
+        },
+        {
+          "file": "scripts/revision-watch-sim.py",
+          "symbol": "main"
+        }
+      ],
+      "does": "自动复盘、规则按条修订、文档融合修订生效后进入观察期（默认 50 轮相关对话或 14 天）；同一篇文档同时只观察一条；一级确定性熔断（越权、改空、黄金题变差、报错暴涨）与二级负面反馈 CUSUM 任一触发即自动撤销并处理后代、写记录、同一改动 30 天内不再重提；平安度过标已验证，供 last_verified 取上一个验证过的版本",
+      "compensates": "修订生效后是否让情况变差要靠用户自己发现；自动复盘可能反复提出同一个已证明有害的改动",
+      "kind": "safety_invariant",
+      "judgement": "固定流程",
+      "switch": {
+        "type": "config",
+        "file": "host-adapter/lib/revision_watch.py",
+        "key": "revisions.revision_watch",
+        "marker": "revision_watch",
+        "off": "知识平面配置 revisions.revision_watch=off（默认）；shadow = 照常判定但只记录会不会回滚（不撤销、不抑制、不排队、不让自动复盘暂缓）；on = 真回滚",
+        "related": [
+          "revisions.watch_turns",
+          "revisions.watch_days",
+          "revisions.cusum_h",
+          "revisions.cusum_ratio",
+          "revisions.cusum_min_delta",
+          "revisions.min_negatives",
+          "revisions.baseline_days",
+          "revisions.suppress_days",
+          "revisions.verify_min_turns"
+        ]
+      },
+      "default_on_tiers": [],
+      "tier_note": "约束类机制：与宿主模型强弱无关，但随自动修订质量变好可退场",
+      "sunset": "退场条件：连续 90 天（且观察过 ≥30 条修订）on 模式下零回滚、影子记录里也没有“会回滚”的修订，说明自动修订质量已足够，可降回 shadow；再 90 天仍为零可关。若误回滚（回滚后被手动恢复）占回滚数一半以上，先调大 cusum_h 而不是退场",
+      "origin": "WP-813（7.0 后 R7 调研第 2 节第 3 条）",
+      "wiring": {
+        "status": "wired",
+        "effect_of_flipping": "shadow/on：知识平面每次生效登记修订并入观察；inbox_autoapply 在 host=auto/schedule 时按 tick_minutes 节流巡检；on 时触发即 review_undo（撤销窗口自动放长到覆盖观察期）",
+        "note": "负面信号来自 B7 结果信号表（按 check_id 对上检索 / 读取 / 预读了目标文档的提问）与点名文档 kb_id 的元认知纠正；偏好升级与 API 侧取代批次未接入"
+      }
     }
   ]
 }
