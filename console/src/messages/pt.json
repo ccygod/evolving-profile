@@ -2855,7 +2855,7 @@
       "orange": "Há itens aguardando",
       "red": "Esperando demais"
     },
-    "colorRule": "Regra de cores: verde com 0; laranja enquanto houver itens aguardando; vermelho se o mais antigo espera há 14 dias ou mais, ou um item de alta prioridade há 3 dias ou mais. Pode deixá-los: os processos automáticos continuam e, após 30 dias, o sistema resolve o item por conta própria e guarda o registro.",
+    "colorRule": "Regra de cores: verde com 0; laranja enquanto houver itens aguardando; vermelho se o mais antigo espera há 14 dias ou mais, ou um item de alta prioridade há 3 dias ou mais. Pode deixá-los: os processos automáticos continuam e, ao expirar, o sistema resolve o item por conta própria e guarda o registro (comparações às cegas e revisões recentes após 14 dias; perguntas sobre seus hábitos duradouros após 30).",
     "listTitle": "Itens aguardando",
     "listHint": "Cada item diz por que precisa de você. Use “Copiar prompt” e envie a qualquer assistente de IA; para resolver tudo de uma vez, use o botão à direita.",
     "copyAll": "Copiar o prompt de todos os itens",
@@ -2874,7 +2874,8 @@
       "judge": "Certo ou errado",
       "pick2": "Um de dois",
       "pick3": "Um de três",
-      "spot": "Encontrar o problema"
+      "spot": "Encontrar o problema",
+      "pick4": "Escolher uma de quatro"
     },
     "status": {
       "pending": "Aguardando",
@@ -2889,7 +2890,9 @@
       "user_only": "Só você sabe",
       "high_impact": "Grande impacto",
       "incident": "Algo deu errado",
-      "calibration": "Amostra de calibração"
+      "calibration": "Amostra de calibração",
+      "delayed": "Revisão adiada",
+      "consistency": "Amostra de repetição"
     },
     "historyTitle": "Registros",
     "historyHint": "Itens concluídos, expirados ou resolvidos pelo sistema. Clique numa linha para ver as perguntas, as suas respostas e o resumo das melhorias.",
@@ -2910,10 +2913,23 @@
     "createdAt": "Adicionado em",
     "submittedBy": "Enviado por",
     "rulesTitle": "Regras de triagem",
-    "rulesHint": "O EP decide com esta tabela o que precisa da sua avaliação; o que ele julga bem sozinho não entra na fila. Cada regra pode ser desligada e ter os limites ajustados (human-checkup.json), e cada uma diz quando pode ser retirada.",
+    "rulesHint": "O EP decide com esta tabela o que precisa da sua avaliação; o que ele julga bem sozinho não entra na fila. Cada regra pode ser desligada e ter os limites ajustados (human-checkup.json), e cada uma diz quando pode ser retirada. Cada regra mostra também sua frequência atual: depois de muitas respostas seguidas que concordam com a sua avaliação, pergunta menos; após uma discordância ou troca de modelo, volta a perguntar sempre.",
     "ruleWhen": "Quando entra na fila",
     "ruleExit": "Condição de retirada",
     "ruleOff": "Desligada",
+    "weekValue": "{items}/{itemCap} itens · {questions}/{questionCap} perguntas",
+    "claimLeft": "No máximo {cap} perguntas por vez: o prompt copiado inclui {questions} desta vez; restam {left} itens ({leftQuestions} perguntas) para a próxima.",
+    "ruleFrequency": "Frequência atual",
+    "freqStreak": "{streak}/{step} em acordo",
+    "freqOff": "Redução desativada",
+    "ruleExpire": "Expira após {days} dias",
+    "freq": {
+      "all": "Sempre",
+      "half": "Metade das vezes",
+      "quarter": "Uma em cada quatro",
+      "calibrationOnly": "Só amostra de calibração",
+      "percent": "{pct}% das vezes"
+    },
     "rulesEmpty": "Não foi possível ler a tabela de regras de triagem."
   }
 }

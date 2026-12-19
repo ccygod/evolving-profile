@@ -2855,7 +2855,7 @@
       "orange": "有待测项",
       "red": "等得太久了"
     },
-    "colorRule": "颜色规则：0 条为绿；有待测项为橙；最老一条等了 14 天以上，或有高优先级的条目等了 3 天以上，为红。不处理也不影响自动流程，过期（30 天）后系统会自行处理并留记录。",
+    "colorRule": "颜色规则：0 条为绿；有待测项为橙；最老一条等了 14 天以上，或有高优先级的条目等了 3 天以上，为红。不处理也不影响自动流程，过期后系统会自行处理并留记录（盲测题和刚发生的修订 14 天过期，关于你长期习惯的 30 天）。",
     "listTitle": "待测项",
     "listHint": "每条都写了为什么需要你看。点“复制提示词”发给任意 AI 助手；想一次清完就点右上角的按钮。",
     "copyAll": "复制全部待测项的提示词",
@@ -2874,7 +2874,8 @@
       "judge": "判断对错",
       "pick2": "二选一",
       "pick3": "三选一",
-      "spot": "挑问题"
+      "spot": "挑问题",
+      "pick4": "四选一"
     },
     "status": {
       "pending": "待测",
@@ -2889,7 +2890,9 @@
       "user_only": "只有你知道",
       "high_impact": "影响面大",
       "incident": "出过事",
-      "calibration": "校准抽样"
+      "calibration": "校准抽样",
+      "delayed": "延迟回看",
+      "consistency": "复核抽样"
     },
     "historyTitle": "记录",
     "historyHint": "已完成、已过期和系统自行处理的条目。点一行展开，看题目、你的答案和改善摘要。",
@@ -2910,10 +2913,23 @@
     "createdAt": "入队时间",
     "submittedBy": "提交方",
     "rulesTitle": "分诊规则",
-    "rulesHint": "EP 按这张表决定什么事需要你判断；系统自己能判断好的不进队列。每条规则都能单独关、阈值可调（配置文件 human-checkup.json），并写明了什么时候可以退场。",
+    "rulesHint": "EP 按这张表决定什么事需要你判断；系统自己能判断好的不进队列。每条规则都能单独关、阈值可调（配置文件 human-checkup.json），并写明了什么时候可以退场。每条规则还显示“当前频率”：和你的判断连续一致很多次后会自动少问，出现不一致或换了模型就恢复每次都问。",
     "ruleWhen": "什么时候进队列",
     "ruleExit": "退场条件",
     "ruleOff": "已关闭",
+    "weekValue": "{items}/{itemCap} 条 · {questions}/{questionCap} 题",
+    "claimLeft": "一次最多领 {cap} 道题：这次复制的提示词包含 {questions} 道，还剩 {left} 条（{leftQuestions} 道）留到下次再清。",
+    "ruleFrequency": "当前频率",
+    "freqStreak": "连续一致 {streak}/{step}",
+    "freqOff": "未启用降频",
+    "ruleExpire": "{days} 天没测就过期",
+    "freq": {
+      "all": "每次都问",
+      "half": "只问一半",
+      "quarter": "只问四分之一",
+      "calibrationOnly": "只走校准抽样",
+      "percent": "只问 {pct}%"
+    },
     "rulesEmpty": "读不到分诊规则表。"
   }
 }

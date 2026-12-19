@@ -2855,7 +2855,7 @@
       "orange": "Punkte warten",
       "red": "Wartet zu lange"
     },
-    "colorRule": "Farbregel: grün bei 0; orange, solange Punkte warten; rot, wenn der älteste 14 Tage oder länger wartet oder ein Punkt mit hoher Priorität 3 Tage oder länger. Liegenlassen ist in Ordnung: Automatische Abläufe laufen weiter, und nach 30 Tagen erledigt das System den Punkt selbst und protokolliert es.",
+    "colorRule": "Farbregel: grün bei 0; orange, solange Punkte warten; rot, wenn der älteste 14 Tage oder länger wartet oder ein Punkt mit hoher Priorität 3 Tage oder länger. Liegenlassen ist in Ordnung: Automatische Abläufe laufen weiter, und nach Ablauf erledigt das System den Punkt selbst und protokolliert es (Blindvergleiche und frische Überarbeitungen nach 14 Tagen, Fragen zu Ihren langfristigen Gewohnheiten nach 30).",
     "listTitle": "Wartende Punkte",
     "listHint": "Bei jedem Punkt steht, warum er Sie braucht. Mit „Prompt kopieren“ an einen beliebigen KI-Assistenten senden; alles auf einmal mit der Schaltfläche rechts.",
     "copyAll": "Prompt für alle Punkte kopieren",
@@ -2874,7 +2874,8 @@
       "judge": "Richtig oder falsch",
       "pick2": "Eins von zwei",
       "pick3": "Eins von drei",
-      "spot": "Problem finden"
+      "spot": "Problem finden",
+      "pick4": "Eins von vier"
     },
     "status": {
       "pending": "Wartet",
@@ -2889,7 +2890,9 @@
       "user_only": "Nur Sie wissen es",
       "high_impact": "Große Wirkung",
       "incident": "Etwas ging schief",
-      "calibration": "Kalibrierungsstichprobe"
+      "calibration": "Kalibrierungsstichprobe",
+      "delayed": "Späterer Rückblick",
+      "consistency": "Wiederholungsstichprobe"
     },
     "historyTitle": "Einträge",
     "historyHint": "Erledigte, abgelaufene und vom System erledigte Punkte. Zeile anklicken für Fragen, Ihre Antworten und die Zusammenfassung der Verbesserungen.",
@@ -2910,10 +2913,23 @@
     "createdAt": "Eingereiht",
     "submittedBy": "Eingereicht von",
     "rulesTitle": "Einteilungsregeln",
-    "rulesHint": "Nach dieser Tabelle entscheidet EP, was Ihre Einschätzung braucht; was es selbst gut beurteilen kann, kommt nicht in die Liste. Jede Regel lässt sich einzeln abschalten und ihre Schwellen anpassen (human-checkup.json); bei jeder steht, wann sie wegfallen kann.",
+    "rulesHint": "Nach dieser Tabelle entscheidet EP, was Ihre Einschätzung braucht; was es selbst gut beurteilen kann, kommt nicht in die Liste. Jede Regel lässt sich einzeln abschalten und ihre Schwellen anpassen (human-checkup.json); bei jeder steht, wann sie wegfallen kann. Jede Regel zeigt außerdem ihre aktuelle Häufigkeit: Stimmt sie viele Male in Folge mit Ihrem Urteil überein, fragt sie seltener; nach einer Abweichung oder einem Modellwechsel fragt sie wieder jedes Mal.",
     "ruleWhen": "Wann eingereiht wird",
     "ruleExit": "Wann die Regel wegfällt",
     "ruleOff": "Aus",
+    "weekValue": "{items}/{itemCap} Punkte · {questions}/{questionCap} Fragen",
+    "claimLeft": "Höchstens {cap} Fragen pro Runde: Der kopierte Prompt umfasst diesmal {questions}; {left} Punkte ({leftQuestions} Fragen) bleiben für das nächste Mal.",
+    "ruleFrequency": "Aktuelle Häufigkeit",
+    "freqStreak": "{streak}/{step} übereinstimmend",
+    "freqOff": "Herabstufung aus",
+    "ruleExpire": "Verfällt nach {days} Tagen",
+    "freq": {
+      "all": "Jedes Mal",
+      "half": "Jedes zweite Mal",
+      "quarter": "Jedes vierte Mal",
+      "calibrationOnly": "Nur Kalibrierungsstichprobe",
+      "percent": "{pct} % der Fälle"
+    },
     "rulesEmpty": "Die Tabelle der Einteilungsregeln ist nicht lesbar."
   }
 }

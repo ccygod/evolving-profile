@@ -2855,7 +2855,7 @@
       "orange": "Éléments en attente",
       "red": "Attente trop longue"
     },
-    "colorRule": "Règle des couleurs : vert à 0 ; orange tant que des éléments attendent ; rouge si le plus ancien attend depuis 14 jours ou plus, ou un élément prioritaire depuis 3 jours ou plus. Vous pouvez les laisser : les processus automatiques continuent et, après 30 jours, le système traite l’élément lui-même et en garde une trace.",
+    "colorRule": "Règle des couleurs : vert à 0 ; orange tant que des éléments attendent ; rouge si le plus ancien attend depuis 14 jours ou plus, ou un élément prioritaire depuis 3 jours ou plus. Vous pouvez les laisser : les processus automatiques continuent et, à l’expiration, le système traite l’élément lui-même et en garde une trace (comparaisons à l’aveugle et révisions récentes après 14 jours, questions sur vos habitudes durables après 30).",
     "listTitle": "Éléments en attente",
     "listHint": "Chaque élément dit pourquoi il a besoin de vous. Utilisez « Copier l’invite » et envoyez-la à un assistant IA ; pour tout traiter d’un coup, utilisez le bouton à droite.",
     "copyAll": "Copier l’invite de tous les éléments",
@@ -2874,7 +2874,8 @@
       "judge": "Vrai ou faux",
       "pick2": "Un sur deux",
       "pick3": "Un sur trois",
-      "spot": "Trouver le problème"
+      "spot": "Trouver le problème",
+      "pick4": "Un choix sur quatre"
     },
     "status": {
       "pending": "En attente",
@@ -2889,7 +2890,9 @@
       "user_only": "Vous seul le savez",
       "high_impact": "Impact large",
       "incident": "Un problème est survenu",
-      "calibration": "Échantillon de calibrage"
+      "calibration": "Échantillon de calibrage",
+      "delayed": "Retour différé",
+      "consistency": "Échantillon de revérification"
     },
     "historyTitle": "Historique",
     "historyHint": "Éléments terminés, expirés ou traités par le système. Cliquez sur une ligne pour voir les questions, vos réponses et le résumé des améliorations.",
@@ -2910,10 +2913,23 @@
     "createdAt": "Ajouté le",
     "submittedBy": "Envoyé par",
     "rulesTitle": "Règles de tri",
-    "rulesHint": "EP décide avec ce tableau ce qui demande votre avis ; ce qu’il sait bien juger seul n’entre pas dans la file. Chaque règle peut être désactivée et ses seuils ajustés (human-checkup.json), et chacune indique quand elle peut être retirée.",
+    "rulesHint": "EP décide avec ce tableau ce qui demande votre avis ; ce qu’il sait bien juger seul n’entre pas dans la file. Chaque règle peut être désactivée et ses seuils ajustés (human-checkup.json), et chacune indique quand elle peut être retirée. Chaque règle affiche aussi sa fréquence actuelle : après de nombreuses réponses d’affilée conformes à votre avis, elle demande moins souvent ; après un désaccord ou un changement de modèle, elle redemande à chaque fois.",
     "ruleWhen": "Quand c’est ajouté",
     "ruleExit": "Condition de retrait",
     "ruleOff": "Désactivée",
+    "weekValue": "{items}/{itemCap} éléments · {questions}/{questionCap} questions",
+    "claimLeft": "Au plus {cap} questions par session : le prompt copié en contient {questions} cette fois ; {left} éléments ({leftQuestions} questions) restent pour la prochaine fois.",
+    "ruleFrequency": "Fréquence actuelle",
+    "freqStreak": "{streak}/{step} en accord",
+    "freqOff": "Réduction désactivée",
+    "ruleExpire": "Expire après {days} jours",
+    "freq": {
+      "all": "À chaque fois",
+      "half": "Une fois sur deux",
+      "quarter": "Une fois sur quatre",
+      "calibrationOnly": "Échantillon de calibrage seulement",
+      "percent": "{pct} % des cas"
+    },
     "rulesEmpty": "Impossible de lire le tableau des règles de tri."
   }
 }

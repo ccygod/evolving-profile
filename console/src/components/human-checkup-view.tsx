@@ -6,12 +6,12 @@ import { toast } from "sonner";
 import { ClipboardCopy, ChevronDown, ChevronRight } from "lucide-react";
 import { useEp7 } from "@/lib/use-ep7";
 import { Badge, Empty, Gate, PageHeader, Section, Stat, TABLE_CLASS, type Tone } from "@/components/ep7-ui";
-import { answerText, checkupColor, CHECKUP_DOT_CLASS, sortCheckupItems, statusKey, type CheckupColor, type CheckupItem, type CheckupView } from "@/lib/human-checkup";
+import { answerText, checkupColor, CHECKUP_DOT_CLASS, frequencyKey, sortCheckupItems, statusKey, type CheckupColor, type CheckupItem, type CheckupRule, type CheckupView } from "@/lib/human-checkup";
 import { formatDateTime } from "@/lib/ui-text";
 import { cn } from "@/lib/utils";
 
 const COLOR_TONE: Record<CheckupColor, Tone> = { green: "ok", orange: "warn", red: "bad" };
-const CATEGORY_TONE: Record<string, Tone> = { uncertain: "warn", user_only: "info", high_impact: "warn", incident: "bad", calibration: "ok" };
+const CATEGORY_TONE: Record<string, Tone> = { uncertain: "warn", user_only: "info", high_impact: "warn", incident: "bad", calibration: "ok", delayed: "info", consistency: "ok" };
 
 function copyText(text: string, ok: string, failed: string) {
   try {
@@ -101,12 +101,13 @@ export function CheckupBody({ data }: { data: CheckupView }) {
       <Stat label={t("statCount")} value={data.count} tone={COLOR_TONE[color]}
         hint={<span className="inline-flex items-center gap-1.5"><span className={cn("h-2 w-2 rounded-full", CHECKUP_DOT_CLASS[color])} />{t(`color.${color}`)}</span>} />
       <Stat label={t("statOldest")} value={data.count ? t("days", { days: data.oldest_wait_days ?? 0 }) : "—"} />
-      <Stat label={t("statWeek")} value={`${data.week_used ?? 0} / ${data.weekly_cap ?? 0}`} hint={t("weekHint")} />
+      <Stat label={t("statWeek")} value={t("weekValue", { items: data.week_used ?? 0, itemCap: data.weekly_cap ?? 0, questions: data.week_questions ?? 0, questionCap: data.weekly_question_cap ?? 0 })} hint={t("weekHint")} />
       <Stat label={t("statHistory")} value={history.length} />
     </div>
     <p className="text-xs leading-relaxed text-muted-foreground">{t("colorRule")}</p>
     <Section guide="checkup-list" id="checkup-list" title={t("listTitle")} hint={t("listHint")}
       actions={data.prompt_all ? <CopyButton text={data.prompt_all} label={t("copyAll")} testId="checkup-copy-all" primary /> : undefined}>
+      {!!data.claim?.left_items && <p className="mb-2 text-xs text-muted-foreground" data-testid="checkup-claim-left">{t("claimLeft", { cap: data.max_questions_per_claim ?? 10, questions: data.claim.questions, left: data.claim.left_items, leftQuestions: data.claim.left_questions })}</p>}
       {items.length ? <ul className="space-y-2">{items.map((item) => <CheckupItemRow key={item.id} item={item} />)}</ul> : <Empty>{t("empty")}</Empty>}
     </Section>
     <Section guide="checkup-history" id="checkup-history" title={t("historyTitle")} hint={t("historyHint")}>
@@ -116,16 +117,28 @@ export function CheckupBody({ data }: { data: CheckupView }) {
       </table></div> : <Empty>{t("historyEmpty")}</Empty>}
     </Section>
     <Section guide="checkup-rules" id="checkup-rules" title={t("rulesTitle")} hint={t("rulesHint")}>
-      {data.rules?.length ? <div className="overflow-x-auto"><table className={cn(TABLE_CLASS, "min-w-[720px]")}>
-        <thead><tr><th>{t("categoryLabel")}</th><th>{t("ruleWhen")}</th><th>{t("ruleExit")}</th><th /></tr></thead>
-        <tbody>{data.rules.map((rule) => <tr key={rule.id} className="align-top">
+      {data.rules?.length ? <div className="overflow-x-auto"><table className={cn(TABLE_CLASS, "min-w-[880px]")}>
+        <thead><tr><th>{t("categoryLabel")}</th><th>{t("ruleWhen")}</th><th>{t("ruleFrequency")}</th><th>{t("ruleExit")}</th><th /></tr></thead>
+        <tbody>{data.rules.map((rule) => <tr key={rule.id} className="align-top" data-testid="checkup-rule">
           <td className="py-2 text-xs whitespace-nowrap">{t(`category.${rule.category}`)}</td>
-          <td className="text-xs leading-relaxed">{rule.when}</td>
+          <td className="text-xs leading-relaxed">{rule.when}{rule.expire_days ? <div className="mt-0.5 text-[11px] text-muted-foreground">{t("ruleExpire", { days: rule.expire_days })}</div> : null}</td>
+          <td className="text-xs whitespace-nowrap"><RuleFrequency rule={rule} enabled={data.frequency_enabled !== false} /></td>
           <td className="text-xs leading-relaxed text-muted-foreground">{rule.exit}</td>
           <td>{rule.enabled ? null : <Badge>{t("ruleOff")}</Badge>}</td>
         </tr>)}</tbody>
       </table></div> : <Empty>{t("rulesEmpty")}</Empty>}
     </Section>
+  </div>;
+}
+
+function RuleFrequency({ rule, enabled }: { rule: CheckupRule; enabled: boolean }) {
+  const t = useTranslations("humanCheckup");
+  if (!enabled) return <span className="text-muted-foreground">{t("freqOff")}</span>;
+  const freq = rule.frequency;
+  const { key, pct } = frequencyKey(freq?.ratio);
+  return <div data-testid="checkup-rule-frequency">
+    <Badge tone={key === "all" ? undefined : "ok"}>{t(`freq.${key}`, { pct: pct ?? 0 })}</Badge>
+    {freq?.can_step_down !== false && freq ? <div className="mt-0.5 text-[11px] text-muted-foreground">{t("freqStreak", { streak: freq.streak, step: freq.step })}</div> : null}
   </div>;
 }
 

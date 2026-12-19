@@ -2855,7 +2855,7 @@
       "orange": "Hay asuntos pendientes",
       "red": "Esperan demasiado"
     },
-    "colorRule": "Regla de color: verde con 0; naranja mientras haya asuntos pendientes; rojo si el más antiguo lleva 14 días o más, o uno de alta prioridad lleva 3 días o más. Puedes dejarlos: los procesos automáticos siguen y, a los 30 días, el sistema resuelve el asunto por su cuenta y deja registro.",
+    "colorRule": "Regla de color: verde con 0; naranja mientras haya asuntos pendientes; rojo si el más antiguo lleva 14 días o más, o uno de alta prioridad lleva 3 días o más. Puedes dejarlos: los procesos automáticos siguen y, al caducar, el sistema resuelve el asunto por su cuenta y deja registro (comparaciones a ciegas y revisiones recientes a los 14 días; preguntas sobre tus hábitos duraderos a los 30).",
     "listTitle": "Asuntos pendientes",
     "listHint": "Cada asunto explica por qué te necesita. Usa «Copiar instrucción» y envíala a cualquier asistente de IA; para resolver todo de una vez, usa el botón de la derecha.",
     "copyAll": "Copiar la instrucción de todos los asuntos",
@@ -2874,7 +2874,8 @@
       "judge": "Correcto o incorrecto",
       "pick2": "Una de dos",
       "pick3": "Una de tres",
-      "spot": "Encontrar el problema"
+      "spot": "Encontrar el problema",
+      "pick4": "Elegir una de cuatro"
     },
     "status": {
       "pending": "Pendiente",
@@ -2889,7 +2890,9 @@
       "user_only": "Solo tú lo sabes",
       "high_impact": "Gran alcance",
       "incident": "Algo salió mal",
-      "calibration": "Muestra de calibración"
+      "calibration": "Muestra de calibración",
+      "delayed": "Revisión diferida",
+      "consistency": "Muestra de repetición"
     },
     "historyTitle": "Registros",
     "historyHint": "Asuntos hechos, caducados o resueltos por el sistema. Haz clic en una fila para ver las preguntas, tus respuestas y el resumen de mejoras.",
@@ -2910,10 +2913,23 @@
     "createdAt": "Añadido",
     "submittedBy": "Enviado por",
     "rulesTitle": "Reglas de clasificación",
-    "rulesHint": "EP decide con esta tabla qué necesita tu criterio; lo que sabe juzgar bien por sí mismo no entra en la cola. Cada regla se puede desactivar y ajustar sus umbrales (human-checkup.json), y cada una indica cuándo puede retirarse.",
+    "rulesHint": "EP decide con esta tabla qué necesita tu criterio; lo que sabe juzgar bien por sí mismo no entra en la cola. Cada regla se puede desactivar y ajustar sus umbrales (human-checkup.json), y cada una indica cuándo puede retirarse. Cada regla muestra también su frecuencia actual: tras muchas respuestas seguidas que coinciden con tu criterio pregunta menos, y tras un desacuerdo o un cambio de modelo vuelve a preguntar siempre.",
     "ruleWhen": "Cuándo se añade",
     "ruleExit": "Condición de retirada",
     "ruleOff": "Desactivada",
+    "weekValue": "{items}/{itemCap} asuntos · {questions}/{questionCap} preguntas",
+    "claimLeft": "Como máximo {cap} preguntas por vez: el prompt copiado incluye {questions} esta vez; quedan {left} asuntos ({leftQuestions} preguntas) para la próxima.",
+    "ruleFrequency": "Frecuencia actual",
+    "freqStreak": "{streak}/{step} coincidencias",
+    "freqOff": "Reducción desactivada",
+    "ruleExpire": "Caduca a los {days} días",
+    "freq": {
+      "all": "Siempre",
+      "half": "La mitad de las veces",
+      "quarter": "Una de cada cuatro",
+      "calibrationOnly": "Solo muestra de calibración",
+      "percent": "{pct} % de las veces"
+    },
     "rulesEmpty": "No se pudo leer la tabla de reglas de clasificación."
   }
 }

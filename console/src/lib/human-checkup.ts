@@ -1,9 +1,9 @@
 // 人工体检待测队列（状态服务 /api/ep7/checkup）的前端类型与纯函数。页面只读：领题、提交、结项都由 Agent 经 MCP/命令行完成。
 export type CheckupColor = "green" | "orange" | "red";
 export type CheckupStatus = "pending" | "in_progress" | "submitted" | "done" | "expired" | "dropped";
-export type CheckupCategory = "uncertain" | "user_only" | "high_impact" | "incident" | "calibration";
+export type CheckupCategory = "uncertain" | "user_only" | "high_impact" | "incident" | "calibration" | "delayed" | "consistency";
 
-export type CheckupQuestion = { qid: string; type: "judge" | "pick2" | "pick3" | "spot"; text: string | null; options: Array<{ key: string; text: string | null }> };
+export type CheckupQuestion = { qid: string; type: "judge" | "pick2" | "pick3" | "pick4" | "spot"; text: string | null; options: Array<{ key: string; text: string | null }> };
 export type CheckupAnswer = { choice: string; note?: string };
 export type CheckupFollowup = { qid: string; type: string; status: string; why?: string; commit?: string };
 
@@ -15,11 +15,21 @@ export type CheckupItem = {
   live?: Array<Record<string, string>>; submitted_by?: string; finished_at?: string; completed_at?: string;
 };
 
-export type CheckupRule = { id: string; category: CheckupCategory; enabled: boolean; priority: number; when: string; exit: string };
+/** 类别频率状态机的一条规则状态（服务端 frequency_view）。ratio：1 = 每次都问，0 = 只走校准抽样。 */
+export type CheckupFrequency = { level: number; levels: number[]; ratio: number; label?: string; streak: number; step: number;
+  recent_disagree?: number; agree?: number; disagree?: number; can_step_down?: boolean };
+
+/** 分诊规则：when / exit 已由服务端把参数换成实际数值的大白话。 */
+export type CheckupRule = { id: string; category: CheckupCategory; enabled: boolean; priority: number; when: string; exit: string;
+  expire_days?: number; frequency?: CheckupFrequency | null };
+
+export type CheckupClaim = { ids: string[]; questions: number; left_items: number; left_questions: number };
 
 export type CheckupView = {
   available?: boolean; reason?: string; enabled?: boolean; count: number; color: CheckupColor; oldest_wait_days?: number; max_priority?: number;
-  weekly_cap?: number; week_used?: number; items?: CheckupItem[]; history?: CheckupItem[]; prompt_all?: string | null; rules?: CheckupRule[];
+  weekly_cap?: number; week_used?: number; week_questions?: number; weekly_question_cap?: number; max_questions_per_claim?: number;
+  claim?: CheckupClaim; frequency_enabled?: boolean;
+  items?: CheckupItem[]; history?: CheckupItem[]; prompt_all?: string | null; rules?: CheckupRule[];
   checked_at?: string;
 };
 
@@ -51,4 +61,14 @@ export function answerText(question: CheckupQuestion, answer: CheckupAnswer | un
   if (!answer) return null;
   const option = question.options.find((row) => row.key === answer.choice);
   return option?.text ? `${answer.choice}. ${option.text}` : answer.choice;
+}
+
+/** 频率档位在 i18n 里的键与参数（按入队比例，不依赖服务端的中文标签）。 */
+export function frequencyKey(ratio: number | null | undefined): { key: "all" | "half" | "quarter" | "calibrationOnly" | "percent"; pct?: number } {
+  const value = typeof ratio === "number" && Number.isFinite(ratio) ? ratio : 1;
+  if (value >= 1) return { key: "all" };
+  if (value <= 0) return { key: "calibrationOnly" };
+  if (Math.abs(value - 0.5) < 1e-9) return { key: "half" };
+  if (Math.abs(value - 0.25) < 1e-9) return { key: "quarter" };
+  return { key: "percent", pct: Math.round(value * 100) };
 }

@@ -2855,7 +2855,7 @@
       "orange": "有待測項",
       "red": "等太久了"
     },
-    "colorRule": "顏色規則：0 條為綠；有待測項為橙；最舊一條等了 14 天以上，或有高優先的條目等了 3 天以上，為紅。不處理也不影響自動流程，過期（30 天）後系統會自行處理並留紀錄。",
+    "colorRule": "顏色規則：0 條為綠；有待測項為橙；最舊一條等了 14 天以上，或有高優先的條目等了 3 天以上，為紅。不處理也不影響自動流程，過期後系統會自行處理並留紀錄（盲測題與剛發生的修訂 14 天過期，關於你長期習慣的 30 天）。",
     "listTitle": "待測項",
     "listHint": "每條都寫了為什麼需要你看。按「複製提示詞」貼給任何 AI 助手；想一次清完就按右上角的按鈕。",
     "copyAll": "複製全部待測項的提示詞",
@@ -2874,7 +2874,8 @@
       "judge": "判斷對錯",
       "pick2": "二選一",
       "pick3": "三選一",
-      "spot": "挑問題"
+      "spot": "挑問題",
+      "pick4": "四選一"
     },
     "status": {
       "pending": "待測",
@@ -2889,7 +2890,9 @@
       "user_only": "只有你知道",
       "high_impact": "影響面大",
       "incident": "出過事",
-      "calibration": "校準抽樣"
+      "calibration": "校準抽樣",
+      "delayed": "延遲回看",
+      "consistency": "複核抽樣"
     },
     "historyTitle": "紀錄",
     "historyHint": "已完成、已過期和系統自行處理的條目。點一列展開，看題目、你的答案和改善摘要。",
@@ -2910,10 +2913,23 @@
     "createdAt": "入列時間",
     "submittedBy": "提交方",
     "rulesTitle": "分流規則",
-    "rulesHint": "EP 依這張表決定什麼事需要你判斷；系統自己能判斷好的不進佇列。每條規則都能單獨關閉、門檻可調（設定檔 human-checkup.json），並寫明何時可以退場。",
+    "rulesHint": "EP 依這張表決定什麼事需要你判斷；系統自己能判斷好的不進佇列。每條規則都能單獨關閉、門檻可調（設定檔 human-checkup.json），並寫明何時可以退場。每條規則還顯示「目前頻率」：與你的判斷連續一致很多次後會自動少問，出現不一致或換了模型就恢復每次都問。",
     "ruleWhen": "什麼時候進佇列",
     "ruleExit": "退場條件",
     "ruleOff": "已關閉",
+    "weekValue": "{items}/{itemCap} 條 · {questions}/{questionCap} 題",
+    "claimLeft": "一次最多領 {cap} 道題：這次複製的提示詞包含 {questions} 道，還剩 {left} 條（{leftQuestions} 道）留到下次再清。",
+    "ruleFrequency": "目前頻率",
+    "freqStreak": "連續一致 {streak}/{step}",
+    "freqOff": "未啟用降頻",
+    "ruleExpire": "{days} 天沒測就過期",
+    "freq": {
+      "all": "每次都問",
+      "half": "只問一半",
+      "quarter": "只問四分之一",
+      "calibrationOnly": "只走校準抽樣",
+      "percent": "只問 {pct}%"
+    },
     "rulesEmpty": "讀不到分流規則表。"
   }
 }
