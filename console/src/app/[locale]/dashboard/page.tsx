@@ -23,7 +23,7 @@ export default function DashboardPage() {
 
   return (
     <div className="min-h-screen bg-background flex flex-col">
-      <div className="flex-1 flex flex-col">
+      <div className="flex-1 flex flex-col" data-guide="page-main">
         <BankSelector />
         <BankAccessNotice status={selectionStatus} requestedBank={requestedBank}
           primaryBank={primaryBank} primaryReady={primaryReady} onRetry={refreshSelection} />

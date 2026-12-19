@@ -5,7 +5,7 @@ import { MemoryRecoveryEntry } from "@/components/memory-recovery-dialog";
 
 import * as React from "react";
 import { Suspense } from "react";
-import { useRouter, useSearchParams } from "next/navigation";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useTranslations } from "next-intl";
 import { useBank } from "@/lib/bank-context";
 import { bankRoute } from "@/lib/bank-url";
@@ -13,6 +13,8 @@ import { withBasePath } from "@/lib/base-path";
 import { client } from "@/lib/api";
 import { useProductVersion } from "@/lib/product-version";
 import { LanguageSwitcher } from "@/components/language-switcher";
+import { PageGuideButton } from "@/components/page-guide";
+import { guideViewFor } from "@/lib/page-guide";
 import { Button } from "@/components/ui/button";
 const BRAND_ALT = "Evolving Profile";
 import {
@@ -95,6 +97,7 @@ function BankSelectorInner() {
   const productVersion = useProductVersion();
   const router = useRouter();
   const searchParams = useSearchParams();
+  const guideView = guideViewFor(usePathname(), searchParams?.get("view"));
   const tNav = useTranslations("nav");
   const tNavBank = useTranslations("nav.bank");
   const tCommon = useTranslations("common");
@@ -510,6 +513,7 @@ function BankSelectorInner() {
               variant="outline"
               role="combobox"
               aria-expanded={open}
+              data-guide="bank-switch"
               className="h-9 min-w-0 flex-1 justify-between rounded-lg border border-border bg-card font-semibold shadow-2xs hover:bg-accent/70 sm:w-[240px] sm:flex-none"
             >
               <span className="truncate">{currentBank || requestedBank || tNavBank("select")}</span>
@@ -666,6 +670,8 @@ function BankSelectorInner() {
         </Button>
 
         <LanguageSwitcher />
+
+        <PageGuideButton view={guideView} />
 
         {features?.access_key_auth && (
           <>

@@ -132,6 +132,7 @@ export function Sidebar({ currentTab, onTabChange }: SidebarProps) {
                       title={isCollapsed ? item.label : undefined}
                       aria-label={isCollapsed ? item.label : undefined}
                       aria-current={isActive ? "page" : undefined}
+                      data-guide={`nav-${item.id}`}
                     >
                       {isActive && !isCollapsed && (
                         <span className="absolute left-0 top-1.5 bottom-1.5 w-[3px] rounded-r-full bg-primary dark:bg-sky-400" />

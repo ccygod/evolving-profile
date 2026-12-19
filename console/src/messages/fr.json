@@ -2331,5 +2331,263 @@
         "deliveries": "Impossible de récupérer les livraisons du webhook"
       }
     }
+  },
+  "pageGuide": {
+    "button": "Guide",
+    "buttonTitle": "Visite guidée : à quoi sert cette page et comment l'utiliser",
+    "prev": "Retour",
+    "next": "Suivant",
+    "done": "Compris",
+    "close": "Fermer le guide",
+    "progress": "{current} / {total}",
+    "views": {
+      "data": {
+        "title": "Mémoire utilisateur",
+        "s1": {
+          "title": "Ce qu'EP a retenu",
+          "body": "Tout ce qu'EP a retenu de vos conversations avec vos assistants AI se trouve sur cette page. Commencez ici pour savoir ce qu'il sait réellement de vous."
+        },
+        "s2": {
+          "title": "Sections par catégorie",
+          "body": "Faits : informations objectives sur vous et vos projets.\nExpériences : ce qui s'est passé.\nEntités : personnes, projets et outils, et leurs liens.\nPréférences : la façon dont vous voulez que l'AI travaille.\nIl existe aussi des sections pour les chaînes de remplacement, les modèles mentaux et les résumés de scénarios. Utilisez ces onglets pour changer."
+        },
+        "s3": {
+          "title": "Chercher et corriger",
+          "body": "Recherchez et filtrez pour affiner, puis ouvrez un élément pour voir les mots d'origine dont il est issu. Modifiez ce qui est faux ; invalidez ce qui ne doit plus servir, et l'AI ne le recevra plus."
+        },
+        "s4": {
+          "title": "Deux choses à savoir",
+          "body": "Un enregistrement remplacé par une déclaration plus récente n'est pas supprimé : il est marqué comme remplacé, et l'historique reste disponible. Tout est stocké sur votre propre ordinateur."
+        }
+      },
+      "agentMemory": {
+        "title": "Mémoire agent",
+        "s1": {
+          "title": "L'expérience de travail de l'AI elle-même",
+          "body": "Cette page ne parle pas de vous. Elle consigne la façon dont l'AI a travaillé : où elle a échoué, comment le problème a été corrigé et si la correction a été vérifiée. Un autre assistant peut ainsi éviter le même piège."
+        },
+        "s2": {
+          "title": "Ce que contient la page",
+          "body": "Aperçu des processus, trajectoires brutes, événements d'échec, schémas de réparation, observations de capacités, stratégies de processus réutilisables, migration et revalidation. De haut en bas, elle suit une expérience depuis le moment où elle s'est produite jusqu'à celui où elle peut être réutilisée."
+        },
+        "s3": {
+          "title": "Comment l'utiliser",
+          "body": "Ouvrez un événement d'échec pour le suivre jusqu'à la réparation et aux preuves de vérification. Les éléments marqués comme candidats n'ont pas encore été vérifiés une seconde fois."
+        },
+        "s4": {
+          "title": "Bon à savoir",
+          "body": "Une AI qui dit « corrigé » ne vaut pas vérification. Seule une expérience appuyée par des preuves est promue en stratégie réutilisable."
+        }
+      },
+      "knowledge": {
+        "title": "Base de connaissances",
+        "s1": {
+          "title": "C'est ici que vivent les méthodes et les connaissances métier",
+          "body": "La mémoire utilisateur parle de vous en tant que personne. La base de connaissances contient des connaissances structurées : méthodes, documentation de domaine et règles de travail. Les deux sont stockées séparément."
+        },
+        "s2": {
+          "title": "Ce que contient la page",
+          "body": "Montages : quelles bases de connaissances sont connectées.\nLes plus consultées : ce que l'AI a cherché récemment.\nCherché mais introuvable : ce qui mérite d'être ajouté.\nVous y trouverez aussi des suggestions de révision, des contrôles d'état, des sauvegardes et le journal d'audit."
+        },
+        "s3": {
+          "title": "Pour commencer",
+          "body": "Si aucune base de connaissances n'est encore connectée, suivez les trois étapes affichées sur la page. Ensuite, l'AI la consulte avant de travailler et soumet des révisions lorsqu'elle apprend quelque chose de nouveau."
+        },
+        "s4": {
+          "title": "Aucune approbation de votre part",
+          "body": "Les révisions prennent effet automatiquement une fois les contrôles de sécurité passés. Vous n'avez pas à les approuver une à une ; si vous n'êtes pas d'accord, annulez une modification d'un clic dans « Réviser et annuler »."
+        }
+      },
+      "recall": {
+        "title": "Analyseur de rappel",
+        "s1": {
+          "title": "Essayez un rappel vous-même",
+          "body": "Saisissez une phrase et voyez quels souvenirs EP trouve pour elle. Utilisez cette page pour vérifier si quelque chose peut réellement être retrouvé."
+        },
+        "s2": {
+          "title": "Ce que contient la page",
+          "body": "En haut, la zone de requête et une description du chemin de rappel actuel ; en dessous, les candidats trouvés, la voie de récupération dont chacun provient et son score."
+        },
+        "s3": {
+          "title": "Comment l'utiliser",
+          "body": "Posez votre question avec les phrases courtes que vous employez d'habitude. Regardez où se classe le bon élément. S'il manque, reformulez et comparez les deux résultats."
+        },
+        "s4": {
+          "title": "Bon à savoir",
+          "body": "C'est un outil de débogage et il affiche des candidats. Dans une vraie conversation, c'est l'AI qui décide lesquels utiliser : un candidat n'est donc pas la même chose qu'un élément utilisé."
+        }
+      },
+      "documents": {
+        "title": "Documents",
+        "s1": {
+          "title": "Les documents sont la source des souvenirs",
+          "body": "Chaque conversation et chaque fichier importé est stocké sous forme de document. Les souvenirs sont extraits de ces documents."
+        },
+        "s2": {
+          "title": "Ce que contient la page",
+          "body": "La liste des documents, avec recherche et filtres par tag. Ouvrez un document pour voir le texte d'origine et les segments en lesquels il a été découpé."
+        },
+        "s3": {
+          "title": "Comment l'utiliser",
+          "body": "Pour vérifier qu'un souvenir est exact, revenez ici et lisez les mots d'origine. Pour ajouter du contenu, utilisez la fonction d'ajout de la barre du haut."
+        },
+        "s4": {
+          "title": "Bon à savoir",
+          "body": "Les documents sont la preuve derrière chaque souvenir. Réfléchissez avant d'en supprimer un : les souvenirs qui en ont été extraits perdent leur source."
+        }
+      },
+      "flow": {
+        "title": "Flux",
+        "s1": {
+          "title": "Voir ce qu'EP a fait à chaque tour",
+          "body": "Depuis l'envoi de votre message, en passant par le rappel, jusqu'à ce qui a été fourni à l'AI et à sa réponse, chaque étape laisse une trace. Utilisez cette page pour voir ce que l'AI a réellement reçu lors d'un tour."
+        },
+        "s2": {
+          "title": "Deux sections",
+          "body": "Flux : une carte d'ensemble et un enregistrement détaillé de chaque tour.\nMoteur de qualité : observations sur la qualité de l'écriture, du rappel et de la livraison.\nPassez de l'une à l'autre ici."
+        },
+        "s3": {
+          "title": "Comment l'utiliser",
+          "body": "Chaque nœud de la carte d'ensemble peut être ouvert pour voir ses données. Choisissez un tour en dessous pour voir ce qui a été fourni lors de ce tour et ce que l'AI a réellement lu."
+        },
+        "s4": {
+          "title": "Bon à savoir",
+          "body": "Cette page est en lecture seule et ne modifie rien. Un candidat n'est pas la même chose qu'un élément fourni, et un élément renvoyé n'est pas la même chose qu'un élément utilisé par l'AI. Fiez-vous aux libellés de la page."
+        }
+      },
+      "evaluation": {
+        "title": "Évaluation",
+        "s1": {
+          "title": "L'examen qu'EP se fait passer",
+          "body": "Après chaque modification, EP repasse le même ensemble de questions. Ce sont les résultats affichés ici qui disent si une modification était bonne."
+        },
+        "s2": {
+          "title": "Ce que contient la page",
+          "body": "La dernière exécution complète, la tendance de chaque groupe de questions, les comparaisons avec l'exécution précédente et avec la référence, les questions d'ancrage échouées et la progression vers le seuil d'échantillons de chaque fonctionnalité."
+        },
+        "s3": {
+          "title": "Comment la lire",
+          "body": "Regardez la tendance plutôt qu'une seule exécution. Les questions d'ancrage doivent toutes être réussies. Le panneau du seuil d'échantillons indique combien de données supplémentaires chaque fonctionnalité demande avant de pouvoir être activée."
+        },
+        "s4": {
+          "title": "Bon à savoir",
+          "body": "Les questions pièges et les questions hors banque vérifient que le système n'invente rien : ce sont donc des indicateurs inversés. Les exécutions qui n'ont couvert que quelques questions sont masquées par défaut."
+        }
+      },
+      "evolution": {
+        "title": "Évolution et contraintes",
+        "s1": {
+          "title": "Tout mécanisme qui décide à la place du modèle est enregistré ici",
+          "body": "Filtres, classement, barrières, règles de prompt : tout ce qui décide à la place du modèle ou le restreint doit être enregistré ici, avec la faiblesse du modèle qu'il compense."
+        },
+        "s2": {
+          "title": "Ce que contient la page",
+          "body": "Le registre des mécanismes, filtrable par catégorie : faiblesse du modèle, invariant de sécurité, limite de ressources, contrat de données, fonctionnalité produit. Il liste aussi les mécanismes sur le point d'expirer ou dont la mise en sommeil est suggérée."
+        },
+        "s3": {
+          "title": "Comment l'utiliser",
+          "body": "Filtrez par catégorie et consultez la dernière revalidation de chaque mécanisme et ses preuves. Après un passage à un modèle plus puissant, revenez voir quels mécanismes sont désormais suggérés pour la mise en sommeil."
+        },
+        "s4": {
+          "title": "Bon à savoir",
+          "body": "Une suggestion de mise en sommeil n'est qu'une liste ; rien n'est désactivé automatiquement. Les invariants de sécurité sont conservés sur le long terme."
+        }
+      },
+      "switches": {
+        "title": "Commutateurs et mécanismes",
+        "s1": {
+          "title": "Chaque fonctionnalité est-elle activée ou désactivée",
+          "body": "Cette page liste tous les commutateurs de fonctionnalités : leur valeur actuelle, qui l'a définie, comment la modifier et comment revenir en arrière."
+        },
+        "s2": {
+          "title": "Ce que contient la page",
+          "body": "Une ligne par commutateur : le mécanisme auquel il appartient, son nom, sa valeur actuelle, l'origine de cette valeur (variable d'environnement, fichier de configuration ou valeur par défaut), la façon dont elle prend effet et la manière de revenir en arrière."
+        },
+        "s3": {
+          "title": "Comment l'utiliser",
+          "body": "Recherchez par mécanisme ou par nom de commutateur. Pour activer une fonctionnalité, cliquez sur le bouton de copie de la commande d'activation et exécutez la commande dans un terminal. Chaque commutateur est accompagné d'une commande de retour en arrière."
+        },
+        "s4": {
+          "title": "Bon à savoir",
+          "body": "Cette page est en lecture seule et ne modifie pas directement les commutateurs. Un commutateur marqué comme sans effet n'est lu par aucun code pour l'instant : le modifier ne change rien."
+        }
+      },
+      "toolUsage": {
+        "title": "Utilisation des outils",
+        "s1": {
+          "title": "Comment l'AI appelle les outils d'EP",
+          "body": "On compte ici quels outils d'EP chaque assistant AI a appelés, à quelle fréquence et s'il a trouvé quelque chose."
+        },
+        "s2": {
+          "title": "Ce que contient la page",
+          "body": "Le tableau d'utilisation des outils (les anciens noms d'outils et les nouveaux points d'entrée peuvent être affichés séparément ou fusionnés), le détail par canal, l'analyse des mauvais choix et les enregistrements « vide, puis changement »."
+        },
+        "s3": {
+          "title": "Comment la lire",
+          "body": "Regardez quels outils sont les plus utilisés et lesquels reviennent souvent vides. « Vide, puis changement » signifie que le premier appel n'a rien trouvé et qu'un autre outil a été essayé ensuite ; ces cas méritent votre attention."
+        },
+        "s4": {
+          "title": "Bon à savoir",
+          "body": "Cette page se contente de compter ; elle n'interfère pas avec ce que l'AI appelle. Les données proviennent du service d'état local."
+        }
+      },
+      "profile": {
+        "title": "Paramètres de la banque de mémoire",
+        "s1": {
+          "title": "Tous les paramètres de cette banque de mémoire",
+          "body": "Quel modèle utiliser, les clés, ce qu'il faut retenir, comment rappeler, comment sauvegarder : tout se règle sur cette page."
+        },
+        "s2": {
+          "title": "Une rangée d'onglets, un domaine chacun",
+          "body": "Général, données, défense de la mémoire, modèles, fournisseurs, intégrations hôtes, scénarios, sauvegarde, journal d'audit et plus encore. Cliquez sur un onglet pour ouvrir ce groupe de paramètres."
+        },
+        "s3": {
+          "title": "Deux endroits à visiter en premier",
+          "body": "Intégrations hôtes : connectez Claude Code, Codex et d'autres assistants AI à EP.\nModèles : choisissez le modèle qui traite les souvenirs en arrière-plan.\nEnregistrez vos modifications ; elles s'appliquent dès le prochain tour."
+        },
+        "s4": {
+          "title": "Bon à savoir",
+          "body": "Les clés sont stockées uniquement sur votre propre ordinateur. La sauvegarde permet d'exporter et de restaurer. Le menu Actions, en haut à droite, regroupe les opérations sur toute la banque de mémoire ; lisez la description avant d'en lancer une."
+        }
+      },
+      "welcome": {
+        "title": "Bienvenue",
+        "s1": {
+          "title": "Voici la console EP",
+          "body": "Evolving Profile est la mémoire locale partagée par tous vos assistants AI. Cette console montre ce qu'elle a retenu et comment elle fonctionne."
+        },
+        "s2": {
+          "title": "Choisissez d'abord une banque de mémoire",
+          "body": "Cliquez ici pour choisir une banque de mémoire. Une fois qu'une banque est sélectionnée, le menu apparaît à gauche."
+        },
+        "s3": {
+          "title": "Ce que contient le menu de gauche",
+          "body": "Des pages pour les souvenirs, la base de connaissances, le rappel, le flux, l'évaluation, les commutateurs et plus encore. Chaque page a un rôle précis ; Mémoire utilisateur est un bon point de départ."
+        },
+        "s4": {
+          "title": "Cliquez à nouveau sur Guide à tout moment",
+          "body": "Chaque page a ce bouton en haut à droite. Cliquez dessus pour obtenir une explication de la page où vous vous trouvez et de la façon de l'utiliser."
+        }
+      },
+      "login": {
+        "title": "Se connecter",
+        "s1": {
+          "title": "L'entrée de la console EP",
+          "body": "Une fois connecté, vous pouvez voir ce qu'EP a retenu et ce qu'il a fait à chaque tour de conversation."
+        },
+        "s2": {
+          "title": "Saisissez la clé d'accès",
+          "body": "Saisissez la clé d'accès définie lors du déploiement d'EP, puis cliquez sur Se connecter. La clé est envoyée uniquement à votre propre service EP."
+        },
+        "s3": {
+          "title": "Chaque page intérieure a un bouton Guide",
+          "body": "Il se trouve en haut à droite de chaque page. Cliquez dessus pour obtenir une explication de la page où vous vous trouvez."
+        },
+        "s4": {
+          "title": "Si vous ne parvenez pas à vous connecter",
+          "body": "Si la clé est signalée comme invalide, vérifiez qu'elle ne contient pas de faute de frappe. Si le serveur est injoignable, assurez-vous que le service EP fonctionne sur votre ordinateur."
+        }
+      }
+    }
   }
 }

@@ -2331,5 +2331,263 @@
         "deliveries": "Webhook-Zustellungen konnten nicht abgerufen werden"
       }
     }
+  },
+  "pageGuide": {
+    "button": "Anleitung",
+    "buttonTitle": "Geführte Tour: Was diese Seite ist und wie Sie sie nutzen",
+    "prev": "Zurück",
+    "next": "Weiter",
+    "done": "Verstanden",
+    "close": "Anleitung schließen",
+    "progress": "{current} / {total}",
+    "views": {
+      "data": {
+        "title": "Benutzergedächtnis",
+        "s1": {
+          "title": "Was EP sich gemerkt hat",
+          "body": "Alles, was EP aus Ihren Gesprächen mit Ihren KI-Assistenten aufgenommen hat, finden Sie auf dieser Seite. Beginnen Sie hier, wenn Sie wissen möchten, was EP tatsächlich über Sie gespeichert hat."
+        },
+        "s2": {
+          "title": "Bereiche nach Kategorie",
+          "body": "Fakten: objektive Informationen über Sie und Ihre Projekte.\nErfahrungen: Dinge, die passiert sind.\nEntitäten: Personen, Projekte und Werkzeuge und wie sie zusammenhängen.\nPräferenzen: wie die KI für Sie arbeiten soll.\nAußerdem gibt es Bereiche für Ablöseketten, mentale Modelle und Szenariozusammenfassungen. Wechseln Sie über diese Tabs."
+        },
+        "s3": {
+          "title": "Finden und korrigieren",
+          "body": "Suchen und filtern Sie, um die Auswahl einzugrenzen, und öffnen Sie einen Eintrag, um die ursprünglichen Worte zu sehen, aus denen er stammt. Korrigieren Sie, was falsch ist. Was nicht mehr verwendet werden soll, machen Sie ungültig; dann wird es nicht mehr an die KI weitergegeben."
+        },
+        "s4": {
+          "title": "Zwei Dinge, die Sie wissen sollten",
+          "body": "Ein Eintrag, der durch eine neuere Aussage ersetzt wurde, wird nicht gelöscht. Er wird als überholt markiert, sodass der Verlauf erhalten bleibt. Alles wird auf Ihrem eigenen Computer gespeichert."
+        }
+      },
+      "agentMemory": {
+        "title": "Agent-Gedächtnis",
+        "s1": {
+          "title": "Die eigene Arbeitserfahrung der KI",
+          "body": "Diese Seite handelt nicht von Ihnen. Sie hält fest, wie die KI gearbeitet hat: wo sie gescheitert ist, wie das Problem behoben wurde und ob die Behebung überprüft wurde. So kann ein anderer Assistent dieselbe Falle vermeiden."
+        },
+        "s2": {
+          "title": "Was auf der Seite steht",
+          "body": "Prozessübersicht, Rohverläufe, Fehlerereignisse, Reparaturmuster, Fähigkeitsbeobachtungen, wiederverwendbare Prozessstrategien sowie Übertragung und erneute Prüfung. Von oben nach unten folgt die Seite einer Erfahrung vom Moment des Geschehens bis zu dem Punkt, an dem sie wiederverwendet werden kann."
+        },
+        "s3": {
+          "title": "So nutzen Sie sie",
+          "body": "Öffnen Sie ein Fehlerereignis, um es bis zur Reparatur und zu den Nachweisen der Überprüfung zu verfolgen. Als Kandidat markierte Einträge wurden noch kein zweites Mal überprüft."
+        },
+        "s4": {
+          "title": "Gut zu wissen",
+          "body": "Wenn eine KI „behoben“ sagt, gilt das nicht als Überprüfung. Nur Erfahrung, die durch Belege gestützt ist, wird zu einer wiederverwendbaren Strategie aufgewertet."
+        }
+      },
+      "knowledge": {
+        "title": "Wissensbasis",
+        "s1": {
+          "title": "Hier liegen Methoden und Fachwissen",
+          "body": "Das Benutzergedächtnis handelt von Ihnen als Person. Die Wissensbasis enthält strukturiertes Wissen: Methoden, Fachmaterial und Arbeitsregeln. Beides wird getrennt gespeichert."
+        },
+        "s2": {
+          "title": "Was auf der Seite steht",
+          "body": "Mounts: welche Wissensbasen verbunden sind.\nAm häufigsten abgefragt: was die KI zuletzt nachgeschlagen hat.\nGesucht, aber nicht gefunden: was sich zu ergänzen lohnt.\nAußerdem finden Sie Prüfvorschläge, Gesundheitsprüfungen, Backups und das Audit-Protokoll."
+        },
+        "s3": {
+          "title": "Erste Schritte",
+          "body": "Ist noch keine Wissensbasis verbunden, folgen Sie den drei Schritten auf der Seite. Danach schlägt die KI vor der Arbeit dort nach und reicht Änderungen ein, wenn sie etwas Neues lernt."
+        },
+        "s4": {
+          "title": "Keine Freigabe durch Sie nötig",
+          "body": "Änderungen werden automatisch wirksam, sobald sie die Sicherheitsprüfungen bestehen. Sie müssen sie nicht einzeln freigeben. Wenn Sie nicht einverstanden sind, machen Sie eine Änderung mit einem Klick unter „Prüfen und rückgängig machen“ rückgängig."
+        }
+      },
+      "recall": {
+        "title": "Abruf-Analyse",
+        "s1": {
+          "title": "Probieren Sie einen Abruf selbst aus",
+          "body": "Geben Sie einen Satz ein und sehen Sie, welche Erinnerungen EP dazu findet. Mit dieser Seite prüfen Sie, ob sich etwas tatsächlich finden lässt."
+        },
+        "s2": {
+          "title": "Was auf der Seite steht",
+          "body": "Oben das Abfragefeld und eine Beschreibung des aktuellen Abrufwegs; darunter die gefundenen Kandidaten, über welchen Abrufweg jeder gefunden wurde und seine Punktzahl."
+        },
+        "s3": {
+          "title": "So nutzen Sie sie",
+          "body": "Fragen Sie mit den kurzen Formulierungen, die Sie normalerweise verwenden. Prüfen Sie, auf welchem Rang der richtige Eintrag steht. Fehlt er, formulieren Sie die Frage um und vergleichen Sie beide Ergebnisse."
+        },
+        "s4": {
+          "title": "Gut zu wissen",
+          "body": "Dies ist ein Debugging-Werkzeug und zeigt Kandidaten. In einem echten Gespräch entscheidet weiterhin die KI, welche Kandidaten sie verwendet; ein Kandidat ist also nicht dasselbe wie etwas, das verwendet wurde."
+        }
+      },
+      "documents": {
+        "title": "Dokumente",
+        "s1": {
+          "title": "Dokumente sind die Quelle der Erinnerungen",
+          "body": "Jedes Gespräch und jede importierte Datei wird als Dokument gespeichert. Die Erinnerungen werden aus diesen Dokumenten extrahiert."
+        },
+        "s2": {
+          "title": "Was auf der Seite steht",
+          "body": "Die Dokumentenliste mit Suche und Tag-Filtern. Öffnen Sie ein Dokument, um den Originaltext und die Abschnitte zu sehen, in die es zerlegt wurde."
+        },
+        "s3": {
+          "title": "So nutzen Sie sie",
+          "body": "Um zu prüfen, ob eine Erinnerung stimmt, kommen Sie hierher und lesen Sie die ursprünglichen Worte. Zum Hinzufügen von Material nutzen Sie die Hinzufügen-Funktion in der oberen Leiste."
+        },
+        "s4": {
+          "title": "Gut zu wissen",
+          "body": "Dokumente sind der Beleg hinter jeder Erinnerung. Überlegen Sie es sich gut, bevor Sie eines löschen: Die daraus extrahierten Erinnerungen verlieren ihre Quelle."
+        }
+      },
+      "flow": {
+        "title": "Ablauf",
+        "s1": {
+          "title": "Sehen, was EP in jeder Runde getan hat",
+          "body": "Vom Absenden Ihrer Nachricht über den Abruf bis zu dem, was der KI übergeben wurde, und ihrer Antwort: Jeder Schritt hinterlässt einen Eintrag. Auf dieser Seite sehen Sie, was die KI in einer Runde tatsächlich erhalten hat."
+        },
+        "s2": {
+          "title": "Zwei Bereiche",
+          "body": "Ablauf: eine Übersichtskarte plus ein detaillierter Eintrag zu jeder Runde.\nQualitätsmaschine: Beobachtungen zur Qualität beim Schreiben, Abrufen und Bereitstellen.\nHier wechseln Sie zwischen beiden."
+        },
+        "s3": {
+          "title": "So nutzen Sie sie",
+          "body": "Jeder Knoten der Übersichtskarte lässt sich öffnen, um seine Daten zu sehen. Wählen Sie unten eine Runde aus, um zu sehen, was in dieser Runde bereitgestellt wurde und was die KI tatsächlich gelesen hat."
+        },
+        "s4": {
+          "title": "Gut zu wissen",
+          "body": "Diese Seite ist schreibgeschützt und ändert nichts. Ein Kandidat ist nicht dasselbe wie etwas Bereitgestelltes, und etwas Zurückgegebenes ist nicht dasselbe wie etwas, das die KI verwendet hat. Achten Sie auf die Beschriftungen auf der Seite."
+        }
+      },
+      "evaluation": {
+        "title": "Bewertung",
+        "s1": {
+          "title": "Die Prüfung, die sich EP selbst stellt",
+          "body": "Nach jeder Änderung beantwortet EP denselben Fragensatz erneut. Ob eine Änderung gut war, entscheiden die Ergebnisse hier."
+        },
+        "s2": {
+          "title": "Was auf der Seite steht",
+          "body": "Der neueste vollständige Durchlauf, der Trend je Fragengruppe, Vergleiche mit dem vorherigen Durchlauf und mit der Basislinie, durchgefallene Ankerfragen und der Fortschritt bis zur Stichprobenschwelle jeder Funktion."
+        },
+        "s3": {
+          "title": "So lesen Sie sie",
+          "body": "Achten Sie auf den Trend statt auf einen einzelnen Durchlauf. Alle Ankerfragen müssen bestanden werden. Das Panel zur Stichprobenschwelle zeigt, wie viele Daten eine Funktion noch braucht, bevor sie aktiviert werden kann."
+        },
+        "s4": {
+          "title": "Gut zu wissen",
+          "body": "Fangfragen und Fragen außerhalb der Bank prüfen, ob das System Dinge erfindet; sie sind daher umgekehrte Indikatoren. Durchläufe mit nur wenigen Fragen sind standardmäßig ausgeblendet."
+        }
+      },
+      "evolution": {
+        "title": "Evolution und Einschränkungen",
+        "s1": {
+          "title": "Jeder Mechanismus, der für das Modell entscheidet, ist hier eingetragen",
+          "body": "Filter, Ranking, Gates, Prompt-Regeln: Alles, was für das Modell entscheidet oder es einschränkt, muss hier eingetragen sein, samt der Modellschwäche, die es ausgleicht."
+        },
+        "s2": {
+          "title": "Was auf der Seite steht",
+          "body": "Das Mechanismenregister, filterbar nach Kategorie: Modellschwäche, Sicherheitsinvariante, Ressourcenlimit, Datenvertrag, Produktfunktion. Es listet auch Mechanismen, die bald ablaufen oder zum Ruhenlassen vorgeschlagen sind."
+        },
+        "s3": {
+          "title": "So nutzen Sie sie",
+          "body": "Filtern Sie nach Kategorie und prüfen Sie die letzte erneute Validierung jedes Mechanismus sowie die Belege dafür. Nach dem Wechsel zu einem stärkeren Modell kommen Sie zurück und sehen, welche Mechanismen jetzt zum Ruhenlassen vorgeschlagen sind."
+        },
+        "s4": {
+          "title": "Gut zu wissen",
+          "body": "Ein Vorschlag zum Ruhenlassen ist nur eine Liste; nichts wird automatisch abgeschaltet. Sicherheitsinvarianten bleiben langfristig erhalten."
+        }
+      },
+      "switches": {
+        "title": "Schalter und Mechanismen",
+        "s1": {
+          "title": "Ob jede Funktion an oder aus ist",
+          "body": "Diese Seite listet jeden Funktionsschalter auf: seinen aktuellen Wert, wer ihn gesetzt hat, wie man ihn ändert und wie man ihn zurücksetzt."
+        },
+        "s2": {
+          "title": "Was auf der Seite steht",
+          "body": "Eine Zeile pro Schalter: der zugehörige Mechanismus, der Schaltername, der aktuelle Wert, woher der Wert stammt (Umgebungsvariable, Konfigurationsdatei oder eingebauter Standard), wie er wirksam wird und wie man zurückrollt."
+        },
+        "s3": {
+          "title": "So nutzen Sie sie",
+          "body": "Suchen Sie nach Mechanismus oder Schaltername. Um eine Funktion zu aktivieren, klicken Sie auf die Schaltfläche zum Kopieren des Aktivierungsbefehls und führen Sie den Befehl in einem Terminal aus. Zu jedem Schalter gehört ein Befehl zum Zurückrollen."
+        },
+        "s4": {
+          "title": "Gut zu wissen",
+          "body": "Diese Seite ist schreibgeschützt und ändert Schalter nicht direkt. Ein Schalter, der als wirkungslos markiert ist, wird derzeit von keinem Code gelesen; eine Änderung bewirkt dann nichts."
+        }
+      },
+      "toolUsage": {
+        "title": "Werkzeugnutzung",
+        "s1": {
+          "title": "Wie die KI EP-Werkzeuge aufruft",
+          "body": "Hier wird gezählt, welche EP-Werkzeuge jeder KI-Assistent aufgerufen hat, wie oft und ob dabei etwas gefunden wurde."
+        },
+        "s2": {
+          "title": "Was auf der Seite steht",
+          "body": "Die Tabelle zur Werkzeugnutzung (alte Werkzeugnamen und die neuen Einstiegspunkte lassen sich getrennt oder zusammengeführt anzeigen), Kanaldetails, die Analyse falscher Wahlen und Einträge zu „leer, dann gewechselt“."
+        },
+        "s3": {
+          "title": "So lesen Sie sie",
+          "body": "Sehen Sie, welche Werkzeuge am meisten genutzt werden und welche oft nichts liefern. „Leer, dann gewechselt“ bedeutet: Der erste Aufruf fand nichts und als Nächstes wurde ein anderes Werkzeug probiert; diese Fälle verdienen Aufmerksamkeit."
+        },
+        "s4": {
+          "title": "Gut zu wissen",
+          "body": "Diese Seite zählt nur; sie greift nicht in die Aufrufe der KI ein. Die Daten stammen vom lokalen Statusdienst."
+        }
+      },
+      "profile": {
+        "title": "Einstellungen der Speicherbank",
+        "s1": {
+          "title": "Alle Einstellungen für diese Speicherbank",
+          "body": "Welches Modell verwendet wird, Schlüssel, was gespeichert wird, wie abgerufen wird, wie gesichert wird: Alles wird auf dieser Seite eingestellt."
+        },
+        "s2": {
+          "title": "Eine Tab-Leiste, je ein Bereich",
+          "body": "Allgemein, Daten, Gedächtnisschutz, Modelle, Anbieter, Host-Integrationen, Szenarien, Backup, Audit-Protokoll und mehr. Klicken Sie auf einen Tab, um diese Gruppe von Einstellungen zu öffnen."
+        },
+        "s3": {
+          "title": "Zwei Stellen, die Sie zuerst besuchen sollten",
+          "body": "Host-Integrationen: Verbinden Sie Claude Code, Codex und andere KI-Assistenten mit EP.\nModelle: Wählen Sie das Modell, das im Hintergrund die Erinnerungen verarbeitet.\nSpeichern Sie Ihre Änderungen; sie gelten ab der nächsten Runde."
+        },
+        "s4": {
+          "title": "Gut zu wissen",
+          "body": "Schlüssel werden nur auf Ihrem eigenen Computer gespeichert. Mit dem Backup können Sie exportieren und wiederherstellen. Das Aktionen-Menü oben rechts enthält Vorgänge für die gesamte Speicherbank; lesen Sie die Beschreibung, bevor Sie einen ausführen."
+        }
+      },
+      "welcome": {
+        "title": "Willkommen",
+        "s1": {
+          "title": "Das ist die EP-Konsole",
+          "body": "Evolving Profile ist das lokale Gedächtnis, das alle Ihre KI-Assistenten gemeinsam nutzen. Diese Konsole zeigt, was es sich gemerkt hat und wie es funktioniert."
+        },
+        "s2": {
+          "title": "Wählen Sie zuerst eine Speicherbank",
+          "body": "Klicken Sie hier, um eine Speicherbank auszuwählen. Sobald eine ausgewählt ist, erscheint links das Menü."
+        },
+        "s3": {
+          "title": "Was das Menü links enthält",
+          "body": "Seiten für Erinnerungen, die Wissensbasis, Abruf, Ablauf, Bewertung, Schalter und mehr. Jede Seite hat eine Aufgabe; das Benutzergedächtnis ist ein guter Einstieg."
+        },
+        "s4": {
+          "title": "Klicken Sie jederzeit erneut auf Anleitung",
+          "body": "Jede Seite hat diese Schaltfläche oben rechts. Klicken Sie darauf, um zu erfahren, was die aktuelle Seite zeigt und wie Sie sie nutzen."
+        }
+      },
+      "login": {
+        "title": "Anmelden",
+        "s1": {
+          "title": "Der Eingang zur EP-Konsole",
+          "body": "Nach der Anmeldung sehen Sie, was EP sich gemerkt hat und was es in jeder Gesprächsrunde getan hat."
+        },
+        "s2": {
+          "title": "Zugangsschlüssel eingeben",
+          "body": "Geben Sie den Zugangsschlüssel ein, der bei der Bereitstellung von EP festgelegt wurde, und klicken Sie auf Anmelden. Der Schlüssel wird nur an Ihren eigenen EP-Dienst gesendet."
+        },
+        "s3": {
+          "title": "Jede Seite im Inneren hat eine Anleitung-Schaltfläche",
+          "body": "Sie befindet sich oben rechts auf jeder Seite. Klicken Sie darauf, um zu erfahren, was die aktuelle Seite zeigt."
+        },
+        "s4": {
+          "title": "Wenn die Anmeldung nicht klappt",
+          "body": "Wird der Schlüssel als ungültig gemeldet, prüfen Sie ihn auf Tippfehler. Ist der Server nicht erreichbar, stellen Sie sicher, dass der EP-Dienst auf Ihrem Computer läuft."
+        }
+      }
+    }
   }
 }

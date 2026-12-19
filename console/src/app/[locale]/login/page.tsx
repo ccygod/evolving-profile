@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Card, CardContent, CardDescription, CardHeader } from "@/components/ui/card";
 import { LanguageSwitcher } from "@/components/language-switcher";
+import { PageGuideButton } from "@/components/page-guide";
 import { sanitizeReturnTo, withBasePath } from "@/lib/base-path";
 import Image from "next/image";
 const BRAND_ALT = "Evolving Profile";
@@ -57,10 +58,11 @@ function LoginForm() {
 
   return (
     <div className="min-h-screen bg-background flex items-center justify-center p-4">
-      <div className="absolute top-4 right-4">
+      <div className="absolute top-4 right-4 flex items-center gap-2">
         <LanguageSwitcher />
+        <PageGuideButton view="login" />
       </div>
-      <Card className="w-full max-w-md">
+      <Card className="w-full max-w-md" data-guide="login-card">
         <CardHeader className="text-center">
           <Image
             src={withBasePath("/logo.png")}

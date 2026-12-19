@@ -2331,5 +2331,263 @@
         "deliveries": "No se pudieron obtener las entregas del webhook"
       }
     }
+  },
+  "pageGuide": {
+    "button": "Guía",
+    "buttonTitle": "Recorrido guiado: qué es esta página y cómo usarla",
+    "prev": "Atrás",
+    "next": "Siguiente",
+    "done": "Entendido",
+    "close": "Cerrar guía",
+    "progress": "{current} / {total}",
+    "views": {
+      "data": {
+        "title": "Memoria del usuario",
+        "s1": {
+          "title": "Lo que EP ha recordado",
+          "body": "Aquí está todo lo que EP ha aprendido de tus conversaciones con tus asistentes de AI. Empieza por esta página cuando quieras saber qué recuerda realmente sobre ti."
+        },
+        "s2": {
+          "title": "Secciones por categoría",
+          "body": "Hechos: información objetiva sobre ti y tus proyectos.\nExperiencias: cosas que ocurrieron.\nEntidades: personas, proyectos y herramientas, y cómo se relacionan.\nPreferencias: cómo quieres que trabaje la AI.\nTambién hay secciones para cadenas de sustitución, modelos mentales y resúmenes de escenarios. Usa estas pestañas para cambiar."
+        },
+        "s3": {
+          "title": "Buscar y corregir",
+          "body": "Busca y filtra para acotar, y abre cualquier elemento para ver las palabras originales de las que salió. Edita lo que esté mal; invalida lo que ya no deba usarse y dejará de entregarse a la AI."
+        },
+        "s4": {
+          "title": "Dos cosas que conviene saber",
+          "body": "Un registro reemplazado por una afirmación más reciente no se borra: se marca como reemplazado, así el historial sigue disponible. Todo se guarda en tu propio ordenador."
+        }
+      },
+      "agentMemory": {
+        "title": "Memoria del agente",
+        "s1": {
+          "title": "La experiencia de trabajo de la propia AI",
+          "body": "Esta página no trata de ti. Registra cómo trabajó la AI: dónde falló, cómo se arregló el problema y si la solución se verificó. Así otro asistente puede evitar la misma trampa."
+        },
+        "s2": {
+          "title": "Qué hay en la página",
+          "body": "Resumen de procesos, trayectorias originales, eventos de fallo, patrones de reparación, observaciones de capacidad, estrategias de proceso reutilizables, y migración y revalidación. De arriba abajo, sigue una experiencia desde que ocurre hasta que puede reutilizarse."
+        },
+        "s3": {
+          "title": "Cómo usarla",
+          "body": "Abre un evento de fallo para seguirlo hasta la reparación y la evidencia de verificación. Los elementos marcados como candidatos aún no se han verificado por segunda vez."
+        },
+        "s4": {
+          "title": "Conviene saber",
+          "body": "Que una AI diga «arreglado» no cuenta como verificación. Solo la experiencia respaldada por evidencia se promueve a estrategia reutilizable."
+        }
+      },
+      "knowledge": {
+        "title": "Base de conocimiento",
+        "s1": {
+          "title": "Aquí viven los métodos y el conocimiento del dominio",
+          "body": "La memoria del usuario trata de ti como persona. La base de conocimiento guarda conocimiento estructurado: métodos, material de un dominio y reglas de trabajo. Ambas se almacenan por separado."
+        },
+        "s2": {
+          "title": "Qué hay en la página",
+          "body": "Montajes: qué bases de conocimiento están conectadas.\nMás consultado: lo que la AI buscó recientemente.\nBuscado y no encontrado: lo que vale la pena añadir.\nTambién hay sugerencias de revisión, comprobaciones de estado, copias de seguridad y el registro de auditoría."
+        },
+        "s3": {
+          "title": "Primeros pasos",
+          "body": "Si aún no hay ninguna base de conocimiento conectada, sigue los tres pasos que se muestran en la página. Después, la AI la consulta antes de trabajar y envía revisiones cuando aprende algo nuevo."
+        },
+        "s4": {
+          "title": "No necesitas aprobar nada",
+          "body": "Las revisiones entran en vigor automáticamente cuando superan las comprobaciones de seguridad. No tienes que aprobarlas una a una; si no estás de acuerdo, deshaz un cambio con un clic en «Revisar y deshacer»."
+        }
+      },
+      "recall": {
+        "title": "Analizador de recuperación",
+        "s1": {
+          "title": "Prueba una recuperación tú mismo",
+          "body": "Escribe una frase y mira qué memorias encuentra EP para ella. Usa esta página para comprobar si algo realmente se puede encontrar."
+        },
+        "s2": {
+          "title": "Qué hay en la página",
+          "body": "Arriba, el cuadro de consulta y una descripción de la ruta de recuperación actual; debajo, los candidatos encontrados, de qué vía de recuperación vino cada uno y su puntuación."
+        },
+        "s3": {
+          "title": "Cómo usarla",
+          "body": "Pregunta con las frases cortas que usas normalmente. Fíjate en qué posición queda el elemento correcto. Si no aparece, reformula la frase y compara los dos resultados."
+        },
+        "s4": {
+          "title": "Conviene saber",
+          "body": "Es una herramienta de depuración y muestra candidatos. En una conversación real, la AI sigue decidiendo cuáles usar, así que un candidato no es lo mismo que algo que se usó."
+        }
+      },
+      "documents": {
+        "title": "Documentos",
+        "s1": {
+          "title": "Los documentos son el origen de las memorias",
+          "body": "Cada conversación y cada archivo importado se guarda como un documento. Las memorias se extraen de estos documentos."
+        },
+        "s2": {
+          "title": "Qué hay en la página",
+          "body": "La lista de documentos, con búsqueda y filtros por etiqueta. Abre un documento para ver el texto original y los fragmentos en que se dividió."
+        },
+        "s3": {
+          "title": "Cómo usarla",
+          "body": "Para comprobar si una memoria es correcta, vuelve aquí y lee las palabras originales. Para añadir material, usa la función de añadir de la barra superior."
+        },
+        "s4": {
+          "title": "Conviene saber",
+          "body": "Los documentos son la evidencia detrás de cada memoria. Piénsalo antes de borrar uno: las memorias extraídas de él pierden su fuente."
+        }
+      },
+      "flow": {
+        "title": "Flujo",
+        "s1": {
+          "title": "Mira qué hizo EP en cada turno",
+          "body": "Desde que envías un mensaje, pasando por la recuperación, hasta lo que se entregó a la AI y su respuesta, cada paso deja un registro. Usa esta página para ver qué recibió realmente la AI en un turno."
+        },
+        "s2": {
+          "title": "Dos secciones",
+          "body": "Flujo: un mapa general y un registro detallado de cada turno.\nMotor de calidad: observaciones sobre la calidad de escritura, recuperación y entrega.\nCambia entre ellas aquí."
+        },
+        "s3": {
+          "title": "Cómo usarla",
+          "body": "Cada nodo del mapa general se puede abrir para ver sus datos. Elige un turno abajo para ver qué se entregó en ese turno y qué leyó realmente la AI."
+        },
+        "s4": {
+          "title": "Conviene saber",
+          "body": "Esta página es de solo lectura y no cambia nada. Un candidato no es lo mismo que algo entregado, y algo devuelto no es lo mismo que algo que la AI usó. Sigue las etiquetas de la página."
+        }
+      },
+      "evaluation": {
+        "title": "Evaluación",
+        "s1": {
+          "title": "El examen que EP se pone a sí mismo",
+          "body": "Después de cada cambio, EP vuelve a responder el mismo conjunto de preguntas. Si un cambio fue bueno lo deciden los resultados de aquí."
+        },
+        "s2": {
+          "title": "Qué hay en la página",
+          "body": "La última ejecución completa, la tendencia de cada grupo de preguntas, comparaciones con la ejecución anterior y con la línea base, preguntas ancla que fallaron y el avance hacia el umbral de muestras de cada función."
+        },
+        "s3": {
+          "title": "Cómo leerla",
+          "body": "Mira la tendencia, no una sola ejecución. Las preguntas ancla deben pasar todas. El panel de umbral de muestras indica cuántos datos más necesita cada función para poder activarse."
+        },
+        "s4": {
+          "title": "Conviene saber",
+          "body": "Las preguntas trampa y las preguntas fuera del banco comprueban que el sistema no se invente cosas, así que son indicadores inversos. Las ejecuciones que cubrieron solo unas pocas preguntas están ocultas por defecto."
+        }
+      },
+      "evolution": {
+        "title": "Evolución y restricciones",
+        "s1": {
+          "title": "Todo mecanismo que decide por el modelo se registra aquí",
+          "body": "Filtros, ordenación, compuertas, reglas del prompt: cualquier cosa que decida por el modelo o lo restrinja debe registrarse aquí, junto con la debilidad del modelo que compensa."
+        },
+        "s2": {
+          "title": "Qué hay en la página",
+          "body": "El registro de mecanismos, filtrable por categoría: debilidad del modelo, invariante de seguridad, límite de recursos, contrato de datos, función del producto. También lista los mecanismos a punto de caducar o que se sugiere pasar a inactivos."
+        },
+        "s3": {
+          "title": "Cómo usarla",
+          "body": "Filtra por categoría y revisa la última revalidación de cada mecanismo y su evidencia. Tras pasar a un modelo más potente, vuelve para ver qué mecanismos se sugiere dejar inactivos."
+        },
+        "s4": {
+          "title": "Conviene saber",
+          "body": "Una sugerencia de inactividad es solo una lista; nada se desactiva automáticamente. Los invariantes de seguridad se mantienen a largo plazo."
+        }
+      },
+      "switches": {
+        "title": "Interruptores y mecanismos",
+        "s1": {
+          "title": "Si cada función está activada o desactivada",
+          "body": "Esta página lista todos los interruptores de funciones: su valor actual, quién lo estableció, cómo cambiarlo y cómo volver atrás."
+        },
+        "s2": {
+          "title": "Qué hay en la página",
+          "body": "Una fila por interruptor: el mecanismo al que pertenece, el nombre del interruptor, el valor actual, de dónde viene ese valor (variable de entorno, archivo de configuración o valor predeterminado), cómo se aplica y cómo revertirlo."
+        },
+        "s3": {
+          "title": "Cómo usarla",
+          "body": "Busca por mecanismo o por nombre de interruptor. Para activar una función, pulsa el botón de copiar el comando de activación y ejecútalo en una terminal. Cada interruptor incluye un comando para revertirlo."
+        },
+        "s4": {
+          "title": "Conviene saber",
+          "body": "Esta página es de solo lectura y no cambia los interruptores directamente. Un interruptor marcado como sin efecto no lo lee ningún código por ahora, así que cambiarlo no hace nada."
+        }
+      },
+      "toolUsage": {
+        "title": "Uso de herramientas",
+        "s1": {
+          "title": "Cómo la AI llama a las herramientas de EP",
+          "body": "Aquí se cuenta qué herramientas de EP llamó cada asistente de AI, con qué frecuencia y si encontró algo."
+        },
+        "s2": {
+          "title": "Qué hay en la página",
+          "body": "La tabla de uso de herramientas (los nombres de herramientas antiguos y los nuevos puntos de entrada pueden mostrarse por separado o combinados), detalles por canal, análisis de elecciones erróneas y registros de «vacío, luego cambio»."
+        },
+        "s3": {
+          "title": "Cómo leerla",
+          "body": "Mira qué herramientas se usan más y cuáles suelen devolver vacío. «Vacío, luego cambio» significa que la primera llamada no encontró nada y se probó otra herramienta; esos casos merecen atención."
+        },
+        "s4": {
+          "title": "Conviene saber",
+          "body": "Esta página solo cuenta; no interfiere en lo que llama la AI. Los datos vienen del servicio de estado local."
+        }
+      },
+      "profile": {
+        "title": "Ajustes del banco de memoria",
+        "s1": {
+          "title": "Todos los ajustes de este banco de memoria",
+          "body": "Qué modelo usar, las claves, qué recordar, cómo recuperar, cómo hacer copias de seguridad: todo se configura en esta página."
+        },
+        "s2": {
+          "title": "Una fila de pestañas, una por área",
+          "body": "General, datos, defensa de la memoria, modelos, proveedores, integraciones con hosts, escenarios, copia de seguridad, registro de auditoría y más. Haz clic en una pestaña para abrir ese grupo de ajustes."
+        },
+        "s3": {
+          "title": "Dos lugares para visitar primero",
+          "body": "Integraciones con hosts: conecta Claude Code, Codex y otros asistentes de AI a EP.\nModelos: elige el modelo que procesa las memorias en segundo plano.\nGuarda tus cambios; se aplican desde el siguiente turno."
+        },
+        "s4": {
+          "title": "Conviene saber",
+          "body": "Las claves se guardan solo en tu propio ordenador. La copia de seguridad te permite exportar y restaurar. El menú Acciones, arriba a la derecha, contiene operaciones sobre todo el banco de memoria; lee la descripción antes de ejecutar una."
+        }
+      },
+      "welcome": {
+        "title": "Te damos la bienvenida",
+        "s1": {
+          "title": "Esta es la consola de EP",
+          "body": "Evolving Profile es la memoria local que comparten todos tus asistentes de AI. Esta consola muestra lo que ha recordado y cómo funciona."
+        },
+        "s2": {
+          "title": "Elige primero un banco de memoria",
+          "body": "Haz clic aquí para elegir un banco de memoria. Cuando haya uno seleccionado, aparecerá el menú a la izquierda."
+        },
+        "s3": {
+          "title": "Qué contiene el menú de la izquierda",
+          "body": "Páginas de memorias, base de conocimiento, recuperación, flujo, evaluación, interruptores y más. Cada página tiene una función; Memoria del usuario es un buen punto de partida."
+        },
+        "s4": {
+          "title": "Pulsa Guía de nuevo cuando quieras",
+          "body": "Todas las páginas tienen este botón arriba a la derecha. Púlsalo para ver una explicación de la página en la que estás y cómo usarla."
+        }
+      },
+      "login": {
+        "title": "Iniciar sesión",
+        "s1": {
+          "title": "La entrada a la consola de EP",
+          "body": "Después de iniciar sesión podrás ver qué ha recordado EP y qué hizo en cada turno de conversación."
+        },
+        "s2": {
+          "title": "Introduce la clave de acceso",
+          "body": "Escribe la clave de acceso que se estableció al desplegar EP y pulsa Iniciar sesión. La clave solo se envía a tu propio servicio de EP."
+        },
+        "s3": {
+          "title": "Cada página interior tiene un botón Guía",
+          "body": "Está arriba a la derecha en todas las páginas. Púlsalo para ver una explicación de la página en la que estás."
+        },
+        "s4": {
+          "title": "Si no puedes iniciar sesión",
+          "body": "Si te dice que la clave no es válida, comprueba que no tenga errores de escritura. Si no se puede conectar con el servidor, asegúrate de que el servicio de EP se esté ejecutando en tu ordenador."
+        }
+      }
+    }
   }
 }

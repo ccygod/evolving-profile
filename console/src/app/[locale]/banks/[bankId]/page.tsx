@@ -235,7 +235,7 @@ export default function BankPage() {
         <Sidebar currentTab={view} onTabChange={handleTabChange} />
 
         <main className="min-w-0 flex-1 overflow-x-hidden overflow-y-auto">
-          <div className="p-3 sm:p-6">
+          <div className="p-3 sm:p-6" data-guide="page-main">
             {view === "profile" && <p className="mb-4 rounded-md border bg-muted/30 px-3 py-2 text-xs text-muted-foreground">{tBankScope("notice")}</p>}
             {/* Bank Configuration Tab */}
             {view === "profile" && (
@@ -358,7 +358,7 @@ export default function BankPage() {
                 </div>
 
                 {/* Sub-tabs */}
-                <div className="mb-6 overflow-x-auto border-b border-border [scrollbar-width:thin]">
+                <div data-guide="page-tabs" className="mb-6 overflow-x-auto border-b border-border [scrollbar-width:thin]">
                   <div className="flex min-w-max gap-1">
                     <button
                       onClick={() => handleBankConfigTabChange("general")}
@@ -594,7 +594,7 @@ export default function BankPage() {
                 <p className="text-muted-foreground mb-6">{t("memoriesDescription")}</p>
 
                 <div className="mb-5">
-                  <div className="inline-flex flex-wrap items-center gap-1 rounded-xl bg-muted/80 p-1 border border-border/70">
+                  <div data-guide="page-tabs" className="inline-flex flex-wrap items-center gap-1 rounded-xl bg-muted/80 p-1 border border-border/70">
                     <button
                       onClick={() => handleDataSubTabChange("world")}
                       className={`whitespace-nowrap rounded-lg px-3.5 py-1.5 text-sm font-medium transition-all ${
@@ -720,7 +720,7 @@ export default function BankPage() {
 
             {view === "flow" && (
               <div className="space-y-4">
-                <nav className="inline-flex gap-1 rounded-xl border bg-card p-1" aria-label={inlineUiText("链路分区")}>
+                <nav data-guide="page-tabs" className="inline-flex gap-1 rounded-xl border bg-card p-1" aria-label={inlineUiText("链路分区")}>
                   {(["flow", "quality"] as const).map((key) => (
                     <button key={key} type="button" data-testid={`flow-tab-${key}`}
                       onClick={() => bankId && router.replace(bankRoute(bankId, key === "quality" ? "?view=flow&tab=quality" : "?view=flow"))}
