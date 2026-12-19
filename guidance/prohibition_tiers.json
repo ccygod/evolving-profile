@@ -1,0 +1,85 @@
+{
+  "schema": "ep.prohibition-tiers.v1",
+  "_doc": "禁令分档（WP-803）的集中词表。只在 preference_governance.json 的 switches.prohibition_tiers 打开时生效。判档与本轮动作识别都只用这里的规则，不调模型。新增一类动作：在 action_tags 里加一项（label、可选 domains/media 映射、keywords），再在 guidance/test_prohibition_tiers.py 补一条用例即可；改完跑 guidance/prohibition_tiers_preview.py 看真实偏好的判档变化。",
+  "global_cap": 8,
+  "_global_cap_doc": "全局红线常驻上限。超出时按最近确认时间（governance.last_confirmed_at）从新到旧取；“忘掉某事”类不占名额、也不截断。",
+  "global_dimensions": ["epistemics", "mode_switch_redlines"],
+  "_global_dimensions_doc": "条目已存的维度（governance.dimension）属于这些、且没有任何动作标签、作用域是全局时，按结构化字段判为全局红线。",
+  "non_global_scope_levels": ["task_local", "task", "project_scoped", "project"],
+  "_non_global_scope_levels_doc": "scope_level 属于这些、或绑着具体项目的禁令，一律不进全局红线（有动作标签按动作边界，没有则记为拿不准）。",
+  "global_markers": [
+    "如实", "实话", "真实", "说完成", "声称完成", "没验证", "未验证", "没有验证", "未经验证", "验证过", "编造", "捏造", "伪造", "虚构", "瞎编", "臆测",
+    "绕过", "安全限制", "安全检查", "权限", "越权", "擅自", "中文", "语言", "汇报", "隐瞒", "误导",
+    "honest", "truthful", "fabricat*", "made up", "make up", "bypass", "circumvent", "safety", "permission", "language", "verify", "verified", "mislead"
+  ],
+  "_global_markers_doc": "兜底关键词：与具体产物或动作无关、任何任务都适用的红线措辞（如实汇报、没验证不许说完成、不得绕过安全限制、语言要求）。只在条目没有任何动作标签时才看；命中即判全局红线，并标 keyword_fallback 便于复核。",
+  "action_tags": {
+    "document_layout": {
+      "label": "文档排版与格式",
+      "domains": ["documents_layout"],
+      "media": ["docx", "pdf"],
+      "keywords": ["排版", "版式", "格式", "字体", "字号", "行距", "段落", "缩进", "加粗", "斜体", "下划线", "页眉", "页脚", "页码", "目录", "标题层级", "表格", "表头", "公文", "文档", "word", "docx", "pdf", "layout", "typeset", "formatting", "font"]
+    },
+    "presentation": {
+      "label": "演示文稿",
+      "domains": ["presentations"],
+      "media": ["pptx"],
+      "keywords": ["ppt", "pptx", "幻灯片", "演示文稿", "投屏", "slide*", "deck", "keynote"]
+    },
+    "bid_proposal": {
+      "label": "标书与方案",
+      "domains": ["bids_proposals"],
+      "media": [],
+      "keywords": ["标书", "投标", "招标", "申报书", "技术方案", "实施方案", "建设方案", "方案书", "可研", "项目书", "proposal", "tender", "bid"]
+    },
+    "spreadsheet_data": {
+      "label": "表格与数据分析",
+      "domains": ["data_analysis"],
+      "media": ["xlsx"],
+      "keywords": ["excel", "xlsx", "电子表格", "数据表", "透视表", "图表", "报表", "spreadsheet", "chart*"]
+    },
+    "image_generation": {
+      "label": "图片生成与处理",
+      "domains": [],
+      "media": ["image"],
+      "keywords": ["生图", "出图", "画图", "画一张", "图片", "配图", "海报", "插画", "提示词出图", "comfyui", "image generation", "generate an image", "poster", "illustration"]
+    },
+    "video_production": {
+      "label": "视频与音频制作",
+      "domains": ["media_production"],
+      "media": ["video"],
+      "keywords": ["视频", "字幕", "剪辑", "配音", "音频", "片头", "video", "subtitle*", "caption*", "voiceover"]
+    },
+    "code_change": {
+      "label": "写代码与改系统",
+      "domains": ["coding_systems"],
+      "media": ["code"],
+      "keywords": ["代码", "编码", "编程", "脚本", "函数", "接口", "调试", "bug", "报错", "单元测试", "跑测试", "重构", "仓库", "code", "script*", "function", "debug", "refactor", "unit test"]
+    },
+    "commit_release": {
+      "label": "代码提交与发布",
+      "domains": [],
+      "media": [],
+      "keywords": ["提交代码", "代码提交", "提交改动", "提交到仓库", "提交并推送", "git", "commit*", "push", "推送", "发版", "发布", "releas*", "合并", "merg*", "pull request", "上线", "部署", "deploy*", "打tag", "打 tag"]
+    },
+    "memory_system": {
+      "label": "记忆与知识库系统",
+      "domains": ["memory_system"],
+      "media": [],
+      "keywords": ["记忆系统", "记忆库", "知识库", "召回", "注入", "偏好库", "memory system", "recall", "knowledge base"]
+    },
+    "expense_claim": {
+      "label": "报销与票据",
+      "domains": [],
+      "media": [],
+      "keywords": ["报销", "报账", "发票", "单据", "票据", "小票", "付款截图", "费用", "expense", "invoice*", "receipt*", "reimburs*"]
+    },
+    "outbound_message": {
+      "label": "对外发送消息与邮件",
+      "domains": [],
+      "media": ["message"],
+      "keywords": ["发消息", "发邮件", "邮件", "微信", "飞书", "群里", "发给客户", "email", "slack", "send a message"]
+    }
+  },
+  "_action_tags_doc": "每类动作：domains/media 把条目已存的作用域（governance.scope 与 scope）映射到本标签（结构化判定）；keywords 同时用于条目兜底判档（正文+适用条件）和本轮动作识别（当前消息、目标、任务状态里的当前目标）。中文词按子串匹配；英文词不区分大小写、按整词匹配（code 不会命中 codex），词尾带 * 表示前缀匹配（commit* 命中 commits、committed）。"
+}

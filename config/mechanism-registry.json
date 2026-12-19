@@ -1306,6 +1306,43 @@
       "origin": "PRD 工作流 F（M3 偏好治理）"
     },
     {
+      "last_verified": "2026-12-18",
+      "verified_basis": "WP-803 新增（单元测试 guidance/test_prohibition_tiers.py）",
+      "id": "pref_prohibition_tiers",
+      "name": "读取侧：禁令分档（全局红线常驻、动作边界按动作带出）",
+      "category": "偏好治理",
+      "locations": [
+        {
+          "file": "guidance/prohibition_tiers.py",
+          "symbol": "select_prohibitions"
+        },
+        {
+          "file": "guidance/prohibition_tiers.json",
+          "symbol": "action_tags"
+        },
+        {
+          "file": "guidance/recall_first.py",
+          "symbol": "select"
+        }
+      ],
+      "does": "用户禁令按确定性规则分两档：全局红线（与具体动作无关，上限 8 条，超出按最近确认时间取）每轮常驻；动作边界类（排版、生图、提交发布、报销等）只在本轮请求命中对应动作标签时整批带出；拿不准的归动作边界类。打开时取代 pref_hard_predicates_always 的“全部禁令每轮都给”。会改变读取结果，默认关。",
+      "compensates": "全部禁令每轮常驻时无关规矩（多为文档排版）挤占上下文、拉低推理；只靠相关度筛选又可能漏掉红线",
+      "kind": "safety_invariant",
+      "judgement": "替模型做判断",
+      "switch": {
+        "type": "config",
+        "file": "guidance/preference_governance.json",
+        "key": "switches.prohibition_tiers",
+        "off": "保持 false（默认）",
+        "aliases": [
+          "EP_PREF_PROHIBITION_TIERS"
+        ]
+      },
+      "default_on_tiers": [],
+      "tier_note": "判档部分与宿主模型无关；宿主模型能在上下文里稳定执行全部禁令且不受无关规矩干扰（有它/没它对照无差异）时，可改回全部按相关度给并下线本机制",
+      "origin": "7.0 后调研 R2 第 6 条（注入分三档）；EP-7.0.0 达成情况 F7"
+    },
+    {
       "last_verified": "2026-12-17",
       "verified_basis": "M5 并入后补登（确认位置与开关存在）",
       "id": "pref_assistant_compensation_filter",

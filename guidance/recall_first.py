@@ -423,7 +423,19 @@ def select(repo,request,char_budget=None):
         by_id={unit['id']:unit for unit in active_units}
         for item in result['included']:
             if item['id'] in by_id:item['governance']=_view(by_id[item['id']])
-    if _gov_switch('hard_predicates_always',_gov):
+    if _gov_switch('prohibition_tiers',_gov):
+        # 禁令分档（WP-803）：全局红线每轮常驻、动作边界类只在本轮命中对应动作时整批带出。
+        # 打开时取代下面 hard_predicates_always 的“全部禁令每轮都给”；关着时本分支不执行，结果逐字节不变。
+        from prohibition_tiers import select_prohibitions
+        _bans=[u for u in active_units if _view(u).get('kind')=='hard_predicate'
+               and (u.get('preference_audit') or {}).get('state') in {'approved','restricted'}]
+        _chosen,_tier_meta=select_prohibitions(_bans,_view,task)
+        result['hard_predicates']=[{'id':u['id'],'revision':u['revision'],'governance':_view(u),
+                                    'guidance_role':'user_hard_predicate','may_override_current_prompt':False,
+                                    'prohibition_tier':{k:c[k] for k in ('tier','action_tags','matched_actions','basis','keyword_fallback')}}
+                                   for u,c in _chosen]
+        result['prohibition_tiers']=_tier_meta
+    elif _gov_switch('hard_predicates_always',_gov):
         # 硬谓词：用户明确的禁令与“忘掉某事”，不参与相关度筛选，任何时候都给（只受审计状态与宿主可见性约束）。
         result['hard_predicates']=[{'id':u['id'],'revision':u['revision'],'governance':_view(u),
                                     'guidance_role':'user_hard_predicate','may_override_current_prompt':False}

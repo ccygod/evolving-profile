@@ -332,7 +332,9 @@ def _hard_predicate_lines(result: dict, host: str | None) -> list[str]:
                 continue
         except Exception:  # noqa: BLE001
             pass
-        lines.append(governance_line(str(row.get('id') or ''), gov, '硬约束', fallback_text=str(row.get('text') or '')))
+        tier = row.get('prohibition_tier') if isinstance(row.get('prohibition_tier'), dict) else {}
+        kind = '硬约束（动作边界）' if tier.get('tier') == 'action_bound' else '硬约束'
+        lines.append(governance_line(str(row.get('id') or ''), gov, kind, fallback_text=str(row.get('text') or '')))
     return lines
 
 
@@ -370,7 +372,14 @@ def render_entry(result: dict, prompt: str = "", *, max_chars=None, include_inst
     repeated, pointers, hidden = [], [], []
     hard_lines = _hard_predicate_lines(result, host) if result.get('hard_predicates') else []
     if hard_lines:
-        hard_block = '用户明确的硬约束（不经相关度筛选，每轮都给）：\n' + '\n'.join(hard_lines) + '\n'
+        tiers = result.get('prohibition_tiers') if isinstance(result.get('prohibition_tiers'), dict) else None
+        if tiers is not None:
+            # 禁令分档（WP-803）开着：全局红线每轮都给，动作边界类只在本轮命中对应动作时带出
+            actions = '、'.join(str(v) for v in tiers.get('turn_action_labels') or [])
+            head = '用户明确的硬约束（全局红线每轮都给' + ('；按本轮动作“' + actions + '”带出相关禁令' if actions else '') + '）：\n'
+        else:
+            head = '用户明确的硬约束（不经相关度筛选，每轮都给）：\n'
+        hard_block = head + '\n'.join(hard_lines) + '\n'
         used += len(hard_block)
     else:
         hard_block = ''
@@ -440,6 +449,9 @@ def render_entry(result: dict, prompt: str = "", *, max_chars=None, include_inst
         extra['hidden_other_host'] = hidden
     if hard_lines:
         extra['hard_predicates'] = [str(row.get('id') or '') for row in result.get('hard_predicates') or [] if isinstance(row, dict)]
+        if isinstance(result.get('prohibition_tiers'), dict):
+            extra['prohibition_tiers'] = {k: result['prohibition_tiers'].get(k) for k in
+                                          ('turn_actions', 'global', 'global_truncated', 'action_bound_carried')}
     return value, {'stable_profile':stable,'included':included,'preference_candidates':included,**extra,
         'model_sections':models,'deferred':deferred,'coverage':coverage,'already_delivered_this_session':repeated,
         'budget':dict(result.get('budget') or {}),'next_cursor':result.get('next_cursor')}

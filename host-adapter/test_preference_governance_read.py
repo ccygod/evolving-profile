@@ -58,6 +58,21 @@ class RenderTests(unittest.TestCase):
         self.assertEqual(meta['hidden_other_host'], ['p-2'])
         self.assertEqual(meta['hard_predicates'], ['h-1'])
 
+    def test_prohibition_tiers_header_and_action_label(self):
+        result = {'included': [], 'hard_predicates': [
+            {'id': 'red-1', 'governance': gov(kind='hard_predicate', statement='没验证不许说完成', applies_when=[], exceptions=[]),
+             'prohibition_tier': {'tier': 'global'}},
+            {'id': 'lay-1', 'governance': gov(kind='hard_predicate', statement='表格标题不要加粗', applies_when=[], exceptions=[]),
+             'prohibition_tier': {'tier': 'action_bound', 'matched_actions': ['document_layout']}}],
+            'prohibition_tiers': {'turn_actions': ['document_layout'], 'turn_action_labels': ['文档排版与格式'],
+                                  'global': ['red-1'], 'global_truncated': [], 'action_bound_carried': ['lay-1']}}
+        text, meta = ge.render_entry(result, '帮我把这份报告排版一下', include_instruction=False, relevance=True, host='claude-desktop')
+        self.assertIn('用户明确的硬约束（全局红线每轮都给；按本轮动作“文档排版与格式”带出相关禁令）：', text)
+        self.assertIn('- 硬约束 red-1：没验证不许说完成', text)
+        self.assertIn('- 硬约束（动作边界） lay-1：表格标题不要加粗', text)
+        self.assertEqual(meta['prohibition_tiers']['action_bound_carried'], ['lay-1'])
+        self.assertNotIn('不经相关度筛选', text)
+
     def test_relevant_governed_preference_uses_compact_form(self):
         result = {'included': [{'id': 'p-1', 'text': '原文很长', 'scope': {'domains': []}, 'governance': gov()}]}
         text, meta = ge.render_entry(result, '把 Word 文档的排版和字号统一一下', include_instruction=False, relevance=True,
