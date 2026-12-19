@@ -336,6 +336,19 @@ def _note(reason: str, text: str, **extra) -> dict:
     return {"state": reason, "text": text, **extra}
 
 
+def judge_gate(kp, cfg: dict, now: _dt.datetime | None = None) -> dict:
+    """J7 裁判体检门禁（flywheel.judge_checkup_gate，默认关）：体检失守或过期时自动复盘暂停产生新的自动生效。
+    关着时直接返回 {"active": False}，不读任何文件。任何异常按“不拦”处理（门禁故障不能卡住复盘，也不会放大成停摆）。"""
+    flags = (cfg or {}).get("flywheel") or {}
+    if not flags.get("judge_checkup_gate"):
+        return {"active": False}
+    try:
+        from . import judge_checkup as jc
+        return jc.gate(kp.STATE_ROOT, cfg, now=now)
+    except Exception as error:  # noqa: BLE001
+        return {"active": False, "error": type(error).__name__}
+
+
 def due(kp, a: dict | None = None, now: _dt.datetime | None = None, friction: dict | None = None) -> dict:
     """现在该不该自动复盘。返回 {due, state, text, ...}；text 是给控制台看的一句话。"""
     cfg = kp.load_config()
@@ -345,6 +358,10 @@ def due(kp, a: dict | None = None, now: _dt.datetime | None = None, friction: di
         return {"due": False, **_note("disabled", "自动复盘已关闭（知识平面配置 auto_reflect.enabled）。")}
     if not ((cfg.get("write") or {}).get("auto_accept", True)):
         return {"due": False, **_note("auto_accept_off", "提案自动生效已关闭（write.auto_accept），自动复盘随之暂停。")}
+    jg = judge_gate(kp, cfg, now)
+    if jg.get("active"):
+        return {"due": False, **_note("judge_checkup", jg.get("text") or "裁判体检无效，自动复盘暂停。",
+                                      checkup=(jg.get("status") or {}).get("reason"))}
     if not cfg.get("mounts"):
         return {"due": False, **_note("no_mount", "还没有挂载主库。")}
     lk = lock_info(kp, a, now)
@@ -384,6 +401,9 @@ def due(kp, a: dict | None = None, now: _dt.datetime | None = None, friction: di
     return {"due": True, "state": "due", "text": f"已达门槛（{friction.get('count')} 条），正在启动自动复盘。", "fingerprint": fp}
 
 
+retest_spawn = None  # 测试可替换：门禁触发的裁判重测怎么起进程（None = judge_checkup 的默认子进程）
+
+
 def _spawn_default(kp, trigger: str) -> None:
     script = Path(__file__).resolve().parents[1] / "kb-auto-reflect.py"
     log = _p(kp, LOG_FILE)
@@ -414,6 +434,13 @@ def maybe_trigger(kp, trigger: str = "auto", spawn: Callable[[Any, str], None] |
         state["spawned_at"] = _iso(now)
     save_state(kp, state)
     if not d["due"]:
+        if d["state"] == "judge_checkup":
+            # 门禁生效：自动安排一次裁判重测（限频，起子进程，不阻塞）；恢复有效后下一次检查自动继续复盘
+            try:
+                from . import judge_checkup as jc
+                jc.request_retest(kp.STATE_ROOT, cfg, now=now, spawn=retest_spawn)
+            except Exception:  # noqa: BLE001
+                pass
         return {"triggered": False, "state": d["state"]}
     (spawn or _spawn_default)(kp, trigger)
     kp.audit("write", "auto_reflect_spawn", host=trigger, fingerprint=d.get("fingerprint"))
@@ -1130,6 +1157,9 @@ def run(kp, trigger: str = "manual", dry_run: bool = False, force: bool = False,
     if not a.get("enabled", True) and not dry_run:
         return {**run_rec, "status": "skipped", "reason": "disabled"}
     if not dry_run:
+        jg = judge_gate(kp, cfg, now)
+        if jg.get("active"):  # 人主动 force 也不越过：门禁管的是“新的自动生效”，dry_run 照常可看草稿
+            return {**run_rec, "status": "skipped", "reason": "judge_checkup", "text": jg.get("text")}
         if not force:
             d = due(kp, a, now)
             if not d["due"] and d["state"] not in ("starting",):

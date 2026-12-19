@@ -207,9 +207,12 @@ def effective_expiry(entry: dict | None, sunset_days: int = 90) -> "_dt.datetime
     return base + _dt.timedelta(days=sunset_days) if base else None
 
 
-def sunset_report(ledger: dict, live_ids: list[str], cfg: dict | None = None, now: "_dt.datetime | None" = None) -> dict:
+def sunset_report(ledger: dict, live_ids: list[str], cfg: dict | None = None, now: "_dt.datetime | None" = None,
+                  rule_texts: dict | None = None) -> dict:
     """model_workaround 类到期未续验的清单（休眠建议）。只出清单；
     auto_dormant_enabled 打开时另给出“应写回台账的新状态”（本函数仍不写文件，由调用方走 ledger_label）。
+    自动休眠只对拐杖类（class=crutch，见 mechanism_class）生效：承重墙与保险丝豁免，列进 exempt，不写休眠。
+    类别取台账的 class 字段，没有就按条目正文（rule_texts，可省略）确定性初判。
     domain_invariant 不随模型变，不日落；机制级日落由别处负责，字段名与本函数一致。"""
     f = fcfg(cfg)
     now = now or now_local()
@@ -233,7 +236,14 @@ def sunset_report(ledger: dict, live_ids: list[str], cfg: dict | None = None, no
     out = {"sunset_days": int(f["sunset_days"]), "due": due, "upcoming": upcoming, "dormant": already,
            "suggestion": [r["rule"] for r in due if r["status"] == "active"], "auto_dormant": bool(f["auto_dormant_enabled"])}
     if f["auto_dormant_enabled"]:
-        out["ledger_updates"] = {r["rule"]: {F_STATUS: "dormant"} for r in due}
+        try:
+            from .mechanism_class import rule_class
+        except ImportError:
+            from mechanism_class import rule_class  # type: ignore
+        texts = rule_texts or {}
+        cls = {r["rule"]: rule_class(ledger.get(r["rule"]), texts.get(r["rule"], ""), r["rule"]) for r in due}
+        out["exempt"] = [{"rule": r["rule"], "class": cls[r["rule"]]} for r in due if cls[r["rule"]] != "crutch"]
+        out["ledger_updates"] = {r["rule"]: {F_STATUS: "dormant"} for r in due if cls[r["rule"]] == "crutch"}
     else:
         out["ledger_updates"] = {r["rule"]: {F_STATUS: "dormant_suggested"} for r in due if r["status"] == "active"}
     return out

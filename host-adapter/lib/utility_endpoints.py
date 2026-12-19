@@ -119,11 +119,41 @@ def resolve(cfg: dict, state_root: Path | str, environ=None) -> dict:
         judge = None
     if judge is None and ef != "unknown":
         judge = next((c for c in cands if c["family"] not in (ef, "unknown")), None)
+    # J7：裁判体检连续失守后轮换到异家族候选里的下一个（只在 flywheel.judge_checkup_gate 打开且已轮换过时生效；
+    # 关着时 _checkup_judge_index 返回 None，上面的选择原样保留）
+    rot = _checkup_judge_index(state_root) if ef != "unknown" else None
+    if rot:
+        cross = cross_family_judges(cands, executor, judge)
+        if cross:
+            judge = cross[rot % len(cross)]
+            notes.append(f"judge_rotated_by_checkup:{rot % len(cross)}")
     if judge is None:
         families = sorted({c["family"] for c in cands} | {ef})
         return {"executor": executor, "judge": None, "reason": "no_cross_family_judge", "notes": notes,
                 "families_seen": families}
     return {"executor": executor, "judge": judge, "reason": None, "notes": notes}
+
+
+def _ident(spec: dict) -> tuple:
+    return (spec["base_url"].rstrip("/").lower(), spec["model"])
+
+
+def cross_family_judges(cands: list[dict], executor: dict, first: dict | None = None) -> list[dict]:
+    """异家族裁判候选（有序）：first（环境变量覆写的裁判，若异家族）在前，其余已配置供应商按配置顺序。"""
+    ef = executor["family"]
+    out: list[dict] = []
+    for c in ([first] if first else []) + list(cands):
+        if c and c["family"] not in (ef, "unknown") and all(_ident(c) != _ident(o) for o in out):
+            out.append(c)
+    return out
+
+
+def _checkup_judge_index(state_root) -> int | None:
+    try:
+        from .judge_checkup import preferred_judge_index
+    except ImportError:
+        from judge_checkup import preferred_judge_index  # type: ignore
+    return preferred_judge_index(state_root)
 
 
 def public(spec: dict | None) -> dict | None:

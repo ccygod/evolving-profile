@@ -6,6 +6,8 @@
 - check()：找三类问题——代码里有开关但没登记 / 登记了但开关不存在 / 已过到期日未复验；另报位置失效与无开关提示。
 - export_delivery_mechanisms()：输出 recall-policy.json delivery.mechanisms 同形状的字典（原有 4 项逐字兼容）。
 - sunset_report()：model_workaround 类机制 review_days（默认 90）天未续验 -> 休眠建议；auto_dormant 默认关，只出清单。
+  auto_dormant 打开时只对 class=crutch（拐杖）真正转休眠；wall（承重墙）与 fuse（保险丝）豁免，仍只列在清单里。
+- check() 另校验三分类：每项必须有 class（wall/fuse/crutch），wall 必须写 class_why（为什么是硬边界）。
   续验依据是分档对照结果（evaluate_renewal 吃 model_tiers.passive_stats 的"同一模型在不同投递档下"的事后信号）。
 
 验证状态与休眠状态写 <状态根>/mechanisms/（verification.json、dormant.json），不改登记表本身。
@@ -24,7 +26,8 @@ REPO_ROOT = REGISTRY_PATH.parents[1]
 KINDS = ("model_workaround", "safety_invariant", "resource_limit", "data_contract", "product_feature")
 SWITCH_TYPES = ("env", "config", "code", "none")
 TIERS = ("strong", "medium", "weak")
-PROBLEM_KINDS = ("unregistered_switch", "missing_switch", "expired", "location_stale")
+PROBLEM_KINDS = ("unregistered_switch", "missing_switch", "expired", "location_stale", "class_invalid")
+CLASSES = ("wall", "fuse", "crutch")  # 三分类，定义见 lib/mechanism_class.py
 _ENV_NAME = re.compile(r"^[A-Z][A-Z0-9_]{3,}$")
 
 
@@ -128,7 +131,7 @@ def list_rows(registry: dict | None = None, *, root=None, today=None) -> list[di
     rows = []
     for m in registry["mechanisms"]:
         exp = expiry_date(m, registry, state)
-        rows.append({"id": m["id"], "name": m["name"], "kind": m["kind"], "judgement": m.get("judgement"),
+        rows.append({"id": m["id"], "name": m["name"], "kind": m["kind"], "class": m.get("class"), "judgement": m.get("judgement"),
                      "switch": (m.get("switch") or {}).get("type"), "switch_key": (m.get("switch") or {}).get("key") or (m.get("switch") or {}).get("marker"),
                      "default_on_tiers": m.get("default_on_tiers", []), "last_verified": effective_verification(m, state)["last_verified"],
                      "expires": exp.isoformat() if exp else None, "expires_at": exp.isoformat() if exp else None,
@@ -257,6 +260,10 @@ def check(registry: dict | None = None, *, repo: Path | str | None = None, root=
             path = repo / loc["file"]
             if not path.is_file() or loc.get("symbol", "") not in src.text(path):
                 problems["location_stale"].append({"id": m["id"], "file": loc["file"], "symbol": loc.get("symbol")})
+        if m.get("class") not in CLASSES:
+            problems["class_invalid"].append({"id": m["id"], "issue": "缺少 class 或取值不是 wall/fuse/crutch"})
+        elif m["class"] == "wall" and not str(m.get("class_why") or "").strip():
+            problems["class_invalid"].append({"id": m["id"], "issue": "wall（承重墙）必须写 class_why：一句话说明为什么是硬边界"})
         ok, why = _switch_exists(m, repo, src)
         if not ok:
             problems["missing_switch"].append({"id": m["id"], "switch": m.get("switch"), "reason": why})
@@ -335,10 +342,16 @@ def sunset_report(registry: dict | None = None, *, today=None, root=None, passiv
                       "reason": "到期且有对照证据支持续验" if action == "renew" else "到期未续验：" + ev["reason"]})
     auto = bool((registry.get("sunset") or {}).get("auto_dormant"))
     report = {"day": day.isoformat(), "auto_dormant": auto, "items": items, "applied": []}
+    if auto:
+        # 只对拐杖自动休眠：承重墙不自动退场，保险丝要先过主动故障探针（不靠“到期没人复查”）。
+        # 开关关着时报告不加这个字段，与原来逐字一致。
+        cls = {m["id"]: m.get("class") for m in registry["mechanisms"]}
+        report["exempt"] = [{"id": it["id"], "class": cls.get(it["id"])} for it in items if cls.get(it["id"]) != "crutch"]
+    exempt = {e["id"] for e in report.get("exempt", [])}
     if auto and write:
         dormant = dormant_state(root)
         for it in items:
-            if it["suggested_action"] == "dormant":
+            if it["suggested_action"] == "dormant" and it["id"] not in exempt:
                 dormant[it["id"]] = {"since": day.isoformat(), "reason": it["reason"]}
                 report["applied"].append(it["id"])
         if report["applied"]:

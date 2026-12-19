@@ -3070,6 +3070,14 @@ def main():
     # facts can be forbidden while non-factual collaboration preferences remain
     # available; an all-memory prohibition disables both lanes.
     memory_policy = classify_memory_policy(prompt)
+    if memory_policy.get("mode") != "allowed":
+        # J10 触发日志：用户的记忆禁令这一轮确实生效了（只记录，不改行为；失败吞掉）
+        try:
+            from lib.mechanism_fires import record as _fire
+            _fire("memory_policy_classifier", host=resolve_host_id("recall", hook_input), changed_output=True,
+                  detail={"mode": memory_policy.get("mode"), "denied_tools": len(memory_policy.get("denied_tools") or [])})
+        except Exception:  # noqa: BLE001
+            pass
 
     # Native ingress must exist before the shared selector binds this exact
     # occurrence. A caller's task/session assertion is never the substitute.
@@ -4576,6 +4584,15 @@ def main():
     # single identity boundary shared by rendered bundle, transport list and
     # post-Hook delivery receipt.
     results, evidence_results, hook_relevance_summary = annotate_hook_relevance(semantic_query, results, evidence_results)
+    if hook_relevance_summary.get("demoted"):
+        # J10 触发日志：零重合降级这一轮确实改了注入内容（只记录，不改行为）
+        try:
+            from lib.mechanism_fires import record as _fire
+            _fire("hook_relevance_annotate", host=resolve_host_id("recall", hook_input), changed_output=True,
+                  detail={"mode": hook_relevance_summary.get("mode"), "demoted": hook_relevance_summary.get("demoted"),
+                          "candidates": hook_relevance_summary.get("candidates")})
+        except Exception:  # noqa: BLE001
+            pass
     try:
         from lib.recall_delivery import fold_same_text_for_hook as fold_same_text, fold_same_text_enabled
         if fold_same_text_enabled():
