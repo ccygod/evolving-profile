@@ -117,3 +117,34 @@ def test_multiple_gates_share_one_notification():
              {"prd": "K8", "title": "乙", "current": 1, "threshold": 2, "unit": "条", "what_it_unlocks": "y"}]
     title, message = watch.reached_message(gates)
     assert "2 项" in title and "K7「甲」" in message and "K8「乙」" in message
+
+
+# ----------------------------------------------------------------- 人工体检待测队列（同一个每日检查顺带跑）
+
+def _kb_run(root, commit, sources=1):
+    path = root / "knowledge-plane" / "auto-reflect-runs.jsonl"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    at = dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=2)
+    batch = {"status": "applied", "commit": commit, "target": "notes/虚构.md", "title": "虚构文档", "sources": [f"note:n-{i}" for i in range(sources)],
+             "diff": [{"id": "g-1", "change": "改写", "before": "旧", "after": "新"}, {"id": "g-2", "change": "新增", "before": None, "after": "补"}]}
+    path.write_text(json.dumps({"id": "ar-x", "at": at.isoformat(), "dry_run": False, "batches": [batch]}, ensure_ascii=False) + "\n")
+
+
+def test_checkup_step_queues_and_notifies_once(tmp_path, monkeypatch):
+    monkeypatch.setenv("EP_HUMAN_CHECKUP", "on")
+    _kb_run(tmp_path, "abc1234")
+    sent = []
+    out = watch.checkup_step(tmp_path, send=lambda t, m: sent.append((t, m)))
+    assert len(out["queued"]) == 1 and len(sent) == 1 and "判断" in sent[0][0]
+    again = watch.checkup_step(tmp_path, send=lambda t, m: sent.append((t, m)))
+    assert again["queued"] == [] and len(sent) == 1
+
+
+def test_checkup_step_dry_run_writes_nothing_and_switch_off_skips(tmp_path, monkeypatch):
+    monkeypatch.setenv("EP_HUMAN_CHECKUP", "on")
+    _kb_run(tmp_path, "abc1234")
+    sent = []
+    out = watch.checkup_step(tmp_path, send=lambda t, m: sent.append((t, m)), write=False)
+    assert out["would_queue"] and not (tmp_path / "state" / "human-checkup").exists() and sent == []
+    monkeypatch.setenv("EP_HUMAN_CHECKUP", "off")
+    assert watch.checkup_step(tmp_path, send=lambda t, m: sent.append((t, m))) == {"enabled": False}

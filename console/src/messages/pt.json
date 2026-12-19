@@ -2725,6 +2725,39 @@
           }
         }
       },
+      "humanCheckup": {
+        "title": "Verificação humana",
+        "steps": {
+          "pageIntro": {
+            "title": "O que você mesmo decide",
+            "body": "Aqui se acumula o que o EP não consegue julgar bem sozinho (uma alteração automática estava certa, qual de duas respostas é melhor, algo é mesmo um hábito seu). O número na barra lateral é a quantidade."
+          },
+          "pageOverview": {
+            "title": "O que há nesta página",
+            "body": "No topo, a quantidade e a cor; no meio, os itens aguardando, cada um com um botão de copiar; embaixo, os registros e as regras de triagem."
+          },
+          "status": {
+            "title": "Quantidade e cor",
+            "body": "Verde com 0, laranja enquanto houver itens, vermelho se esperam demais. A cor é só um lembrete e não para processos automáticos."
+          },
+          "list": {
+            "title": "Itens aguardando",
+            "body": "Cada item diz por que precisa de você. Copie o prompt para um assistente de IA: ele faz as perguntas, devolve as respostas ao EP, aplica as melhorias e o item é resolvido."
+          },
+          "history": {
+            "title": "Registros",
+            "body": "Os itens resolvidos ficam aqui. Clique numa linha para ver as perguntas, as suas respostas e o que a IA melhorou."
+          },
+          "rules": {
+            "title": "Regras de triagem",
+            "body": "O EP escolhe com esta tabela o que cabe a você e também sorteia uma pequena parte do que tem certeza, para se manter calibrado."
+          },
+          "pageNotes": {
+            "title": "Bom saber",
+            "body": "Pode deixar itens: ao expirarem, o sistema os resolve pelo próprio critério e guarda o registro. Um limite semanal mantém o número baixo."
+          }
+        }
+      },
       "profile": {
         "title": "Configurações do banco de memória",
         "steps": {
@@ -2805,5 +2838,82 @@
         }
       }
     }
+  },
+  "humanCheckup": {
+    "navLabel": "Verificação humana",
+    "navBadge": "{count} itens aguardam a sua avaliação",
+    "title": "Verificação humana",
+    "intro": "Aqui se acumula o que o EP não consegue julgar bem sozinho e você deve decidir. Quando tiver tempo, copie um prompt para qualquer assistente de IA: ele faz as perguntas num formato fixo, devolve as suas respostas ao EP e aplica as melhorias, e o item é resolvido. É apenas um lembrete: nenhum processo automático fica parado.",
+    "statCount": "Aguardando você",
+    "statOldest": "O mais antigo espera há",
+    "statWeek": "Adicionados nesta semana",
+    "weekHint": "Um limite semanal mantém o número baixo",
+    "statHistory": "Registros recentes",
+    "days": "{days} dias",
+    "color": {
+      "green": "Nada a verificar",
+      "orange": "Há itens aguardando",
+      "red": "Esperando demais"
+    },
+    "colorRule": "Regra de cores: verde com 0; laranja enquanto houver itens aguardando; vermelho se o mais antigo espera há 14 dias ou mais, ou um item de alta prioridade há 3 dias ou mais. Pode deixá-los: os processos automáticos continuam e, após 30 dias, o sistema resolve o item por conta própria e guarda o registro.",
+    "listTitle": "Itens aguardando",
+    "listHint": "Cada item diz por que precisa de você. Use “Copiar prompt” e envie a qualquer assistente de IA; para resolver tudo de uma vez, use o botão à direita.",
+    "copyAll": "Copiar o prompt de todos os itens",
+    "copy": "Copiar prompt",
+    "copied": "Copiado. Envie a qualquer assistente de IA.",
+    "copyFailed": "Não foi possível copiar; expanda o item e selecione o texto à mão",
+    "empty": "Nada precisa da sua avaliação agora.",
+    "disabled": "A verificação humana está desligada (EP_HUMAN_CHECKUP=off).",
+    "waitDays": "espera há {days} dias",
+    "questions": "{count} perguntas",
+    "priorityHigh": "Prioritário",
+    "showQuestions": "Ver perguntas",
+    "hideQuestions": "Ocultar perguntas",
+    "questionNo": "Pergunta {n}",
+    "type": {
+      "judge": "Certo ou errado",
+      "pick2": "Um de dois",
+      "pick3": "Um de três",
+      "spot": "Encontrar o problema"
+    },
+    "status": {
+      "pending": "Aguardando",
+      "in_progress": "Em andamento",
+      "submitted": "Respondido, melhorando",
+      "done": "Concluído",
+      "expired": "Expirado, resolvido pelo sistema",
+      "dropped": "Limite semanal atingido, resolvido pelo sistema"
+    },
+    "category": {
+      "uncertain": "Sistema em dúvida",
+      "user_only": "Só você sabe",
+      "high_impact": "Grande impacto",
+      "incident": "Algo deu errado",
+      "calibration": "Amostra de calibração"
+    },
+    "historyTitle": "Registros",
+    "historyHint": "Itens concluídos, expirados ou resolvidos pelo sistema. Clique numa linha para ver as perguntas, as suas respostas e o resumo das melhorias.",
+    "historyEmpty": "Ainda não há registros.",
+    "showDetail": "Expandir",
+    "hideDetail": "Recolher",
+    "finishedAt": "Concluído em",
+    "statusLabel": "Estado",
+    "categoryLabel": "Tipo",
+    "reasonLabel": "Por que precisa de você",
+    "answerLabel": "Sua escolha",
+    "noteLabel": "Observação",
+    "commentLabel": "Comentário geral",
+    "liveLabel": "Verificações ao vivo",
+    "followupsLabel": "Melhorias",
+    "summaryLabel": "Resumo das melhorias",
+    "systemNoteLabel": "Resolução do sistema",
+    "createdAt": "Adicionado em",
+    "submittedBy": "Enviado por",
+    "rulesTitle": "Regras de triagem",
+    "rulesHint": "O EP decide com esta tabela o que precisa da sua avaliação; o que ele julga bem sozinho não entra na fila. Cada regra pode ser desligada e ter os limites ajustados (human-checkup.json), e cada uma diz quando pode ser retirada.",
+    "ruleWhen": "Quando entra na fila",
+    "ruleExit": "Condição de retirada",
+    "ruleOff": "Desligada",
+    "rulesEmpty": "Não foi possível ler a tabela de regras de triagem."
   }
 }

@@ -2725,6 +2725,39 @@
           }
         }
       },
+      "humanCheckup": {
+        "title": "人工體檢",
+        "steps": {
+          "pageIntro": {
+            "title": "需要你親自判斷的事",
+            "body": "EP 自己判斷不好的事（自動修訂對不對、兩個回答哪個好、某條是不是你的長期習慣）會累積在這裡，側欄上的數字就是條數。"
+          },
+          "pageOverview": {
+            "title": "頁面上有什麼",
+            "body": "上方是條數和顏色，中間是待測項（每條一個複製按鈕），下方是紀錄和分流規則。"
+          },
+          "status": {
+            "title": "條數和顏色",
+            "body": "0 條為綠，有待測項為橙，等太久為紅。顏色只是提醒，不會擋住任何自動流程。"
+          },
+          "list": {
+            "title": "待測項",
+            "body": "每條寫了為什麼需要你看。複製提示詞貼給任何 AI 助手，它會出題給你；你答完它會交回 EP、做改善，這一條就清掉了。"
+          },
+          "history": {
+            "title": "紀錄",
+            "body": "清掉的條目都留在這裡。點一列能看到題目、你的答案和 AI 做了哪些改善。"
+          },
+          "rules": {
+            "title": "分流規則",
+            "body": "EP 依這張表挑出需要你判斷的事，也會按小比例隨機抽查它有把握的事，用來校準。"
+          },
+          "pageNotes": {
+            "title": "要知道的",
+            "body": "不處理也沒關係：過期後系統會依自己的判斷處理並留紀錄。每週入列有上限，數字會盡量保持很小。"
+          }
+        }
+      },
       "profile": {
         "title": "記憶庫設定",
         "steps": {
@@ -2805,5 +2838,82 @@
         }
       }
     }
+  },
+  "humanCheckup": {
+    "navLabel": "人工體檢",
+    "navBadge": "{count} 件事等你判斷",
+    "title": "人工體檢",
+    "intro": "EP 自己判斷不好、需要你親自判斷的事會累積在這裡。有空時複製提示詞給任何 AI 助手，它會依固定格式出題給你；你答完，它把結果交回 EP 並做改善，這一條就清掉了。這裡只是提醒，不會擋住任何自動流程。",
+    "statCount": "等你判斷",
+    "statOldest": "最舊一條等了",
+    "statWeek": "本週已入列",
+    "weekHint": "每週有上限，避免越積越多",
+    "statHistory": "近期紀錄",
+    "days": "{days} 天",
+    "color": {
+      "green": "沒有待測項",
+      "orange": "有待測項",
+      "red": "等太久了"
+    },
+    "colorRule": "顏色規則：0 條為綠；有待測項為橙；最舊一條等了 14 天以上，或有高優先的條目等了 3 天以上，為紅。不處理也不影響自動流程，過期（30 天）後系統會自行處理並留紀錄。",
+    "listTitle": "待測項",
+    "listHint": "每條都寫了為什麼需要你看。按「複製提示詞」貼給任何 AI 助手；想一次清完就按右上角的按鈕。",
+    "copyAll": "複製全部待測項的提示詞",
+    "copy": "複製提示詞",
+    "copied": "已複製，貼給任何 AI 助手即可",
+    "copyFailed": "複製失敗，請展開後手動選取文字複製",
+    "empty": "現在沒有需要你判斷的事。",
+    "disabled": "人工體檢已關閉（EP_HUMAN_CHECKUP=off）。",
+    "waitDays": "等了 {days} 天",
+    "questions": "{count} 道題",
+    "priorityHigh": "優先",
+    "showQuestions": "看題目",
+    "hideQuestions": "收起題目",
+    "questionNo": "第 {n} 題",
+    "type": {
+      "judge": "判斷對錯",
+      "pick2": "二選一",
+      "pick3": "三選一",
+      "spot": "挑問題"
+    },
+    "status": {
+      "pending": "待測",
+      "in_progress": "進行中",
+      "submitted": "已交答案，正在改善",
+      "done": "已完成",
+      "expired": "已過期，系統自行處理",
+      "dropped": "名額已滿，系統自行處理"
+    },
+    "category": {
+      "uncertain": "系統拿不準",
+      "user_only": "只有你知道",
+      "high_impact": "影響面大",
+      "incident": "出過事",
+      "calibration": "校準抽樣"
+    },
+    "historyTitle": "紀錄",
+    "historyHint": "已完成、已過期和系統自行處理的條目。點一列展開，看題目、你的答案和改善摘要。",
+    "historyEmpty": "還沒有紀錄。",
+    "showDetail": "展開",
+    "hideDetail": "收起",
+    "finishedAt": "結束時間",
+    "statusLabel": "狀態",
+    "categoryLabel": "類別",
+    "reasonLabel": "為什麼需要你看",
+    "answerLabel": "你的選擇",
+    "noteLabel": "補充",
+    "commentLabel": "總評",
+    "liveLabel": "現場補測",
+    "followupsLabel": "改善動作",
+    "summaryLabel": "改善摘要",
+    "systemNoteLabel": "系統處理",
+    "createdAt": "入列時間",
+    "submittedBy": "提交方",
+    "rulesTitle": "分流規則",
+    "rulesHint": "EP 依這張表決定什麼事需要你判斷；系統自己能判斷好的不進佇列。每條規則都能單獨關閉、門檻可調（設定檔 human-checkup.json），並寫明何時可以退場。",
+    "ruleWhen": "什麼時候進佇列",
+    "ruleExit": "退場條件",
+    "ruleOff": "已關閉",
+    "rulesEmpty": "讀不到分流規則表。"
   }
 }

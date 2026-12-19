@@ -2725,6 +2725,39 @@
           }
         }
       },
+      "humanCheckup": {
+        "title": "Revisión humana",
+        "steps": {
+          "pageIntro": {
+            "title": "Lo que decides tú",
+            "body": "Aquí se acumula lo que EP no sabe juzgar bien por sí mismo (si un cambio automático fue correcto, cuál de dos respuestas es mejor, si algo es de verdad un hábito tuyo). El número de la barra lateral es la cantidad."
+          },
+          "pageOverview": {
+            "title": "Qué hay en esta página",
+            "body": "Arriba, la cantidad y el color; en el centro, los asuntos pendientes, cada uno con un botón de copiar; abajo, los registros y las reglas de clasificación."
+          },
+          "status": {
+            "title": "Cantidad y color",
+            "body": "Verde con 0, naranja mientras haya pendientes, rojo si esperan demasiado. El color es solo un recordatorio y no detiene procesos automáticos."
+          },
+          "list": {
+            "title": "Asuntos pendientes",
+            "body": "Cada asunto explica por qué te necesita. Copia su instrucción a un asistente de IA: te hará las preguntas, devolverá tus respuestas a EP, aplicará las mejoras y el asunto quedará resuelto."
+          },
+          "history": {
+            "title": "Registros",
+            "body": "Los asuntos resueltos quedan aquí. Haz clic en una fila para ver las preguntas, tus respuestas y qué mejoró la IA."
+          },
+          "rules": {
+            "title": "Reglas de clasificación",
+            "body": "EP elige con esta tabla lo que te corresponde y además toma al azar una pequeña parte de lo que tiene claro, para mantenerse calibrado."
+          },
+          "pageNotes": {
+            "title": "Conviene saber",
+            "body": "Puedes dejarlos: al caducar, el sistema los resuelve según su propio criterio y deja registro. Un tope semanal mantiene el número bajo."
+          }
+        }
+      },
       "profile": {
         "title": "Ajustes del banco de memoria",
         "steps": {
@@ -2805,5 +2838,82 @@
         }
       }
     }
+  },
+  "humanCheckup": {
+    "navLabel": "Revisión humana",
+    "navBadge": "{count} asuntos esperan tu criterio",
+    "title": "Revisión humana",
+    "intro": "Aquí se acumula lo que EP no sabe juzgar bien por sí mismo y debes decidir tú. Cuando tengas tiempo, copia una instrucción a cualquier asistente de IA: te hará las preguntas en un formato fijo, devolverá tus respuestas a EP y aplicará las mejoras, y el asunto quedará resuelto. Es solo un recordatorio: no detiene ningún proceso automático.",
+    "statCount": "Esperando tu criterio",
+    "statOldest": "El más antiguo lleva",
+    "statWeek": "Añadidos esta semana",
+    "weekHint": "Un tope semanal mantiene el número bajo",
+    "statHistory": "Registros recientes",
+    "days": "{days} días",
+    "color": {
+      "green": "Nada que revisar",
+      "orange": "Hay asuntos pendientes",
+      "red": "Esperan demasiado"
+    },
+    "colorRule": "Regla de color: verde con 0; naranja mientras haya asuntos pendientes; rojo si el más antiguo lleva 14 días o más, o uno de alta prioridad lleva 3 días o más. Puedes dejarlos: los procesos automáticos siguen y, a los 30 días, el sistema resuelve el asunto por su cuenta y deja registro.",
+    "listTitle": "Asuntos pendientes",
+    "listHint": "Cada asunto explica por qué te necesita. Usa «Copiar instrucción» y envíala a cualquier asistente de IA; para resolver todo de una vez, usa el botón de la derecha.",
+    "copyAll": "Copiar la instrucción de todos los asuntos",
+    "copy": "Copiar instrucción",
+    "copied": "Copiado. Envíalo a cualquier asistente de IA.",
+    "copyFailed": "No se pudo copiar; despliega el asunto y selecciona el texto a mano",
+    "empty": "Ahora mismo nada necesita tu criterio.",
+    "disabled": "La revisión humana está desactivada (EP_HUMAN_CHECKUP=off).",
+    "waitDays": "lleva {days} días",
+    "questions": "{count} preguntas",
+    "priorityHigh": "Prioritario",
+    "showQuestions": "Ver preguntas",
+    "hideQuestions": "Ocultar preguntas",
+    "questionNo": "Pregunta {n}",
+    "type": {
+      "judge": "Correcto o incorrecto",
+      "pick2": "Una de dos",
+      "pick3": "Una de tres",
+      "spot": "Encontrar el problema"
+    },
+    "status": {
+      "pending": "Pendiente",
+      "in_progress": "En curso",
+      "submitted": "Respondido, mejorando",
+      "done": "Hecho",
+      "expired": "Caducado, resuelto por el sistema",
+      "dropped": "Tope semanal alcanzado, resuelto por el sistema"
+    },
+    "category": {
+      "uncertain": "El sistema duda",
+      "user_only": "Solo tú lo sabes",
+      "high_impact": "Gran alcance",
+      "incident": "Algo salió mal",
+      "calibration": "Muestra de calibración"
+    },
+    "historyTitle": "Registros",
+    "historyHint": "Asuntos hechos, caducados o resueltos por el sistema. Haz clic en una fila para ver las preguntas, tus respuestas y el resumen de mejoras.",
+    "historyEmpty": "Aún no hay registros.",
+    "showDetail": "Desplegar",
+    "hideDetail": "Plegar",
+    "finishedAt": "Terminado",
+    "statusLabel": "Estado",
+    "categoryLabel": "Tipo",
+    "reasonLabel": "Por qué te necesita",
+    "answerLabel": "Tu elección",
+    "noteLabel": "Aclaración",
+    "commentLabel": "Comentario general",
+    "liveLabel": "Comprobaciones en vivo",
+    "followupsLabel": "Mejoras",
+    "summaryLabel": "Resumen de mejoras",
+    "systemNoteLabel": "Resolución del sistema",
+    "createdAt": "Añadido",
+    "submittedBy": "Enviado por",
+    "rulesTitle": "Reglas de clasificación",
+    "rulesHint": "EP decide con esta tabla qué necesita tu criterio; lo que sabe juzgar bien por sí mismo no entra en la cola. Cada regla se puede desactivar y ajustar sus umbrales (human-checkup.json), y cada una indica cuándo puede retirarse.",
+    "ruleWhen": "Cuándo se añade",
+    "ruleExit": "Condición de retirada",
+    "ruleOff": "Desactivada",
+    "rulesEmpty": "No se pudo leer la tabla de reglas de clasificación."
   }
 }

@@ -15,6 +15,7 @@ export const GUIDE_VIEWS = [
   "evolution",
   "switches",
   "toolUsage",
+  "humanCheckup",
   "profile",
   "welcome",
   "login",
@@ -39,6 +40,7 @@ const VIEW_PARAM_TO_GUIDE: Record<string, GuideView> = {
   evolution: "evolution",
   switches: "switches",
   "tool-usage": "toolUsage",
+  checkup: "humanCheckup",
   profile: "profile",
 };
 
@@ -54,6 +56,7 @@ const GUIDE_TO_NAV: Partial<Record<GuideView, string>> = {
   evolution: "evolution",
   switches: "switches",
   toolUsage: "tool-usage",
+  humanCheckup: "checkup",
   profile: "profile",
 };
 

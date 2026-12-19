@@ -2725,6 +2725,39 @@
           }
         }
       },
+      "humanCheckup": {
+        "title": "사람 점검",
+        "steps": {
+          "pageIntro": {
+            "title": "직접 판단할 일",
+            "body": "EP가 스스로 잘 판단하지 못하는 일(자동 수정이 맞는지, 두 답 중 어느 쪽이 나은지, 어떤 항목이 정말 오래된 습관인지)이 여기에 쌓입니다. 사이드바의 숫자가 그 개수입니다."
+          },
+          "pageOverview": {
+            "title": "이 페이지에 있는 것",
+            "body": "위에는 개수와 색, 가운데에는 대기 항목(각각 복사 버튼), 아래에는 기록과 분류 규칙이 있습니다."
+          },
+          "status": {
+            "title": "개수와 색",
+            "body": "0개면 초록, 대기가 있으면 주황, 오래 기다리면 빨강입니다. 색은 알림일 뿐 자동 처리를 막지 않습니다."
+          },
+          "list": {
+            "title": "대기 항목",
+            "body": "항목마다 판단이 필요한 이유가 있습니다. 프롬프트를 아무 AI 어시스턴트에게 주면 질문을 내고, 답하면 EP로 돌려보내 개선한 뒤 항목이 정리됩니다."
+          },
+          "history": {
+            "title": "기록",
+            "body": "정리된 항목은 여기에 남습니다. 행을 누르면 문항, 답변, AI가 무엇을 개선했는지 볼 수 있습니다."
+          },
+          "rules": {
+            "title": "분류 규칙",
+            "body": "EP는 이 표로 판단할 일을 고르고, 확신하는 일에서도 일부를 무작위로 뽑아 보정에 씁니다."
+          },
+          "pageNotes": {
+            "title": "알아 둘 점",
+            "body": "그대로 두어도 괜찮습니다. 기한이 지나면 시스템이 스스로 판단해 처리하고 기록을 남깁니다. 주간 상한으로 숫자는 작게 유지됩니다."
+          }
+        }
+      },
       "profile": {
         "title": "메모리 뱅크 설정",
         "steps": {
@@ -2805,5 +2838,82 @@
         }
       }
     }
+  },
+  "humanCheckup": {
+    "navLabel": "사람 점검",
+    "navBadge": "판단을 기다리는 항목 {count}개",
+    "title": "사람 점검",
+    "intro": "EP가 스스로 잘 판단하지 못해 직접 판단이 필요한 일들이 여기에 쌓입니다. 시간이 날 때 프롬프트를 복사해 아무 AI 어시스턴트에게 주면 정해진 형식으로 질문을 냅니다. 답하면 결과가 EP로 돌아가 개선이 이뤄지고 그 항목은 정리됩니다. 여기는 알림일 뿐이며 어떤 자동 처리도 막지 않습니다.",
+    "statCount": "판단 대기",
+    "statOldest": "가장 오래 기다린 항목",
+    "statWeek": "이번 주 추가",
+    "weekHint": "주간 상한으로 숫자를 작게 유지합니다",
+    "statHistory": "최근 기록",
+    "days": "{days}일",
+    "color": {
+      "green": "점검할 항목 없음",
+      "orange": "점검할 항목 있음",
+      "red": "너무 오래 기다림"
+    },
+    "colorRule": "색상 규칙: 0개면 초록, 대기 항목이 있으면 주황, 가장 오래된 항목이 14일 이상 또는 우선순위가 높은 항목이 3일 이상 기다리면 빨강입니다. 그대로 두어도 자동 처리는 계속되며, 30일이 지나면 시스템이 스스로 처리하고 기록을 남깁니다.",
+    "listTitle": "대기 항목",
+    "listHint": "항목마다 왜 판단이 필요한지 적혀 있습니다. ‘프롬프트 복사’를 눌러 아무 AI 어시스턴트에게 보내세요. 한 번에 정리하려면 오른쪽 위 버튼을 쓰세요.",
+    "copyAll": "모든 항목의 프롬프트 복사",
+    "copy": "프롬프트 복사",
+    "copied": "복사했습니다. 아무 AI 어시스턴트에게 보내세요",
+    "copyFailed": "복사하지 못했습니다. 펼친 뒤 글자를 직접 선택해 복사하세요",
+    "empty": "지금은 판단이 필요한 일이 없습니다.",
+    "disabled": "사람 점검이 꺼져 있습니다(EP_HUMAN_CHECKUP=off).",
+    "waitDays": "{days}일 대기",
+    "questions": "{count}문항",
+    "priorityHigh": "우선",
+    "showQuestions": "문항 보기",
+    "hideQuestions": "문항 접기",
+    "questionNo": "{n}번 문항",
+    "type": {
+      "judge": "맞고 틀림",
+      "pick2": "둘 중 하나",
+      "pick3": "셋 중 하나",
+      "spot": "문제 찾기"
+    },
+    "status": {
+      "pending": "대기",
+      "in_progress": "진행 중",
+      "submitted": "답변 제출, 개선 중",
+      "done": "완료",
+      "expired": "기한 지남, 시스템이 처리",
+      "dropped": "주간 상한 도달, 시스템이 처리"
+    },
+    "category": {
+      "uncertain": "시스템이 확신 못함",
+      "user_only": "본인만 아는 것",
+      "high_impact": "영향이 큼",
+      "incident": "문제가 있었음",
+      "calibration": "보정용 표본"
+    },
+    "historyTitle": "기록",
+    "historyHint": "완료, 기한 지남, 시스템 처리 항목입니다. 행을 누르면 문항, 답변, 개선 요약을 볼 수 있습니다.",
+    "historyEmpty": "아직 기록이 없습니다.",
+    "showDetail": "펼치기",
+    "hideDetail": "접기",
+    "finishedAt": "종료 시각",
+    "statusLabel": "상태",
+    "categoryLabel": "분류",
+    "reasonLabel": "판단이 필요한 이유",
+    "answerLabel": "선택",
+    "noteLabel": "보충",
+    "commentLabel": "총평",
+    "liveLabel": "현장 추가 확인",
+    "followupsLabel": "개선 내용",
+    "summaryLabel": "개선 요약",
+    "systemNoteLabel": "시스템 처리",
+    "createdAt": "추가 시각",
+    "submittedBy": "제출한 쪽",
+    "rulesTitle": "분류 규칙",
+    "rulesHint": "EP는 이 표로 무엇을 판단에 넘길지 정합니다. 스스로 잘 판단할 수 있는 것은 넘기지 않습니다. 규칙마다 따로 끌 수 있고 기준값도 바꿀 수 있으며(human-checkup.json), 언제 폐지할 수 있는지도 적혀 있습니다.",
+    "ruleWhen": "추가되는 조건",
+    "ruleExit": "폐지 조건",
+    "ruleOff": "꺼짐",
+    "rulesEmpty": "분류 규칙 표를 읽을 수 없습니다."
   }
 }

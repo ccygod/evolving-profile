@@ -1,0 +1,116 @@
+{
+  "schema": "ep.human-checkup.config.v1",
+  "note": "人工体检待测队列的分诊规则表。EP 在事件发生（自动复盘生效、偏好升级、夜间对照出结果、自动退回等）后按这张表决定：这件事要不要请用户亲自判断。只有系统自己判断不好的才进队列；队列只是提醒，不拦任何自动流程。总开关：环境变量 EP_HUMAN_CHECKUP=off 关闭（默认开）。每条规则都能单独关（enabled=false），阈值都在 params 里。",
+  "queue": {
+    "weekly_cap": 10,
+    "expire_days": 30,
+    "first_scan_lookback_days": 7,
+    "max_questions_per_item": 3,
+    "color": {
+      "red_after_wait_days": 14,
+      "red_high_priority_after_days": 3,
+      "rule": "0 条为绿；有待测为橙；最老一条等了 red_after_wait_days 天及以上、或有高优先级（3）的条目等了 red_high_priority_after_days 天及以上，为红"
+    },
+    "over_cap": "一周（滚动 7 天）入队满 weekly_cap 条后，新来的比本周最低优先级的待测项高就替换掉它，否则新来的不入队；被替换或不入队的都记一笔“系统自行处理”",
+    "expired": "过期未测的条目由系统保留自动结果（不撤销、不改动），记一笔“系统自行处理：已过期”",
+    "merge": "同一对象（同一次修订、同一条偏好、同一对回答）已在队列里时合并成一条，优先级取高的"
+  },
+  "rules": [
+    {
+      "id": "incident_rollback",
+      "category": "incident",
+      "enabled": true,
+      "priority": 3,
+      "when": "知识库自动复盘的一批修订被系统自动退回（黄金题回归退回），或生效后被撤销",
+      "reason": "这条修订刚被系统自动退回过，想请你看看退回得对不对",
+      "params": {},
+      "exit": "自动退回与人工判断连续 20 次一致（一致率 ≥95%）后关掉本条，只留校准抽样"
+    },
+    {
+      "id": "flip_flop_rule",
+      "category": "incident",
+      "enabled": true,
+      "priority": 3,
+      "when": "同一条规则条目在 window_days 天内被自动改了 min_changes 次及以上（来回改）",
+      "reason": "同一条规则最近被系统来回改了好几次，系统自己拿不定主意",
+      "params": {"window_days": 30, "min_changes": 2},
+      "exit": "连续 60 天没有出现来回改，或人工判断显示来回改都是正常细化（连续 10 次判为“改得对”）后下调为只抽样"
+    },
+    {
+      "id": "weak_evidence_high_impact",
+      "category": "uncertain",
+      "enabled": true,
+      "priority": 2,
+      "when": "自动复盘的一批修订只凭不超过 max_sources 条信号，却改了不少于 min_changes 处，或改的是全局性文档",
+      "reason": "这次修订证据不多但改动不小，系统拿不准",
+      "params": {"max_sources": 1, "min_changes": 2},
+      "exit": "人工判断与系统的一致率连续两个月 ≥90% 后，把 max_sources 降到 0（即只看零证据修订）或关掉本条"
+    },
+    {
+      "id": "high_impact_revision",
+      "category": "high_impact",
+      "enabled": true,
+      "priority": 2,
+      "when": "自动复盘改的是全局性文档（路径或标题含 global_doc_markers 之一），或一批改了不少于 min_changes 处",
+      "reason": "这次修订影响面大，改的是全局规则或一次改了很多处",
+      "params": {"min_changes": 5, "global_doc_markers": ["说明书", "通则", "全局", "meta/", "README"]},
+      "exit": "全局文档的自动修订连续 20 次被判“改得对”后改为只抽样"
+    },
+    {
+      "id": "taste_rule",
+      "category": "user_only",
+      "enabled": true,
+      "priority": 2,
+      "when": "自动修订的文字涉及口味与取舍（含 taste_markers 之一）",
+      "reason": "这条修订涉及你的口味和取舍，只有你知道对不对",
+      "params": {"taste_markers": ["偏好", "喜欢", "习惯", "风格", "口味", "取舍", "宁可", "优先"]},
+      "exit": "同类修订连续 10 次被判“改得对”后改为只抽样"
+    },
+    {
+      "id": "preference_long_term",
+      "category": "user_only",
+      "enabled": true,
+      "priority": 2,
+      "when": "新提炼出、或刚自动升级为长期（stable）层级的偏好",
+      "reason": "系统把这条当成了你的长期习惯，只有你知道是不是",
+      "params": {"tiers": ["stable"]},
+      "exit": "升级判定与人工判断连续 30 次一致后只抽样；模型能稳定区分“一次性要求”和“长期习惯”时下线"
+    },
+    {
+      "id": "judge_disagreement",
+      "category": "uncertain",
+      "enabled": true,
+      "priority": 2,
+      "when": "夜间“带记忆 / 不带记忆”对照里，裁判换顺序后意见相反，或两边分差小于 tie_band（接近平局），或多次判定不一致",
+      "reason": "两个回答哪个更好，系统的裁判自己也说不准",
+      "params": {"tie_band": 0.25},
+      "exit": "裁判与人工判断一致率连续 50 对 ≥85% 后，把本条入队比例下调到只抽样"
+    },
+    {
+      "id": "calibration_sample",
+      "category": "calibration",
+      "enabled": true,
+      "priority": 1,
+      "when": "系统很有把握、按上面规则不进队列的事项里，按 rate 比例随机抽（同一对象抽中与否是固定的），每周最多 max_per_week 条（量大的事件源不会把名额占满）",
+      "reason": "抽查：系统对这条很有把握，随机抽来看看它的把握准不准",
+      "params": {"rate": 0.04, "max_per_week": 2},
+      "exit": "常驻：这是防止只看疑难件而让校准失真的机制；人工与系统长期一致时可把 rate 降到 0.02"
+    },
+    {
+      "id": "idle_calibration",
+      "category": "calibration",
+      "enabled": true,
+      "priority": 1,
+      "when": "队列连续 idle_days 天没有任何新条目、也没有任何校准抽样时，从近期“系统有把握”的事项里主动抽 batch 条",
+      "reason": "好一阵没有需要你判断的事了，抽几条系统有把握的来校准一下",
+      "params": {"idle_days": 30, "batch": 2},
+      "exit": "可关；有其他稳定的人工校准来源后关掉"
+    }
+  ],
+  "never_enqueue": [
+    "有客观检查可判的：测试、构建、带出处的事实核对（交给评测与黄金题）",
+    "影响小且可随时撤销的改动（单处、非全局、证据足的修订）",
+    "系统置信高且没被校准抽样抽中的"
+  ],
+  "wired_sources": ["知识库自动复盘（auto-reflect-runs）", "偏好新提炼与升级（guidance unit_revisions）", "夜间带/不带记忆对照（utility pair_results / pair_meta）"]
+}

@@ -1,7 +1,7 @@
 // EP 7.0 只读投影的前端侧：资源白名单、类型、取数 hook 和几个纯函数（便于单测）。
 export const EP7_RESOURCES = [
   "overview", "eval", "turn-traces", "outcome-signals", "supersession", "preference-governance",
-  "kb-governance", "evolution", "episodes", "budget", "utility", "switches", "tool-usage", "gates",
+  "kb-governance", "evolution", "episodes", "budget", "utility", "switches", "tool-usage", "gates", "checkup",
 ] as const;
 export type Ep7Resource = (typeof EP7_RESOURCES)[number];
 

@@ -49,6 +49,8 @@ BACKUP_FILES = (
     # 知识库自动复盘：每次运行的记录与状态（控制台展示与撤销的依据）
     "knowledge-plane/auto-reflect-runs.jsonl",
     "knowledge-plane/auto-reflect-state.json",
+    # 人工体检：夜间对照的人工配对标注（裁判校准用，只追加）
+    "eval/utility/human-labels.jsonl",
 )
 
 # 由别处的备份清单负责、这里不重复登记的 7.0 相关文件（覆盖检查据此不误报）
@@ -66,6 +68,8 @@ BACKUP_TREES = {
     "eval/spot-check": {".json", ".jsonl"},                    # 人工抽检判断与随机抽审清单（只追加）
     "corrections": {".json", ".jsonl"},                        # 存量修正的清单（按批回退的唯一依据）
     "retain-failed": {".json"},                                # 写入失败的待重试队列（含负载，可能有用户原话；只进加密备份）
+    "state/human-checkup": {".json", ".jsonl"},                # 人工体检待测队列、历史记录（含题目与用户答案）、入队流水、事件源游标
+    "eval/human-checkup": {".jsonl"},                          # 人工体检的偏好判断标注（只追加）
 }
 
 # 目录下"直接放着的"文件（不递归，子目录如临时草稿目录不算）-> 允许的后缀。
@@ -82,6 +86,7 @@ CONFIG_NAMES = (
     "model-tiers.json",
     "utility.json",
     "recall-policy.json",
+    "human-checkup.json",
 )
 # 状态目录 config/ 下用户本地的保留策略配置
 LOCAL_CONFIG_NAMES = ("trace-retention.json",)
@@ -117,6 +122,8 @@ PROTECTED = (
     "intents/forward-intents.jsonl",
     "guidance-v1/preference-conflicts/decisions.jsonl",
     "proactive/decisions.jsonl",
+    "state/human-checkup",
+    "eval/human-checkup",
 )
 
 # 要备份、但不能列入"消失即告警"的文件：压实会删掉日志，暂存日志按需创建，审计登记可能被轮转。

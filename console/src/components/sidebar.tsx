@@ -3,6 +3,8 @@
 import { useEffect, useState } from "react";
 import { useProductVersion } from "@/lib/product-version";
 import { useKbPending } from "@/lib/use-kb-pending";
+import { useHumanCheckup } from "@/lib/use-human-checkup";
+import { checkupColor, CHECKUP_DOT_CLASS } from "@/lib/human-checkup";
 import { useLocale, useTranslations } from "next-intl";
 import { useBank } from "@/lib/bank-context";
 import { bankRoute } from "@/lib/bank-url";
@@ -21,12 +23,13 @@ import {
   Scale,
   ToggleRight,
   BarChart3,
+  ClipboardCheck,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import Link from "next/link";
 
 import { inlineUiText } from "@/lib/inline-i18n";
-type NavItem = "recall" | "data" | "documents" | "agent-memory" | "flow" | "quality" | "knowledge" | "profile" | "eval" | "evolution" | "switches" | "tool-usage";
+type NavItem = "recall" | "data" | "documents" | "agent-memory" | "flow" | "quality" | "knowledge" | "profile" | "eval" | "evolution" | "switches" | "tool-usage" | "checkup";
 
 interface SidebarProps {
   currentTab: NavItem;
@@ -36,6 +39,11 @@ interface SidebarProps {
 export function Sidebar({ currentTab, onTabChange }: SidebarProps) {
   // 知识库待审提案：侧栏角标，每 60 秒自动刷新。
   const kbPending = useKbPending().data?.count ?? 0;
+  // 人工体检待测条数与颜色：侧栏角标，每 60 秒自动刷新。
+  const checkup = useHumanCheckup().data;
+  const checkupCount = checkup?.count ?? 0;
+  const checkupDot = checkupColor(checkup);
+  const tCheckup = useTranslations("humanCheckup");
   const t = useTranslations("bank.sidebar");
   const tBank = useTranslations("bank");
   const locale = useLocale();
@@ -81,6 +89,7 @@ export function Sidebar({ currentTab, onTabChange }: SidebarProps) {
     {
       title: isZh ? inlineUiText("可观测与治理") : "Observability & Ops",
       items: [
+        { id: "checkup", label: tCheckup("navLabel"), icon: ClipboardCheck },
         { id: "flow", label: isZh ? inlineUiText("链路") : "Flow", icon: GitBranch },
         { id: "eval", label: isZh ? "评测" : "Evaluation", icon: FlaskConical },
         { id: "evolution", label: isZh ? "进化与约束" : "Evolution & Constraints", icon: Scale },
@@ -152,6 +161,15 @@ export function Sidebar({ currentTab, onTabChange }: SidebarProps) {
                           title={isZh ? `${kbPending} 条提案待处理` : `${kbPending} pending proposals`}
                           data-testid="kb-pending-badge"
                         >{isCollapsed ? "" : kbPending}</span>
+                      )}
+                      {item.id === "checkup" && checkupDot && (
+                        <span
+                          className={cn("rounded-full text-[10px] font-semibold text-white", CHECKUP_DOT_CLASS[checkupDot],
+                            isCollapsed || checkupCount === 0 ? "absolute right-1 top-1 h-2 w-2" : "ml-auto grid h-[18px] min-w-[18px] place-items-center px-1")}
+                          title={tCheckup("navBadge", { count: checkupCount })}
+                          data-testid="checkup-badge"
+                          data-color={checkupDot}
+                        >{isCollapsed || checkupCount === 0 ? "" : checkupCount}</span>
                       )}
                     </Link>
                   </li>

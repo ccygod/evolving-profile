@@ -11,6 +11,8 @@
     第一次运行时已经到线的门只记下、不通知（没有“从未到线变成到线”的过程）。
   * 某道未到线的门连续 7 天没有任何增长：通知一次“这项卡住了”和原因；每道门每 14 天最多一次。
 - 只记录和提醒，不执行任何 auto_action，不打开任何开关。--dry-run 只算不写、不通知。
+- 顺带跑人工体检待测队列的分诊（host-adapter/lib/human_checkup.py）：按分诊规则表把需要用户亲自判断的事入队、
+  处理过期条目；有新条目或队列变红时发一条本机通知。总开关 EP_HUMAN_CHECKUP=off 时跳过。
 """
 from __future__ import annotations
 
@@ -146,9 +148,46 @@ def run(root: Path, *, today: dt.date | None = None, send=notify, write: bool = 
         _write_atomic(history_path, "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows))
         snapshot = {**result, "checked_at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"), "notified": notified}
         _write_atomic(snapshot_path, json.dumps(snapshot, ensure_ascii=False, indent=2))
+    checkup = checkup_step(root, send=send, write=write, notify_enabled=notify_enabled, sent=sent)
     return {"day": result["day"], "summary": result["summary"], "newly_reached": [g["id"] for g in reached],
             "stalled_notified": [g["id"] for g in stalled], "notifications_sent": sent, "written": write,
-            "gates": result["gates"]}
+            "gates": result["gates"], "checkup": checkup}
+
+
+def _import_human_checkup():
+    here = Path(__file__).resolve().parent
+    root = Path(os.environ.get("EVOLVING_PROFILE_STATE_ROOT") or (Path.home() / ".evolving-profile"))
+    runtime = Path(os.environ.get("EVOLVING_PROFILE_RUNTIME_ROOT") or (root / "runtime"))
+    for candidate in (here.parent / "host-adapter", runtime / "host-adapter"):
+        if (candidate / "lib" / "human_checkup.py").exists():
+            if str(candidate) not in sys.path:
+                sys.path.insert(0, str(candidate))
+            break
+    from lib import human_checkup  # noqa: E402
+    return human_checkup
+
+
+def checkup_step(root: Path, *, send=notify, write: bool = True, notify_enabled: bool = True, sent: list | None = None) -> dict:
+    """人工体检待测队列的每日一步：按分诊规则读事件源入队、处理过期，必要时发一条本机通知。
+
+    总开关 EP_HUMAN_CHECKUP=off 时什么都不做；任何异常都只记下，不影响样本门槛记账。"""
+    try:
+        hc = _import_human_checkup()
+        if not hc.enabled():
+            return {"enabled": False}
+        report = hc.scan(root, write=write)
+        if write and notify_enabled:
+            message = hc.daily_notice(root, report)
+            if message:
+                try:
+                    send(*message)
+                    if sent is not None:
+                        sent.append(message[0])
+                except Exception:  # 通知失败不影响记账
+                    pass
+        return {k: report.get(k) for k in ("queued", "merged", "dropped", "expired", "calibration", "considered", "would_queue") if k in report}
+    except Exception as exc:  # noqa: BLE001
+        return {"error": f"{type(exc).__name__}: {str(exc)[:200]}"}
 
 
 def main(argv=None) -> int:

@@ -120,6 +120,16 @@ export const GUIDE_STEPS = {
     { key: "pageNotes", anchors: ["page-main"] },
     { key: "topBar", anchors: ["top-bar"], shared: true },
   ],
+  humanCheckup: [
+    { key: "pageIntro", anchors: ["nav-checkup", "page-main"] },
+    { key: "pageOverview", anchors: ["page-main"] },
+    { key: "status", anchors: ["checkup-status", "page-main"] },
+    { key: "list", anchors: ["checkup-list", "page-main"] },
+    { key: "history", anchors: ["checkup-history", "page-main"] },
+    { key: "rules", anchors: ["checkup-rules", "page-main"] },
+    { key: "pageNotes", anchors: ["page-main"] },
+    { key: "topBar", anchors: ["top-bar"], shared: true },
+  ],
   profile: [
     { key: "pageIntro", anchors: ["nav-profile", "page-main"] },
     { key: "pageOverview", anchors: ["page-tabs", "page-main"] },

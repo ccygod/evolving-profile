@@ -19,6 +19,7 @@
   ep utility …     -> utility-report.py         ep flywheel …   -> flywheel-report.py
   ep signals …     -> outcome-signals.py        ep kb-quality … -> kb-method-quality.py
   ep friction …    -> mine-friction.py          ep replay …     -> meta-replay.py
+  ep checkup …     -> human-checkup.py（人工体检待测队列：status/prompt/start/submit/undo/complete/show/scan/estimate）
 转调的子命令参数原样透传（例如 ep mechanisms check、ep eval run --label x --group dev）。
 """
 from __future__ import annotations
@@ -42,6 +43,7 @@ PASSTHROUGH = {
     "kb-quality": ("kb-method-quality.py", "方法论质量五项度量"),
     "friction": ("mine-friction.py", "从历史对话挖摩擦信号（默认 dry-run）"),
     "replay": ("meta-replay.py", "知识库规则回放（会调用模型的选项由该脚本自己的开关控制）"),
+    "checkup": ("human-checkup.py", "人工体检待测队列（EP 挑出的、需要你亲自判断的事）"),
 }
 # 被从 MCP 挪走（或在 facade 模式下不再列出）的工具 -> 命令行
 MOVED_TOOLS = {"kb_ledger": "ep ledger", "kb_reflect": "ep reflect", "read_memory_instructions": "ep guide",
