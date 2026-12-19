@@ -4127,6 +4127,62 @@
       },
       "class": "crutch",
       "class_basis": "default"
+    },
+    {
+      "id": "human_checkup_queue",
+      "name": "人工体检待测队列（系统挑出、请用户亲自判断的事）",
+      "category": "效用闭环",
+      "kind": "product_feature",
+      "judgement": "给信息",
+      "compensates": "自动通道（知识库自动复盘、偏好升级、夜间对照裁判）自己判断不好的少数事项没有人工校准来源；只看疑难件会让校准失真",
+      "does": "每日检查按分诊规则表 config/human-checkup.json 读已接入的事件源（知识库自动复盘生效/自动退回、偏好新提炼与升级为长期、夜间带/不带记忆对照裁判分歧），只把系统拿不准、只有用户知道、影响面大、出过事的事项和 4% 校准抽样入队；滚动 7 天最多 10 条、留高弃低、同一对象合并、30 天过期由系统保留自动结果；控制台“人工体检”显示条数与红/橙/绿并给每条可复制的提示词；Agent 经 MCP 工具 human_checkup 或 ep checkup 领题、提交、按建议改善（判“改错了”的修订自动走知识库撤销通道）、结项留记录。只提醒和记录，不拦任何自动流程",
+      "locations": [
+        {
+          "file": "host-adapter/lib/human_checkup.py",
+          "symbol": "def enqueue_human_check"
+        },
+        {
+          "file": "host-adapter/lib/human_checkup.py",
+          "symbol": "def scan"
+        },
+        {
+          "file": "config/human-checkup.json",
+          "symbol": "rules"
+        },
+        {
+          "file": "host-adapter/evolving_profile_controller_mcp.py",
+          "symbol": "HUMAN_CHECKUP_TOOL"
+        },
+        {
+          "file": "scripts/ep-sample-gates-watch.py",
+          "symbol": "def checkup_step"
+        },
+        {
+          "file": "status/ep7_projection.py",
+          "symbol": "def checkup_projection"
+        }
+      ],
+      "switch": {
+        "type": "env",
+        "key": "EP_HUMAN_CHECKUP",
+        "off": "off（缺省 on：只提醒和记录，不改变任何自动行为；关闭后不入队、MCP 不列出 human_checkup、控制台显示已关闭）",
+        "related": [
+          "config/human-checkup.json rules[].enabled",
+          "config/human-checkup.json queue.weekly_cap"
+        ]
+      },
+      "default_on_tiers": [],
+      "tier_note": "与宿主模型档无关。各分诊规则的退场条件写在 config/human-checkup.json 的 rules[].exit（例：裁判与人工一致率连续 50 对 ≥85% 后，judge_disagreement 下调为只抽样；偏好升级判定与人工连续 30 次一致后只抽样）；全部规则都退到只抽样后，整个队列只剩校准抽样与久无校准兜底",
+      "origin": "WP-811（用户提出：系统挑出需要人判断的事，攒成队列，有空就清）",
+      "last_verified": "2026-12-19",
+      "verified_basis": "单元测试（虚构数据）：host-adapter/test_human_checkup.py（分诊、合并、名额、过期、颜色、盲测不泄露、提交校验、撤销建议、结项记录、开关关闭不入队不列工具）、status/test_checkup_projection.py、scripts/test_ep_sample_gates_watch.py",
+      "wiring": {
+        "status": "wired",
+        "effect_of_flipping": "设 off：每日检查不再入队与提醒，MCP tools/list 与之前逐字一致，控制台栏目显示“已关闭”；已有队列文件保留不删",
+        "note": "已接入 3 个事件源；裁判体检人机分歧、注入记忆抽样、待核实却高频使用的记忆等事件源留了答案去向（memory 类写抽检判断文件），入队尚未接"
+      },
+      "class": "crutch",
+      "class_basis": "default"
     }
   ]
 }

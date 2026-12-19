@@ -2725,6 +2725,39 @@
           }
         }
       },
+      "humanCheckup": {
+        "title": "Menschliche Prüfung",
+        "steps": {
+          "pageIntro": {
+            "title": "Was Sie selbst entscheiden",
+            "body": "Was EP nicht gut selbst beurteilen kann (war eine automatische Änderung richtig, welche von zwei Antworten ist besser, ist etwas wirklich Ihre dauerhafte Gewohnheit), sammelt sich hier. Die Zahl in der Seitenleiste ist die Anzahl."
+          },
+          "pageOverview": {
+            "title": "Was auf dieser Seite ist",
+            "body": "Oben Anzahl und Farbe, in der Mitte die wartenden Punkte mit je einer Kopierschaltfläche, darunter die Einträge und die Einteilungsregeln."
+          },
+          "status": {
+            "title": "Anzahl und Farbe",
+            "body": "Grün bei 0, orange solange Punkte warten, rot wenn sie zu lange warten. Die Farbe ist nur eine Erinnerung und hält keine automatischen Abläufe auf."
+          },
+          "list": {
+            "title": "Wartende Punkte",
+            "body": "Bei jedem Punkt steht, warum er Sie braucht. Kopieren Sie den Prompt in einen KI-Assistenten; er stellt die Fragen, gibt Ihre Antworten an EP zurück, setzt die Verbesserungen um, und der Punkt ist erledigt."
+          },
+          "history": {
+            "title": "Einträge",
+            "body": "Erledigte Punkte bleiben hier. Ein Klick auf eine Zeile zeigt Fragen, Ihre Antworten und was die KI verbessert hat."
+          },
+          "rules": {
+            "title": "Einteilungsregeln",
+            "body": "Nach dieser Tabelle wählt EP aus, was Sie braucht, und zieht zusätzlich einen kleinen Anteil der Dinge, bei denen es sicher ist, zur Kalibrierung."
+          },
+          "pageNotes": {
+            "title": "Gut zu wissen",
+            "body": "Liegenlassen ist in Ordnung: Abgelaufene Punkte erledigt das System nach eigenem Urteil und protokolliert es. Ein Wochenlimit hält die Zahl klein."
+          }
+        }
+      },
       "profile": {
         "title": "Einstellungen der Speicherbank",
         "steps": {
@@ -2805,5 +2838,82 @@
         }
       }
     }
+  },
+  "humanCheckup": {
+    "navLabel": "Menschliche Prüfung",
+    "navBadge": "{count} Punkte warten auf Ihre Einschätzung",
+    "title": "Menschliche Prüfung",
+    "intro": "Hier sammelt sich, was EP nicht gut selbst beurteilen kann und Sie entscheiden sollten. Wenn Sie Zeit haben, kopieren Sie einen Prompt in einen beliebigen KI-Assistenten; er stellt Ihnen die Fragen in festem Format, gibt Ihre Antworten an EP zurück und setzt die Verbesserungen um – dann ist der Punkt erledigt. Das ist nur eine Erinnerung und hält keinen automatischen Ablauf auf.",
+    "statCount": "Wartet auf Sie",
+    "statOldest": "Ältester Punkt wartet seit",
+    "statWeek": "Diese Woche eingereiht",
+    "weekHint": "Ein Wochenlimit hält die Zahl klein",
+    "statHistory": "Letzte Einträge",
+    "days": "{days} Tagen",
+    "color": {
+      "green": "Nichts zu prüfen",
+      "orange": "Punkte warten",
+      "red": "Wartet zu lange"
+    },
+    "colorRule": "Farbregel: grün bei 0; orange, solange Punkte warten; rot, wenn der älteste 14 Tage oder länger wartet oder ein Punkt mit hoher Priorität 3 Tage oder länger. Liegenlassen ist in Ordnung: Automatische Abläufe laufen weiter, und nach 30 Tagen erledigt das System den Punkt selbst und protokolliert es.",
+    "listTitle": "Wartende Punkte",
+    "listHint": "Bei jedem Punkt steht, warum er Sie braucht. Mit „Prompt kopieren“ an einen beliebigen KI-Assistenten senden; alles auf einmal mit der Schaltfläche rechts.",
+    "copyAll": "Prompt für alle Punkte kopieren",
+    "copy": "Prompt kopieren",
+    "copied": "Kopiert. An einen beliebigen KI-Assistenten senden.",
+    "copyFailed": "Kopieren fehlgeschlagen; Punkt aufklappen und Text von Hand markieren",
+    "empty": "Gerade braucht nichts Ihre Einschätzung.",
+    "disabled": "Die menschliche Prüfung ist ausgeschaltet (EP_HUMAN_CHECKUP=off).",
+    "waitDays": "wartet seit {days} Tagen",
+    "questions": "{count} Fragen",
+    "priorityHigh": "Vorrang",
+    "showQuestions": "Fragen zeigen",
+    "hideQuestions": "Fragen ausblenden",
+    "questionNo": "Frage {n}",
+    "type": {
+      "judge": "Richtig oder falsch",
+      "pick2": "Eins von zwei",
+      "pick3": "Eins von drei",
+      "spot": "Problem finden"
+    },
+    "status": {
+      "pending": "Wartet",
+      "in_progress": "In Arbeit",
+      "submitted": "Beantwortet, wird verbessert",
+      "done": "Erledigt",
+      "expired": "Abgelaufen, vom System erledigt",
+      "dropped": "Wochenlimit erreicht, vom System erledigt"
+    },
+    "category": {
+      "uncertain": "System unsicher",
+      "user_only": "Nur Sie wissen es",
+      "high_impact": "Große Wirkung",
+      "incident": "Etwas ging schief",
+      "calibration": "Kalibrierungsstichprobe"
+    },
+    "historyTitle": "Einträge",
+    "historyHint": "Erledigte, abgelaufene und vom System erledigte Punkte. Zeile anklicken für Fragen, Ihre Antworten und die Zusammenfassung der Verbesserungen.",
+    "historyEmpty": "Noch keine Einträge.",
+    "showDetail": "Aufklappen",
+    "hideDetail": "Zuklappen",
+    "finishedAt": "Beendet",
+    "statusLabel": "Status",
+    "categoryLabel": "Art",
+    "reasonLabel": "Warum es Sie braucht",
+    "answerLabel": "Ihre Wahl",
+    "noteLabel": "Ergänzung",
+    "commentLabel": "Gesamteindruck",
+    "liveLabel": "Prüfungen vor Ort",
+    "followupsLabel": "Verbesserungen",
+    "summaryLabel": "Zusammenfassung der Verbesserungen",
+    "systemNoteLabel": "Vom System erledigt",
+    "createdAt": "Eingereiht",
+    "submittedBy": "Eingereicht von",
+    "rulesTitle": "Einteilungsregeln",
+    "rulesHint": "Nach dieser Tabelle entscheidet EP, was Ihre Einschätzung braucht; was es selbst gut beurteilen kann, kommt nicht in die Liste. Jede Regel lässt sich einzeln abschalten und ihre Schwellen anpassen (human-checkup.json); bei jeder steht, wann sie wegfallen kann.",
+    "ruleWhen": "Wann eingereiht wird",
+    "ruleExit": "Wann die Regel wegfällt",
+    "ruleOff": "Aus",
+    "rulesEmpty": "Die Tabelle der Einteilungsregeln ist nicht lesbar."
   }
 }

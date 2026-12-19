@@ -1062,6 +1062,59 @@ KB_LEDGER_TOOL = {
 }
 KB_TOOLS = [KB_SEARCH_TOOL, KB_READ_TOOL, KB_PROPOSE_TOOL, KB_STATUS_TOOL, KB_REFLECT_TOOL, KB_NOTE_TOOL, KB_LEDGER_TOOL]
 
+HUMAN_CHECKUP_TOOL = {
+    'name': 'human_checkup',
+    'description': '人工体检待测队列：EP 挑出的、需要用户本人判断的事（自动修订对不对、两个回答哪个好、某条是不是长期习惯）。'
+                   '只在用户把控制台“人工体检”里的提示词发给你时使用：start 领题 → 按提示词格式把题给用户 → 用户答完逐条 submit → '
+                   '按返回的 followups 改善（undo 类用 action=undo）→ complete 写改善摘要。不许替用户作答，盲测题不许透露哪边用了记忆。',
+    'inputSchema': {'type': 'object', 'additionalProperties': False, 'properties': {
+        'action': {'type': 'string', 'enum': ['status', 'start', 'submit', 'undo', 'complete', 'show']},
+        'ids': {'type': ['array', 'string'], 'items': {'type': 'string'}, 'description': 'start 用：编号列表，或 "all"'},
+        'item_id': {'type': 'string', 'description': 'submit / undo / complete / show 用'},
+        'answers': {'type': 'object', 'description': 'submit 用：{"q1":"A","q2":{"choice":"B","note":"用户补充"}}，每题都要答'},
+        'comment': {'type': 'string', 'description': 'submit 用：用户的自由评语原话'},
+        'live': {'type': 'array', 'items': {'type': 'object'}, 'description': 'submit 用：现场补测题 [{id,question,ep_returned,answer,note}]'},
+        'qid': {'type': 'string', 'description': 'undo 用：题号'},
+        'summary': {'type': 'string', 'description': 'complete 用：做了哪些改善（一两句话）'},
+        'check_id': {'type': 'string'}}, 'required': ['action']},
+    'annotations': {'readOnlyHint': False, 'destructiveHint': False, 'idempotentHint': False, 'openWorldHint': False},
+}
+
+
+def _human_checkup_tools():
+    """总开关 EP_HUMAN_CHECKUP 关闭时不列出（tools/list 与之前一致）。"""
+    try:
+        from lib import human_checkup as _hc
+        return [HUMAN_CHECKUP_TOOL] if _hc.enabled() else []
+    except Exception:
+        return []
+
+
+def _human_checkup_call(args):
+    from lib import human_checkup as _hc
+    args = dict(args or {})
+    args.pop('check_id', None)
+    action = str(args.get('action') or '')
+    host = _kb_host()
+    try:
+        if action == 'status':
+            view = _hc.overview()
+            return {k: view[k] for k in ('count', 'color', 'oldest_wait_days', 'week_used', 'weekly_cap', 'items', 'prompt_all')}
+        if action == 'start':
+            return _hc.start(args.get('ids') or 'all', host=host)
+        if action == 'submit':
+            return _hc.submit(str(args.get('item_id') or ''), args.get('answers') or {}, comment=str(args.get('comment') or ''),
+                              live=args.get('live'), host=host)
+        if action == 'undo':
+            return _hc.undo(str(args.get('item_id') or ''), str(args.get('qid') or ''), host=host)
+        if action == 'complete':
+            return _hc.complete(str(args.get('item_id') or ''), str(args.get('summary') or ''), host=host)
+        if action == 'show':
+            return _hc.history_record(str(args.get('item_id') or '')) or {'ok': False, 'error': 'not found'}
+    except _hc.CheckupError as exc:
+        return {'ok': False, 'error': str(exc), 'retryable_with_corrected_arguments': True}
+    return {'ok': False, 'error': 'action must be one of status/start/submit/undo/complete/show'}
+
 
 _KB_HOST_MAP = (('claude', 'claude'), ('antigravity', 'antigravity'), ('agy', 'antigravity'), ('gemini', 'antigravity'),
                 ('codex', 'codex'), ('workbuddy', 'workbuddy'), ('trae', 'trae'), ('doubao', 'doubao'), ('hermes', 'hermes'))
@@ -1864,6 +1917,7 @@ def _advertised_schemas():
         tools = tools + FACADE_TOOLS
     except Exception:
         pass
+    tools = tools + _human_checkup_tools()
     return {t['name']: t.get('inputSchema') for t in tools if isinstance(t, dict) and t.get('name')}
 
 
@@ -3571,7 +3625,7 @@ for line in (_stdin_lines() if __name__ == "__main__" else ()):
             continue
         elif method == "tools/list":
             tools=[TOOL, RESEARCH_TOOL, RESEARCH_PAGE_TOOL, SOURCE_TOOL, FIND_SOURCES_TOOL, EXHAUSTIVE_SEARCH_TOOL, THREAD_AUDIT_TOOL, GUIDANCE_TOOL, CHECK_TOOL, GUIDANCE_UNIT_TOOL, MEMORY_INSTRUCTIONS_TOOL,CATALOG_LIST_TOOL,CATALOG_SEARCH_TOOL,CATALOG_READ_TOOL,EVIDENCE_DECISION_TOOL,TASK_STATE_TOOL,SCENARIO_SUMMARY_TOOL,SCENARIO_GATE_TOOL,SCENARIO_CONTEXT_SEARCH_TOOL,EXTERNAL_RAG_TOOL,PERSONAL_RECORD_TOOL,JEV_RISK_TOOL,AGENT_TRAJECTORY_TOOL,AGENT_DRAFT_TOOL,AGENT_PROMOTION_TOOL,AGENT_RECALL_TOOL,AGENT_RESEARCH_TOOL,AGENT_READ_TOOL,AGENT_CONTEXT_TOOL,AGENT_WORKSPACE_TOOL,AGENT_REVALIDATION_TOOL,AGENT_EVALUATION_TOOL,AGENT_ROLLOUT_TOOL,AGENT_CAPABILITY_TOOL] + KB_TOOLS + ([PREFERENCE_TOOL, RUNTIME_GUIDANCE_TOOL] if PREFERENCE_TOOL and RUNTIME_GUIDANCE_TOOL else [])
-            tools=_apply_tool_surface(tools)
+            tools=_apply_tool_surface(tools)+(_human_checkup_tools() if _tool_surface()['mode']!='facade' else [])  # 四入口模式只列四个入口；human_checkup 仍可按名字调用，提示词另给命令行
             from lib.host_integration.policy import governed_mode,filter_tools
             reply(message_id, {'tools':_with_verbose_option(filter_tools(tools) if governed_mode() else tools)})
         elif method == "tools/call":
@@ -3658,6 +3712,9 @@ for line in (_stdin_lines() if __name__ == "__main__" else ()):
             elif params.get('name') in {'kb_search', 'kb_read', 'kb_propose', 'kb_status', 'kb_reflect', 'kb_note', 'kb_ledger'}:
                 _kb_value = _kb_call(params.get('name'), params.get('arguments') or {})
                 reply(message_id, {'content':[{'type':'text','text':json.dumps(_kb_value,ensure_ascii=False,default=str)}],'isError':bool(isinstance(_kb_value,dict) and _kb_value.get('ok') is False)})
+            elif params.get('name') == 'human_checkup':
+                _hc_value = _human_checkup_call(params.get('arguments') or {})
+                reply(message_id, {'content':[{'type':'text','text':json.dumps(_hc_value,ensure_ascii=False,default=str)}],'isError':bool(isinstance(_hc_value,dict) and _hc_value.get('ok') is False)})
             elif params.get('name') == 'rag_search':
                 reply(message_id, {'content':[{'type':'text','text':json.dumps(search_external_rag(str((params.get('arguments') or {}).get('query') or ''), limit=int((params.get('arguments') or {}).get('limit') or 8),min_relevance=(params.get('arguments') or {}).get('minimum_relevance')),ensure_ascii=False)}],'isError':False})
             elif params.get('name') == 'review_operation_risk':

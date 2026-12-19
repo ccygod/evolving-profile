@@ -2162,6 +2162,25 @@ def gates_summary(gates: dict) -> dict:
             "next_eta": summary.get("next_eta"), "detail_route": "/api/ep7/gates"}
 
 
+def checkup_projection(root: Path | None = None) -> dict:
+    """人工体检待测队列：条数、颜色、各条入队理由与提示词、近期历史。只读（不跑分诊、不处理过期）。"""
+    _ensure_path(host_adapter_root())
+    try:
+        from lib import human_checkup  # type: ignore
+    except Exception as exc:  # noqa: BLE001
+        return unavailable(f"人工体检模块不可用：{type(exc).__name__}")
+    if not human_checkup.enabled():
+        return unavailable("人工体检已关闭（EP_HUMAN_CHECKUP=off）", enabled=False, count=0, color="green")
+    view = human_checkup.overview(root or state_root())
+    if not show_text():  # EP_STATUS_PROJECTION_TEXT=off：题面、答案、评语都不外带，只留编号与计数
+        for row in view["items"] + view["history"]:
+            for q in row.get("questions") or []:
+                q["text"], q["options"] = None, [{"key": o.get("key"), "text": None} for o in q.get("options") or []]
+            for key in ("comment", "summary", "live", "answers"):
+                row.pop(key, None)
+    return ok(**view)
+
+
 def overview_projection() -> dict:
     """全链路图各节点的角标：只摘各投影的一两个数。"""
     e, t, o, s = (cached(key, fn) for key, fn in (("eval", eval_projection), ("trace", trace_projection),
@@ -2213,6 +2232,7 @@ ROUTES = {
     "/api/ep7/version": lambda: cached("version", version_projection, 30),
     "/api/ep7/tool-usage": lambda: cached("tool_usage", tool_usage_projection, 30),
     "/api/ep7/gates": lambda: cached("gates", gates_projection, 300),
+    "/api/ep7/checkup": lambda: cached("checkup", checkup_projection, 30, limit=MAX_BYTES * 4),  # 每条带提示词，放宽体积
 }
 
 

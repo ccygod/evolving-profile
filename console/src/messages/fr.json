@@ -2725,6 +2725,39 @@
           }
         }
       },
+      "humanCheckup": {
+        "title": "Contrôle humain",
+        "steps": {
+          "pageIntro": {
+            "title": "Ce que vous seul tranchez",
+            "body": "Ce que EP ne sait pas bien juger seul (une modification automatique était-elle juste, laquelle de deux réponses est meilleure, est-ce vraiment une habitude durable) s’accumule ici. Le nombre dans la barre latérale en est le compte."
+          },
+          "pageOverview": {
+            "title": "Ce que contient la page",
+            "body": "En haut, le nombre et la couleur ; au milieu, les éléments en attente avec chacun un bouton de copie ; en bas, l’historique et les règles de tri."
+          },
+          "status": {
+            "title": "Nombre et couleur",
+            "body": "Vert à 0, orange tant que des éléments attendent, rouge s’ils attendent trop longtemps. La couleur n’est qu’un rappel et ne bloque aucun processus automatique."
+          },
+          "list": {
+            "title": "Éléments en attente",
+            "body": "Chaque élément dit pourquoi il a besoin de vous. Copiez son invite vers un assistant IA : il vous pose les questions, renvoie vos réponses à EP, applique les améliorations, et l’élément disparaît."
+          },
+          "history": {
+            "title": "Historique",
+            "body": "Les éléments traités restent ici. Cliquez sur une ligne pour voir les questions, vos réponses et ce que l’IA a amélioré."
+          },
+          "rules": {
+            "title": "Règles de tri",
+            "body": "EP choisit avec ce tableau ce qui vous revient, et tire aussi au hasard une petite part de ce dont il est sûr, pour rester calibré."
+          },
+          "pageNotes": {
+            "title": "À savoir",
+            "body": "Vous pouvez laisser des éléments : une fois expirés, le système les traite selon son propre jugement et en garde une trace. Un plafond hebdomadaire garde le nombre bas."
+          }
+        }
+      },
       "profile": {
         "title": "Paramètres de la banque de mémoire",
         "steps": {
@@ -2805,5 +2838,82 @@
         }
       }
     }
+  },
+  "humanCheckup": {
+    "navLabel": "Contrôle humain",
+    "navBadge": "{count} éléments attendent votre avis",
+    "title": "Contrôle humain",
+    "intro": "Ce que EP ne sait pas bien juger seul et que vous devez trancher s’accumule ici. Quand vous avez le temps, copiez une invite vers n’importe quel assistant IA : il vous pose les questions dans un format fixe, renvoie vos réponses à EP et applique les améliorations, puis l’élément disparaît. Ce n’est qu’un rappel : aucun processus automatique n’est bloqué.",
+    "statCount": "En attente de vous",
+    "statOldest": "Le plus ancien attend depuis",
+    "statWeek": "Ajoutés cette semaine",
+    "weekHint": "Un plafond hebdomadaire garde le nombre bas",
+    "statHistory": "Historique récent",
+    "days": "{days} jours",
+    "color": {
+      "green": "Rien à contrôler",
+      "orange": "Éléments en attente",
+      "red": "Attente trop longue"
+    },
+    "colorRule": "Règle des couleurs : vert à 0 ; orange tant que des éléments attendent ; rouge si le plus ancien attend depuis 14 jours ou plus, ou un élément prioritaire depuis 3 jours ou plus. Vous pouvez les laisser : les processus automatiques continuent et, après 30 jours, le système traite l’élément lui-même et en garde une trace.",
+    "listTitle": "Éléments en attente",
+    "listHint": "Chaque élément dit pourquoi il a besoin de vous. Utilisez « Copier l’invite » et envoyez-la à un assistant IA ; pour tout traiter d’un coup, utilisez le bouton à droite.",
+    "copyAll": "Copier l’invite de tous les éléments",
+    "copy": "Copier l’invite",
+    "copied": "Copié. Envoyez-le à n’importe quel assistant IA.",
+    "copyFailed": "Échec de la copie ; dépliez l’élément et sélectionnez le texte à la main",
+    "empty": "Rien ne demande votre avis pour l’instant.",
+    "disabled": "Le contrôle humain est désactivé (EP_HUMAN_CHECKUP=off).",
+    "waitDays": "attend depuis {days} jours",
+    "questions": "{count} questions",
+    "priorityHigh": "Prioritaire",
+    "showQuestions": "Voir les questions",
+    "hideQuestions": "Masquer les questions",
+    "questionNo": "Question {n}",
+    "type": {
+      "judge": "Vrai ou faux",
+      "pick2": "Un sur deux",
+      "pick3": "Un sur trois",
+      "spot": "Trouver le problème"
+    },
+    "status": {
+      "pending": "En attente",
+      "in_progress": "En cours",
+      "submitted": "Répondu, amélioration en cours",
+      "done": "Terminé",
+      "expired": "Expiré, traité par le système",
+      "dropped": "Plafond atteint, traité par le système"
+    },
+    "category": {
+      "uncertain": "Système incertain",
+      "user_only": "Vous seul le savez",
+      "high_impact": "Impact large",
+      "incident": "Un problème est survenu",
+      "calibration": "Échantillon de calibrage"
+    },
+    "historyTitle": "Historique",
+    "historyHint": "Éléments terminés, expirés ou traités par le système. Cliquez sur une ligne pour voir les questions, vos réponses et le résumé des améliorations.",
+    "historyEmpty": "Pas encore d’historique.",
+    "showDetail": "Déplier",
+    "hideDetail": "Replier",
+    "finishedAt": "Terminé le",
+    "statusLabel": "État",
+    "categoryLabel": "Catégorie",
+    "reasonLabel": "Pourquoi vous",
+    "answerLabel": "Votre choix",
+    "noteLabel": "Précision",
+    "commentLabel": "Commentaire général",
+    "liveLabel": "Vérifications sur place",
+    "followupsLabel": "Améliorations",
+    "summaryLabel": "Résumé des améliorations",
+    "systemNoteLabel": "Traitement du système",
+    "createdAt": "Ajouté le",
+    "submittedBy": "Envoyé par",
+    "rulesTitle": "Règles de tri",
+    "rulesHint": "EP décide avec ce tableau ce qui demande votre avis ; ce qu’il sait bien juger seul n’entre pas dans la file. Chaque règle peut être désactivée et ses seuils ajustés (human-checkup.json), et chacune indique quand elle peut être retirée.",
+    "ruleWhen": "Quand c’est ajouté",
+    "ruleExit": "Condition de retrait",
+    "ruleOff": "Désactivée",
+    "rulesEmpty": "Impossible de lire le tableau des règles de tri."
   }
 }

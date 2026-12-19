@@ -2725,6 +2725,39 @@
           }
         }
       },
+      "humanCheckup": {
+        "title": "Human checkup",
+        "steps": {
+          "pageIntro": {
+            "title": "Things only you should decide",
+            "body": "Things EP cannot judge well itself (was an automatic edit right, which of two answers is better, is something really your long-term habit) collect here. The number in the sidebar is how many."
+          },
+          "pageOverview": {
+            "title": "What is on this page",
+            "body": "At the top, the count and colour; in the middle, the waiting items, each with a copy button; below, the records and the triage rules."
+          },
+          "status": {
+            "title": "Count and colour",
+            "body": "Green at 0, orange while items wait, red when they wait too long. The colour is only a reminder and never holds up automatic processes."
+          },
+          "list": {
+            "title": "Waiting items",
+            "body": "Each item says why it needs you. Copy its prompt to any AI assistant; it asks you the questions, sends your answers back to EP and makes the improvements, and the item is cleared."
+          },
+          "history": {
+            "title": "Records",
+            "body": "Cleared items stay here. Click a row to see the questions, your answers and what the AI improved."
+          },
+          "rules": {
+            "title": "Triage rules",
+            "body": "EP picks what needs you by this table, and also samples a small share of the things it is sure about, to keep itself calibrated."
+          },
+          "pageNotes": {
+            "title": "Worth knowing",
+            "body": "It is fine to leave items: once expired the system handles them by its own judgement and keeps a record. A weekly cap keeps the number small."
+          }
+        }
+      },
       "profile": {
         "title": "Memory bank settings",
         "steps": {
@@ -2805,5 +2838,82 @@
         }
       }
     }
+  },
+  "humanCheckup": {
+    "navLabel": "Human checkup",
+    "navBadge": "{count} items waiting for your judgement",
+    "title": "Human checkup",
+    "intro": "Things EP cannot judge well on its own collect here for you to decide. When you have time, copy a prompt to any AI assistant; it will put the questions to you in a fixed format, send your answers back to EP and make the improvements, and the item is cleared. This is only a reminder: it never holds up any automatic process.",
+    "statCount": "Waiting for you",
+    "statOldest": "Oldest has waited",
+    "statWeek": "Queued this week",
+    "weekHint": "A weekly cap keeps the number small",
+    "statHistory": "Recent records",
+    "days": "{days} days",
+    "color": {
+      "green": "Nothing to check",
+      "orange": "Items waiting",
+      "red": "Waiting too long"
+    },
+    "colorRule": "Colour rule: green at 0; orange while items wait; red when the oldest has waited 14 days or more, or a high-priority item has waited 3 days or more. Leaving them is fine: automatic processes carry on, and after 30 days the system handles an item itself and keeps a record.",
+    "listTitle": "Waiting items",
+    "listHint": "Each item says why it needs you. Use “Copy prompt” and send it to any AI assistant; to clear everything at once use the button on the right.",
+    "copyAll": "Copy the prompt for all items",
+    "copy": "Copy prompt",
+    "copied": "Copied. Send it to any AI assistant.",
+    "copyFailed": "Copy failed; expand the item and select the text by hand",
+    "empty": "Nothing needs your judgement right now.",
+    "disabled": "Human checkup is turned off (EP_HUMAN_CHECKUP=off).",
+    "waitDays": "waited {days} days",
+    "questions": "{count} questions",
+    "priorityHigh": "Priority",
+    "showQuestions": "Show questions",
+    "hideQuestions": "Hide questions",
+    "questionNo": "Question {n}",
+    "type": {
+      "judge": "Right or wrong",
+      "pick2": "Pick one of two",
+      "pick3": "Pick one of three",
+      "spot": "Spot the problem"
+    },
+    "status": {
+      "pending": "Waiting",
+      "in_progress": "In progress",
+      "submitted": "Answered, being improved",
+      "done": "Done",
+      "expired": "Expired, handled by the system",
+      "dropped": "Weekly cap reached, handled by the system"
+    },
+    "category": {
+      "uncertain": "System unsure",
+      "user_only": "Only you know",
+      "high_impact": "Wide impact",
+      "incident": "Something went wrong",
+      "calibration": "Calibration sample"
+    },
+    "historyTitle": "Records",
+    "historyHint": "Completed, expired and system-handled items. Click a row to see the questions, your answers and the improvement summary.",
+    "historyEmpty": "No records yet.",
+    "showDetail": "Expand",
+    "hideDetail": "Collapse",
+    "finishedAt": "Finished",
+    "statusLabel": "Status",
+    "categoryLabel": "Category",
+    "reasonLabel": "Why it needs you",
+    "answerLabel": "Your choice",
+    "noteLabel": "Note",
+    "commentLabel": "Overall comment",
+    "liveLabel": "Live checks",
+    "followupsLabel": "Improvements",
+    "summaryLabel": "Improvement summary",
+    "systemNoteLabel": "System handling",
+    "createdAt": "Queued",
+    "submittedBy": "Submitted by",
+    "rulesTitle": "Triage rules",
+    "rulesHint": "EP uses this table to decide what needs your judgement; what it can judge well itself stays out of the queue. Each rule can be turned off and its thresholds tuned (human-checkup.json), and each states when it can be retired.",
+    "ruleWhen": "When it is queued",
+    "ruleExit": "Retirement condition",
+    "ruleOff": "Off",
+    "rulesEmpty": "The triage rule table could not be read."
   }
 }

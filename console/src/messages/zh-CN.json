@@ -2725,6 +2725,39 @@
           }
         }
       },
+      "humanCheckup": {
+        "title": "人工体检",
+        "steps": {
+          "pageIntro": {
+            "title": "需要你亲自判断的事",
+            "body": "EP 自己判断不好的事（自动修订对不对、两个回答哪个好、某条是不是你的长期习惯）会攒在这里，侧栏上的数字就是条数。"
+          },
+          "pageOverview": {
+            "title": "页面上有什么",
+            "body": "顶部是条数和颜色，中间是待测项（每条一个复制按钮），下面是记录和分诊规则。"
+          },
+          "status": {
+            "title": "条数和颜色",
+            "body": "0 条为绿，有待测项为橙，等太久为红。颜色只是提醒，不会拦住任何自动流程。"
+          },
+          "list": {
+            "title": "待测项",
+            "body": "每条写了为什么需要你看。复制提示词发给任意 AI 助手，它会出题给你；你答完它会交回 EP、做改善，这一条就清掉了。"
+          },
+          "history": {
+            "title": "记录",
+            "body": "清掉的条目都留在这里。点一行能看到题目、你的答案和 AI 做了哪些改善。"
+          },
+          "rules": {
+            "title": "分诊规则",
+            "body": "EP 按这张表挑出需要你判断的事，还会按小比例随机抽查它有把握的事，用来校准。"
+          },
+          "pageNotes": {
+            "title": "要知道的",
+            "body": "不处理也没关系：过期后系统会按自己的判断处理并留记录。每周入队有上限，数字会尽量保持很小。"
+          }
+        }
+      },
       "profile": {
         "title": "记忆库配置",
         "steps": {
@@ -2805,5 +2838,82 @@
         }
       }
     }
+  },
+  "humanCheckup": {
+    "navLabel": "人工体检",
+    "navBadge": "{count} 条事等你判断",
+    "title": "人工体检",
+    "intro": "EP 自己判断不好、需要你亲自判断的事会攒在这里。有空时复制提示词发给任意 AI 助手，它会按固定格式出题给你；你答完，它把结果交回 EP 并做改善，这一条就清掉了。这里只是提醒，不会拦住任何自动流程。",
+    "statCount": "等你判断",
+    "statOldest": "最老一条等了",
+    "statWeek": "本周已入队",
+    "weekHint": "每周有上限，防止越攒越多",
+    "statHistory": "近期记录",
+    "days": "{days} 天",
+    "color": {
+      "green": "没有待测项",
+      "orange": "有待测项",
+      "red": "等得太久了"
+    },
+    "colorRule": "颜色规则：0 条为绿；有待测项为橙；最老一条等了 14 天以上，或有高优先级的条目等了 3 天以上，为红。不处理也不影响自动流程，过期（30 天）后系统会自行处理并留记录。",
+    "listTitle": "待测项",
+    "listHint": "每条都写了为什么需要你看。点“复制提示词”发给任意 AI 助手；想一次清完就点右上角的按钮。",
+    "copyAll": "复制全部待测项的提示词",
+    "copy": "复制提示词",
+    "copied": "已复制，发给任意 AI 助手即可",
+    "copyFailed": "复制失败，请展开后手动选中文字复制",
+    "empty": "现在没有需要你判断的事。",
+    "disabled": "人工体检已关闭（EP_HUMAN_CHECKUP=off）。",
+    "waitDays": "等了 {days} 天",
+    "questions": "{count} 道题",
+    "priorityHigh": "优先",
+    "showQuestions": "看题目",
+    "hideQuestions": "收起题目",
+    "questionNo": "第 {n} 题",
+    "type": {
+      "judge": "判断对错",
+      "pick2": "二选一",
+      "pick3": "三选一",
+      "spot": "挑问题"
+    },
+    "status": {
+      "pending": "待测",
+      "in_progress": "进行中",
+      "submitted": "已交答案，正在改善",
+      "done": "已完成",
+      "expired": "已过期，系统自行处理",
+      "dropped": "名额已满，系统自行处理"
+    },
+    "category": {
+      "uncertain": "系统拿不准",
+      "user_only": "只有你知道",
+      "high_impact": "影响面大",
+      "incident": "出过事",
+      "calibration": "校准抽样"
+    },
+    "historyTitle": "记录",
+    "historyHint": "已完成、已过期和系统自行处理的条目。点一行展开，看题目、你的答案和改善摘要。",
+    "historyEmpty": "还没有记录。",
+    "showDetail": "展开",
+    "hideDetail": "收起",
+    "finishedAt": "结束时间",
+    "statusLabel": "状态",
+    "categoryLabel": "类别",
+    "reasonLabel": "为什么需要你看",
+    "answerLabel": "你的选择",
+    "noteLabel": "补充",
+    "commentLabel": "总评",
+    "liveLabel": "现场补测",
+    "followupsLabel": "改善动作",
+    "summaryLabel": "改善摘要",
+    "systemNoteLabel": "系统处理",
+    "createdAt": "入队时间",
+    "submittedBy": "提交方",
+    "rulesTitle": "分诊规则",
+    "rulesHint": "EP 按这张表决定什么事需要你判断；系统自己能判断好的不进队列。每条规则都能单独关、阈值可调（配置文件 human-checkup.json），并写明了什么时候可以退场。",
+    "ruleWhen": "什么时候进队列",
+    "ruleExit": "退场条件",
+    "ruleOff": "已关闭",
+    "rulesEmpty": "读不到分诊规则表。"
   }
 }
