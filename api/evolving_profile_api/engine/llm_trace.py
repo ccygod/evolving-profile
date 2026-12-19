@@ -203,7 +203,9 @@ def estimate_missing_usage_enabled() -> bool:
 def estimate_usage(messages: Any, response: Any) -> tuple[int, int]:
     """(input, output) tokens estimated from character counts, for responses that report no usage."""
     def chars(value: Any) -> int:
-        if value is None:
+        # Nothing sent or received is zero tokens: an empty list would otherwise serialize to "[]"
+        # and be counted as one.
+        if value is None or value == "" or value == [] or value == {} or value == ():
             return 0
         if isinstance(value, str):
             return len(value)

@@ -130,3 +130,11 @@ def test_estimate_switch_off_keeps_the_old_zero_record(monkeypatch):
                         response_content="y" * 30, input_tokens=0, output_tokens=0)
     r = rec.records[0]
     assert r.input_tokens is None and r.total_tokens is None and "usage_estimated" not in r.metadata
+
+
+def test_empty_call_is_not_estimated():
+    from evolving_profile_api.engine.llm_trace import estimate_usage
+
+    assert estimate_usage([], None) == (0, 0)
+    assert estimate_usage({}, "") == (0, 0)
+    assert estimate_usage([{"role": "user", "content": "hello there"}], "ok")[0] > 0
