@@ -16,6 +16,7 @@ import {
 
 const CARD_WIDTH = 360;
 const PAD = 6;
+const SHADE = "bg-slate-950/60";
 
 function visibleRect(selectors: string[]): { el: HTMLElement; rect: GuideRect } | null {
   for (const selector of selectors) {
@@ -101,14 +102,25 @@ export function PageGuideOverlay({ view, onClose }: { view: GuideView; onClose: 
       {/* Click-catcher: the page underneath stays visible but is not operated mid-tour. */}
       <div className="absolute inset-0" onClick={onClose} aria-hidden="true" />
       {rect ? (
-        <div
-          aria-hidden="true"
-          data-testid="page-guide-spotlight"
-          className="pointer-events-none absolute rounded-lg ring-2 ring-sky-400 transition-all duration-200"
-          style={{ ...rect, boxShadow: "0 0 0 9999px rgba(8, 12, 20, 0.58)" }}
-        />
+        <>
+          {/* Four shades around the target; one huge box-shadow renders unevenly on some GPUs. */}
+          {[
+            { top: 0, left: 0, right: 0, height: rect.top },
+            { top: rect.top + rect.height, left: 0, right: 0, bottom: 0 },
+            { top: rect.top, left: 0, width: rect.left, height: rect.height },
+            { top: rect.top, left: rect.left + rect.width, right: 0, height: rect.height },
+          ].map((style, i) => (
+            <div key={i} aria-hidden="true" className={`pointer-events-none absolute ${SHADE}`} style={style} />
+          ))}
+          <div
+            aria-hidden="true"
+            data-testid="page-guide-spotlight"
+            className="pointer-events-none absolute rounded-lg ring-2 ring-sky-400 ring-offset-0"
+            style={rect}
+          />
+        </>
       ) : (
-        <div aria-hidden="true" className="pointer-events-none absolute inset-0 bg-[rgba(8,12,20,0.58)]" />
+        <div aria-hidden="true" className={`pointer-events-none absolute inset-0 ${SHADE}`} />
       )}
       <div
         ref={cardRef}
