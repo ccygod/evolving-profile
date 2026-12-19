@@ -3478,6 +3478,66 @@
       "origin": "WP-806（7.0 后 R2 调研：偏好提炼与作用域）",
       "last_verified": "2026-12-18",
       "verified_basis": "WP-806 新增，仅单元测试，未经线上评测"
+    },
+    {
+      "last_verified": "2026-12-18",
+      "verified_basis": "WP-805 新增",
+      "id": "pack_near_dup_fold",
+      "name": "打包层近似重复折叠",
+      "category": "读路径",
+      "locations": [
+        {
+          "file": "host-adapter/lib/pack_dedupe.py",
+          "symbol": "fold_near_dups"
+        },
+        {
+          "file": "host-adapter/lib/memory_packet.py",
+          "symbol": "build_memory_packet"
+        }
+      ],
+      "does": "已排好序的候选里，后面的与前面保留条文字高度重复（字符 3 元组 Jaccard/包含度 ≥ 阈值，默认 0.9；数字、日期、版本号或否定词不同的不算）就折叠，在保留条后写“另有 N 条相近”并保留编号；不丢内容、不设条数上限、不调模型",
+      "compensates": "前 20 条里约四分之一是近似重复，占掉字数预算，正确的那条被挤出传输预算",
+      "kind": "resource_limit",
+      "judgement": "限制",
+      "switch": {
+        "type": "env",
+        "key": "EVOLVING_PROFILE_PACK_NEAR_DUP_FOLD_ENABLED",
+        "off": "false（默认 false）",
+        "note": "同时可由 recall 配置键打开：recall 配置键 packNearDupFold / packNearDupThreshold；delivery.annotate.pack_near_dup_fold"
+      },
+      "default_on_tiers": [],
+      "tier_note": "默认关；先用评测在开/关下对比再决定哪档默认开。模型上下文变长、不再因预算挤掉前列条目时可下线",
+      "origin": "WP-805；调研 R6 第 2 节第 8 条、第 3 节第 3 条"
+    },
+    {
+      "last_verified": "2026-12-18",
+      "verified_basis": "WP-805 新增",
+      "id": "pack_item_quota",
+      "name": "打包层单条限长",
+      "category": "读路径",
+      "locations": [
+        {
+          "file": "host-adapter/lib/pack_dedupe.py",
+          "symbol": "truncate_at_boundary"
+        },
+        {
+          "file": "host-adapter/lib/memory_packet.py",
+          "symbol": "build_memory_packet"
+        }
+      ],
+      "does": "单条内容超过总字数预算的一个比例（默认 25%）时截到该比例，截在句子或段落边界，并标明“已截短，可按编号回读全文”；省下的预算顺延给后面的候选",
+      "compensates": "一条很长的情景纪要吃掉大半预算，后面的候选被整条推迟",
+      "kind": "resource_limit",
+      "judgement": "限制",
+      "switch": {
+        "type": "env",
+        "key": "EVOLVING_PROFILE_PACK_ITEM_QUOTA_ENABLED",
+        "off": "false（默认 false）",
+        "note": "同时可由 recall 配置键打开：recall 配置键 packItemQuota / packItemQuotaRatio"
+      },
+      "default_on_tiers": [],
+      "tier_note": "默认关；先用评测在开/关下对比再决定哪档默认开。模型上下文变长、不再因预算挤掉前列条目时可下线",
+      "origin": "WP-805；调研 R6 第 2 节第 8 条、第 3 节第 3 条"
     }
   ]
 }

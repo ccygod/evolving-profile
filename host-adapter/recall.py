@@ -116,6 +116,7 @@ from lib.memory_router_v4 import build_plan as build_memory_plan_v4
 from lib.memory_router_v4 import load_policy as load_memory_policy_v4
 from lib.memory_router_v4 import resolve_client_adapter
 from lib.memory_packet import build_memory_packet
+from lib import pack_dedupe
 from lib.relevance import (
     POLICY as RELEVANCE_POLICY,
     admission_decision as relevance_admission_decision,
@@ -641,6 +642,17 @@ def publish_empty_injection(payload: dict, config: dict, controller_receipt: dic
         controller_receipt, candidate_items, [], deferred_items=deferred_items
     )
     return publish_injection("", payload, config)
+
+
+def pack_switch_kwargs(config: dict) -> dict:
+    """打包层两个减负开关（WP-805），默认全关；关着时返回的参数让 build_memory_packet 与原来逐字节一致。
+    配置键 packNearDupFold / packNearDupThreshold / packItemQuota / packItemQuotaRatio，环境变量可覆盖开关。"""
+    return {
+        "near_dup_fold": pack_dedupe.switch_enabled(config.get("packNearDupFold"), pack_dedupe.ENV_NEAR_DUP_FOLD),
+        "near_dup_threshold": pack_dedupe.clean_threshold(config.get("packNearDupThreshold")),
+        "item_quota": pack_dedupe.switch_enabled(config.get("packItemQuota"), pack_dedupe.ENV_ITEM_QUOTA),
+        "item_quota_ratio": pack_dedupe.clean_ratio(config.get("packItemQuotaRatio")),
+    }
 
 
 def fit_hook_context(context: str, packet: dict, packet_args: dict, config: dict):
@@ -4611,6 +4623,7 @@ def main():
         # Packet still refuses this bridge when the Controller reported a gap
         # or any admitted bundle was deferred by transport budget.
         validated_coverage=dict((controller_receipt or {}).get("coverage_receipt") or {}),
+        **pack_switch_kwargs(config),
     )
     # Packet includes fact, evidence, graph and guidance sections in one
     # provenance-preserving structure.  Do not append the old formatter after
@@ -4674,6 +4687,7 @@ def main():
         "guidance_reserve_chars":guidance_reserve_chars,
         "guidance_preferred_types":guidance_preferred_types,
         "validated_coverage":dict((controller_receipt or {}).get("coverage_receipt") or {}),
+        **pack_switch_kwargs(config),
     }, config)
 
     append_recall_audit(config, {
