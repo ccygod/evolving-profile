@@ -25,12 +25,17 @@ def unit(uid, text, cond="", **extra):
 
 # ---------------------------------------------------------------- 开关与配置
 def test_default_switches_keep_published_reads_unchanged(monkeypatch):
-    for name in ("governance_view_fields", "hard_predicates_always", "assistant_compensation_filter", "review_mode_scored",
-                 "conflict_auto_supersede"):
+    for name in ("assistant_compensation_filter", "review_mode_scored", "conflict_auto_supersede"):
         monkeypatch.delenv("EP_PREF_" + name.upper(), raising=False)
         assert g.switch(name) is False, name
-    for name in ("review_provider_error_as_unreviewed", "write_guards", "review_recheck_queue"):
-        assert g.switch(name) is True
+    # Read-side fields and always-delivered prohibitions ship on: both only add to what a host is
+    # given, and a prohibition that relevance filtering can drop is the failure they exist to stop.
+    for name in ("review_provider_error_as_unreviewed", "write_guards", "review_recheck_queue",
+                 "governance_view_fields", "hard_predicates_always"):
+        monkeypatch.delenv("EP_PREF_" + name.upper(), raising=False)
+        assert g.switch(name) is True, name
+    monkeypatch.setenv("EP_PREF_HARD_PREDICATES_ALWAYS", "off")
+    assert g.switch("hard_predicates_always") is False
     monkeypatch.setenv("EP_PREF_WRITE_GUARDS", "off")
     assert g.switch("write_guards") is False
     assert g.switch("no_such_switch") is False
@@ -251,7 +256,7 @@ def _request(text, host=None):
 
 def test_read_switches_off_leave_the_result_unchanged_and_on_add_fields(monkeypatch):
     for name in ("GOVERNANCE_VIEW_FIELDS", "HARD_PREDICATES_ALWAYS", "ASSISTANT_COMPENSATION_FILTER"):
-        monkeypatch.delenv("EP_PREF_" + name, raising=False)
+        monkeypatch.setenv("EP_PREF_" + name, "off")
     ppt = unit("ppt", "PPT交付前逐页检查排版。", "制作汇报型PPT")
     ban = unit("ban", "严禁在未确认前删除任何文件", "处理文件", nature="explicit_requirement", enforcement="hard_guardrail")
     comp = unit("comp", "Codex 老是没跑测试就声称已完成，交付前必须贴测试输出", "制作汇报型PPT")
