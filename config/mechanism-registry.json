@@ -4125,8 +4125,8 @@
         "effect_of_flipping": "shadow/on：知识平面每次生效登记修订并入观察；inbox_autoapply 在 host=auto/schedule 时按 tick_minutes 节流巡检；on 时触发即 review_undo（撤销窗口自动放长到覆盖观察期）",
         "note": "负面信号来自 B7 结果信号表（按 check_id 对上检索 / 读取 / 预读了目标文档的提问）与点名文档 kb_id 的元认知纠正；偏好升级与 API 侧取代批次未接入"
       },
-      "class": "crutch",
-      "class_basis": "default"
+      "class": "fuse",
+      "class_basis": "manual:很少触发，但坏修订无人盯梢时后果严重"
     },
     {
       "id": "human_checkup_queue",
