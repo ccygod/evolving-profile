@@ -25,17 +25,17 @@ def unit(uid, text, cond="", **extra):
 
 # ---------------------------------------------------------------- 开关与配置
 def test_default_switches_keep_published_reads_unchanged(monkeypatch):
-    for name in ("assistant_compensation_filter", "review_mode_scored", "conflict_auto_supersede"):
+    # hard_predicates_always stays off: switched on against a real store it attached every stored
+    # prohibition to every read, most of them document-layout rules unrelated to the task at hand.
+    # It needs a scope filter before it can ship on.
+    for name in ("hard_predicates_always", "assistant_compensation_filter", "review_mode_scored",
+                 "conflict_auto_supersede"):
         monkeypatch.delenv("EP_PREF_" + name.upper(), raising=False)
         assert g.switch(name) is False, name
-    # Read-side fields and always-delivered prohibitions ship on: both only add to what a host is
-    # given, and a prohibition that relevance filtering can drop is the failure they exist to stop.
     for name in ("review_provider_error_as_unreviewed", "write_guards", "review_recheck_queue",
-                 "governance_view_fields", "hard_predicates_always"):
+                 "governance_view_fields"):
         monkeypatch.delenv("EP_PREF_" + name.upper(), raising=False)
         assert g.switch(name) is True, name
-    monkeypatch.setenv("EP_PREF_HARD_PREDICATES_ALWAYS", "off")
-    assert g.switch("hard_predicates_always") is False
     monkeypatch.setenv("EP_PREF_WRITE_GUARDS", "off")
     assert g.switch("write_guards") is False
     assert g.switch("no_such_switch") is False
