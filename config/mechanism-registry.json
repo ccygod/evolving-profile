@@ -3339,6 +3339,50 @@
       "last_verified": "2026-12-18",
       "verified_basis": "新增时登记：status/test_sample_gates.py 与 scripts/test_ep_sample_gates_watch.py 覆盖到线/未到线/无数据/无增长/ETA、只通知一次与卡住提醒频率",
       "origin": "2026-12-18 用户：样本不够或要等时间的功能，不应该靠用户记着回来问，系统要自己盯进度、到线通知"
+    },
+    {
+      "id": "memory_packet_hedged_format",
+      "name": "记忆包句内表态排版（WP-802）",
+      "category": "注入路径",
+      "kind": "model_workaround",
+      "judgement": "给信息",
+      "compensates": "模型不看数字分和来源标签，笃定句后面挂“未核实”标签会被忽略，拿不准的记忆容易被当成事实用；九成以上候选落在低置信档，标签本身也没区分度",
+      "does": "钩子记忆包每条只留日期和一个可回读编号（read_source 的 memory_id），去掉角色标签、claim、其余证据编号、完整时间戳与关联路径；拿不准的条目在句首写“（待核实）……可能……”，按来源性质选说法（中英各一套，按正文语言选），拿得准的照常陈述；包头说明压成三种情况的用法。只改怎么写，不改准入、排序、条数与预算，分数仍留在内部字段与审计日志",
+      "locations": [
+        {
+          "file": "host-adapter/lib/hedged_format.py",
+          "symbol": "WORDING"
+        },
+        {
+          "file": "host-adapter/lib/memory_packet.py",
+          "symbol": "_render_bundle_hedged"
+        },
+        {
+          "file": "host-adapter/recall.py",
+          "symbol": "hedged_format_enabled"
+        },
+        {
+          "file": "host-adapter/lib/host_fit.py",
+          "symbol": "_item_is_low"
+        }
+      ],
+      "switch": {
+        "type": "env",
+        "key": "EVOLVING_PROFILE_HEDGED_FORMAT",
+        "related": [],
+        "off": "默认关（off）：输出与旧版逐字节一致。on 全部宿主打开；也可写逗号分隔的宿主列表（如 claude-code,codex，写 claude 匹配所有 claude- 开头的宿主）按宿主分开开。环境变量没设时读宿主设置 memoryPacketHedgedFormat（同样的取值，也可写 true/false 或宿主数组）"
+      },
+      "wiring": {
+        "status": "wired",
+        "effect_of_flipping": "打开后宿主看到的记忆条目换成“日期｜id + 句首表态”写法、包头换成三态用法说明；宿主限长降级把以“待核实”开头的条目当低置信处理；Codex 原生回执按 id= 认可见条目",
+        "note": "离线对照：scripts/hedged-format-compare.py（同题同候选、只换排版，输出并排文本与字符/词元估算，不调模型）"
+      },
+      "default_on_tiers": [],
+      "tier_note": "默认全部档关闭，等对照结果再决定；先在强档宿主打开",
+      "sunset": "若模型换代后在“误用与漏用”对照里，旧排版（标签式）与本排版的误用率差异落在噪声内（配对 McNemar 不显著），说明模型已能自己读懂标签，本排版可下线；反之若句内表态在新模型上仍显著降低误用，则保留并考虑默认打开",
+      "origin": "2026-12-18 R5 调研（低置信记忆注入与测评）与 C1/C3/D1 现状：493/504 候选标低置信、65% 正确答案只在低档",
+      "last_verified": "2026-12-18",
+      "verified_basis": "新增机制：host-adapter/test_memory_packet_hedged.py 覆盖开关关时逐字节一致、开时无分数与档位标签、日期与回读编号保留、低档句内表态、中英各一例、按宿主开关"
     }
   ]
 }

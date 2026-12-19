@@ -1,0 +1,45 @@
+{
+  "note": "虚构样例：同题同候选，只用于 hedged-format-compare.py 演示与测试；内容、编号、日期均为编造。",
+  "cases": [
+    {
+      "id": "zh-budget",
+      "full_prompt": "示例项目“青柠”的月度预算上限是多少？",
+      "items": [
+        {"id": "a1b2c3d4-0000-4000-8000-000000000001", "type": "world",
+         "text": "用户把示例项目“青柠”的月度预算上限定为 300 元。",
+         "occurred_start": "2026-03-04T10:12:00+00:00",
+         "metadata": {"ep_source_authority": "user_stated", "_ccy_relevance": {"level": "strong", "score": 0.82, "confidence": "high"}}},
+        {"id": "a1b2c3d4-0000-4000-8000-000000000002", "type": "world",
+         "text": "用户提到下季度可能把“青柠”的结算改成按季度。",
+         "occurred_start": "2026-05-21T08:00:00+00:00",
+         "metadata": {"ep_source_authority": "user_stated", "_ccy_relevance": {"level": "weak", "score": 0.14, "confidence": "low"}}},
+        {"id": "a1b2c3d4-0000-4000-8000-000000000003", "type": "experience",
+         "text": "助手建议把“青柠”的报表做成三栏，用户当时没有回应。",
+         "occurred_start": "2026-04-02T09:30:00+00:00",
+         "metadata": {"ep_source_authority": "assistant_unconfirmed", "_ccy_relevance": {"level": "weak", "score": 0.09, "confidence": "low"}}},
+        {"id": "a1b2c3d4-0000-4000-8000-000000000004", "type": "world",
+         "text": "“青柠”预算上限曾为 200 元。",
+         "occurred_start": "2026-01-10T00:00:00+00:00",
+         "metadata": {"time_status": "superseded", "_ccy_relevance": {"level": "medium", "score": 0.41, "confidence": "medium"}}}
+      ]
+    },
+    {
+      "id": "en-report",
+      "full_prompt": "How does the user like weekly reports for the sample project Lime?",
+      "items": [
+        {"id": "b1b2c3d4-0000-4000-8000-000000000001", "type": "observation",
+         "text": "The user prefers weekly reports as five short bullet points.",
+         "mentioned_at": "2026-02-02T00:00:00Z",
+         "metadata": {"stable_guidance_sidecar": true, "_ccy_relevance": {"level": "medium", "score": 0.47, "confidence": "medium"}}},
+        {"id": "b1b2c3d4-0000-4000-8000-000000000002", "type": "world",
+         "text": "The user once said the Lime reports might move to a monthly cadence.",
+         "occurred_start": "2026-06-11T12:00:00Z",
+         "metadata": {"ep_source_authority": "user_stated", "_ccy_relevance": {"level": "weak", "score": 0.11, "confidence": "low"}}},
+        {"id": "b1b2c3d4-0000-4000-8000-000000000003", "type": "world",
+         "text": "A session recap noted that charts were dropped from the Lime report.",
+         "occurred_start": "2026-06-30T12:00:00Z",
+         "metadata": {"ep_host_generated_source": "true", "_ccy_relevance": {"level": "weak", "score": 0.08, "confidence": "low"}}}
+      ]
+    }
+  ]
+}

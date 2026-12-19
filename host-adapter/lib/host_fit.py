@@ -199,6 +199,14 @@ def _is_low(header: str) -> bool:
     return any(marker in header for marker in _LOW_MARKERS)
 
 
+def _item_is_low(item: str) -> bool:
+    """旧排版看首行的标签；新排版（lib/hedged_format，首行只有日期和编号）看陈述行是否以"待核实"表态开头。"""
+    if _is_low(item.split('\n', 1)[0]):
+        return True
+    from lib.hedged_format import is_hedged_item
+    return is_hedged_item(item)
+
+
 def _cut(value: str, n: int) -> str:
     return value if len(value) <= n else value[:n] + '…'
 
@@ -237,7 +245,7 @@ def _shorten_low_conf(block: str) -> str:
     block = _REACT.sub(lambda m: m.group(1) + _shorten_quotes(m.group(2)) + m.group(3), block)
     block = _HANDOFF.sub(lambda m: m.group(1) + _cut(m.group(2), HANDOFF_PREVIEW) + m.group(3), block)
     block = _FULL_PROMPT.sub(lambda m: m.group(1) + _cut(m.group(2), QUOTE_PREVIEW) + m.group(3), block)
-    return _ITEM.sub(lambda m: _shorten_item(m.group(0), LOW_CONF_PREVIEW) if _is_low(m.group(0).split('\n', 1)[0]) else m.group(0), block)
+    return _ITEM.sub(lambda m: _shorten_item(m.group(0), LOW_CONF_PREVIEW) if _item_is_low(m.group(0)) else m.group(0), block)
 
 
 def _task_state_short(block: str) -> str:
@@ -369,10 +377,11 @@ class _Fitter:
                     found.append((match.start() + item.start(), match.start() + item.end(), item.group(0)))
             if not found:
                 return
-            found.sort(key=lambda row: (0 if _is_low(row[2].split('\n', 1)[0]) else 1, -row[0]))
+            found.sort(key=lambda row: (0 if _item_is_low(row[2]) else 1, -row[0]))
             start, end, item = found[0]
-            ident = re.search(r'claim=([^｜\]\s]+)', item.split('\n', 1)[0])
-            self.dropped.append(ident.group(1) if ident else item.split('\n', 1)[0][:40])
+            head = item.split('\n', 1)[0]
+            ident = re.search(r'claim=([^｜\]\s]+)', head) or re.search(r'(?<![\w])id=([^｜\]\s+]+)', head)
+            self.dropped.append(ident.group(1) if ident else head[:40])
             self.text = self.text[:start] + self.text[end:]
         if self.dropped:
             self.steps.append('candidates_dropped')

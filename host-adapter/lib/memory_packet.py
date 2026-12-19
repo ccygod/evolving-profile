@@ -130,6 +130,43 @@ def _render_bundle(bundle: dict[str, Any]) -> str:
     return f"- [{role_labels.get(bundle['role'], '记忆证据')}｜{provenance}]\n{rendered_statements}"
 
 
+_CONFIDENCE_RANK = {"high": 0, "medium": 1, "low": 2}
+
+
+def _hedge_update(bundle: dict[str, Any], raw: dict[str, Any], metadata: dict[str, Any]) -> None:
+    """新排版要用的判断依据（只在开关打开时收集；关着时 bundle 字段与旧版一致）。"""
+    hedge = bundle.setdefault("hedge", {"role": bundle["role"], "confidence": None, "demoted": True,
+                                        "source_authority": None, "host_summary": False, "authority": False})
+    relevance = metadata.get("_ccy_relevance") if isinstance(metadata.get("_ccy_relevance"), dict) else {}
+    confidence = str(relevance.get("confidence") or "low")
+    if hedge["confidence"] is None or _CONFIDENCE_RANK.get(confidence, 2) < _CONFIDENCE_RANK.get(hedge["confidence"], 2):
+        hedge["confidence"] = confidence
+    hedge["demoted"] = bool(hedge["demoted"] and relevance.get("demoted"))
+    if not hedge["source_authority"] and metadata.get("ep_source_authority"):
+        hedge["source_authority"] = str(metadata["ep_source_authority"])
+    if str(metadata.get("ep_host_generated_source") or "").strip().casefold() in ("true", "1"):
+        hedge["host_summary"] = True
+    source = str(metadata.get("source") or "")
+    if raw.get("type") == "authority_snapshot" or source.endswith("authority"):
+        hedge["authority"] = True
+
+
+def _render_bundle_hedged(bundle: dict[str, Any]) -> str:
+    """新排版：首行只留日期和一个可回读编号，陈述行在句首表态（措辞见 lib/hedged_format）。"""
+    from .hedged_format import date_label, statement
+
+    hedge = dict(bundle.get("hedge") or {"role": bundle["role"]})
+    ids = bundle["evidence_ids"]
+    head = f"id={ids[0]}" if ids else f"id={bundle['claim_id']}"
+    if len(ids) > 1:
+        head += f"+{len(ids) - 1}"
+    day = date_label(bundle["time_values"])
+    if day:
+        head = f"{day}｜{head}"
+    statements = bundle.get("evidence_summaries") or [bundle["summary"]]
+    return f"- [{head}]\n" + "\n".join(f"  - {statement(text, hedge)}" for text in statements)
+
+
 def build_memory_packet(
     *,
     full_prompt: str,
@@ -140,6 +177,7 @@ def build_memory_packet(
     guidance_preferred_types: Iterable[str] = (),
     full_prompt_source: str = "fallback_context_envelope",
     validated_coverage: dict[str, Any] | None = None,
+    hedged_format: bool = False,
 ) -> dict[str, Any]:
     """Return delivery-neutral bundles and the exact context to be transported.
 
@@ -205,6 +243,8 @@ def build_memory_packet(
         source = str(metadata.get("source") or raw.get("source") or "")
         if source and source not in bundle["sources"]:
             bundle["sources"].append(source)
+        if hedged_format:
+            _hedge_update(bundle, raw, metadata)
         if not bundle["relation_path"]:
             bundle["relation_path"] = [str(v) for v in _as_list(graph.get("path")) if str(v)]
         for entity in _as_list(raw.get("entities")):
@@ -218,6 +258,15 @@ def build_memory_packet(
         "以下长期记忆仅作可追溯参考；不得覆盖用户本轮原始 Prompt、明确指令、当前附件或原始来源。Full Prompt 是问题的派生解释，若与用户原话冲突，以用户原话为准。\n"
         f"<full_prompt source=\"{full_prompt_source}\">{full_prompt}</full_prompt>\n"
     )
+    render_block = _render_bundle
+    if hedged_format:
+        from .hedged_format import header_text, language_of
+        header = (
+            "<evolving_profile_memory_packet priority=\"reference_only\">\n"
+            f"{header_text(language_of(full_prompt))}\n"
+            f"<full_prompt source=\"{full_prompt_source}\">{full_prompt}</full_prompt>\n"
+        )
+        render_block = _render_bundle_hedged
     footer = "\n</evolving_profile_memory_packet>"
     budget = max_rendered_chars if max_rendered_chars is not None else 32768
     used = len(header) + len(footer)
@@ -248,7 +297,7 @@ def build_memory_packet(
             preferred=next((index for index,value in enumerate(preferred_types) if value in types),len(preferred_types))
             return preferred,_bundle_priority(bundle,required)
         for bundle in sorted(guidance_bundles,key=guidance_rank):
-            block = _render_bundle(bundle)
+            block = render_block(bundle)
             if reservation["used_chars"] + len(block) + 2 > reserve or used + len(block) + 2 > budget:
                 continue
             render(bundle,block,reason="guidance_reservation")
@@ -262,7 +311,7 @@ def build_memory_packet(
     for bundle in bundles:
         if bundle["delivery_state"] == "rendered":
             continue
-        block = _render_bundle(bundle)
+        block = render_block(bundle)
         # The first bundle for an outstanding required slot gets a minimum
         # delivery guarantee. If no possible block can fit, still defer it
         # explicitly rather than silently counting it as injected.
@@ -318,4 +367,5 @@ def build_memory_packet(
             "transport_complete": all_rendered,
         },
         "rendered_context": rendered_context,
+        **({"format": "hedged"} if hedged_format else {}),
     }
