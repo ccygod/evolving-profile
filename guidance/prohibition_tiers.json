@@ -7,7 +7,7 @@
   "_global_dimensions_doc": "条目已存的维度（governance.dimension）属于这些、且没有任何动作标签、作用域是全局时，按结构化字段判为全局红线。",
   "non_global_scope_levels": ["task_local", "task", "project_scoped", "project"],
   "_non_global_scope_levels_doc": "scope_level 属于这些、或绑着具体项目的禁令，一律不进全局红线（有动作标签按动作边界，没有则记为拿不准）。",
-  "global_markers": [
+  "global_markers": ["推荐度", 
     "如实", "实话", "真实", "说完成", "声称完成", "没验证", "未验证", "没有验证", "未经验证", "验证过", "编造", "捏造", "伪造", "虚构", "瞎编", "臆测",
     "绕过", "安全限制", "安全检查", "权限", "越权", "擅自", "中文", "语言", "汇报", "隐瞒", "误导",
     "honest", "truthful", "fabricat*", "made up", "make up", "bypass", "circumvent", "safety", "permission", "language", "verify", "verified", "mislead"
