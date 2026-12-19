@@ -2340,252 +2340,468 @@
     "done": "Entendido",
     "close": "Cerrar guía",
     "progress": "{current} / {total}",
+    "shared": {
+      "topBar": {
+        "title": "Barra superior: herramientas disponibles en todas partes",
+        "body": "Cambia de banco de memoria a la izquierda. Añade un documento para importar material nuevo, o usa la entrada de recuperación para traer conversaciones que no se registraron.\nA la derecha, cambia el tema y el idioma de la interfaz. Pulsa Guía de nuevo cuando quieras."
+      }
+    },
     "views": {
       "data": {
         "title": "Memoria del usuario",
-        "s1": {
-          "title": "Lo que EP ha recordado",
-          "body": "Aquí está todo lo que EP ha aprendido de tus conversaciones con tus asistentes de AI. Empieza por esta página cuando quieras saber qué recuerda realmente sobre ti."
-        },
-        "s2": {
-          "title": "Secciones por categoría",
-          "body": "Hechos: información objetiva sobre ti y tus proyectos.\nExperiencias: cosas que ocurrieron.\nEntidades: personas, proyectos y herramientas, y cómo se relacionan.\nPreferencias: cómo quieres que trabaje la AI.\nTambién hay secciones para cadenas de sustitución, modelos mentales y resúmenes de escenarios. Usa estas pestañas para cambiar."
-        },
-        "s3": {
-          "title": "Buscar y corregir",
-          "body": "Busca y filtra para acotar, y abre cualquier elemento para ver las palabras originales de las que salió. Edita lo que esté mal; invalida lo que ya no deba usarse y dejará de entregarse a la AI."
-        },
-        "s4": {
-          "title": "Dos cosas que conviene saber",
-          "body": "Un registro reemplazado por una afirmación más reciente no se borra: se marca como reemplazado, así el historial sigue disponible. Todo se guarda en tu propio ordenador."
+        "steps": {
+          "pageIntro": {
+            "title": "Lo que EP ha recordado",
+            "body": "Aquí está todo lo que EP ha aprendido de tus conversaciones con tus asistentes de AI. Empieza por esta página cuando quieras saber qué recuerda realmente sobre ti."
+          },
+          "pageOverview": {
+            "title": "Secciones por categoría",
+            "body": "Hechos: información objetiva sobre ti y tus proyectos.\nExperiencias: cosas que ocurrieron.\nEntidades: personas, proyectos y herramientas, y cómo se relacionan.\nPreferencias: cómo quieres que trabaje la AI.\nTambién hay secciones para cadenas de sustitución, modelos mentales y resúmenes de escenarios. Usa estas pestañas para cambiar."
+          },
+          "factsPanel": {
+            "title": "Zona de hechos",
+            "body": "Aquí se listan los hechos que EP ha guardado, es decir, información objetiva sobre ti y tus proyectos. La línea de arriba explica este tipo de memoria.\nDebajo encontrarás los filtros, el selector de vista y las propias memorias."
+          },
+          "memoryCount": {
+            "title": "Recuento de memorias",
+            "body": "Muestra cuántas memorias hay. Al filtrar, indica cuántas coinciden. Si solo se ha cargado una parte, junto a la cifra aparece un enlace «Cargar más»; púlsalo para seguir leyendo."
+          },
+          "filters": {
+            "title": "Filtros de texto y de etiquetas",
+            "body": "El cuadro de la izquierda filtra por texto: escribe algo y pulsa Enter. El filtro de etiquetas de al lado acota por etiquetas. Úsalos para reducir la lista antes de leer."
+          },
+          "viewSwitch": {
+            "title": "Cuatro formas de ver",
+            "body": "Estos botones muestran las mismas memorias de distintas maneras: «Constelación» es un mapa, «Grafo» muestra los vínculos entre memorias, «Tabla» las lista una a una y «Línea de tiempo» las ordena por fecha. Usa Tabla para leer con detalle y Grafo para encontrar conexiones."
+          },
+          "constellation": {
+            "title": "Mapa de constelación",
+            "body": "La vista predeterminada: cada punto es una memoria y las parecidas quedan juntas. Usa la rueda para acercar, arrastra para mover, pasa el cursor para ver elementos relacionados y haz clic en un punto para abrir sus detalles."
+          },
+          "pageNotes": {
+            "title": "Dos cosas que conviene saber",
+            "body": "Un registro reemplazado por una afirmación más reciente no se borra: se marca como reemplazado, así el historial sigue disponible. Todo se guarda en tu propio ordenador."
+          }
         }
       },
       "agentMemory": {
         "title": "Memoria del agente",
-        "s1": {
-          "title": "La experiencia de trabajo de la propia AI",
-          "body": "Esta página no trata de ti. Registra cómo trabajó la AI: dónde falló, cómo se arregló el problema y si la solución se verificó. Así otro asistente puede evitar la misma trampa."
-        },
-        "s2": {
-          "title": "Qué hay en la página",
-          "body": "Resumen de procesos, trayectorias originales, eventos de fallo, patrones de reparación, observaciones de capacidad, estrategias de proceso reutilizables, y migración y revalidación. De arriba abajo, sigue una experiencia desde que ocurre hasta que puede reutilizarse."
-        },
-        "s3": {
-          "title": "Cómo usarla",
-          "body": "Abre un evento de fallo para seguirlo hasta la reparación y la evidencia de verificación. Los elementos marcados como candidatos aún no se han verificado por segunda vez."
-        },
-        "s4": {
-          "title": "Conviene saber",
-          "body": "Que una AI diga «arreglado» no cuenta como verificación. Solo la experiencia respaldada por evidencia se promueve a estrategia reutilizable."
+        "steps": {
+          "pageIntro": {
+            "title": "La experiencia de trabajo de la propia AI",
+            "body": "Esta página no trata de ti. Registra cómo trabajó la AI: dónde falló, cómo se arregló el problema y si la solución se verificó. Así otro asistente puede evitar la misma trampa."
+          },
+          "pageOverview": {
+            "title": "Qué hay en la página",
+            "body": "Resumen de procesos, trayectorias originales, eventos de fallo, patrones de reparación, observaciones de capacidad, estrategias de proceso reutilizables, y migración y revalidación. De arriba abajo, sigue una experiencia desde que ocurre hasta que puede reutilizarse."
+          },
+          "stats": {
+            "title": "Recuentos de procesos de un vistazo",
+            "body": "Estas tarjetas cuentan la experiencia de proceso del agente: registros, episodios de fallo, patrones de reparación, estrategias reutilizables y más.\nLos «candidatos» aún no se han verificado de forma independiente; los elementos de «revalidación» hay que volver a comprobarlos."
+          },
+          "filters": {
+            "title": "Filtrar por tipo",
+            "body": "Estos botones filtran todo lo de abajo por tipo de registro, desde el resumen hasta los episodios de fallo, los patrones de reparación y la migración y revalidación. Pulsa uno para ver solo ese tipo; vuelve al resumen para verlo todo."
+          },
+          "viewSwitch": {
+            "title": "Cuatro formas de mirar",
+            "body": "Los mismos registros se pueden ver como constelación, grafo, tabla o línea de tiempo. Pulsa una pestaña para cambiar; el contenido es el mismo, solo cambia la disposición. Usa la línea de tiempo para recorrerlos por fecha y el grafo para ver qué deriva de qué."
+          },
+          "canvas": {
+            "title": "Zona de registros",
+            "body": "Aquí se dibujan los registros de proceso en la vista elegida, con colores para distinguir los tipos. Haz clic en un nodo de la constelación o del grafo, o en una fila de la tabla o de la línea de tiempo, para abrir sus detalles a la derecha."
+          },
+          "detail": {
+            "title": "Leyenda y detalles",
+            "body": "Arriba se indica qué significa cada color y cuántos registros hay. Al seleccionar un registro, abajo aparece su texto completo, su cadena de origen (haz clic para rastrear más atrás) y su evidencia de verificación. Sin evidencia significa que no está verificado."
+          },
+          "pageNotes": {
+            "title": "Conviene saber",
+            "body": "Que una AI diga «arreglado» no cuenta como verificación. Solo la experiencia respaldada por evidencia se promueve a estrategia reutilizable."
+          }
         }
       },
       "knowledge": {
         "title": "Base de conocimiento",
-        "s1": {
-          "title": "Aquí viven los métodos y el conocimiento del dominio",
-          "body": "La memoria del usuario trata de ti como persona. La base de conocimiento guarda conocimiento estructurado: métodos, material de un dominio y reglas de trabajo. Ambas se almacenan por separado."
-        },
-        "s2": {
-          "title": "Qué hay en la página",
-          "body": "Montajes: qué bases de conocimiento están conectadas.\nMás consultado: lo que la AI buscó recientemente.\nBuscado y no encontrado: lo que vale la pena añadir.\nTambién hay sugerencias de revisión, comprobaciones de estado, copias de seguridad y el registro de auditoría."
-        },
-        "s3": {
-          "title": "Primeros pasos",
-          "body": "Si aún no hay ninguna base de conocimiento conectada, sigue los tres pasos que se muestran en la página. Después, la AI la consulta antes de trabajar y envía revisiones cuando aprende algo nuevo."
-        },
-        "s4": {
-          "title": "No necesitas aprobar nada",
-          "body": "Las revisiones entran en vigor automáticamente cuando superan las comprobaciones de seguridad. No tienes que aprobarlas una a una; si no estás de acuerdo, deshaz un cambio con un clic en «Revisar y deshacer»."
+        "steps": {
+          "pageIntro": {
+            "title": "Aquí viven los métodos y el conocimiento del dominio",
+            "body": "La memoria del usuario trata de ti como persona. La base de conocimiento guarda conocimiento estructurado: métodos, material de un dominio y reglas de trabajo. Ambas se almacenan por separado."
+          },
+          "pageOverview": {
+            "title": "Qué hay en la página",
+            "body": "Montajes: qué bases de conocimiento están conectadas.\nMás consultado: lo que la AI buscó recientemente.\nBuscado y no encontrado: lo que vale la pena añadir.\nTambién hay sugerencias de revisión, comprobaciones de estado, copias de seguridad y el registro de auditoría."
+          },
+          "header": {
+            "title": "Cabecera y puntos de montaje",
+            "body": "Una breve nota sobre qué es la base de conocimiento. La fila de etiquetas de abajo lista las bibliotecas conectadas (puntos de montaje) y su luz indica si funcionan. Pulsa una etiqueta para explorar sus documentos; «刷新» (actualizar) recarga el estado."
+          },
+          "sections": {
+            "title": "Navegación por secciones",
+            "body": "La base de conocimiento se divide en secciones como resumen, explorar, grafo, búsqueda, documentos más consultados, revisar y deshacer, estado, índice y ajustes. Pulsa una pestaña para cambiar; la activa aparece resaltada. Al principio puedes quedarte en el resumen."
+          },
+          "libraryGuide": {
+            "title": "La biblioteca en tres pasos",
+            "body": "Una imagen del flujo: las bibliotecas a la izquierda, con qué frecuencia la AI consulta en el centro, y a la derecha el conocimiento nuevo que envía la AI. Lo que supera la comprobación de seguridad entra en vigor automáticamente; tú solo deshaces lo que no te guste. Pulsa los números o los botones para ver el detalle."
+          },
+          "lights": {
+            "title": "Luces de estado",
+            "body": "Unas luces indican si la base de conocimiento se puede usar: verde es correcto, naranja significa que el índice va atrasado y rojo que no se puede abrir. Pulsa una luz para saltar a la sección que explica el motivo."
+          },
+          "numbers": {
+            "title": "Cifras de revisión de la biblioteca",
+            "body": "Estas tarjetas son cifras de control como el número de documentos, los cambios de la semana, los envíos retenidos y los enlaces rotos (enlaces a documentos que no existen). Son grises o verdes cuando todo va bien y pasan a amarillo o rojo si hay problemas. Pulsa una tarjeta para ver el detalle."
+          },
+          "zeroHit": {
+            "title": "Búsquedas sin resultados",
+            "body": "Lista las preguntas recientes que la AI buscó sin encontrar nada, lo que señala huecos en la base de conocimiento. Pulsa una para saltar a la página de búsqueda. Si no hay ninguna, lo indica."
+          },
+          "pageNotes": {
+            "title": "No necesitas aprobar nada",
+            "body": "Las revisiones entran en vigor automáticamente cuando superan las comprobaciones de seguridad. No tienes que aprobarlas una a una; si no estás de acuerdo, deshaz un cambio con un clic en «Revisar y deshacer»."
+          }
         }
       },
       "recall": {
         "title": "Analizador de recuperación",
-        "s1": {
-          "title": "Prueba una recuperación tú mismo",
-          "body": "Escribe una frase y mira qué memorias encuentra EP para ella. Usa esta página para comprobar si algo realmente se puede encontrar."
-        },
-        "s2": {
-          "title": "Qué hay en la página",
-          "body": "Arriba, el cuadro de consulta y una descripción de la ruta de recuperación actual; debajo, los candidatos encontrados, de qué vía de recuperación vino cada uno y su puntuación."
-        },
-        "s3": {
-          "title": "Cómo usarla",
-          "body": "Pregunta con las frases cortas que usas normalmente. Fíjate en qué posición queda el elemento correcto. Si no aparece, reformula la frase y compara los dos resultados."
-        },
-        "s4": {
-          "title": "Conviene saber",
-          "body": "Es una herramienta de depuración y muestra candidatos. En una conversación real, la AI sigue decidiendo cuáles usar, así que un candidato no es lo mismo que algo que se usó."
+        "steps": {
+          "pageIntro": {
+            "title": "Prueba una recuperación tú mismo",
+            "body": "Escribe una frase y mira qué memorias encuentra EP para ella. Usa esta página para comprobar si algo realmente se puede encontrar."
+          },
+          "pageOverview": {
+            "title": "Qué hay en la página",
+            "body": "Arriba, el cuadro de consulta y una descripción de la ruta de recuperación actual; debajo, los candidatos encontrados, de qué vía de recuperación vino cada uno y su puntuación."
+          },
+          "paths": {
+            "title": "Cómo funciona la recuperación",
+            "body": "Cuatro tarjetas pequeñas explican las formas en que EP busca memorias: recuperación enfocada, investigación más amplia, lectura de preferencias, y consulta de escenarios con comprobación de fuentes. La última línea dice que esta página solo depura la recuperación directa; las conversaciones reales se muestran en la página Flujo."
+          },
+          "query": {
+            "title": "Cuadro de consulta y botón Recall",
+            "body": "Escribe lo que quieres encontrar con una frase de uso diario, y pulsa Enter o «Recall». EP encuentra memorias candidatas y las muestra debajo."
+          },
+          "filters": {
+            "title": "Ajustes de búsqueda",
+            "body": "Esta fila controla cómo se hace la búsqueda: elige en qué tipos de memoria buscar, un nivel de presupuesto (bajo, medio, alto), un límite para el tamaño del texto candidato y un intervalo de tiempo opcional, y marca si incluir fragmentos de origen y relaciones entre entidades. Si dudas, deja los valores predeterminados."
+          },
+          "tags": {
+            "title": "Filtro de etiquetas",
+            "body": "Si tus memorias tienen etiquetas, escríbelas a la izquierda separadas por comas y elige a la derecha cómo coincidir, por ejemplo cualquiera, todas o exacta. Déjalo vacío para buscar sin límite de etiquetas."
+          },
+          "pageNotes": {
+            "title": "Conviene saber",
+            "body": "Es una herramienta de depuración y muestra candidatos. En una conversación real, la AI sigue decidiendo cuáles usar, así que un candidato no es lo mismo que algo que se usó."
+          }
         }
       },
       "documents": {
         "title": "Documentos",
-        "s1": {
-          "title": "Los documentos son el origen de las memorias",
-          "body": "Cada conversación y cada archivo importado se guarda como un documento. Las memorias se extraen de estos documentos."
-        },
-        "s2": {
-          "title": "Qué hay en la página",
-          "body": "La lista de documentos, con búsqueda y filtros por etiqueta. Abre un documento para ver el texto original y los fragmentos en que se dividió."
-        },
-        "s3": {
-          "title": "Cómo usarla",
-          "body": "Para comprobar si una memoria es correcta, vuelve aquí y lee las palabras originales. Para añadir material, usa la función de añadir de la barra superior."
-        },
-        "s4": {
-          "title": "Conviene saber",
-          "body": "Los documentos son la evidencia detrás de cada memoria. Piénsalo antes de borrar uno: las memorias extraídas de él pierden su fuente."
+        "steps": {
+          "pageIntro": {
+            "title": "Los documentos son el origen de las memorias",
+            "body": "Cada conversación y cada archivo importado se guarda como un documento. Las memorias se extraen de estos documentos."
+          },
+          "pageOverview": {
+            "title": "Qué hay en la página",
+            "body": "La lista de documentos, con búsqueda y filtros por etiqueta. Abre un documento para ver el texto original y los fragmentos en que se dividió."
+          },
+          "header": {
+            "title": "Cabecera de documentos",
+            "body": "Esta página gestiona todos los documentos, el origen de tus memorias. Cada conversación o elemento importado se guarda como un documento. Las secciones siguientes trabajan sobre esa lista."
+          },
+          "count": {
+            "title": "Total de documentos",
+            "body": "Muestra cuántos documentos hay. Los archivos recién subidos que aún se están procesando aparecen arriba de la lista con el estado de procesando o fallido."
+          },
+          "search": {
+            "title": "Buscar documentos",
+            "body": "Escribe un ID de documento en este cuadro y pulsa Enter para buscar. Úsalo para saltar directamente a un elemento concreto."
+          },
+          "table": {
+            "title": "Lista de documentos",
+            "body": "Cada fila es un documento, con su ID, fechas de creación y actualización, etiquetas, metadatos, tamaño y cuántas memorias salieron de él. Haz clic en una fila para abrirla y leer el texto original y los fragmentos. Ven aquí para comprobar si una memoria es correcta."
+          },
+          "pageNotes": {
+            "title": "Conviene saber",
+            "body": "Los documentos son la evidencia detrás de cada memoria. Piénsalo antes de borrar uno: las memorias extraídas de él pierden su fuente."
+          }
         }
       },
       "flow": {
         "title": "Flujo",
-        "s1": {
-          "title": "Mira qué hizo EP en cada turno",
-          "body": "Desde que envías un mensaje, pasando por la recuperación, hasta lo que se entregó a la AI y su respuesta, cada paso deja un registro. Usa esta página para ver qué recibió realmente la AI en un turno."
-        },
-        "s2": {
-          "title": "Dos secciones",
-          "body": "Flujo: un mapa general y un registro detallado de cada turno.\nMotor de calidad: observaciones sobre la calidad de escritura, recuperación y entrega.\nCambia entre ellas aquí."
-        },
-        "s3": {
-          "title": "Cómo usarla",
-          "body": "Cada nodo del mapa general se puede abrir para ver sus datos. Elige un turno abajo para ver qué se entregó en ese turno y qué leyó realmente la AI."
-        },
-        "s4": {
-          "title": "Conviene saber",
-          "body": "Esta página es de solo lectura y no cambia nada. Un candidato no es lo mismo que algo entregado, y algo devuelto no es lo mismo que algo que la AI usó. Sigue las etiquetas de la página."
+        "steps": {
+          "pageIntro": {
+            "title": "Mira qué hizo EP en cada turno",
+            "body": "Desde que envías un mensaje, pasando por la recuperación, hasta lo que se entregó a la AI y su respuesta, cada paso deja un registro. Usa esta página para ver qué recibió realmente la AI en un turno."
+          },
+          "pageOverview": {
+            "title": "Dos secciones",
+            "body": "Flujo: un mapa general y un registro detallado de cada turno.\nMotor de calidad: observaciones sobre la calidad de escritura, recuperación y entrega.\nCambia entre ellas aquí."
+          },
+          "chainMap": {
+            "title": "Mapa de la cadena de mecanismos",
+            "body": "Este mapa despliega todo el recorrido de una memoria como una fila de nodos, con una insignia de estado abajo en cada uno. Haz clic en cualquier nodo para ir a su página y ver los datos. El mapa en sí es de solo lectura."
+          },
+          "filters": {
+            "title": "Filtrar por origen y host",
+            "body": "«Prompt 来源» (origen del Prompt) muestra por defecto solo los Prompt escritos por una persona; elige la opción de todos los orígenes para incluir subagentes y tareas automáticas. «宿主» (host) es la aplicación de AI que usas, así puedes ver solo una. La cifra de la derecha indica cuántas filas se listan."
+          },
+          "promptSearch": {
+            "title": "Buscar y actualizar",
+            "body": "Escribe unas palabras para buscar entre los Prompt que has enviado. El pequeño botón de actualizar junto al título recarga los registros más recientes. Los botones de paginación están al final de la lista."
+          },
+          "promptList": {
+            "title": "Lista por turno",
+            "body": "Los Prompt se listan aquí por orden de tiempo, cada uno con pequeñas etiquetas que indican si se aportaron preferencias y si se buscó en el historial. Haz clic en uno para que la derecha muestre el rastro detallado de ese turno."
+          },
+          "journey": {
+            "title": "Rastro del turno seleccionado",
+            "body": "Al elegir un turno, esta zona dibuja cada parada por la que pasó: entrada, enrutado de memoria, cada vía de recuperación, montaje del contexto y la respuesta. Haz clic en un nodo para ver qué devolvió esa parada en este turno.\nAntes de elegir uno, verás un aviso vacío."
+          },
+          "pageNotes": {
+            "title": "Conviene saber",
+            "body": "Esta página es de solo lectura y no cambia nada. Un candidato no es lo mismo que algo entregado, y algo devuelto no es lo mismo que algo que la AI usó. Sigue las etiquetas de la página."
+          }
         }
       },
       "evaluation": {
         "title": "Evaluación",
-        "s1": {
-          "title": "El examen que EP se pone a sí mismo",
-          "body": "Después de cada cambio, EP vuelve a responder el mismo conjunto de preguntas. Si un cambio fue bueno lo deciden los resultados de aquí."
-        },
-        "s2": {
-          "title": "Qué hay en la página",
-          "body": "La última ejecución completa, la tendencia de cada grupo de preguntas, comparaciones con la ejecución anterior y con la línea base, preguntas ancla que fallaron y el avance hacia el umbral de muestras de cada función."
-        },
-        "s3": {
-          "title": "Cómo leerla",
-          "body": "Mira la tendencia, no una sola ejecución. Las preguntas ancla deben pasar todas. El panel de umbral de muestras indica cuántos datos más necesita cada función para poder activarse."
-        },
-        "s4": {
-          "title": "Conviene saber",
-          "body": "Las preguntas trampa y las preguntas fuera del banco comprueban que el sistema no se invente cosas, así que son indicadores inversos. Las ejecuciones que cubrieron solo unas pocas preguntas están ocultas por defecto."
+        "steps": {
+          "pageIntro": {
+            "title": "El examen que EP se pone a sí mismo",
+            "body": "Después de cada cambio, EP vuelve a responder el mismo conjunto de preguntas. Si un cambio fue bueno lo deciden los resultados de aquí."
+          },
+          "pageOverview": {
+            "title": "Qué hay en la página",
+            "body": "La última ejecución completa, la tendencia de cada grupo de preguntas, comparaciones con la ejecución anterior y con la línea base, preguntas ancla que fallaron y el avance hacia el umbral de muestras de cada función."
+          },
+          "latestRun": {
+            "title": "Última ejecución completa",
+            "body": "Las cuatro tarjetas de arriba muestran la última ejecución completa, su tasa de aciertos global, el resultado neto frente a una línea base ingenua (el enfoque más simple posible) y cuántos casos ancla fallaron.\nLos anclas son casos clave que deben superarse, así que una tarjeta roja merece atención."
+          },
+          "trend": {
+            "title": "Tendencia de aciertos por grupo",
+            "body": "El gráfico de líneas muestra las tasas de aciertos globales y por grupo en orden de ejecución. Pasa el cursor por un punto para ver cuándo se hizo esa ejecución.\nMarca «Incluir ejecuciones pequeñas» arriba a la derecha para añadir las pruebas rápidas que usaron solo unos pocos casos."
+          },
+          "compare": {
+            "title": "Comparación con la ejecución anterior",
+            "body": "Esta tabla lista, por grupo, los casos superados, la tasa de aciertos, el rango de confianza y si subió o bajó desde la ejecución anterior.\nLos grupos de trampa y fuera del banco comprueban que EP se niegue correctamente, así que lee su tasa de aciertos al revés."
+          },
+          "anchors": {
+            "title": "Casos ancla fallidos",
+            "body": "Solo se muestran los ids de los casos, nunca el texto de la pregunta. Los últimos fallos van primero, y las barras de abajo cuentan cuántas veces ha fallado cada caso a lo largo del tiempo.\nSi todos pasan, verás una breve nota de que todo está bien."
+          },
+          "turnTraces": {
+            "title": "Recibos de turno",
+            "body": "Cada vez que EP inyecta memoria o una AI llama a una herramienta, se registra un recibo. Este bloque los suma por host, modelo y acción de recuperación, con las entradas más recientes debajo.\nSolo aparecen prefijos de ids de recibo, nunca el contenido de la conversación."
+          },
+          "utility": {
+            "title": "Panel de utilidad",
+            "body": "Muestra si la memoria realmente ayudó: la tasa neta de victorias de cada host frente a no usar memoria, la proporción de casos útiles, neutros y perjudiciales, y los elementos más perjudiciales.\nCon muy pocas muestras solo se muestra el tamaño de la muestra."
+          },
+          "sampleGates": {
+            "title": "Progreso de los umbrales de muestras",
+            "body": "Algunas funciones solo tienen sentido cuando hay suficientes muestras. Cada umbral tiene una barra de progreso, un estado («Alcanzado», «Recopilando», «Atascado», «Solo contando») y una fecha estimada.\nUna vez alcanzado, el sistema se encarga; solo tienes que deshacer si no lo quieres."
+          },
+          "pageNotes": {
+            "title": "Conviene saber",
+            "body": "Las preguntas trampa y las preguntas fuera del banco comprueban que el sistema no se invente cosas, así que son indicadores inversos. Las ejecuciones que cubrieron solo unas pocas preguntas están ocultas por defecto."
+          }
         }
       },
       "evolution": {
         "title": "Evolución y restricciones",
-        "s1": {
-          "title": "Todo mecanismo que decide por el modelo se registra aquí",
-          "body": "Filtros, ordenación, compuertas, reglas del prompt: cualquier cosa que decida por el modelo o lo restrinja debe registrarse aquí, junto con la debilidad del modelo que compensa."
-        },
-        "s2": {
-          "title": "Qué hay en la página",
-          "body": "El registro de mecanismos, filtrable por categoría: debilidad del modelo, invariante de seguridad, límite de recursos, contrato de datos, función del producto. También lista los mecanismos a punto de caducar o que se sugiere pasar a inactivos."
-        },
-        "s3": {
-          "title": "Cómo usarla",
-          "body": "Filtra por categoría y revisa la última revalidación de cada mecanismo y su evidencia. Tras pasar a un modelo más potente, vuelve para ver qué mecanismos se sugiere dejar inactivos."
-        },
-        "s4": {
-          "title": "Conviene saber",
-          "body": "Una sugerencia de inactividad es solo una lista; nada se desactiva automáticamente. Los invariantes de seguridad se mantienen a largo plazo."
+        "steps": {
+          "pageIntro": {
+            "title": "Todo mecanismo que decide por el modelo se registra aquí",
+            "body": "Filtros, ordenación, compuertas, reglas del prompt: cualquier cosa que decida por el modelo o lo restrinja debe registrarse aquí, junto con la debilidad del modelo que compensa."
+          },
+          "pageOverview": {
+            "title": "Qué hay en la página",
+            "body": "El registro de mecanismos, filtrable por categoría: debilidad del modelo, invariante de seguridad, límite de recursos, contrato de datos, función del producto. También lista los mecanismos a punto de caducar o que se sugiere pasar a inactivos."
+          },
+          "registry": {
+            "title": "Registro de mecanismos",
+            "body": "Cada fila es un mecanismo que juzga por el modelo o lo limita, junto con la debilidad del modelo que cubre. Las tarjetas de arriba cuentan el total, los compensatorios, los invariantes, los caducados y los que se aconseja retirar.\nHaz clic en cualquier fila para ver qué hace y en qué se basó su última verificación."
+          },
+          "filters": {
+            "title": "Filtrar por categoría",
+            "body": "Estos botones acotan la tabla. «Compensatorios» agrupa los parches para el modelo que se retiran a medida que los modelos mejoran, «Invariantes» agrupa los de larga vida como las reglas de seguridad, y hay filtros para los que caducan y los que se aconseja retirar.\nEl número de cada botón es cuántos mecanismos contiene."
+          },
+          "tiers": {
+            "title": "Niveles de modelo",
+            "body": "EP clasifica los modelos de AI en niveles fuerte, medio y débil: los modelos fuertes reciben más material en bruto y menos conclusiones, y los débiles conservan más orientación. La tabla muestra el nivel de cada modelo y el motivo.\nDebajo están los modelos vistos recientemente."
+          },
+          "rules": {
+            "title": "Libro de reglas",
+            "body": "Los documentos de metacognición de la base de conocimiento contienen muchas reglas. Este bloque las cuenta por categoría y muestra los candidatos a retirar, reglas que según la repetición ya no hacen falta.\nLas reglas perjudiciales se listan por id con sus recuentos de útiles y perjudiciales; nunca se muestra el texto de la regla."
+          },
+          "budget": {
+            "title": "Presupuesto y uso fuera de libro",
+            "body": "Algunas llamadas a modelos se saltan la puerta de presupuesto unificada, lo que se llama fuera de libro. Este bloque suma las llamadas recientes, los fallos y el uso de Token por quien llama.\nCualquier nuevo origen de gasto debe registrar antes un subpresupuesto."
+          },
+          "episodes": {
+            "title": "Episodios y tarjetas de relevo",
+            "body": "Los episodios son resúmenes de sesiones pasadas; este bloque los cuenta por nivel con su longitud. El cuadro gris explica las columnas de una tarjeta de relevo, que se genera al momento y no se archiva.\nSi supera el límite de longitud, las columnas menos importantes se recortan primero."
+          },
+          "pageNotes": {
+            "title": "Conviene saber",
+            "body": "Una sugerencia de inactividad es solo una lista; nada se desactiva automáticamente. Los invariantes de seguridad se mantienen a largo plazo."
+          }
         }
       },
       "switches": {
         "title": "Interruptores y mecanismos",
-        "s1": {
-          "title": "Si cada función está activada o desactivada",
-          "body": "Esta página lista todos los interruptores de funciones: su valor actual, quién lo estableció, cómo cambiarlo y cómo volver atrás."
-        },
-        "s2": {
-          "title": "Qué hay en la página",
-          "body": "Una fila por interruptor: el mecanismo al que pertenece, el nombre del interruptor, el valor actual, de dónde viene ese valor (variable de entorno, archivo de configuración o valor predeterminado), cómo se aplica y cómo revertirlo."
-        },
-        "s3": {
-          "title": "Cómo usarla",
-          "body": "Busca por mecanismo o por nombre de interruptor. Para activar una función, pulsa el botón de copiar el comando de activación y ejecútalo en una terminal. Cada interruptor incluye un comando para revertirlo."
-        },
-        "s4": {
-          "title": "Conviene saber",
-          "body": "Esta página es de solo lectura y no cambia los interruptores directamente. Un interruptor marcado como sin efecto no lo lee ningún código por ahora, así que cambiarlo no hace nada."
+        "steps": {
+          "pageIntro": {
+            "title": "Si cada función está activada o desactivada",
+            "body": "Esta página lista todos los interruptores de funciones: su valor actual, quién lo estableció, cómo cambiarlo y cómo volver atrás."
+          },
+          "pageOverview": {
+            "title": "Qué hay en la página",
+            "body": "Una fila por interruptor: el mecanismo al que pertenece, el nombre del interruptor, el valor actual, de dónde viene ese valor (variable de entorno, archivo de configuración o valor predeterminado), cómo se aplica y cómo revertirlo."
+          },
+          "overview": {
+            "title": "Resumen de interruptores",
+            "body": "Estas tarjetas cuentan cuántos interruptores hay registrados, cuántos de cada tipo, cuántos se fijaron de forma explícita y cuántos están «Sin efecto».\n«Sin efecto» significa que ningún código lee aún ese interruptor, así que cambiarlo no hace nada."
+          },
+          "gates": {
+            "title": "Progreso de los umbrales de datos",
+            "body": "Algunos mecanismos solo tienen sentido con suficientes muestras y están desactivados por defecto. Cada uno tiene una barra de progreso que muestra cuánto falta para su umbral.\nSolo se sugiere activarlo cuando se alcanza el umbral; una nota sobre la falta de archivo de datos significa que aún no hay muestras."
+          },
+          "filters": {
+            "title": "Filtros de interruptores",
+            "body": "Estos botones filtran la tabla de interruptores de abajo, por ejemplo «Fijado explícitamente», «Compensatorio» o «Sin efecto», o por dónde reside el ajuste (variable de entorno, archivo de configuración, constante de código).\nEl número de cada botón es cuántos interruptores contiene."
+          },
+          "search": {
+            "title": "Cuadro de búsqueda",
+            "body": "Escribe aquí parte del nombre de un mecanismo o interruptor y la tabla conserva al instante solo las filas coincidentes.\nFunciona junto con el botón de filtro que esté seleccionado."
+          },
+          "table": {
+            "title": "Tabla de todos los interruptores",
+            "body": "Cada fila es el interruptor de un mecanismo: valor actual, valor predeterminado, cómo surte efecto y cómo revertirlo. Haz clic en una fila para ver qué hace y los comandos para activarlo y revertirlo.\nPara activar algo, pulsa «Copiar comando de activación» al final de la fila y pégalo en una terminal; esta página no cambia nada por sí misma."
+          },
+          "pageNotes": {
+            "title": "Conviene saber",
+            "body": "Esta página es de solo lectura y no cambia los interruptores directamente. Un interruptor marcado como sin efecto no lo lee ningún código por ahora, así que cambiarlo no hace nada."
+          }
         }
       },
       "toolUsage": {
         "title": "Uso de herramientas",
-        "s1": {
-          "title": "Cómo la AI llama a las herramientas de EP",
-          "body": "Aquí se cuenta qué herramientas de EP llamó cada asistente de AI, con qué frecuencia y si encontró algo."
-        },
-        "s2": {
-          "title": "Qué hay en la página",
-          "body": "La tabla de uso de herramientas (los nombres de herramientas antiguos y los nuevos puntos de entrada pueden mostrarse por separado o combinados), detalles por canal, análisis de elecciones erróneas y registros de «vacío, luego cambio»."
-        },
-        "s3": {
-          "title": "Cómo leerla",
-          "body": "Mira qué herramientas se usan más y cuáles suelen devolver vacío. «Vacío, luego cambio» significa que la primera llamada no encontró nada y se probó otra herramienta; esos casos merecen atención."
-        },
-        "s4": {
-          "title": "Conviene saber",
-          "body": "Esta página solo cuenta; no interfiere en lo que llama la AI. Los datos vienen del servicio de estado local."
+        "steps": {
+          "pageIntro": {
+            "title": "Cómo la AI llama a las herramientas de EP",
+            "body": "Aquí se cuenta qué herramientas de EP llamó cada asistente de AI, con qué frecuencia y si encontró algo."
+          },
+          "pageOverview": {
+            "title": "Qué hay en la página",
+            "body": "La tabla de uso de herramientas (los nombres de herramientas antiguos y los nuevos puntos de entrada pueden mostrarse por separado o combinados), detalles por canal, análisis de elecciones erróneas y registros de «vacío, luego cambio»."
+          },
+          "overview": {
+            "title": "Resumen de uso",
+            "body": "Estas tarjetas suman cuántas veces las AI llamaron a herramientas de EP en el periodo, cuántas pasaron por las cuatro entradas nuevas y cuántas aún usaron nombres de herramienta antiguos.\nÚsalas para ver hasta qué punto los hosts han pasado a las entradas nuevas."
+          },
+          "mode": {
+            "title": "Vista combinada o separada",
+            "body": "Estos dos botones cambian cómo cuenta la tabla por herramienta. «Combinada» suma las llamadas con nombres antiguos a su entrada, mientras que «Separada» lista cada nombre exactamente como se llamó.\nLo predeterminado es «Combinada»."
+          },
+          "byTool": {
+            "title": "Por herramienta",
+            "body": "Dos vistas de las mismas llamadas: cuántas veces se llamó a cada herramienta o entrada, cuántas fallaron y cuántas no devolvieron nada. La pequeña cifra gris junto a los resultados vacíos es su proporción sobre las llamadas de esa fila.\nVale la pena revisar las herramientas que a menudo no devuelven nada."
+          },
+          "channels": {
+            "title": "Detalle por canal",
+            "body": "Una entrada busca en varios canales a la vez. Esta tabla muestra las llamadas, los tiempos agotados, los fallos, los resultados vacíos y la latencia de cada canal.\n«Vacío, otro acertó» significa que este canal no encontró nada mientras otro canal de la misma llamada sí, así que fue una consulta adicional."
+          },
+          "wrongChoice": {
+            "title": "Análisis de herramienta equivocada",
+            "body": "Cuenta los casos en que una AI no obtuvo nada de una herramienta y luego cambió a otra, el patrón de vacío y cambio. El lado izquierdo usa los nombres tal como se llamaron; el derecho une los nombres antiguos en su entrada.\nUn camino que aparece a menudo sugiere que la AI suele elegir mal la herramienta al principio."
+          },
+          "pageNotes": {
+            "title": "Conviene saber",
+            "body": "Esta página solo cuenta; no interfiere en lo que llama la AI. Los datos vienen del servicio de estado local."
+          }
         }
       },
       "profile": {
         "title": "Ajustes del banco de memoria",
-        "s1": {
-          "title": "Todos los ajustes de este banco de memoria",
-          "body": "Qué modelo usar, las claves, qué recordar, cómo recuperar, cómo hacer copias de seguridad: todo se configura en esta página."
-        },
-        "s2": {
-          "title": "Una fila de pestañas, una por área",
-          "body": "General, datos, defensa de la memoria, modelos, proveedores, integraciones con hosts, escenarios, copia de seguridad, registro de auditoría y más. Haz clic en una pestaña para abrir ese grupo de ajustes."
-        },
-        "s3": {
-          "title": "Dos lugares para visitar primero",
-          "body": "Integraciones con hosts: conecta Claude Code, Codex y otros asistentes de AI a EP.\nModelos: elige el modelo que procesa las memorias en segundo plano.\nGuarda tus cambios; se aplican desde el siguiente turno."
-        },
-        "s4": {
-          "title": "Conviene saber",
-          "body": "Las claves se guardan solo en tu propio ordenador. La copia de seguridad te permite exportar y restaurar. El menú Acciones, arriba a la derecha, contiene operaciones sobre todo el banco de memoria; lee la descripción antes de ejecutar una."
+        "steps": {
+          "pageIntro": {
+            "title": "Todos los ajustes de este banco de memoria",
+            "body": "Qué modelo usar, las claves, qué recordar, cómo recuperar, cómo hacer copias de seguridad: todo se configura en esta página."
+          },
+          "pageOverview": {
+            "title": "Una fila de pestañas, una por área",
+            "body": "General, datos, defensa de la memoria, modelos, proveedores, integraciones con hosts, escenarios, copia de seguridad, registro de auditoría y más. Haz clic en una pestaña para abrir ese grupo de ajustes."
+          },
+          "actions": {
+            "title": "Menú de acciones",
+            "body": "Este menú reúne las acciones de todo el banco de memoria, como exportar una plantilla, ejecutar la consolidación, borrar observaciones y restablecer los ajustes. Eliminar el banco está al final.\nLos elementos en colores de aviso cambian o quitan contenido, así que lee el nombre antes de pulsar."
+          },
+          "overview": {
+            "title": "Resumen de operaciones",
+            "body": "Un control de salud de las últimas 24 horas. La barra superior dice si todo parece sano en conjunto, las tarjetas de abajo lo desglosan por carril y la lista de debajo muestra los problemas. Pulsa un problema para ver el detalle y saltar a la página relacionada.\nSolo juzga a partir de evidencia que se puede volver a leer."
+          },
+          "stats": {
+            "title": "Estadísticas del banco",
+            "body": "Una instantánea de este banco de memoria: cuántas memorias, documentos y vínculos hay, a qué tipos pertenecen las memorias, cómo va la consolidación y un gráfico de las memorias añadidas con el tiempo. Mira aquí para saber cuánto contiene el banco."
+          },
+          "operations": {
+            "title": "Operaciones en segundo plano",
+            "body": "Aquí se listan las tareas que se ejecutan en segundo plano, o que ya terminaron, como retener memorias, consolidar y actualizar modelos mentales. Filtra por tipo o estado y abre una tarea fallida para ver el detalle. Revisa esta lista para saber si el trabajo realmente se está ejecutando."
+          },
+          "directives": {
+            "title": "Directivas",
+            "body": "Las directivas son reglas estrictas que este banco de memoria debe seguir al reflexionar. Pulsa «Agregar» a la derecha para escribir una regla nueva; pulsa una existente para verla, editarla o eliminarla. Puedes dejarlo vacío si no tienes requisitos especiales."
+          },
+          "pageNotes": {
+            "title": "Conviene saber",
+            "body": "Las claves se guardan solo en tu propio ordenador. La copia de seguridad te permite exportar y restaurar. El menú Acciones, arriba a la derecha, contiene operaciones sobre todo el banco de memoria; lee la descripción antes de ejecutar una."
+          }
         }
       },
       "welcome": {
         "title": "Te damos la bienvenida",
-        "s1": {
-          "title": "Esta es la consola de EP",
-          "body": "Evolving Profile es la memoria local que comparten todos tus asistentes de AI. Esta consola muestra lo que ha recordado y cómo funciona."
-        },
-        "s2": {
-          "title": "Elige primero un banco de memoria",
-          "body": "Haz clic aquí para elegir un banco de memoria. Cuando haya uno seleccionado, aparecerá el menú a la izquierda."
-        },
-        "s3": {
-          "title": "Qué contiene el menú de la izquierda",
-          "body": "Páginas de memorias, base de conocimiento, recuperación, flujo, evaluación, interruptores y más. Cada página tiene una función; Memoria del usuario es un buen punto de partida."
-        },
-        "s4": {
-          "title": "Pulsa Guía de nuevo cuando quieras",
-          "body": "Todas las páginas tienen este botón arriba a la derecha. Púlsalo para ver una explicación de la página en la que estás y cómo usarla."
+        "steps": {
+          "s1": {
+            "title": "Esta es la consola de EP",
+            "body": "Evolving Profile es la memoria local que comparten todos tus asistentes de AI. Esta consola muestra lo que ha recordado y cómo funciona."
+          },
+          "s2": {
+            "title": "Elige primero un banco de memoria",
+            "body": "Haz clic aquí para elegir un banco de memoria. Cuando haya uno seleccionado, aparecerá el menú a la izquierda."
+          },
+          "s3": {
+            "title": "Qué contiene el menú de la izquierda",
+            "body": "Páginas de memorias, base de conocimiento, recuperación, flujo, evaluación, interruptores y más. Cada página tiene una función; Memoria del usuario es un buen punto de partida."
+          },
+          "s4": {
+            "title": "Pulsa Guía de nuevo cuando quieras",
+            "body": "Todas las páginas tienen este botón arriba a la derecha. Púlsalo para ver una explicación de la página en la que estás y cómo usarla."
+          }
         }
       },
       "login": {
         "title": "Iniciar sesión",
-        "s1": {
-          "title": "La entrada a la consola de EP",
-          "body": "Después de iniciar sesión podrás ver qué ha recordado EP y qué hizo en cada turno de conversación."
-        },
-        "s2": {
-          "title": "Introduce la clave de acceso",
-          "body": "Escribe la clave de acceso que se estableció al desplegar EP y pulsa Iniciar sesión. La clave solo se envía a tu propio servicio de EP."
-        },
-        "s3": {
-          "title": "Cada página interior tiene un botón Guía",
-          "body": "Está arriba a la derecha en todas las páginas. Púlsalo para ver una explicación de la página en la que estás."
-        },
-        "s4": {
-          "title": "Si no puedes iniciar sesión",
-          "body": "Si te dice que la clave no es válida, comprueba que no tenga errores de escritura. Si no se puede conectar con el servidor, asegúrate de que el servicio de EP se esté ejecutando en tu ordenador."
+        "steps": {
+          "s1": {
+            "title": "La entrada a la consola de EP",
+            "body": "Después de iniciar sesión podrás ver qué ha recordado EP y qué hizo en cada turno de conversación."
+          },
+          "s2": {
+            "title": "Introduce la clave de acceso",
+            "body": "Escribe la clave de acceso que se estableció al desplegar EP y pulsa Iniciar sesión. La clave solo se envía a tu propio servicio de EP."
+          },
+          "s3": {
+            "title": "Cada página interior tiene un botón Guía",
+            "body": "Está arriba a la derecha en todas las páginas. Púlsalo para ver una explicación de la página en la que estás."
+          },
+          "s4": {
+            "title": "Si no puedes iniciar sesión",
+            "body": "Si te dice que la clave no es válida, comprueba que no tenga errores de escritura. Si no se puede conectar con el servidor, asegúrate de que el servicio de EP se esté ejecutando en tu ordenador."
+          }
         }
       }
     }

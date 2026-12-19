@@ -51,8 +51,8 @@ export function FilterChip({ active, onClick, children, testId }: { active: bool
   </button>;
 }
 
-export function Section({ title, hint, actions, children, id }: { title: ReactNode; hint?: ReactNode; actions?: ReactNode; children: ReactNode; id?: string }) {
-  return <section id={id} className={cn("scroll-mt-4 p-4 sm:p-5", SURFACE_CLASS)} data-testid={id ? `ep7-section-${id}` : undefined}>
+export function Section({ title, hint, actions, children, id, guide }: { title: ReactNode; hint?: ReactNode; actions?: ReactNode; children: ReactNode; id?: string; guide?: string }) {
+  return <section id={id} data-guide={guide} className={cn("scroll-mt-4 p-4 sm:p-5", SURFACE_CLASS)} data-testid={id ? `ep7-section-${id}` : undefined}>
     <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
       <div className="min-w-0"><h2 className="text-base font-semibold">{title}</h2>{hint && <p className="mt-1 max-w-4xl text-xs leading-relaxed text-muted-foreground">{hint}</p>}</div>
       {actions && <div className="flex flex-wrap items-center gap-2">{actions}</div>}

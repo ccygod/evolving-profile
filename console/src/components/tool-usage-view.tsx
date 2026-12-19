@@ -87,23 +87,23 @@ export function ToolUsageView() {
         "How often hosts call EP tools. Legacy tool names still work after the four entries (ep_find / ep_read / ep_status / ep_write) shipped: “Split” groups by the name used, “Merged” folds legacy names into their entry to show migration progress. Per-channel latency and hits are listed separately.")}
       onReload={() => void state.reload()} />
     <Gate state={state}>{(data: Json) => <>
-      <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-5">
+      <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-5" data-guide="tool-usage-overview">
         <Stat label={tx("窗口内调用", "Calls in window")} value={data.total_calls} hint={tx(`近 ${Math.round(data.window_hours / 24)} 天（${data.window_hours} 小时）`, `Last ${Math.round(data.window_hours / 24)} days (${data.window_hours} h)`)} />
         <Stat label={tx("经四入口新名", "Via new entry names")} value={data.entry_calls} hint={ratioText(data.entry_calls, data.total_calls)} />
         <Stat label={tx("仍走旧名", "Still via legacy names")} value={data.legacy_name_calls} hint={ratioText(data.legacy_name_calls, data.total_calls)} />
         <Stat label={tx("通道子记录", "Channel sub-records")} value={data.channel_rows} hint={tx("同一次入口调用的明细，不算独立调用", "Details of one entry call, not separate calls")} />
         <Stat label={tx("入口模式", "Entry mode")} value={Object.keys(data.by_surface ?? {}).join(" / ") || "—"} hint={Object.entries(data.by_surface ?? {}).map(([key, n]) => `${key} ${formatCount(n)}`).join(" · ")} />
       </div>
-      <Section id="by-tool" title={tx("按工具", "By tool")} hint={tx("两种口径看同一批调用。合并看里，旧名调用算进它对应入口的合计。", "Two views of the same calls. In Merged, legacy-name calls count toward their entry's total.")}
-        actions={<div className="flex gap-1.5" role="tablist" aria-label={tx("口径", "View")}>
+      <Section guide="tool-usage-by-tool" id="by-tool" title={tx("按工具", "By tool")} hint={tx("两种口径看同一批调用。合并看里，旧名调用算进它对应入口的合计。", "Two views of the same calls. In Merged, legacy-name calls count toward their entry's total.")}
+        actions={<div className="flex gap-1.5" data-guide="tool-usage-mode" role="tablist" aria-label={tx("口径", "View")}>
           {([["merged", tx("合并看", "Merged")], ["split", tx("分开看", "Split")]] as const).map(([key, label]) => <FilterChip key={key} testId={`usage-mode-${key}`} active={mode === key} onClick={() => setMode(key)}>{label}</FilterChip>)}
         </div>}>
         {mode === "merged" ? <MergedTable merged={data.merged} /> : <SplitTable tools={data.by_tool} />}
       </Section>
-      <Section id="channels" title={tx("通道明细", "Channels")} hint={tx("入口内部并行查的各条通道。“空而它路命中”：这条通道空返回、同一次入口调用里别的通道有结果，说明它这次多查了。", "Channels queried in parallel inside an entry. “Empty, other hit”: this channel returned nothing while another channel in the same call did, so it was an extra lookup.")}>
+      <Section guide="tool-usage-channels" id="channels" title={tx("通道明细", "Channels")} hint={tx("入口内部并行查的各条通道。“空而它路命中”：这条通道空返回、同一次入口调用里别的通道有结果，说明它这次多查了。", "Channels queried in parallel inside an entry. “Empty, other hit”: this channel returned nothing while another channel in the same call did, so it was an extra lookup.")}>
         <ChannelTable channels={data.by_channel} />
       </Section>
-      <Section id="wrong-choice" title={tx("选错分析", "Wrong-tool analysis")} hint={data.wrong_choice?.definition}>
+      <Section guide="tool-usage-wrong-choice" id="wrong-choice" title={tx("选错分析", "Wrong-tool analysis")} hint={data.wrong_choice?.definition}>
         <div className="grid gap-6 md:grid-cols-2">
           <SwitchList title={tx("按调用时用的名字", "By name used")} counts={data.wrong_choice?.raw} />
           <SwitchList title={tx("旧名并入入口之后", "After merging legacy names")} counts={data.wrong_choice?.merged} />

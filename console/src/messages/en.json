@@ -2340,252 +2340,468 @@
     "done": "Got it",
     "close": "Close guide",
     "progress": "{current} / {total}",
+    "shared": {
+      "topBar": {
+        "title": "Top bar: tools available everywhere",
+        "body": "Switch memory banks on the left. Add a document to import new material, or use the recovery entry to bring in conversations that were missed.\nOn the right, change the theme and the interface language. Click Guide again whenever you like."
+      }
+    },
     "views": {
       "data": {
         "title": "User memory",
-        "s1": {
-          "title": "What EP has remembered",
-          "body": "Everything EP has picked up from your conversations with your AI assistants is on this page. Start here when you want to know what it actually remembers about you."
-        },
-        "s2": {
-          "title": "Sections by category",
-          "body": "Facts: objective information about you and your projects.\nExperiences: things that happened.\nEntities: people, projects and tools, and how they relate.\nPreferences: how you want AI to work.\nThere are also sections for supersession chains, mental models and scenario summaries. Use these tabs to switch."
-        },
-        "s3": {
-          "title": "Finding and fixing",
-          "body": "Search and filter to narrow things down, then open any item to see the original words it came from. Edit what is wrong; invalidate what should no longer be used, and it stops being given to AI."
-        },
-        "s4": {
-          "title": "Two things to know",
-          "body": "A record replaced by a newer statement is not deleted. It is marked as superseded, so the history stays available. Everything is stored on your own computer."
+        "steps": {
+          "pageIntro": {
+            "title": "What EP has remembered",
+            "body": "Everything EP has picked up from your conversations with your AI assistants is on this page. Start here when you want to know what it actually remembers about you."
+          },
+          "pageOverview": {
+            "title": "Sections by category",
+            "body": "Facts: objective information about you and your projects.\nExperiences: things that happened.\nEntities: people, projects and tools, and how they relate.\nPreferences: how you want AI to work.\nThere are also sections for supersession chains, mental models and scenario summaries. Use these tabs to switch."
+          },
+          "factsPanel": {
+            "title": "Facts area",
+            "body": "This lists the facts EP has stored, meaning objective information about you and your projects. The line at the top explains this type of memory.\nBelow it you will find filters, a view switch and the memories themselves."
+          },
+          "memoryCount": {
+            "title": "Memory count",
+            "body": "This shows how many memories there are. Once you filter, it shows how many match. If only part of them is loaded, a \"Load more\" link appears next to it; click it to read further."
+          },
+          "filters": {
+            "title": "Text and tag filters",
+            "body": "The box on the left filters by text; type something and press Enter. The tag filter next to it narrows by tags. Use them to cut the list down before you read."
+          },
+          "viewSwitch": {
+            "title": "Four ways to view",
+            "body": "These buttons show the same memories in different ways: \"Constellation\" is a map, \"Graph\" shows the links between memories, \"Table\" lists them one by one, and \"Timeline\" lays them out by time. Use Table to read closely and Graph to find connections."
+          },
+          "constellation": {
+            "title": "Constellation map",
+            "body": "The default view: each dot is one memory, and similar ones sit close together. Scroll to zoom, drag to pan, hover to see related items, and click a dot to open its details."
+          },
+          "pageNotes": {
+            "title": "Two things to know",
+            "body": "A record replaced by a newer statement is not deleted. It is marked as superseded, so the history stays available. Everything is stored on your own computer."
+          }
         }
       },
       "agentMemory": {
         "title": "Agent memory",
-        "s1": {
-          "title": "The AI's own working experience",
-          "body": "This page is not about you. It records how the AI worked: where it failed, how the problem was fixed, and whether the fix was verified. A different assistant can then avoid the same trap."
-        },
-        "s2": {
-          "title": "What is on the page",
-          "body": "Process overview, raw trajectories, failure events, repair patterns, capability observations, reusable process strategies, and migration and revalidation. Top to bottom, it follows an experience from the moment it happened to the point it can be reused."
-        },
-        "s3": {
-          "title": "How to use it",
-          "body": "Open a failure event to follow it through to the repair and the verification evidence. Items marked as candidates have not been verified a second time yet."
-        },
-        "s4": {
-          "title": "Worth knowing",
-          "body": "An AI saying “fixed” does not count as verification. Only experience backed by evidence is promoted to a reusable strategy."
+        "steps": {
+          "pageIntro": {
+            "title": "The AI's own working experience",
+            "body": "This page is not about you. It records how the AI worked: where it failed, how the problem was fixed, and whether the fix was verified. A different assistant can then avoid the same trap."
+          },
+          "pageOverview": {
+            "title": "What is on the page",
+            "body": "Process overview, raw trajectories, failure events, repair patterns, capability observations, reusable process strategies, and migration and revalidation. Top to bottom, it follows an experience from the moment it happened to the point it can be reused."
+          },
+          "stats": {
+            "title": "Process counts at a glance",
+            "body": "These cards count the agent's process experience: records, failure episodes, repair patterns, reusable strategies and more.\n\"Candidates\" have not been independently verified; \"Revalidation\" items need to be checked again."
+          },
+          "filters": {
+            "title": "Filter by type",
+            "body": "These buttons filter everything below by record type, from the overview to failure episodes, repair patterns and migration & revalidation. Click one to show only that type; go back to the overview to see everything."
+          },
+          "viewSwitch": {
+            "title": "Four ways to look",
+            "body": "The same records can be viewed as a constellation, graph, table or timeline. Click a tab to switch; the content is the same, only the layout changes. Use the timeline to browse by time, the graph to see what derives from what."
+          },
+          "canvas": {
+            "title": "Record display area",
+            "body": "Process records are drawn here in the chosen view, with colors marking different types. Click a node in the constellation or graph, or a row in the table or timeline, to open its details on the right."
+          },
+          "detail": {
+            "title": "Legend and details",
+            "body": "The top shows what each color means and how many records there are. After you select a record, the bottom shows its full text, its source chain (click to trace back further) and its verification evidence. No evidence means it is not verified."
+          },
+          "pageNotes": {
+            "title": "Worth knowing",
+            "body": "An AI saying “fixed” does not count as verification. Only experience backed by evidence is promoted to a reusable strategy."
+          }
         }
       },
       "knowledge": {
         "title": "Knowledge base",
-        "s1": {
-          "title": "Methods and domain knowledge live here",
-          "body": "User memory is about you as a person. The knowledge base holds structured knowledge: methods, domain material and working rules. The two are stored separately."
-        },
-        "s2": {
-          "title": "What is on the page",
-          "body": "Mounts: which knowledge bases are connected.\nMost consulted: what AI looked up recently.\nWanted but not found: what is worth adding.\nYou will also find review suggestions, health checks, backups and the audit log."
-        },
-        "s3": {
-          "title": "Getting started",
-          "body": "If no knowledge base is connected yet, follow the three steps shown on the page. After that, AI consults it before working and submits revisions when it learns something new."
-        },
-        "s4": {
-          "title": "No approval needed from you",
-          "body": "Revisions take effect automatically once they pass the safety checks. You do not approve them one by one; if you disagree, undo a change with one click under “Review and undo”."
+        "steps": {
+          "pageIntro": {
+            "title": "Methods and domain knowledge live here",
+            "body": "User memory is about you as a person. The knowledge base holds structured knowledge: methods, domain material and working rules. The two are stored separately."
+          },
+          "pageOverview": {
+            "title": "What is on the page",
+            "body": "Mounts: which knowledge bases are connected.\nMost consulted: what AI looked up recently.\nWanted but not found: what is worth adding.\nYou will also find review suggestions, health checks, backups and the audit log."
+          },
+          "header": {
+            "title": "Header and mount points",
+            "body": "A short note on what the knowledge base is. The row of tags below lists connected libraries (mount points), and the light color shows whether each works. Click a tag to browse its documents; \"刷新\" reloads the status."
+          },
+          "sections": {
+            "title": "Section navigation",
+            "body": "The knowledge base is split into sections such as overview, browse, graph, search, hot documents, review & undo, health, index and settings. Click a tab to switch; the active one is highlighted. You can stay on the overview at first."
+          },
+          "libraryGuide": {
+            "title": "Library in three steps",
+            "body": "One picture of the flow: libraries on the left, how often the AI looks things up in the middle, and new knowledge the AI submits on the right. Submissions that pass the safety check take effect automatically; you only undo what you dislike. Click the numbers or buttons to drill down."
+          },
+          "lights": {
+            "title": "Status lights",
+            "body": "A few lights show whether the knowledge base is usable: green is fine, orange means the index is behind, red means it cannot be opened. Click a light to jump to the section that explains why."
+          },
+          "numbers": {
+            "title": "Library check-up numbers",
+            "body": "These cards are check-up figures such as document count, weekly changes, held-back submissions and broken links (links to documents that do not exist). They are gray or green when fine and turn yellow or red on problems. Click a card for details."
+          },
+          "zeroHit": {
+            "title": "Searches with no results",
+            "body": "Lists recent questions the AI searched for but found nothing, which hints at gaps in the knowledge base. Click one to jump to the search page. If there are none, it says so."
+          },
+          "pageNotes": {
+            "title": "No approval needed from you",
+            "body": "Revisions take effect automatically once they pass the safety checks. You do not approve them one by one; if you disagree, undo a change with one click under “Review and undo”."
+          }
         }
       },
       "recall": {
         "title": "Retrieval analyzer",
-        "s1": {
-          "title": "Try a retrieval yourself",
-          "body": "Type a sentence and see which memories EP finds for it. Use this page to check whether something can actually be found."
-        },
-        "s2": {
-          "title": "What is on the page",
-          "body": "The query box and a description of the current retrieval path at the top; below, the candidates found, which retrieval route each came from, and its score."
-        },
-        "s3": {
-          "title": "How to use it",
-          "body": "Ask in the short phrases you normally use. Check where the right item ranks. If it is missing, rephrase and compare the two results."
-        },
-        "s4": {
-          "title": "Worth knowing",
-          "body": "This is a debugging tool and it shows candidates. In a real conversation the AI still decides which candidates to use, so a candidate is not the same as something that was used."
+        "steps": {
+          "pageIntro": {
+            "title": "Try a retrieval yourself",
+            "body": "Type a sentence and see which memories EP finds for it. Use this page to check whether something can actually be found."
+          },
+          "pageOverview": {
+            "title": "What is on the page",
+            "body": "The query box and a description of the current retrieval path at the top; below, the candidates found, which retrieval route each came from, and its score."
+          },
+          "paths": {
+            "title": "How retrieval works",
+            "body": "Four small cards explain the ways EP looks for memories: focused recall, broader research, reading preferences, and scenario lookup with source checks. The last line says this page only debugs direct recall; real conversations are shown on the Flow page."
+          },
+          "query": {
+            "title": "Query box and Recall button",
+            "body": "Type what you want to find in an everyday sentence, then press Enter or click \"Recall\". EP finds candidate memories and shows them below."
+          },
+          "filters": {
+            "title": "Search settings",
+            "body": "This row controls how the search runs: pick which memory types to search, a budget level (low, mid, high), a limit on candidate text size and an optional time range, and tick whether to include source chunks and entity relations. If unsure, keep the defaults."
+          },
+          "tags": {
+            "title": "Tag filter",
+            "body": "If your memories carry tags, enter them on the left, separated by commas, and choose how to match on the right, for example any, all or exact. Leave it empty to search without tag limits."
+          },
+          "pageNotes": {
+            "title": "Worth knowing",
+            "body": "This is a debugging tool and it shows candidates. In a real conversation the AI still decides which candidates to use, so a candidate is not the same as something that was used."
+          }
         }
       },
       "documents": {
         "title": "Documents",
-        "s1": {
-          "title": "Documents are where memories come from",
-          "body": "Every conversation and every imported file is stored as a document. Memories are extracted from these documents."
-        },
-        "s2": {
-          "title": "What is on the page",
-          "body": "The document list, with search and tag filters. Open a document to see the original text and the chunks it was split into."
-        },
-        "s3": {
-          "title": "How to use it",
-          "body": "To check whether a memory is accurate, come back here and read the original words. To add material, use the add function in the top bar."
-        },
-        "s4": {
-          "title": "Worth knowing",
-          "body": "Documents are the evidence behind every memory. Think before deleting one: the memories extracted from it lose their source."
+        "steps": {
+          "pageIntro": {
+            "title": "Documents are where memories come from",
+            "body": "Every conversation and every imported file is stored as a document. Memories are extracted from these documents."
+          },
+          "pageOverview": {
+            "title": "What is on the page",
+            "body": "The document list, with search and tag filters. Open a document to see the original text and the chunks it was split into."
+          },
+          "header": {
+            "title": "Documents header",
+            "body": "This page manages every document, the original source of your memories. Each conversation or imported item is stored as one document. The next sections all work on that list."
+          },
+          "count": {
+            "title": "Document total",
+            "body": "This shows how many documents there are. Files that were just uploaded and are still being processed appear at the top of the list with a processing or failed status."
+          },
+          "search": {
+            "title": "Search documents",
+            "body": "Type a document ID into this box and press Enter to search. Use it to jump straight to a specific item."
+          },
+          "table": {
+            "title": "Document list",
+            "body": "Each row is one document, with its ID, created and updated times, tags, metadata, size, and how many memories came from it. Click a row to open it and read the original text and chunks. Come here to check whether a memory is accurate."
+          },
+          "pageNotes": {
+            "title": "Worth knowing",
+            "body": "Documents are the evidence behind every memory. Think before deleting one: the memories extracted from it lose their source."
+          }
         }
       },
       "flow": {
         "title": "Flow",
-        "s1": {
-          "title": "See what EP did in each turn",
-          "body": "From the moment you send a message, through retrieval, to what was given to the AI and its answer, every step leaves a record. Use this page to see what the AI was actually given in a turn."
-        },
-        "s2": {
-          "title": "Two sections",
-          "body": "Flow: an overview map plus a detailed record of each turn.\nQuality engine: observations on write, retrieval and delivery quality.\nSwitch between them here."
-        },
-        "s3": {
-          "title": "How to use it",
-          "body": "Every node on the overview map can be opened to see its data. Select a turn below to see what was provided in that turn and what the AI actually read."
-        },
-        "s4": {
-          "title": "Worth knowing",
-          "body": "This page is read-only and changes nothing. A candidate is not the same as something provided, and something returned is not the same as something the AI used. Follow the labels on the page."
+        "steps": {
+          "pageIntro": {
+            "title": "See what EP did in each turn",
+            "body": "From the moment you send a message, through retrieval, to what was given to the AI and its answer, every step leaves a record. Use this page to see what the AI was actually given in a turn."
+          },
+          "pageOverview": {
+            "title": "Two sections",
+            "body": "Flow: an overview map plus a detailed record of each turn.\nQuality engine: observations on write, retrieval and delivery quality.\nSwitch between them here."
+          },
+          "chainMap": {
+            "title": "Mechanism chain map",
+            "body": "This map lays the whole path of a memory out as a row of nodes, with a status badge at the bottom of each. Click any node to jump to its page and see the data. The map itself is read-only."
+          },
+          "filters": {
+            "title": "Filter by source and host",
+            "body": "\"Prompt 来源\" shows only prompts typed by a person by default; choose the all-sources option to include sub-agents and automated tasks. \"宿主\" is the AI app you use, so you can look at just one. The count on the right shows how many rows are listed."
+          },
+          "promptSearch": {
+            "title": "Search and refresh",
+            "body": "Type a few words to search the prompts you have sent. The small refresh button next to the title reloads the latest records. Paging buttons are at the bottom of the list."
+          },
+          "promptList": {
+            "title": "Per-turn list",
+            "body": "Prompts are listed here in time order, each with small tags showing whether preferences were supplied and whether history was searched. Click one to switch the right side to that turn's detailed trace."
+          },
+          "journey": {
+            "title": "Trace of the selected turn",
+            "body": "After you pick a turn, this area draws every stop it went through: entry, memory routing, each retrieval route, context assembly and the answer. Click a node to see what that stop returned in this turn.\nBefore you pick one, you will see an empty hint."
+          },
+          "pageNotes": {
+            "title": "Worth knowing",
+            "body": "This page is read-only and changes nothing. A candidate is not the same as something provided, and something returned is not the same as something the AI used. Follow the labels on the page."
+          }
         }
       },
       "evaluation": {
         "title": "Evaluation",
-        "s1": {
-          "title": "The exam EP sets for itself",
-          "body": "After every change, EP takes the same set of questions again. Whether a change was good is decided by the results here."
-        },
-        "s2": {
-          "title": "What is on the page",
-          "body": "The latest full run, the trend for each question group, comparisons with the previous run and with the baseline, anchor questions that failed, and sample-threshold progress for each feature."
-        },
-        "s3": {
-          "title": "How to read it",
-          "body": "Look at the trend rather than a single run. Anchor questions must all pass. The sample-threshold panel shows how much more data each feature needs before it can be enabled."
-        },
-        "s4": {
-          "title": "Worth knowing",
-          "body": "Trap questions and out-of-bank questions test whether the system avoids making things up, so they are reverse indicators. Runs that covered only a few questions are hidden by default."
+        "steps": {
+          "pageIntro": {
+            "title": "The exam EP sets for itself",
+            "body": "After every change, EP takes the same set of questions again. Whether a change was good is decided by the results here."
+          },
+          "pageOverview": {
+            "title": "What is on the page",
+            "body": "The latest full run, the trend for each question group, comparisons with the previous run and with the baseline, anchor questions that failed, and sample-threshold progress for each feature."
+          },
+          "latestRun": {
+            "title": "Latest full run",
+            "body": "The four cards at the top show the latest full run, its overall hit rate, the net result against a naive baseline (the simplest possible approach), and how many anchor cases failed.\nAnchors are must-pass key cases, so a red card deserves attention."
+          },
+          "trend": {
+            "title": "Hit-rate trend by group",
+            "body": "The line chart plots overall and per-group hit rates in run order. Hover a point to see when that run happened.\nTick 「Include small runs」 at the top right to add the quick smoke runs that used only a few cases."
+          },
+          "compare": {
+            "title": "Compare with previous run",
+            "body": "This table lists each group's passed count, hit rate, confidence range, and whether it rose or fell since the previous run.\nTrap and out-of-bank groups test whether EP correctly declines, so read their hit rate the other way round."
+          },
+          "anchors": {
+            "title": "Failed anchor cases",
+            "body": "Only case ids are shown, never the question text. The latest failures come first, and the bars below count how often each case has failed over time.\nIf all pass, you will see a short all-clear note."
+          },
+          "turnTraces": {
+            "title": "Turn receipts",
+            "body": "Every time EP injects memory or an AI calls a tool, a receipt is recorded. This block sums them up by host, model and retrieval action, with the latest entries below.\nOnly receipt id prefixes appear, never conversation content."
+          },
+          "utility": {
+            "title": "Utility board",
+            "body": "This shows whether memory actually helped: each host's net win rate against using no memory, the share of helpful, neutral and harmful cases, and the most harmful items.\nWith too few samples only the sample size is shown."
+          },
+          "sampleGates": {
+            "title": "Sample gate progress",
+            "body": "Some features only make sense once enough samples exist. Each gate has a progress bar, a status (「Reached」, 「Collecting」, 「Stuck」, 「Counting only」) and an estimated date.\nOnce reached the system handles it; you only need to undo if you do not want it."
+          },
+          "pageNotes": {
+            "title": "Worth knowing",
+            "body": "Trap questions and out-of-bank questions test whether the system avoids making things up, so they are reverse indicators. Runs that covered only a few questions are hidden by default."
+          }
         }
       },
       "evolution": {
         "title": "Evolution and constraints",
-        "s1": {
-          "title": "Every mechanism that decides for the model is registered here",
-          "body": "Filters, ranking, gates, prompt rules: anything that makes a decision for the model or restricts it must be registered here, with the model weakness it compensates for."
-        },
-        "s2": {
-          "title": "What is on the page",
-          "body": "The mechanism registry, filterable by category: model weakness, safety invariant, resource limit, data contract, product feature. It also lists mechanisms that are about to expire or are suggested for dormancy."
-        },
-        "s3": {
-          "title": "How to use it",
-          "body": "Filter by category and check each mechanism's last revalidation and the evidence for it. After moving to a stronger model, come back to see which mechanisms are now suggested for dormancy."
-        },
-        "s4": {
-          "title": "Worth knowing",
-          "body": "A dormancy suggestion is only a list; nothing is switched off automatically. Safety invariants are kept for the long term."
+        "steps": {
+          "pageIntro": {
+            "title": "Every mechanism that decides for the model is registered here",
+            "body": "Filters, ranking, gates, prompt rules: anything that makes a decision for the model or restricts it must be registered here, with the model weakness it compensates for."
+          },
+          "pageOverview": {
+            "title": "What is on the page",
+            "body": "The mechanism registry, filterable by category: model weakness, safety invariant, resource limit, data contract, product feature. It also lists mechanisms that are about to expire or are suggested for dormancy."
+          },
+          "registry": {
+            "title": "Mechanism registry",
+            "body": "Each row is a mechanism that judges for the model or limits it, along with the model weakness it covers. The cards on top count totals, compensating, invariant, expired and sunset advice.\nClick any row to see what it does and the basis of its last verification."
+          },
+          "filters": {
+            "title": "Filter by category",
+            "body": "These buttons narrow the table. 「Compensating」 covers model workarounds that retire as models improve, 「Invariant」 covers long-lived ones such as safety rules, and there are filters for expiring and sunset-advice items.\nThe number on each button is how many mechanisms it holds."
+          },
+          "tiers": {
+            "title": "Model tiers",
+            "body": "EP sorts AI models into strong, medium and weak tiers: strong models get more raw material and fewer conclusions, weak ones keep more guidance. The table shows each model's tier and why.\nBelow it are the models seen recently."
+          },
+          "rules": {
+            "title": "Rule ledger",
+            "body": "The metacognition docs in the knowledge base contain many rules. This block counts them by category and shows retire candidates, rules that replay shows are no longer needed.\nHarmful rules are listed by id with helpful and harmful counts; rule text is never shown."
+          },
+          "budget": {
+            "title": "Budget and off-ledger usage",
+            "body": "Some model calls bypass the unified budget gate, which is called off-ledger. This block sums recent calls, failures and token use by caller.\nAny new spending caller must register a sub-budget first."
+          },
+          "episodes": {
+            "title": "Episodes and handoff cards",
+            "body": "Episodes are summaries of past sessions; this block counts them by level with their lengths. The grey box explains the columns of a handoff card, which is generated live and not archived.\nWhen over the length limit, less important columns are cut first."
+          },
+          "pageNotes": {
+            "title": "Worth knowing",
+            "body": "A dormancy suggestion is only a list; nothing is switched off automatically. Safety invariants are kept for the long term."
+          }
         }
       },
       "switches": {
         "title": "Switches and mechanisms",
-        "s1": {
-          "title": "Whether each feature is on or off",
-          "body": "This page lists every feature switch: its current value, who set it, how to change it and how to change it back."
-        },
-        "s2": {
-          "title": "What is on the page",
-          "body": "One row per switch: the mechanism it belongs to, the switch name, the current value, where the value comes from (environment variable, config file or built-in default), how it takes effect, and how to roll back."
-        },
-        "s3": {
-          "title": "How to use it",
-          "body": "Search by mechanism or switch name. To turn a feature on, click the copy-enable-command button and run the command in a terminal. Every switch comes with a rollback command."
-        },
-        "s4": {
-          "title": "Worth knowing",
-          "body": "This page is read-only and does not change switches directly. A switch marked as having no effect is not read by any code at the moment, so changing it does nothing."
+        "steps": {
+          "pageIntro": {
+            "title": "Whether each feature is on or off",
+            "body": "This page lists every feature switch: its current value, who set it, how to change it and how to change it back."
+          },
+          "pageOverview": {
+            "title": "What is on the page",
+            "body": "One row per switch: the mechanism it belongs to, the switch name, the current value, where the value comes from (environment variable, config file or built-in default), how it takes effect, and how to roll back."
+          },
+          "overview": {
+            "title": "Switch overview",
+            "body": "These cards count how many switches are registered, how many of each kind, how many were set explicitly, and how many are 「No effect」.\n「No effect」 means no code reads that switch yet, so changing it does nothing."
+          },
+          "gates": {
+            "title": "Data gate progress",
+            "body": "Some mechanisms only make sense with enough samples and stay off by default. Each has a progress bar showing how close it is to its threshold.\nTurning it on is only suggested once the threshold is reached; a note about no data file means no samples exist yet."
+          },
+          "filters": {
+            "title": "Switch filters",
+            "body": "These buttons filter the switch table below, for example 「Explicitly set」, 「Compensating」 or 「No effect」, or by where the setting lives (env var, config file, code constant).\nThe number on each button is how many switches it holds."
+          },
+          "search": {
+            "title": "Search box",
+            "body": "Type part of a mechanism or switch name here and the table instantly keeps only matching rows.\nIt works together with whichever filter button is selected."
+          },
+          "table": {
+            "title": "All switches table",
+            "body": "Each row is one mechanism's switch: current value, default, how it takes effect and how to roll back. Click a row to see what it does and the enable and rollback commands.\nTo turn something on, click 「Copy enable command」 at the end of the row and paste it into a terminal; this page changes nothing itself."
+          },
+          "pageNotes": {
+            "title": "Worth knowing",
+            "body": "This page is read-only and does not change switches directly. A switch marked as having no effect is not read by any code at the moment, so changing it does nothing."
+          }
         }
       },
       "toolUsage": {
         "title": "Tool usage",
-        "s1": {
-          "title": "How AI calls EP tools",
-          "body": "Which EP tools each AI assistant called, how often, and whether anything was found are all counted here."
-        },
-        "s2": {
-          "title": "What is on the page",
-          "body": "The tool usage table (legacy tool names and the new entry points can be shown separately or merged), channel details, wrong-choice analysis, and records of “empty, then switched”."
-        },
-        "s3": {
-          "title": "How to read it",
-          "body": "See which tools are used most and which often return nothing. “Empty, then switched” means the first call found nothing and a different tool was tried next; those cases deserve attention."
-        },
-        "s4": {
-          "title": "Worth knowing",
-          "body": "This page only counts; it does not interfere with what the AI calls. The data comes from the local status service."
+        "steps": {
+          "pageIntro": {
+            "title": "How AI calls EP tools",
+            "body": "Which EP tools each AI assistant called, how often, and whether anything was found are all counted here."
+          },
+          "pageOverview": {
+            "title": "What is on the page",
+            "body": "The tool usage table (legacy tool names and the new entry points can be shown separately or merged), channel details, wrong-choice analysis, and records of “empty, then switched”."
+          },
+          "overview": {
+            "title": "Usage overview",
+            "body": "These cards sum up how many times AIs called EP tools in the window, how many went through the four new entries, and how many still used legacy tool names.\nUse them to see how far hosts have moved to the new entries."
+          },
+          "mode": {
+            "title": "Merged or split view",
+            "body": "These two buttons switch how the by-tool table counts. 「Merged」 folds legacy-name calls into their entry, while 「Split」 lists each name exactly as it was called.\nThe default is 「Merged」."
+          },
+          "byTool": {
+            "title": "By tool",
+            "body": "Two views of the same calls: how often each tool or entry was called, how many failed, and how many returned nothing. The small grey figure beside empty results is their share of that row's calls.\nTools that often return nothing are worth a look."
+          },
+          "channels": {
+            "title": "Channel details",
+            "body": "One entry searches several channels at once. This table shows each channel's calls, timeouts, failures, empty results and latency.\n「Empty, other hit」 means this channel found nothing while another channel in the same call did, so it was an extra lookup."
+          },
+          "wrongChoice": {
+            "title": "Wrong-tool analysis",
+            "body": "This counts cases where an AI got nothing from one tool and then switched to another, the empty-then-switch pattern. The left side uses names as called, the right side merges legacy names into their entry.\nA path that appears often suggests the AI often picks the wrong tool first."
+          },
+          "pageNotes": {
+            "title": "Worth knowing",
+            "body": "This page only counts; it does not interfere with what the AI calls. The data comes from the local status service."
+          }
         }
       },
       "profile": {
         "title": "Memory bank settings",
-        "s1": {
-          "title": "All settings for this memory bank",
-          "body": "Which model to use, keys, what to remember, how to retrieve, how to back up: all of it is set on this page."
-        },
-        "s2": {
-          "title": "A row of tabs, one area each",
-          "body": "General, data, memory defense, models, providers, host integrations, scenarios, backup, audit log and more. Click a tab to open that group of settings."
-        },
-        "s3": {
-          "title": "Two places to visit first",
-          "body": "Host integrations: connect Claude Code, Codex and other AI assistants to EP.\nModels: choose the model used to process memories in the background.\nSave your changes; they apply from the next turn."
-        },
-        "s4": {
-          "title": "Worth knowing",
-          "body": "Keys are stored only on your own computer. Backup lets you export and restore. The Actions menu at the top right holds operations on the whole memory bank; read the description before running one."
+        "steps": {
+          "pageIntro": {
+            "title": "All settings for this memory bank",
+            "body": "Which model to use, keys, what to remember, how to retrieve, how to back up: all of it is set on this page."
+          },
+          "pageOverview": {
+            "title": "A row of tabs, one area each",
+            "body": "General, data, memory defense, models, providers, host integrations, scenarios, backup, audit log and more. Click a tab to open that group of settings."
+          },
+          "actions": {
+            "title": "Actions menu",
+            "body": "This menu holds actions for the whole memory bank, such as exporting a template, running consolidation, clearing observations and resetting settings. Deleting the bank is at the bottom.\nItems in warning colors change or remove content, so read the name before you click."
+          },
+          "overview": {
+            "title": "Operations overview",
+            "body": "A health check for the last 24 hours. The top bar says whether things look healthy overall, the cards below break it down by lane, and the list underneath shows any problems. Click a problem to see details and jump to the related page.\nIt only judges from evidence that can be read back."
+          },
+          "stats": {
+            "title": "Bank statistics",
+            "body": "A snapshot of this memory bank: how many memories, documents and links there are, what types the memories belong to, how consolidation is going, and a chart of memories added over time. Look here to see how much the bank holds."
+          },
+          "operations": {
+            "title": "Background operations",
+            "body": "Tasks running in the background, or already done, are listed here, such as retaining memories, consolidation and mental-model refreshes. Filter by type or status, and open a failed task for details. Check this list to see whether work is actually running."
+          },
+          "directives": {
+            "title": "Directives",
+            "body": "Directives are hard rules this memory bank must follow when it reflects. Click \"Add\" on the right to write a new rule; click an existing one to view, edit or delete it. You can leave it empty if you have no special requirements."
+          },
+          "pageNotes": {
+            "title": "Worth knowing",
+            "body": "Keys are stored only on your own computer. Backup lets you export and restore. The Actions menu at the top right holds operations on the whole memory bank; read the description before running one."
+          }
         }
       },
       "welcome": {
         "title": "Welcome",
-        "s1": {
-          "title": "This is the EP console",
-          "body": "Evolving Profile is the local memory shared by all your AI assistants. This console shows what it has remembered and how it works."
-        },
-        "s2": {
-          "title": "Choose a memory bank first",
-          "body": "Click here to choose a memory bank. Once one is selected, the menu appears on the left."
-        },
-        "s3": {
-          "title": "What the left menu contains",
-          "body": "Pages for memories, the knowledge base, retrieval, flow, evaluation, switches and more. Each page does one job; User memory is a good place to start."
-        },
-        "s4": {
-          "title": "Click Guide again at any time",
-          "body": "Every page has this button at the top right. Click it for an explanation of the page you are on and how to use it."
+        "steps": {
+          "s1": {
+            "title": "This is the EP console",
+            "body": "Evolving Profile is the local memory shared by all your AI assistants. This console shows what it has remembered and how it works."
+          },
+          "s2": {
+            "title": "Choose a memory bank first",
+            "body": "Click here to choose a memory bank. Once one is selected, the menu appears on the left."
+          },
+          "s3": {
+            "title": "What the left menu contains",
+            "body": "Pages for memories, the knowledge base, retrieval, flow, evaluation, switches and more. Each page does one job; User memory is a good place to start."
+          },
+          "s4": {
+            "title": "Click Guide again at any time",
+            "body": "Every page has this button at the top right. Click it for an explanation of the page you are on and how to use it."
+          }
         }
       },
       "login": {
         "title": "Sign in",
-        "s1": {
-          "title": "The entrance to the EP console",
-          "body": "After signing in you can see what EP has remembered and what it did in each conversation turn."
-        },
-        "s2": {
-          "title": "Enter the access key",
-          "body": "Type the access key that was set when EP was deployed, then click Sign in. The key is sent only to your own EP service."
-        },
-        "s3": {
-          "title": "Every page inside has a Guide button",
-          "body": "It sits at the top right of every page. Click it for an explanation of the page you are on."
-        },
-        "s4": {
-          "title": "If you cannot sign in",
-          "body": "If the key is reported as invalid, check it for typos. If the server cannot be reached, make sure the EP service is running on your computer."
+        "steps": {
+          "s1": {
+            "title": "The entrance to the EP console",
+            "body": "After signing in you can see what EP has remembered and what it did in each conversation turn."
+          },
+          "s2": {
+            "title": "Enter the access key",
+            "body": "Type the access key that was set when EP was deployed, then click Sign in. The key is sent only to your own EP service."
+          },
+          "s3": {
+            "title": "Every page inside has a Guide button",
+            "body": "It sits at the top right of every page. Click it for an explanation of the page you are on."
+          },
+          "s4": {
+            "title": "If you cannot sign in",
+            "body": "If the key is reported as invalid, check it for typos. If the server cannot be reached, make sure the EP service is running on your computer."
+          }
         }
       }
     }

@@ -45,7 +45,7 @@ export function SampleGatesList({ data }: { data: Json }) {
 export function SampleGatesSection() {
   const tx = useTx();
   const state = useEp7("gates");
-  return <Section id="sample-gates" title={tx("样本门槛进度", "Sample gate progress")} hint={tx("有些功能要等样本攒够才有意义。这里每天自动记一次进度，按近 7 天的速度估计哪天到线；第一次到线或连续 7 天不动时会发本机通知。到线后由系统自己处理，你只需要在不想要时撤销。", "Some features only make sense once enough samples exist. Progress is recorded daily and the date is estimated from the last 7 days; a local notification is sent when a gate is first reached or has not moved for 7 days. Once reached the system handles it; you can always undo.")}>
+  return <Section guide="eval-sample-gates" id="sample-gates" title={tx("样本门槛进度", "Sample gate progress")} hint={tx("有些功能要等样本攒够才有意义。这里每天自动记一次进度，按近 7 天的速度估计哪天到线；第一次到线或连续 7 天不动时会发本机通知。到线后由系统自己处理，你只需要在不想要时撤销。", "Some features only make sense once enough samples exist. Progress is recorded daily and the date is estimated from the last 7 days; a local notification is sent when a gate is first reached or has not moved for 7 days. Once reached the system handles it; you can always undo.")}>
     <Gate state={state}>{(data: Json) => <SampleGatesList data={data} />}</Gate>
   </Section>;
 }

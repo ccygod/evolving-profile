@@ -38,7 +38,7 @@ export function Ep7ChainMap() {
   const hostCapture = overview.data?.host_capture as Record<string, Json> | undefined;
   const main = CHAIN_NODES.filter((node) => node.kind === "main");
   const support = CHAIN_NODES.filter((node) => node.kind === "support");
-  return <section className={cn("p-5", SURFACE_CLASS)} data-testid="ep7-chain-map">
+  return <section className={cn("p-5", SURFACE_CLASS)} data-testid="ep7-chain-map" data-guide="flow-chain-map">
     <div className="mb-3 flex flex-wrap items-end justify-between gap-2">
       <div>
         <div className="text-[11px] font-semibold uppercase tracking-[0.16em] text-muted-foreground">{tx("机制链", "Mechanism chain")}</div>

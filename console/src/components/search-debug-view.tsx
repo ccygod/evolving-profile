@@ -180,7 +180,7 @@ export function SearchDebugView() {
 
   return (
     <div className="space-y-6">
-      <Card className="border-primary/30 bg-primary/5">
+      <Card className="border-primary/30 bg-primary/5" data-guide="recall-paths">
         <CardHeader className="pb-3"><CardTitle className="text-base">{chinese ? inlineUiText("EP 当前检索链路") : "Current EP retrieval paths"}</CardTitle></CardHeader>
         <CardContent className="grid gap-3 text-xs leading-5 md:grid-cols-2 xl:grid-cols-4">
           <div className="rounded-lg border bg-background p-3"><b>{chinese ? inlineUiText("单点历史召回（Recall）") : "Recall · focused history"}</b><p className="mt-1 text-muted-foreground">{chinese ? inlineUiText("查找某段经历、事实或实体候选；候选返回后仍需智能体判断是否相关。") : "Retrieve fact, experience, or entity candidates. The Agent still checks their relevance."}</p></div>
@@ -193,7 +193,7 @@ export function SearchDebugView() {
       {/* Search Input */}
       <Card>
         <CardContent className="pt-6">
-          <div className="flex gap-3">
+          <div className="flex gap-3" data-guide="recall-query">
             <div className="flex-1 relative">
               <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
               <Input
@@ -211,7 +211,7 @@ export function SearchDebugView() {
           </div>
 
           {/* Filters */}
-          <div className="flex flex-wrap items-center gap-6 mt-4 pt-4 border-t">
+          <div className="flex flex-wrap items-center gap-6 mt-4 pt-4 border-t" data-guide="recall-filters">
             <FactTypeFilter value={factTypes} onChange={setFactTypes} label={t("typesLabel")} />
 
             <div className="h-6 w-px bg-border" />
@@ -278,7 +278,7 @@ export function SearchDebugView() {
           </div>
 
           {/* Tags Filter */}
-          <div className="flex items-center gap-4 mt-4 pt-4 border-t">
+          <div className="flex items-center gap-4 mt-4 pt-4 border-t" data-guide="recall-tags">
             <Tag className="h-4 w-4 text-muted-foreground" />
             <div className="flex-1 max-w-md">
               <Input

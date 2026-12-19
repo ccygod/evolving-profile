@@ -44,7 +44,7 @@ function EvalSection() {
     const groups = GROUP_ORDER.filter((group) => runs.some((run) => run.groups[group]));
     const base = latest?.baseline;
     return <div className="space-y-4">
-      <section className="grid grid-cols-2 gap-3 xl:grid-cols-4">
+      <section className="grid grid-cols-2 gap-3 xl:grid-cols-4" data-guide="eval-latest-run">
         <Stat label={tx("最近一次全量运行", "Latest full run")} value={<span className="text-lg">{latest?.label ?? "—"}</span>} hint={`${latest?.at ? formatDateTime(latest.at) : ""} · ${tx(`${latest?.questions ?? 0} 题`, `${latest?.questions ?? 0} cases`)} · ${tx("提交", "commit")} ${latest?.commit ?? "—"}`} />
         <Stat label={tx("总命中率", "Overall hit rate")} value={pct(latest?.overall?.rate)} hint={latest?.overall?.ci95 ? `${tx("95% 区间", "95% CI")} ${pct(latest.overall.ci95[0], 0)} – ${pct(latest.overall.ci95[1], 0)}` : undefined} />
         <Stat label={tx("对朴素基线净值", "Net vs naive baseline")} value={base?.net != null ? (base.net > 0 ? `+${base.net}` : base.net) : "—"} tone={base?.verdict === "pass" ? "ok" : base?.verdict ? "bad" : undefined}
@@ -52,7 +52,7 @@ function EvalSection() {
         <Stat label={tx("锚点题未过", "Anchors failed")} value={(data.anchors_failed as string[]).length} tone={(data.anchors_failed as string[]).length ? "bad" : "ok"} hint={tx(`结论：${latest?.conclusion ?? "—"}（锚点必须全过）`, `Conclusion: ${latest?.conclusion ?? "—"} (all anchors must pass)`)} />
       </section>
 
-      <Section title={tx("各分组命中率走势", "Hit rate by group")} hint={tx(`按运行顺序排列，共 ${rows.length} 次${small ? "（含小样本冒烟运行）" : `全量运行；已隐藏 ${runs.length - comparable.length} 次小样本运行`}。参数只看开发集定，留出集单独报。`, `In run order, ${rows.length} runs${small ? " (including small smoke runs)" : `; ${runs.length - comparable.length} small runs hidden`}. Parameters are tuned on dev only; holdout is reported separately.`)}
+      <Section guide="eval-trend" title={tx("各分组命中率走势", "Hit rate by group")} hint={tx(`按运行顺序排列，共 ${rows.length} 次${small ? "（含小样本冒烟运行）" : `全量运行；已隐藏 ${runs.length - comparable.length} 次小样本运行`}。参数只看开发集定，留出集单独报。`, `In run order, ${rows.length} runs${small ? " (including small smoke runs)" : `; ${runs.length - comparable.length} small runs hidden`}. Parameters are tuned on dev only; holdout is reported separately.`)}
         actions={<label className="flex items-center gap-1.5 text-xs text-muted-foreground"><input type="checkbox" className="accent-primary" checked={small} onChange={(event) => setSmall(event.target.checked)} />{tx("含小样本运行", "Include small runs")}</label>}>
         {rows.length ? <div className="h-72" data-testid="eval-trend"><ResponsiveContainer width="100%" height="100%"><LineChart data={rows}>
           <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" /><XAxis dataKey="index" stroke="var(--muted-foreground)" tick={{ fontSize: 11 }} label={{ value: tx("运行序号", "Run #"), position: "insideBottomRight", offset: -2, fontSize: 11 }} />
@@ -65,12 +65,12 @@ function EvalSection() {
         </LineChart></ResponsiveContainer></div> : <Empty>{tx("还没有全量运行记录", "No full runs yet")}</Empty>}
       </Section>
 
-      <Section title={tx("当前与上一次、与基线对比", "Latest vs previous and baseline")} hint={tx("变化按百分点计；陷阱题与库外题的“命中率”是拒答/不误答的反向指标，以评测说明为准。", "Changes are in percentage points. For trap and out-of-bank groups, “hit rate” means correctly declining, per the eval notes.")}>
+      <Section guide="eval-compare" title={tx("当前与上一次、与基线对比", "Latest vs previous and baseline")} hint={tx("变化按百分点计；陷阱题与库外题的“命中率”是拒答/不误答的反向指标，以评测说明为准。", "Changes are in percentage points. For trap and out-of-bank groups, “hit rate” means correctly declining, per the eval notes.")}>
         <GroupTable latest={latest} previous={previous} />
       </Section>
 
       <section className="grid gap-4 xl:grid-cols-2">
-        <Section title={tx("未过的锚点题", "Failed anchors")} hint={tx("只给题目 id，不展示题面。最新一次未过的在上，右侧是累计未过次数。", "Case ids only, no question text. Latest failures on top; the right column counts failures over time.")} id="anchors">
+        <Section guide="eval-anchors" title={tx("未过的锚点题", "Failed anchors")} hint={tx("只给题目 id，不展示题面。最新一次未过的在上，右侧是累计未过次数。", "Case ids only, no question text. Latest failures on top; the right column counts failures over time.")} id="anchors">
           {(data.anchors_failed as string[]).length ? <div className="flex flex-wrap gap-2" data-testid="eval-anchors-failed">
             {(data.anchors_failed as string[]).map((id) => <Badge key={id} tone="bad">{id}</Badge>)}</div> : <Empty>{tx("最近一次锚点题全部通过", "All anchors passed in the latest run")}</Empty>}
           {(data.anchor_failure_runs as Array<{ id: string; runs: number; of: number }>).length > 0 && <div className="mt-4">
@@ -95,7 +95,7 @@ function EvalSection() {
 function TraceSection() {
   const tx = useTx();
   const state = useEp7("turn-traces");
-  return <Section id="turn-traces" title={tx("回执轨迹", "Turn receipts")} hint={tx("每一轮注入与工具调用都有回执（候选集、分数、策略、代码版本）。这里只汇总计数，条目只显示回执 id 前缀。", "Every injection and tool call leaves a receipt (candidates, scores, policy, code version). Only counts are summarized here; entries show receipt id prefixes.")}>
+  return <Section guide="eval-turn-traces" id="turn-traces" title={tx("回执轨迹", "Turn receipts")} hint={tx("每一轮注入与工具调用都有回执（候选集、分数、策略、代码版本）。这里只汇总计数，条目只显示回执 id 前缀。", "Every injection and tool call leaves a receipt (candidates, scores, policy, code version). Only counts are summarized here; entries show receipt id prefixes.")}>
     <Gate state={state}>{(data: Json) => <div className="space-y-4">
       <div className="grid grid-cols-2 gap-3 xl:grid-cols-4">
         <Stat label={tx(`近 ${data.window_days} 天投递`, `Injections, last ${data.window_days} days`)} value={data.totals.injection ?? 0} hint={tx(`工具调用 ${formatCount(data.totals.tool_call ?? 0)}`, `Tool calls ${formatCount(data.totals.tool_call ?? 0)}`)} />
@@ -117,7 +117,7 @@ function TraceSection() {
 function UtilitySection() {
   const tx = useTx();
   const state = useEp7("utility");
-  return <Section id="utility" title={tx("效用看板（K9）", "Utility board (K9)")} hint={tx("各宿主相对“无记忆”的净胜率、有益/无效/有害占比、最有害的 10 条。样本不足时只写样本量，不画占比。", "Per-host net win rate versus “no memory”, helpful / neutral / harmful shares, and the 10 most harmful items. With too few samples only the sample size is shown.")}>
+  return <Section guide="eval-utility" id="utility" title={tx("效用看板（K9）", "Utility board (K9)")} hint={tx("各宿主相对“无记忆”的净胜率、有益/无效/有害占比、最有害的 10 条。样本不足时只写样本量，不画占比。", "Per-host net win rate versus “no memory”, helpful / neutral / harmful shares, and the 10 most harmful items. With too few samples only the sample size is shown.")}>
     <Gate state={state}>{(data: Json) => <UtilityPanel data={data} />}</Gate>
   </Section>;
 }

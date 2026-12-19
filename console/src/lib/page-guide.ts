@@ -21,8 +21,8 @@ export const GUIDE_VIEWS = [
 ] as const;
 export type GuideView = (typeof GUIDE_VIEWS)[number];
 
-export const GUIDE_STEP_KEYS = ["s1", "s2", "s3", "s4"] as const;
-export type GuideStepKey = (typeof GUIDE_STEP_KEYS)[number];
+export { GUIDE_STEPS, type GuideStep } from "./page-guide-steps";
+import { GUIDE_STEPS, type GuideStep } from "./page-guide-steps";
 
 /** `?view=` values of the bank page, mapped to a guide. */
 const VIEW_PARAM_TO_GUIDE: Record<string, GuideView> = {
@@ -70,24 +70,18 @@ export function guideViewFor(pathname: string | null | undefined, viewParam: str
   return VIEW_PARAM_TO_GUIDE[viewParam] ?? "profile";
 }
 
-const anchor = (name: string) => `[data-guide="${name}"]`;
+/** Steps of one screen, in the order they are shown. */
+export function guideSteps(view: GuideView): GuideStep[] {
+  return GUIDE_STEPS[view];
+}
 
 /**
  * Candidate selectors for one step, most specific first. The overlay uses the
  * first one that is actually visible and falls back to a centered card, so a
- * collapsed sidebar or a screen without tabs never breaks the tour.
+ * collapsed sidebar, an empty list or a screen without tabs never breaks the tour.
  */
-export function guideStepTargets(view: GuideView, step: GuideStepKey): string[] {
-  if (view === "login") return step === "s3" ? [anchor("guide-button")] : [anchor("login-card")];
-  if (view === "welcome") {
-    if (step === "s2") return [anchor("bank-switch")];
-    if (step === "s4") return [anchor("guide-button")];
-    return [anchor("page-main")];
-  }
-  const nav = GUIDE_TO_NAV[view];
-  if (step === "s1") return nav ? [anchor(`nav-${nav}`), anchor("page-main")] : [anchor("page-main")];
-  if (step === "s2") return [anchor("page-tabs"), anchor("page-main")];
-  return [anchor("page-main")];
+export function guideStepTargets(step: GuideStep): string[] {
+  return step.anchors.map((name) => `[data-guide="${name}"]`);
 }
 
 export interface GuideRect {

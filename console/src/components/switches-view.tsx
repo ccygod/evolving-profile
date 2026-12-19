@@ -55,11 +55,11 @@ function SwitchTable({ rows }: { rows: SwitchRow[] }) {
   const wiringLabels = tx("zh", "en") === "zh" ? WIRING_LABELS : WIRING_LABELS_EN;
   return <div className="space-y-3">
     <div className="flex flex-wrap items-center gap-2">
-      <div className="flex flex-wrap gap-1.5" role="tablist" aria-label={tx("开关筛选", "Switch filters")}>
+      <div className="flex flex-wrap gap-1.5" data-guide="switches-filters" role="tablist" aria-label={tx("开关筛选", "Switch filters")}>
         {filters(tx).map(({ key, label }) => <FilterChip key={key} testId={`switch-filter-${key}`} active={filter === key} onClick={() => setFilter(key)}>
           {label} <span className="tabular-nums opacity-75">{filterSwitches(rows, key, query).length}</span></FilterChip>)}
       </div>
-      <label className="relative ml-auto w-full sm:w-60">
+      <label className="relative ml-auto w-full sm:w-60" data-guide="switches-search">
         <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
         <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder={tx("按机制、开关名搜索", "Search mechanism or switch")} aria-label={tx("按机制、开关名搜索", "Search mechanism or switch")} data-testid="switch-search"
           className="w-full rounded-lg border border-border bg-background py-1.5 pl-8 pr-2.5 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" />
@@ -135,7 +135,7 @@ export function SwitchesView() {
       const ineffective = rows.filter(isIneffectiveSwitch).length;
       return <>
         {(data.truncated || total > rows.length) && <TruncatedNotice shown={rows.length} total={total} />}
-        <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
+        <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6" data-guide="switches-overview">
           <Stat label={tx("登记的开关", "Registered switches")} value={total} hint={tx("每个机制各一行", "One row per mechanism")} />
           <Stat label={tx("环境变量类", "Env vars")} value={data.counts.env ?? 0} />
           <Stat label={tx("配置文件类", "Config files")} value={data.counts.config ?? 0} />
@@ -143,10 +143,10 @@ export function SwitchesView() {
           <Stat label={tx("已显式设置", "Explicitly set")} value={data.counts.set} hint={tx("其余走默认值", "The rest use defaults")} />
           <Stat label={tx("翻了无效", "No effect if flipped")} value={ineffective} hint={tx("登记表标为没有读取方的开关", "Registry marks no reader for these")} tone={ineffective ? "warn" : undefined} />
         </div>
-        <Section id="gates" title={tx("数据门进度", "Data gates")} hint={tx("需要攒够样本才有意义的机制，默认关闭，样本到门槛后才建议开启。无数据文件表示该机制还没产生过样本。", "Mechanisms that only make sense with enough samples stay off until the threshold is reached. “No data file” means no samples yet.")}>
+        <Section guide="switches-gates" id="gates" title={tx("数据门进度", "Data gates")} hint={tx("需要攒够样本才有意义的机制，默认关闭，样本到门槛后才建议开启。无数据文件表示该机制还没产生过样本。", "Mechanisms that only make sense with enough samples stay off until the threshold is reached. “No data file” means no samples yet.")}>
           {(data.data_gates as DataGate[]).length ? <div className="grid gap-4 md:grid-cols-2">{(data.data_gates as DataGate[]).map((gate) => <GateRow key={gate.id} gate={gate} />)}</div> : <Empty>{tx("没有读到效用配置，数据门进度不可用", "No utility configuration found; gate progress is unavailable")}</Empty>}
         </Section>
-        <Section id="switch-table" title={tx("开关一览", "All switches")} hint={tx("点一行展开看做什么、补的短板、启用与回退命令。“未设置”表示在 API 环境文件、LaunchAgent 环境和部署的配置文件里都没有显式写，行为取默认值。", "Click a row for what it does, what it compensates for, and enable / rollback commands. “Not set” means it is absent from the API env file, LaunchAgent env and deployed config, so the default applies.")}>
+        <Section guide="switches-table" id="switch-table" title={tx("开关一览", "All switches")} hint={tx("点一行展开看做什么、补的短板、启用与回退命令。“未设置”表示在 API 环境文件、LaunchAgent 环境和部署的配置文件里都没有显式写，行为取默认值。", "Click a row for what it does, what it compensates for, and enable / rollback commands. “Not set” means it is absent from the API env file, LaunchAgent env and deployed config, so the default applies.")}>
           <SwitchTable rows={rows} />
           <p className="mt-3 text-[11px] text-muted-foreground">{data.note}（{tx("已检查", "checked")}：{(data.sources_checked as string[]).slice(0, 2).join(tx("、", ", "))} {tx(`等 ${(data.sources_checked as string[]).length} 处`, `and ${(data.sources_checked as string[]).length} sources in total`)}）</p>
         </Section>
