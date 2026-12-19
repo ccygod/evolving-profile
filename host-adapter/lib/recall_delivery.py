@@ -18,6 +18,11 @@ import os
 import re
 from typing import Any, Iterable
 
+try:
+    from . import pack_dedupe
+except ImportError:  # pragma: no cover
+    import pack_dedupe  # type: ignore
+
 MODES = ("legacy", "annotate")
 ENV_MODE = "EVOLVING_PROFILE_RECALL_DELIVERY_MODE"
 
@@ -319,6 +324,26 @@ def fold_same_text_for_hook(rows: list[dict]) -> tuple[list[dict], list[str]]:
                     row[key] = row[key] + note
                     break
     return kept, folded
+
+
+def fold_near_dup_rows(rows: list[dict], *, threshold=None) -> tuple[list[dict], list[str]]:
+    """近似重复折叠（WP-805，开关 pack_near_dup_fold）：rows 已按交付顺序排好；后面的行与前面保留的某行
+    文字高度重复（数字/版本号/否定词不同的不算）就折叠到保留行上，记 near_dup_count 与 near_dup_ids（可按编号回读）。
+    完全相同的文字由 fold_same_text 管，这里只补"几乎相同"。返回 (保留的行, 被折叠的编号)。"""
+    texts = [str(r.get("_full_text") if r.get("_full_text") is not None else (r.get("text") or r.get("content") or "")) for r in rows]
+    folds = pack_dedupe.fold_near_dups(texts, threshold=pack_dedupe.clean_threshold(threshold),
+                                       protected={i for i, r in enumerate(rows) if (r.get("lifecycle") or r.get("state") in {"conflicting", "superseded"})})
+    if not folds:
+        return rows, []
+    drop, folded_ids = set(), []
+    out = [dict(r) if isinstance(r, dict) else r for r in rows]
+    for kept, folded in folds.items():
+        ids = [_row_id(rows[i]) for i in folded if _row_id(rows[i])]
+        out[kept]["near_dup_count"] = len(folded)
+        out[kept]["near_dup_ids"] = ids[:pack_dedupe.LIST_MAX]
+        drop.update(folded)
+        folded_ids.extend(ids)
+    return [row for i, row in enumerate(out) if i not in drop], folded_ids
 
 
 def dedupe_verbatim(rows: list[dict]) -> tuple[list[dict], list[str]]:

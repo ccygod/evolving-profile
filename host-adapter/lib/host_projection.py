@@ -40,7 +40,9 @@ _MEMORY_FIELDS = ('id', 'type', 'text', 'state', 'occurred_start', 'occurred_end
                   # annotate 档的逐条标注（legacy 档的行没有这些键，投影结果不变）
                   'confidence', 'source_authority', 'time', 'downgrade_reason', 'lifecycle',
                   # 同文折叠（recall_delivery.fold_same_text）：被折叠副本的条数与编号，不给就等于静默丢副本
-                  'same_text_count', 'same_text_ids')
+                  'same_text_count', 'same_text_ids',
+                  # 近似重复折叠（pack_dedupe，WP-805）：同理，被折叠的编号必须到得了模型面前
+                  'near_dup_count', 'near_dup_ids')
 _MEMORY_METADATA_FIELDS = ('source_role', 'statement_kind', 'origin_agent', 'project')
 _PREFERENCE_FIELDS = ('id', 'revision', 'content_sha256', 'section_id', 'model_id', 'model_title', 'primary_category',
                       'text', 'content', 'applies_when', 'exceptions', 'effect_on_action', 'use_mode', 'reason')

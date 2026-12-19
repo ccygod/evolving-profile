@@ -17,6 +17,7 @@ from lib.recall_source_context import enrich_source_context
 from lib.source_role_rank import rerank_by_source_role
 from lib.history_discovery import discover_history_sources, temporal_relation, hard_scope_denied
 from lib import recall_delivery
+from lib import pack_dedupe
 import time
 import urllib.parse
 import uuid
@@ -429,6 +430,10 @@ def _annotate_page(state,memories,page_size):
     for _rank,row in enumerate(memories):row['_rank']=_rank  # 检索名次（置信排序之前）
     memories,dropped=recall_delivery.dedupe_verbatim(memories)
     memories=recall_delivery.order_by_confidence(memories)
+    near_dup_folded=[]
+    if pack_dedupe.switch_enabled(settings.get('pack_near_dup_fold'),pack_dedupe.ENV_NEAR_DUP_FOLD):
+        # WP-805：排好序之后、分配预算之前，把文字近似重复折叠到保留条上（编号保留，可回读）
+        memories,near_dup_folded=recall_delivery.fold_near_dup_rows(memories,threshold=settings.get('pack_near_dup_threshold'))
     recall_delivery.fit_budget(memories,state['query'],char_budget=int(settings['char_budget']),
                                preview_chars=int(settings['preview_chars']),min_item_chars=int(settings['min_item_chars']),
                                low_preview_chars=settings.get('low_confidence_preview_chars'),
@@ -440,7 +445,9 @@ def _annotate_page(state,memories,page_size):
     discovered=len(state.get('raw_memory_ids') or state.get('memory_ids') or [])
     header=recall_delivery.confidence_header(memories,discovered)
     header['authority']='每条都是未独立核验的来源陈述；记忆类型不代表说话人权威（source_authority 才是来源等级）。'
-    return memories,{'header':header,'duplicates_hidden':dropped}
+    page_meta={'header':header,'duplicates_hidden':dropped}
+    if near_dup_folded:page_meta['near_dup_folded']=near_dup_folded
+    return memories,page_meta
 
 
 def recall_signals(receipts):
