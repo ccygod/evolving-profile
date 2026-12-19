@@ -36,7 +36,24 @@ _FALLBACK = {
                       "strategies": ["zero_inject", "preference_only", "minimal_top3", "standard", "wide_top20"],
                       "min_shadow_decisions_to_enable": 200},
     "arbiter": {"enabled": False, "min_labels_to_train": 500},
+    "judge_scale_v2": {"enabled": False, "tie_band": 0.25, "judge_output_tokens": 400, "template_tokens": 600,
+                       "background_tokens": 800},
+    "sampling_split": {"enabled": False, "debug_share": 0.4},
 }
+
+# 新机制开关：配置里的 enabled 为默认，同名环境变量（可经 EP 开关文件设置）设了就以它为准。
+FEATURE_ENV = {"judge_scale_v2": "EP_UTILITY_JUDGE_SCALE_V2", "sampling_split": "EP_UTILITY_SAMPLING_SPLIT"}
+
+
+def feature_enabled(cfg: dict, name: str, environ=None) -> bool:
+    """judge_scale_v2 / sampling_split 是否打开。环境变量取 1/true/on/yes 为开、0/false/off/no 为关，其余值忽略。"""
+    environ = os.environ if environ is None else environ
+    raw = str(environ.get(FEATURE_ENV[name], "")).strip().lower()
+    if raw in ("1", "true", "on", "yes"):
+        return True
+    if raw in ("0", "false", "off", "no"):
+        return False
+    return bool((cfg.get(name) or {}).get("enabled"))
 
 
 def _merge(base: dict, extra: dict) -> dict:

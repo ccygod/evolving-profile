@@ -276,21 +276,13 @@ def default_budget_check() -> None:
 
 def default_inputs(cfg: dict, root: Path) -> tuple[dict, dict, set]:
     """(turns, signals_by_check, 已重放 check_id)。只读。"""
-    import sqlite3
     from . import utility_data as D
     since = _dt.datetime.now(_dt.timezone.utc) - _dt.timedelta(days=int(cfg["data"]["window_days"]))
     turns = D.load_turns(ingress=D.load_ingress(), since=since)
     by_check = D.signals_by_check(D.load_signals())
-    replayed: set = set()
-    db = C.resolve_path(cfg, "credits_db")
-    if Path(db).exists():
-        conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
-        try:
-            replayed = {r[0] for r in conn.execute("SELECT check_id FROM pair_results WHERE revoked_at IS NULL")}
-        except sqlite3.Error:
-            pass
-        finally:
-            conn.close()
+    from .utility_credits import replayed_check_ids_ro
+    # 两个队列的已重放轮都算（排错队列表不存在时与只读 pair_results 相同）
+    replayed: set = replayed_check_ids_ro(C.resolve_path(cfg, "credits_db"))
     return turns, by_check, replayed
 
 
@@ -376,11 +368,14 @@ def tick(*, root: Path | str | None = None, cfg: dict | None = None, now_utc: _d
 
         turns, by_check, replayed = (load_inputs or default_inputs)(cfg, root)
         from . import utility_run as R
-        p = R.plan(cfg, turns, by_check, replayed=replayed, max_turns=lim["max_turns"], max_tokens=lim["max_tokens"])
+        p = R.plan(cfg, turns, by_check, replayed=replayed, max_turns=lim["max_turns"], max_tokens=lim["max_tokens"],
+                   environ=environ)
         record["planned"] = {"turns": len(p["tasks"]), "pool": p["selection"]["pool_size"],
                              "estimated_tokens": p["estimate"]["expected_tokens"],
                              "by_stratum": {s: sum(1 for t in p["tasks"] if t["stratum"] == s) for s in ("high_leverage", "control")},
                              "sandbox_needed": p["sandbox_needed"]}
+        if p["selection"].get("split"):
+            record["planned"]["by_queue"] = {q: sum(1 for t in p["tasks"] if t.get("queue") == q) for q in ("overall", "debug")}
         runnable = [t for t in p["tasks"] if not t.get("needs_sandbox")]
         if not runnable:
             return finish("skipped", "no_eligible_turns", detail={"max_turns": lim["max_turns"]})
@@ -407,9 +402,16 @@ def tick(*, root: Path | str | None = None, cfg: dict | None = None, now_utc: _d
         from . import utility_judge as J
         from . import utility_select as S
         from .utility_credits import CreditStore
-        judge = J.BlindJudge(jx, judge_model=ends["judge"]["model"], exec_model=ends["executor"]["model"],
-                             require_different_family=cfg["judge"]["require_different_family"],
-                             swap_positions=cfg["judge"]["swap_positions"])
+        if C.feature_enabled(cfg, "judge_scale_v2", environ):
+            judge = J.ScaleJudge(jx, judge_model=ends["judge"]["model"], exec_model=ends["executor"]["model"],
+                                 require_different_family=cfg["judge"]["require_different_family"],
+                                 swap_positions=cfg["judge"]["swap_positions"],
+                                 tie_band=float(cfg["judge_scale_v2"]["tie_band"]))
+            record["judge_scale"] = "v2"
+        else:
+            judge = J.BlindJudge(jx, judge_model=ends["judge"]["model"], exec_model=ends["executor"]["model"],
+                                 require_different_family=cfg["judge"]["require_different_family"],
+                                 swap_positions=cfg["judge"]["swap_positions"])
         pack = C.resolve_path(cfg, "replay_dir") / f"nightly-{night}"
         S.write_pack(runnable, pack, {"at": now_utc.isoformat(), "night": night, "source": "utility_nightly"})
         db = C.resolve_path(cfg, "credits_db")
@@ -432,6 +434,8 @@ def tick(*, root: Path | str | None = None, cfg: dict | None = None, now_utc: _d
                 try:
                     summary = R.ingest_pack(pack, store, cfg, judge=judge, batch_id=batch)
                     rnd_rec["ingest"] = {k: summary[k] for k in ("ingested", "pending", "events", "followups", "escalations", "outcomes")}
+                    if "by_queue" in summary:
+                        rnd_rec["ingest"]["by_queue"] = summary["by_queue"]
                 except NightlyLimit as hit:
                     rnd_rec["ingest"] = {"interrupted": hit.kind}
                     stop = hit.kind

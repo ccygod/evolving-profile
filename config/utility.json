@@ -88,6 +88,19 @@
     "enabled": false,
     "min_labels_to_train": 500
   },
+  "judge_scale_v2": {
+    "note": "K1/K2 裁判多维量表：每个回答按 答对/用对背景/没被带偏/合习惯 四维各打 1–5 分，A/B 与 B/A 两种顺序各评一次取平均，得连续差值（带记忆−不带记忆）；|差值| < tie_band 记平，旧的胜/负/平由差值换算。顺序数沿用 judge.swap_positions。环境变量 EP_UTILITY_JUDGE_SCALE_V2 设了以它为准。",
+    "enabled": false,
+    "tie_band": 0.25,
+    "judge_output_tokens": 400,
+    "template_tokens": 600,
+    "background_tokens": 800
+  },
+  "sampling_split": {
+    "note": "K1 两队列选样：整体估计队列只按处理前特征（命中条数、检索最高分）分层随机抽，只有它进 pair_results 与 200 对门槛；被纠正/失败/回滚的轮次进排错队列（debug_pair_results），不进整体估计。环境变量 EP_UTILITY_SAMPLING_SPLIT 设了以它为准。",
+    "enabled": false,
+    "debug_share": 0.4
+  },
   "mechanisms": [
     {"id": "K1", "fills": "无：测量机制，不替模型做判断", "off_switch": "EP_UTILITY_NIGHTLY=0 关闭夜间调度；手动 utility-replay.py 默认 dry-run", "data_gate": "累计 >= 200 次配对后才作为净值证据"},
     {"id": "K5", "fills": "补排序对新记忆没有曝光机会、逐条效用未知的短板", "off_switch": "thompson_ranking.enabled=false（默认）", "data_gate": "单条样本 >= credits.min_samples 且过净值门（gate_open）才接管排序"},

@@ -28,6 +28,38 @@ CREATE INDEX IF NOT EXISTS ev_mem ON memory_events(memory_id);
 CREATE INDEX IF NOT EXISTS pr_family ON pair_results(family);
 """
 
+# judge_scale_v2 / sampling_split 打开后才会建的表（按需创建，开关关着时库文件与原来一致）：
+#   debug_pair_results  排错队列的配对结果，列与 pair_results 相同；不计入净胜率与 200 对门槛
+#   pair_meta           每对的队列标签、选样时的处理前特征、量表原始分与连续差值（两个队列都写）
+EXTRA_SCHEMA = """
+CREATE TABLE IF NOT EXISTS debug_pair_results (
+  task_id TEXT PRIMARY KEY, check_id TEXT, host TEXT, family TEXT, model TEXT, kind TEXT, stratum TEXT,
+  outcome TEXT, stable INTEGER, basis TEXT, root_cause TEXT, n_memories INTEGER, batch_id TEXT, at TEXT, revoked_at TEXT);
+CREATE TABLE IF NOT EXISTS pair_meta (
+  task_id TEXT PRIMARY KEY, check_id TEXT, family TEXT, queue TEXT, outcome TEXT, delta REAL, scale TEXT,
+  sampling_json TEXT, judge_json TEXT, batch_id TEXT, at TEXT, revoked_at TEXT);
+CREATE INDEX IF NOT EXISTS pm_queue ON pair_meta(queue);
+"""
+EXTRA_TABLES = ("debug_pair_results", "pair_meta")
+QUEUE_DEBUG = "debug"
+
+
+def replayed_check_ids_ro(db: Path | str) -> set:
+    """只读：已重放过的 check_id（pair_results，加上存在时的 debug_pair_results）。库不存在返回空集。"""
+    if not Path(db).exists():
+        return set()
+    out: set = set()
+    conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+    try:
+        for table in ("pair_results", "debug_pair_results"):
+            try:
+                out |= {r[0] for r in conn.execute(f"SELECT check_id FROM {table} WHERE revoked_at IS NULL")}
+            except sqlite3.Error:
+                pass
+    finally:
+        conn.close()
+    return out
+
 
 def now() -> str:
     return _dt.datetime.now(_dt.timezone.utc).isoformat(timespec="seconds")
@@ -53,10 +85,21 @@ class CreditStore:
         self.conn.close()
 
     # ---- 写（幂等：同一事件重复写入无效果）
+    def _has_table(self, name: str) -> bool:
+        return self.conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)).fetchone() is not None
+
+    def _ensure_extra(self) -> None:
+        self.conn.executescript(EXTRA_SCHEMA)
+
     def record_pair(self, *, task: dict, family: str, outcome: str, stable: bool, basis: str, root_cause: str | None,
-                    batch_id: str) -> bool:
+                    batch_id: str, queue: str | None = None) -> bool:
+        """queue='debug'（排错队列）写 debug_pair_results，不进 pair_results；其余照旧。"""
+        table = "pair_results"
+        if queue == QUEUE_DEBUG:
+            self._ensure_extra()
+            table = "debug_pair_results"
         cur = self.conn.execute(
-            "INSERT OR IGNORE INTO pair_results VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,NULL)",
+            f"INSERT OR IGNORE INTO {table} VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,NULL)",
             (task["task_id"], task["check_id"], task.get("host"), family, task.get("model"), task.get("kind"),
              task.get("stratum"), outcome, int(bool(stable)), basis, root_cause, len(task.get("memories") or []), batch_id, now()))
         self.conn.commit()
@@ -72,16 +115,32 @@ class CreditStore:
         self.conn.commit()
         return cur.rowcount == 1
 
+    def record_meta(self, *, task: dict, family: str, queue: str | None, outcome: str, delta: float | None,
+                    scale: str | None, sampling: dict | None, judge: dict | None, batch_id: str) -> bool:
+        """一对的附加信息（队列、处理前特征、量表原始分、连续差值）。幂等：同一 task_id 只记第一次。"""
+        self._ensure_extra()
+        cur = self.conn.execute(
+            "INSERT OR IGNORE INTO pair_meta VALUES (?,?,?,?,?,?,?,?,?,?,?,NULL)",
+            (task["task_id"], task["check_id"], family, queue, outcome, delta, scale,
+             json.dumps(sampling, ensure_ascii=False) if sampling is not None else None,
+             json.dumps(judge, ensure_ascii=False) if judge is not None else None, batch_id, now()))
+        self.conn.commit()
+        return cur.rowcount == 1
+
     def revoke_batch(self, batch_id: str) -> int:
         stamp = now()
         n = 0
-        for table in ("pair_results", "memory_events"):
+        tables = ["pair_results", "memory_events"] + [t for t in EXTRA_TABLES if self._has_table(t)]
+        for table in tables:
             n += self.conn.execute(f"UPDATE {table} SET revoked_at=? WHERE batch_id=? AND revoked_at IS NULL", (stamp, batch_id)).rowcount
         self.conn.commit()
         return n
 
     def replayed_check_ids(self) -> set:
-        return {r[0] for r in self.conn.execute("SELECT check_id FROM pair_results WHERE revoked_at IS NULL")}
+        out = {r[0] for r in self.conn.execute("SELECT check_id FROM pair_results WHERE revoked_at IS NULL")}
+        if self._has_table("debug_pair_results"):
+            out |= {r[0] for r in self.conn.execute("SELECT check_id FROM debug_pair_results WHERE revoked_at IS NULL")}
+        return out
 
     # ---- 读
     def events(self, memory_id: str | None = None) -> list[dict]:
@@ -90,6 +149,25 @@ class CreditStore:
 
     def pairs(self) -> list[dict]:
         return [dict(r) for r in self.conn.execute("SELECT * FROM pair_results WHERE revoked_at IS NULL")]
+
+    def debug_pairs(self) -> list[dict]:
+        if not self._has_table("debug_pair_results"):
+            return []
+        return [dict(r) for r in self.conn.execute("SELECT * FROM debug_pair_results WHERE revoked_at IS NULL")]
+
+    def metas(self) -> list[dict]:
+        if not self._has_table("pair_meta"):
+            return []
+        out = []
+        for r in self.conn.execute("SELECT * FROM pair_meta WHERE revoked_at IS NULL"):
+            d = dict(r)
+            for key in ("sampling_json", "judge_json"):
+                try:
+                    d[key[:-5]] = json.loads(d.pop(key) or "null")
+                except ValueError:
+                    d[key[:-5]] = None
+            out.append(d)
+        return out
 
 
 def summarize_events(events: list[dict], cfg: dict) -> dict:
