@@ -3339,6 +3339,108 @@
       "last_verified": "2026-12-18",
       "verified_basis": "新增时登记：status/test_sample_gates.py 与 scripts/test_ep_sample_gates_watch.py 覆盖到线/未到线/无数据/无增长/ETA、只通知一次与卡住提醒频率",
       "origin": "2026-12-18 用户：样本不够或要等时间的功能，不应该靠用户记着回来问，系统要自己盯进度、到线通知"
+    },
+    {
+      "id": "pref_promotion_independent_evidence",
+      "name": "偏好升级：独立证据折算",
+      "category": "偏好治理",
+      "locations": [
+        {
+          "file": "guidance/preference_promotion_rules.py",
+          "symbol": "evaluate_promotion"
+        },
+        {
+          "file": "guidance/preference_promotion.py",
+          "symbol": "plan_promotions"
+        }
+      ],
+      "does": "升稳定层前折算独立证据：同会话只算一次、间隔不足 24 小时只算一次；升跨项目要≥2 个不同项目，升全局还要≥2 类任务",
+      "compensates": "抽取/发布环节把同一段工作里的重复表达当成多次独立印证",
+      "kind": "model_workaround",
+      "judgement": "限制",
+      "switch": {
+        "type": "config",
+        "file": "guidance/preference_governance.json",
+        "key": "switches.promotion_independent_evidence",
+        "off": "false（默认关）",
+        "aliases": [
+          "EP_PREF_PROMOTION_INDEPENDENT_EVIDENCE"
+        ],
+        "family_prefix": "EP_PREF_"
+      },
+      "default_on_tiers": [],
+      "tier_note": "默认关；可下线条件：模型在提炼时自带可靠的来源/会话/项目字段且回放里‘同链重复被升级’为 0 连续一个评测周期后，可降为只记录不拦截",
+      "origin": "WP-806（7.0 后 R2 调研：偏好提炼与作用域）",
+      "last_verified": "2026-12-18",
+      "verified_basis": "WP-806 新增，仅单元测试，未经线上评测"
+    },
+    {
+      "id": "pref_promotion_same_slot_check",
+      "name": "偏好升级与归并：同槽位检查",
+      "category": "偏好治理",
+      "locations": [
+        {
+          "file": "guidance/preference_promotion_rules.py",
+          "symbol": "slot_relation"
+        },
+        {
+          "file": "guidance/consolidate_units.py",
+          "symbol": "duplicate_clusters"
+        }
+      ],
+      "does": "两条证据/偏好算同一条，必须约束对象相同且方向相同（取已有结构化字段，缺失判不确定）；方向相反标潜在冲突",
+      "compensates": "把说的是两件事（或方向相反）的两句话当作同一偏好的第二次印证",
+      "kind": "model_workaround",
+      "judgement": "限制",
+      "switch": {
+        "type": "config",
+        "file": "guidance/preference_governance.json",
+        "key": "switches.promotion_same_slot_check",
+        "off": "false（默认关）",
+        "aliases": [
+          "EP_PREF_PROMOTION_SAME_SLOT_CHECK"
+        ],
+        "family_prefix": "EP_PREF_"
+      },
+      "default_on_tiers": [],
+      "tier_note": "默认关；可下线条件：提炼阶段已为每条证据输出槽位对象与方向，且模型自检的极性翻转漏判在评测中为 0",
+      "origin": "WP-806（7.0 后 R2 调研：偏好提炼与作用域）",
+      "last_verified": "2026-12-18",
+      "verified_basis": "WP-806 新增，仅单元测试，未经线上评测"
+    },
+    {
+      "id": "pref_one_off_marker_scan",
+      "name": "写入端临时性指示词扫描",
+      "category": "偏好治理",
+      "locations": [
+        {
+          "file": "guidance/preference_promotion_rules.py",
+          "symbol": "downgrade_if_one_off"
+        },
+        {
+          "file": "guidance/publish_observation_guidance.py",
+          "symbol": "main"
+        }
+      ],
+      "does": "原话含‘这次/暂时/for now’、带上下文约束的‘先’或临时外因，而提取结果标成长期/跨项目时，降为仅本次/本会话并记录命中词",
+      "compensates": "抽取模型把‘正在做’说成‘一直这样’，把一次性指令抬成长期规则",
+      "kind": "model_workaround",
+      "judgement": "限制",
+      "switch": {
+        "type": "config",
+        "file": "guidance/preference_governance.json",
+        "key": "switches.one_off_marker_scan",
+        "off": "false（默认关）",
+        "aliases": [
+          "EP_PREF_ONE_OFF_MARKER_SCAN"
+        ],
+        "family_prefix": "EP_PREF_"
+      },
+      "default_on_tiers": [],
+      "tier_note": "默认关；可下线条件：新样本评测里模型自己对临时/长期的判定与词表扫描的一致率持续 ≥95% 且无漏判时下线",
+      "origin": "WP-806（7.0 后 R2 调研：偏好提炼与作用域）",
+      "last_verified": "2026-12-18",
+      "verified_basis": "WP-806 新增，仅单元测试，未经线上评测"
     }
   ]
 }

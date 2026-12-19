@@ -12,7 +12,10 @@
     "assistant_compensation_filter": false,
     "conflict_pairing": false,
     "signal_evidence_merge": true,
-    "signal_affects_promotion": false
+    "signal_affects_promotion": false,
+    "promotion_independent_evidence": false,
+    "promotion_same_slot_check": false,
+    "one_off_marker_scan": false
   },
   "switch_notes": {
     "review_provider_error_as_unreviewed": "网关/模型调用失败记为“未评审”（可重试），不再记成评审不通过。纯缺陷修复，只影响新评审。",
@@ -25,7 +28,10 @@
     "assistant_compensation_filter": "助手专属补偿规则默认不注入给其他宿主（只给登记的目标宿主）。会改变读取结果，默认关。",
     "conflict_pairing": "F4：新候选发布前与已生效偏好做冲突配对（确定性预筛后才调模型裁决：并存补区分条件/取代/待定）。会调用模型，默认关。取代是否自动执行由 conflict_auto_supersede 另控。",
     "signal_evidence_merge": "F2：发布/重评时按来源会话查结果信号表，把信号类型与权重写进这条偏好的证据（confidence_inputs.outcome_signals）与审计记录。只增加证据字段，不改变通过与否；信号表不存在或对不上时行为不变。",
-    "signal_affects_promotion": "F2：让合入的结果信号也参与独立信号打分（影响稳定层/情境层落点，不影响通过与否）。默认关。"
+    "signal_affects_promotion": "F2：让合入的结果信号也参与独立信号打分（影响稳定层/情境层落点，不影响通过与否）。默认关。",
+    "promotion_independent_evidence": "WP-806：情境层升稳定层前先折算独立证据：同会话只算一次、间隔不足 promotion_rules.min_gap_hours 的只算一次；升“跨项目”须有至少两个不同项目的证据，升“全局”还须跨至少两类任务（条目没有任务类别字段则不允许升全局）。不满足就不升，并把差什么写进判定记录。默认关。",
+    "promotion_same_slot_check": "WP-806：两条证据/两条偏好算同一条，必须槽位一致：约束对象相同、方向相同（取条目已有结构化字段，字段缺失判不确定，不计作印证）。方向相反绝不合并也不互相印证，标为潜在冲突交给冲突处理。向量相似度只作粗筛。作用于升级计数与归并（consolidate_units）。默认关。",
+    "one_off_marker_scan": "WP-806：写入端确定性扫描临时性指示词（这次/暂时/for now/this time、带上下文约束的“先”、赶时间/测试挂了/演示等临时外因）。提取结果被标成长期或跨项目时降为仅本次/本会话并记录命中词；原话含持久词（以后/一直/我习惯…）时不降。默认关。"
   },
   "review": {
     "pass_line": 0.7,
@@ -825,5 +831,137 @@
     "change_discarded": "rework",
     "user_edit": "user_edit",
     "explicit_correction": "explicit_correction"
+  },
+  "promotion_rules": {
+    "_doc": "WP-806 升级规则参数。min_gap_hours：两次证据间隔不足此值的只算一次；min_projects：升跨项目所需的不同项目数；global_min_task_classes：升全局所需的不同任务类别数。task_class_fields/project_fields：证据引用（及其 source_record）里按顺序取的字段名；全是空则任务类别未知，不允许升全局。",
+    "min_gap_hours": 24,
+    "min_projects": 2,
+    "global_min_task_classes": 2,
+    "project_fields": [
+      "project"
+    ],
+    "task_class_fields": [
+      "task_class",
+      "task_category"
+    ],
+    "session_fields": [
+      "session_id",
+      "transcript_path",
+      "origin_witness_ref",
+      "document_id"
+    ],
+    "time_fields": [
+      "recorded_at",
+      "event_at",
+      "stored_at"
+    ],
+    "slot_object_fields": [
+      "slot_object"
+    ],
+    "positive_polarities": [
+      "prefer",
+      "require"
+    ],
+    "negative_polarities": [
+      "avoid",
+      "forbid"
+    ]
+  },
+  "one_off_scan": {
+    "_doc": "WP-806 临时性指示词。plain 为子串（忽略大小写），regex 为正则。strong：命中即算（原话含持久词则不算）；context：带上下文约束的“先”，原话含持久词或 habit_words 时不算；cause：临时外因，原话含持久词时不算。“先”不单独成词：只有“先这样/先用/先按…”或“先……再……”才算，排除“首先/优先/祖先”等。",
+    "strong": {
+      "plain_zh": [
+        "这次",
+        "这回",
+        "这一次",
+        "本次",
+        "这一轮",
+        "暂时",
+        "临时",
+        "目前先",
+        "当下先",
+        "今天",
+        "今儿",
+        "眼下",
+        "权宜",
+        "先凑合",
+        "回头再说",
+        "过两天再"
+      ],
+      "regex_en": [
+        "\\bfor now\\b",
+        "\\bthis time\\b",
+        "\\btemporar(?:y|ily)\\b",
+        "\\bjust this once\\b",
+        "\\bthis once\\b",
+        "\\bfor today\\b",
+        "\\btoday only\\b",
+        "\\bfor the time being\\b",
+        "\\bfor the moment\\b",
+        "\\bat the moment\\b",
+        "\\bright now\\b",
+        "\\bfor this (?:task|session|round)\\b"
+      ]
+    },
+    "context": {
+      "regex_zh": [
+        "(?<![首优祖领率争抢事])先(?:这样|就|用|按|改|做|试|别|不|凑合|跳过|放|搁|保持)",
+        "(?<![首优祖领率争抢事])先[^，。；;！!？?\\n]{1,16}再"
+      ],
+      "regex_en": [
+        "\\bfor now,? (?:just|let'?s)\\b",
+        "\\bfirst\\b[^.;,\\n]{1,30}\\bthen\\b[^.;,\\n]{0,30}\\b(?:today|now|this time)\\b"
+      ],
+      "habit_words": [
+        "每次",
+        "所有",
+        "一般",
+        "通常",
+        "习惯",
+        "总是",
+        "一直",
+        "凡是",
+        "每个",
+        "每份",
+        "每篇",
+        "每一",
+        "平时",
+        "日常",
+        "every",
+        "usually",
+        "generally",
+        "typically",
+        "in general"
+      ]
+    },
+    "cause": {
+      "regex_zh": [
+        "赶(?:时间|工|进度)",
+        "来不及",
+        "着急",
+        "截止",
+        "测试(?:挂|失败|没过|红了)",
+        "(?:CI|构建|编译)\\s*(?:挂|失败|红)",
+        "演示",
+        "(?:开会|会议|例会)(?:前|上|要)",
+        "(?:今天|明天|下午|待会|一会儿?)的?(?:会|汇报|评审)"
+      ],
+      "regex_en": [
+        "\\bdeadline\\b",
+        "\\bin a hurry\\b",
+        "\\brushed\\b",
+        "\\btests? (?:are |is )?(?:failing|broken|red)\\b",
+        "\\bCI (?:is )?(?:red|failing|broken)\\b",
+        "\\bdemo\\b",
+        "\\b(?:before|for) (?:the|a|my) (?:meeting|review|presentation)\\b"
+      ]
+    },
+    "long_term_scope_levels": [
+      "global",
+      "domain"
+    ],
+    "long_term_validity_kinds": [
+      "stable"
+    ]
   }
 }

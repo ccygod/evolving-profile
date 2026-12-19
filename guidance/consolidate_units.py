@@ -42,11 +42,13 @@ def reviewed(units: list[dict]) -> list[dict]:
     return [unit for unit in units if (unit.get("preference_audit") or {}).get("state") in {"approved", "restricted"}]
 
 
-def duplicate_clusters(units: list[dict], vectors: list[list[float]], threshold: float) -> list[list[dict]]:
+def duplicate_clusters(units: list[dict], vectors: list[list[float]], threshold: float, pair_ok=None) -> list[list[dict]]:
     """Connected groups of units whose pairwise centered cosine reaches the threshold.
 
     Returns no groups when the registry is too small to centre: raw cosine puts
     every pair near 1.0, which would read as "everything duplicates everything".
+    ``pair_ok`` (optional) is a deterministic gate on top of the similarity coarse filter: a pair is only
+    joined when it returns true (WP-806 same-slot check; similarity alone never decides "same rule").
     """
     if len(vectors) < CENTERING_MIN_DOCUMENTS:
         return []
@@ -61,7 +63,7 @@ def duplicate_clusters(units: list[dict], vectors: list[list[float]], threshold:
 
     for left in range(len(units)):
         for right in range(left + 1, len(units)):
-            if _cosine(centered[left], centered[right]) >= threshold:
+            if _cosine(centered[left], centered[right]) >= threshold and (pair_ok is None or pair_ok(units[left], units[right])):
                 parent[find(right)] = find(left)
     groups: dict[int, list[dict]] = {}
     for index, unit in enumerate(units):
@@ -79,9 +81,34 @@ def choose_canonical(cluster: list[dict]) -> dict:
     return max(cluster, key=rank)
 
 
+def _slot_gate():
+    """Switch ``promotion_same_slot_check`` on: only units whose slot (object and direction) is the same may merge."""
+    from preference_governance import load_config, switch
+    from preference_promotion_rules import SLOT_SAME, slot_relation
+    config = load_config()
+    if not switch("promotion_same_slot_check", config):
+        return None
+    return lambda a, b: slot_relation(a, b, config) == SLOT_SAME
+
+
+def potential_conflicts(units: list[dict], vectors: list[list[float]], threshold: float | None = None) -> list[dict]:
+    """Switch on: similar-looking pairs whose slot has the same object but opposite direction. They are never
+    merged; callers hand them to the conflict handling (``preference_conflicts``). Off: empty."""
+    from preference_governance import load_config, switch
+    from preference_promotion_rules import SLOT_OPPOSITE, slot_relation
+    config = load_config()
+    if not switch("promotion_same_slot_check", config) or len(vectors) < CENTERING_MIN_DOCUMENTS:
+        return []
+    limit = duplicate_threshold() if threshold is None else threshold
+    centered = centered_vectors(vectors)
+    return [{"left": units[i]["id"], "right": units[j]["id"], "basis": "slot_opposite_direction"}
+            for i in range(len(units)) for j in range(i + 1, len(units))
+            if _cosine(centered[i], centered[j]) >= limit and slot_relation(units[i], units[j], config) == SLOT_OPPOSITE]
+
+
 def plan(units: list[dict], vectors: list[list[float]], threshold: float | None = None) -> list[dict]:
     result = []
-    for cluster in duplicate_clusters(units, vectors, duplicate_threshold() if threshold is None else threshold):
+    for cluster in duplicate_clusters(units, vectors, duplicate_threshold() if threshold is None else threshold, _slot_gate()):
         canonical = choose_canonical(cluster)
         result.append({"canonical": canonical, "duplicates": [unit for unit in cluster if unit["id"] != canonical["id"]]})
     return result
@@ -122,7 +149,8 @@ def run(*, apply_changes: bool, repo=None, service=None) -> dict:
     units = reviewed(repo.active_units())
     plans = plan(units, service.cache.document_vectors(units)) if units else []
     changes = apply(repo, plans) if apply_changes else []
-    return {"reviewed_units": len(units), "clusters": len(plans),
+    conflicts = potential_conflicts(units, service.cache.document_vectors(units)) if units and _slot_gate() is not None else []
+    return {**({"potential_conflicts": conflicts} if conflicts else {}), "reviewed_units": len(units), "clusters": len(plans),
             "duplicates": sum(len(item["duplicates"]) for item in plans), "applied": len(changes),
             "plan": [{"keep": {"id": item["canonical"]["id"], "text": item["canonical"].get("text")},
                       "retire": [{"id": unit["id"], "text": unit.get("text")} for unit in item["duplicates"]]} for item in plans]}

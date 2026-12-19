@@ -9,7 +9,9 @@
 from __future__ import annotations
 
 import datetime as dt
+import json
 
+import preference_promotion_rules as rules_mod
 from preference_governance import coerce_list, load_config, switch
 from preference_write_guards import independence, signals_from_locators
 
@@ -38,24 +40,48 @@ def evidence_locators(unit: dict) -> list[dict]:
     return out
 
 
+def _host_of(ref: dict) -> str | None:
+    record = ref.get("source_record") if isinstance(ref.get("source_record"), dict) else {}
+    return ref.get("host") or _host_from_path(record.get("transcript_path") or ref.get("origin_witness_ref"))
+
+
+def _day_of(item: dict) -> str | None:
+    return item["at"].date().isoformat() if item.get("at") else None
+
+
 def plan_promotions(units: list[dict], *, extra_signals: dict[str, list[dict]] | None = None, config: dict | None = None) -> list[dict]:
     """情境层条目里，现在已有第二个独立信号的，给出升级计划。``extra_signals``：条目 id → 额外信号（结果信号）。"""
     config = config or load_config()
+    independent_on = switch("promotion_independent_evidence", config)
+    slot_on = switch("promotion_same_slot_check", config)
     plan = []
     for unit in units:
         gov = unit.get("governance") if isinstance(unit.get("governance"), dict) else {}
         if gov.get("tier") != "situational" or gov.get("tier_basis") not in PROMOTABLE_BASES or unit.get("nature") == "task_local":
             continue
         explicit = unit.get("nature") in {"explicit_requirement", "declared_preference"}
-        signals = signals_from_locators(evidence_locators(unit), explicit) + list((extra_signals or {}).get(unit["id"], []))
+        locators = evidence_locators(unit)
+        rules = None
+        if independent_on or slot_on:  # WP-806：独立证据折算 / 同槽位检查（默认关；关着时这一段完全不执行）
+            rules = rules_mod.evaluate_promotion(unit, independent=independent_on, same_slot=slot_on, config=config)
+            locators = [{"locatable": True, "role": "user", "host": _host_of(item["ref"]), "day": _day_of(item),
+                         "memory_id": item["memory_id"]} for item in rules["counted"]]
+        signals = signals_from_locators(locators, explicit) + list((extra_signals or {}).get(unit["id"], []))
         verdict = independence(signals, config)
         # A preference still tied to named projects stays situational however many signals it has:
         # two requests inside the same line of project work are not evidence that it holds everywhere.
         project_bound = bool(((gov.get("scope") or {}).get("project_ids")) or [])
-        plan.append({"id": unit["id"], "revision": unit["revision"], "promote": verdict["promote"] and not project_bound,
-                     "score": verdict["score"], "groups": verdict["groups"], "hosts": verdict["hosts"],
-                     "anchored": verdict["anchored"], "from_basis": gov.get("tier_basis"),
-                     "held_back": "project_bound" if (verdict["promote"] and project_bound) else None})
+        row = {"id": unit["id"], "revision": unit["revision"], "promote": verdict["promote"] and not project_bound,
+               "score": verdict["score"], "groups": verdict["groups"], "hosts": verdict["hosts"],
+               "anchored": verdict["anchored"], "from_basis": gov.get("tier_basis"),
+               "held_back": "project_bound" if (verdict["promote"] and project_bound) else None}
+        if rules is not None:
+            row["rules"] = rules["record"]
+            row["potential_conflict"] = rules["potential_conflict"]
+            if rules["missing"]:
+                row["promote"] = False
+                row["held_back"] = row["held_back"] or ("rules:" + rules["missing"][0])
+        plan.append(row)
     return plan
 
 
@@ -65,6 +91,12 @@ def apply_promotions(repo, units_by_id: dict, plan: list[dict], work, *, batch_s
     done = set(state["done"])
     todo = [row for row in plan if row["promote"] and row["id"] not in done]
     applied = []
+    held = [row for row in plan if row.get("rules") and row.get("rules", {}).get("missing") and row["id"] not in done]
+    if held:  # WP-806：不升的条目也留一份“差什么”的判定记录（只记 id 与原因类别，不含偏好原文）
+        work.root.mkdir(parents=True, exist_ok=True)  # 单独的文件，不进批日志（批日志是回退清单，只放真正写了库的修订）
+        with (work.root / "promotion-held.jsonl").open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps({"at": dt.datetime.now(dt.timezone.utc).isoformat(),
+                                     "items": [{"id": r["id"], "missing": r["rules"]["missing"]} for r in held]}, ensure_ascii=False) + "\n")
     for index in range(0, len(todo), batch_size):
         batch = todo[index:index + batch_size]
         batch_id = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%S%fZ") + f"-promote-{index // batch_size:03d}"
@@ -76,6 +108,8 @@ def apply_promotions(repo, units_by_id: dict, plan: list[dict], work, *, batch_s
             gov["tier_history"] = list(gov.get("tier_history") or []) + [{"tier": gov.get("tier"), "basis": gov.get("tier_basis"),
                                                                            "until": dt.datetime.now(dt.timezone.utc).isoformat()}]
             gov.update(tier="stable", tier_basis="second_independent_signal", promotion={"score": row["score"], "groups": row["groups"], "hosts": row["hosts"]})
+            if row.get("rules"):  # WP-806：规则打开时，把算数证据与折算情况写进判定记录
+                gov["promotion"]["rules"] = row["rules"]
             payload["governance"] = gov
             receipt = repo.write_derived_revision(row["id"], row["revision"], payload, reason="f9_promote_second_signal")
             records.append({"kind": "revision", **receipt})

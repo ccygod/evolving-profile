@@ -26,6 +26,7 @@ import preference_review as scored
 from preference_governance import derive_governance, load_config as load_governance, switch
 from preference_write_guards import HOLD_TEMPORARY, REJECT_ONE_OFF, guard_candidate, signals_from_locators
 import preference_conflicts as conflicts
+from preference_promotion_rules import downgrade_if_one_off
 import preference_signals as outcome
 
 API = os.environ.get(
@@ -392,6 +393,7 @@ def main(
     pairing_on = switch("conflict_pairing", governance)
     signal_merge_on = switch("signal_evidence_merge", governance)
     signal_promotion_on = switch("signal_affects_promotion", governance)
+    one_off_scan_on = switch("one_off_marker_scan", governance)
     conflict_log = Path(config_path).parent / "preference-conflicts" / "decisions.jsonl"
     queue_path = Path(review_queue) if review_queue and switch("review_recheck_queue", governance) else None
     recheck: dict[str, dict] = {}
@@ -495,6 +497,13 @@ def main(
             if guard["action"] in {REJECT_ONE_OFF, HOLD_TEMPORARY}:
                 state["held"][review["id"]] = {"reason": "write_guard:" + guard["action"], "guard": guard}
                 recheck[review["id"]] = scored.queue_entry(candidate, {"status": guard["action"], "reasons": guard["reasons"], "missing": []},
+                                                         keys.get(review["id"]))
+                return
+        if one_off_scan_on:  # WP-806：临时性指示词扫描；提取结果被标成长期/跨项目时降为仅本次/本会话（默认关）
+            downgraded = downgrade_if_one_off(candidate, guard, [item["quote"] for item in selected], governance)
+            if downgraded:
+                state["held"][review["id"]] = {"reason": "one_off_marker_scan:" + downgraded["scope"], "guard": downgraded}
+                recheck[review["id"]] = scored.queue_entry(candidate, {"status": downgraded["action"], "reasons": downgraded["reasons"], "missing": []},
                                                          keys.get(review["id"]))
                 return
         try:
