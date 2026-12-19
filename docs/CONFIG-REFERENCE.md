@@ -366,5 +366,25 @@ These were merged after the sections above were written, or are in the registry 
 | `EP_SCAN_PERSONAL_BANK` (`scripts/scan-release-secrets.py`) | unset (= read the id the way the adapter does) | The primary bank id the release scan looks for in the tree; unset, the scan reads it from the state directory and also flags any bank id of the generic shape "name-memory-…-date". With no id readable it prints "personal bank id not checked" and `release-check.py` records a warning | — |
 | `EVOLVING_PROFILE_API_RECALL_QUERY_REWRITE`, `..._DAILY_CALLS`, `..._EXPECTED_SECONDS` | off, 300, 5 | The three API environment-file lines that put query rewriting in effect (section 3 above has the semantics): the global switch, the per-process daily call cap, and the expected extra seconds the time guard reserves. Only active retrieval opts in; hook-side injection never rewrites. Set the expected seconds close to the extra latency you measure on triggered questions (the default is slightly optimistic on a busy machine). The API must be restarted to read them | Delete the lines or set the switch to false and restart the API |
 
+## 17. EP's own switch file (`<state root>/config/switches.env`; code in `host-adapter/lib/ep_switch_file.py`)
+
+Hook processes, the MCP adapter and the scheduled scripts read their switches from the process environment, which comes from the host (Claude Code `settings.json`, Codex `config.toml`) or a LaunchAgent. This file is the one layer EP owns, so a switch can be turned on without touching host configuration. It only makes a switch settable; it does not change any default.
+
+- Location: `<state root>/config/switches.env` (state root = `EVOLVING_PROFILE_STATE_ROOT`, default `~/.evolving-profile`). Annotated example: `config/switches.env.example` (everything commented out).
+- Format: `KEY=VALUE` lines, `#` comments, blank lines; an optional `export` and matching quotes are accepted.
+- Accepted keys: only names starting with `EP_` or `EVOLVING_PROFILE_`. Keys that look like secrets, connection strings, addresses or paths (`KEY`, `TOKEN`, `SECRET`, `PASSWORD`, `DSN`, `DATABASE`, `BASE_URL`, and the words `URL`, `PORT`, `ROOT`, `DIR`, `PATH`, `FILE`, …), identity markers (`EP_SYNTHETIC_TYPE`, `EVOLVING_PROFILE_BANK_ID`, …) and values that look like URLs or paths are skipped. Secrets stay in their own env files.
+- Precedence: values are applied with `setdefault` — anything already in the process environment (host, LaunchAgent, launch script) wins. In the status service's switch projection the layer `ep_switch_file` ("EP 开关文件") sits below the LaunchAgent layer and above the launch-script `${X:-default}` layer and the registry default, and the projection reports when the effective value comes from it.
+- Who reads it: the six hook entries (`session_start.py`, `recall.py`, `pre_tool_use.py`, `post_tool_use.py`, `pre_compact.py`, `retain.py`), `evolving_profile_controller_mcp.py`, the `ep` command, and the `events/` scheduled entries (`replay.py`, `ledger.py`, `entity_state.py`, `summarize.py`, `summarize_pending.py`, `proactive_replay.py`). The v6 scheduler daemon does not change its own environment; it re-reads the file every time it spawns a job, so jobs pick up changes without a daemon restart. The API process does not read it (it has its own env file).
+- When a change takes effect: hooks on the next turn; the MCP adapter in a new session (or after it restarts); scheduler jobs on their next run.
+- Failure behaviour: a missing file means the layer is unset; an unreadable file or a malformed line never fails a hook — bad lines are skipped and listed by `ep switch list`.
+- `EVOLVING_PROFILE_SWITCH_FILE` (process environment only): `off`/`0` disables the layer, a path reads another file.
+
+```bash
+ep switch list            # file values, whether the process environment overrides them, skipped lines
+ep switch get EP_FORWARD_INTENTS
+ep switch set EP_FORWARD_INTENTS 1     # validated, atomic write, previous file kept as switches.env.bak-<timestamp> (10 kept)
+ep switch unset EP_FORWARD_INTENTS
+```
+
 Counting convention: the number of registry entries is what `host-adapter/mechanism-registry.py list --json` returns; "has a retirement condition" means an expiry date (the 90-day re-verification of `model_workaround` entries), not a switch that turns it off.
 

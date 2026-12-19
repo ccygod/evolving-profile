@@ -3220,6 +3220,58 @@
       "last_verified": "2026-12-18",
       "verified_basis": "主备模型 token 用量功能新增，api/tests/test_member_usage_ledger.py 覆盖开与关",
       "origin": "2026-12-18 用户要求主、备用模型分别显示 token 用量；部分供应商应答不带用量，账上记空会让两边都少算"
+    },
+    {
+      "id": "ep_switch_file",
+      "name": "EP 自有开关文件（<状态根>/config/switches.env）",
+      "category": "运行与预算",
+      "kind": "product_feature",
+      "judgement": "固定流程",
+      "compensates": "钩子、MCP 适配器与调度脚本的开关只从进程环境读，而进程环境来自宿主配置（Claude Code settings、Codex config）或 LaunchAgent，EP 自己没有一层能设，功能做好了也一直关着",
+      "does": "各进程入口（钩子六个入口、MCP 适配器、events 调度脚本、ep 命令）启动时读开关文件，只补进程环境里还没有的键（宿主或 LaunchAgent 显式值永远优先）；调度守护进程不改自己的环境，每次派生子进程时重读文件补给子进程。只收 EP_ / EVOLVING_PROFILE_ 开头的功能开关，密钥、连接串、地址、路径类的键或值一律跳过；文件不存在、读不了或有坏行都不让进程失败。状态服务把它作为一层显示在 LaunchAgent 之下、启动脚本默认值之上。ep switch list/get/set/unset 读写，写前备份（留 10 份）",
+      "locations": [
+        {
+          "file": "host-adapter/lib/ep_switch_file.py",
+          "symbol": "apply_once"
+        },
+        {
+          "file": "events/ep_switch_loader.py",
+          "symbol": "load_module"
+        },
+        {
+          "file": "v6/daemon.py",
+          "symbol": "enable_switch_file"
+        },
+        {
+          "file": "status/ep7_projection.py",
+          "symbol": "_switch_file_layer"
+        },
+        {
+          "file": "host-adapter/ep-cli.py",
+          "symbol": "cmd_switch"
+        }
+      ],
+      "switch": {
+        "type": "env",
+        "key": "EVOLVING_PROFILE_SWITCH_FILE",
+        "off": "只能在进程环境里设：off（或 0）让各入口不再读开关文件；设成一个路径则改读该文件。默认读 <状态根>/config/switches.env，文件不存在等于这一层未设置",
+        "related": [
+          "EP_DATA_ROOT"
+        ]
+      },
+      "wiring": {
+        "status": "wired",
+        "effect_of_flipping": "设为 off 后开关文件里的值不再进入钩子、MCP 适配器、events 调度脚本与守护进程子进程，开关回到只由宿主或 LaunchAgent 环境决定",
+        "note": "这一层只提供“能设”，不打开任何开关的默认值；EP_DATA_ROOT 等进程标识与目录类键被拒收（related 里列出以便登记扫描对上）"
+      },
+      "default_on_tiers": [
+        "weak",
+        "medium",
+        "strong"
+      ],
+      "last_verified": "2026-12-18",
+      "verified_basis": "新增机制：host-adapter/test_ep_switch_file.py、events/tests/test_ep_switch_loader.py、v6/tests/test_daemon_run_cmd.py、status/test_ep7_projection.py 覆盖",
+      "origin": "2026-12-18 盘点发现多项已做好的钩子侧功能因开关只能由宿主配置设置而一直关着，宿主配置文件又不允许 EP 改，需要一层 EP 自己能管的开关"
     }
   ]
 }

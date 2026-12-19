@@ -1294,8 +1294,32 @@ def _parse_script_exports(root: Path, names: set) -> tuple[dict, dict, dict]:
 
 
 # 优先级由高到低：启动脚本 export > 脚本 source 进来的环境文件（后 source 的检索模型文件覆盖 API 环境文件）> LaunchAgent plist 的环境变量
+# > EP 自有开关文件（<状态根>/config/switches.env，只补进程环境里没有的键）> 启动脚本的 `${X:-默认}`
 # > 状态服务自己的进程环境（只作参考，不是被控进程的环境）。配置文件与出厂默认在环境层之后。
-LAYER_ORDER = ("launch_script", "retrieval_env_file", "api_env_file", "launchagent", "launch_script_default", "process_env")
+LAYER_ORDER = ("launch_script", "retrieval_env_file", "api_env_file", "launchagent", "ep_switch_file", "launch_script_default", "process_env")
+SWITCH_FILE_LABEL = "EP 开关文件"
+
+
+def _switch_file_layer(root: Path) -> dict:
+    """EP 自有开关文件层。与钩子同一份解析（host-adapter/lib/ep_switch_file.py，按路径加载）：
+    键名校验、密钥类拒绝都一致。文件不存在 = 该层未设置；模块取不到或文件读不了 = unknown。不抛错。"""
+    layer = {"id": "ep_switch_file", "label": SWITCH_FILE_LABEL, "status": "unknown", "values": {}}
+    try:
+        base = host_adapter_root()
+        if base is None:
+            return layer
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("ep_switch_file_status", base / "lib" / "ep_switch_file.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        report = module.read_switch_file(module.switch_file_path(root=root))
+    except Exception:
+        return layer
+    layer["file"] = {"path_hint": "config/switches.env", "status": report.get("status"),
+                     "skipped": len(report.get("skipped") or []), "keys": len(report.get("values") or {})}
+    if report.get("status") in ("read", "missing", "disabled"):
+        layer["status"], layer["values"] = "read", dict(report.get("values") or {})
+    return layer
 
 
 def _env_layers(root: Path, names: set | None = None) -> list[dict]:
@@ -1329,6 +1353,7 @@ def _env_layers(root: Path, names: set | None = None) -> list[dict]:
             layers.append({"id": "launchagent", "label": "LaunchAgent", "status": "read", "values": {}})
     except OSError:
         layers.append({"id": "launchagent", "label": "LaunchAgent", "status": "unknown", "values": {}})
+    layers.append(_switch_file_layer(root))
     layers.append({"id": "process_env", "label": "状态服务进程环境", "status": "read", "values": dict(os.environ)})
     return layers
 
@@ -1558,7 +1583,8 @@ def switches_projection(root: Path | None = None, registry: dict | None = None) 
               sources_checked=[label for label, _ in sources if not label.startswith("状态服务")],
               layer_status={l["id"]: l["status"] for l in layers if l["id"] != "launchagent"} | {"launchagent": "read" if any(l["id"] == "launchagent" and l["status"] == "read" for l in layers) else "unknown"},
               layer_priority=list(LAYER_ORDER) + ["config_file", "shipped_default"],
-              note="只读：当前值来自 API 环境文件、检索模型环境文件、LaunchAgent 的环境变量与部署的配置文件；宿主侧自己的环境变量不在这里读取，未设置按默认处理。含 KEY/TOKEN/URL 等字样的项一律不出值。")
+              switch_file=next((l.get("file") for l in layers if l["id"] == "ep_switch_file"), None),
+              note="只读：当前值来自 API 环境文件、检索模型环境文件、LaunchAgent 的环境变量、EP 开关文件（config/switches.env）与部署的配置文件；宿主侧自己的环境变量不在这里读取，未设置按默认处理。含 KEY/TOKEN/URL 等字样的项一律不出值。")
 
 
 # --------------------------------------------------------------------------- 总览与路由

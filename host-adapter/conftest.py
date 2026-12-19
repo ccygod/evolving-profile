@@ -1,8 +1,13 @@
 """Shared test isolation for the host adapter."""
+import os
 import sys
 from pathlib import Path
 
 import pytest
+
+# EP's own switch file (<state root>/config/switches.env) must not leak the owner's live switches
+# into tests, including hook scripts the tests start as subprocesses (they inherit this).
+os.environ.setdefault('EVOLVING_PROFILE_SWITCH_FILE', 'off')
 
 # runtime_settings 在相邻的 guidance/ 目录：干净 shell 里直接跑 pytest 也要能找到它
 _GUIDANCE = Path(__file__).resolve().parent.parent / 'guidance'

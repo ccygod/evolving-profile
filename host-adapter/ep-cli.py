@@ -13,6 +13,7 @@
   ep kb-init <目录> [--lang zh|en] [--id ID] [--name 名字]     在空目录生成起步主库并登记（幂等：已有文件不覆盖，只补缺）
   ep surface                                                 当前宿主的工具暴露方式（legacy/both/facade）与来源
   ep tools [--mode legacy|both|facade] [--governed]          列出该暴露方式下的工具与占用估算
+  ep switch list|get K|set K V|unset K [--json]              EP 自有开关文件（<状态根>/config/switches.env，只放功能开关）
   ep kb …          -> kb-governance.py          ep mechanisms … -> mechanism-registry.py
   ep tiers …       -> model-tiers.py            ep eval …       -> memory-eval.py
   ep utility …     -> utility-report.py         ep flywheel …   -> flywheel-report.py
@@ -212,6 +213,79 @@ def cmd_tools(ns):
                       "footprint": surface_footprint(tools, text)}, ensure_ascii=False, indent=2))
 
 
+def _switch_mod():
+    _setup_path()
+    from lib import ep_switch_file
+    return ep_switch_file
+
+
+def cmd_switch(ns):
+    """ep switch：读写 <状态根>/config/switches.env。进程环境里已有的键永远优先，这里只显示是否被覆盖。"""
+    sf = _switch_mod()
+    path = sf.switch_file_path()
+    if path is None:
+        print(f"开关文件层已被 {sf.OVERRIDE_ENV}=off 关闭")
+        return 1
+    if ns.action in ("set", "unset", "get") and not ns.key:
+        print(f"ep switch {ns.action} 需要键名")
+        return 2
+    if ns.action == "set":
+        if ns.value is None:
+            print("ep switch set 需要键名和值")
+            return 2
+        try:
+            res = sf.set_value(path, ns.key, ns.value)
+        except ValueError as error:
+            print(f"拒绝写入：{error}（只接受 EP_ / EVOLVING_PROFILE_ 开头的功能开关；密钥、连接串、地址、路径类的键或值一律不收）")
+            return 2
+        if ns.json:
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+        else:
+            print(f"已写入 {res['key']}={res['value']}（原值：{res['previous'] if res['previous'] is not None else '无'}）")
+            if res["backup"]:
+                print(f"旧文件备份：{res['backup']}")
+            if ns.key in os.environ and os.environ[ns.key] != ns.value:
+                print(f"注意：当前进程环境里已有 {ns.key}={os.environ[ns.key]}，宿主或 LaunchAgent 显式设置的值优先，文件值在那些进程里不生效")
+            print("新开的钩子进程与会话即读到；MCP 适配器、调度守护进程要重启后才读到")
+        return 0
+    if ns.action == "unset":
+        res = sf.unset_value(path, ns.key)
+        if ns.json:
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+        else:
+            print(f"已删除 {ns.key}（原值 {res.get('previous')}）" if res["removed"] else f"文件里没有 {ns.key}，未改动")
+            if res.get("backup"):
+                print(f"旧文件备份：{res['backup']}")
+        return 0
+    report = sf.describe(path)
+    if ns.action == "get":
+        item = next((k for k in report["keys"] if k["key"] == ns.key), None)
+        if ns.json:
+            print(json.dumps(item, ensure_ascii=False, indent=2))
+        elif item is None:
+            print(f"文件里没有 {ns.key}" + (f"；进程环境里是 {os.environ[ns.key]}" if ns.key in os.environ else ""))
+        else:
+            print(item["file_value"] + (f"（进程环境里是 {item['env_value']}，环境优先）" if item["overridden_by_env"] else ""))
+        return 0 if item is not None else 1
+    if ns.json:
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+        return 0
+    state = {"read": "已读取", "missing": "文件不存在（该层未设置）", "unreadable": "读不了", "disabled": "已关闭"}
+    print(f"开关文件：{report['path']}（{state.get(report['status'], report['status'])}）")
+    for item in report["keys"]:
+        note = ""
+        if item["overridden_by_env"]:
+            note = f"  <- 被进程环境覆盖（环境值 {item['env_value']}）"
+        elif item["in_env"]:
+            note = "  （环境里也是同值）"
+        print(f"  {item['key']}={item['file_value']}{note}")
+    if not report["keys"] and report["status"] == "read":
+        print("  （没有生效的键）")
+    for skip in report["skipped"]:
+        print(f"  跳过第 {skip['line']} 行{(' ' + skip['key']) if skip['key'] else ''}：{skip['reason']}")
+    return 0
+
+
 def build_parser():
     parser = argparse.ArgumentParser(prog="ep", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="cmd", metavar="子命令")
@@ -245,6 +319,9 @@ def build_parser():
     p = sub.add_parser("tools", help="列出工具与占用估算")
     p.add_argument("--mode", choices=["legacy", "both", "facade"]); p.add_argument("--governed", action="store_true")
     p.set_defaults(fn=cmd_tools)
+    p = sub.add_parser("switch", help="EP 自有开关文件：list / get KEY / set KEY VALUE / unset KEY")
+    p.add_argument("action", choices=["list", "get", "set", "unset"]); p.add_argument("key", nargs="?"); p.add_argument("value", nargs="?")
+    p.add_argument("--json", action="store_true"); p.set_defaults(fn=cmd_switch)
     for name, (script, desc) in PASSTHROUGH.items():
         p = sub.add_parser(name, help=f"{desc}（转调 {script}）", add_help=False)
         p.add_argument("rest", nargs=argparse.REMAINDER)
@@ -254,6 +331,9 @@ def build_parser():
 
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
+    if argv and argv[0] != "switch":
+        # 其他子命令走与 MCP / 钩子相同的实现，读同一份开关文件（ep switch 自己要看“环境是否覆盖”，不预先加载）
+        _switch_mod().apply_once()
     if argv and argv[0] in PASSTHROUGH:
         script = HERE / PASSTHROUGH[argv[0]][0]
         return subprocess.call([sys.executable, str(script), *argv[1:]], cwd=str(HERE))

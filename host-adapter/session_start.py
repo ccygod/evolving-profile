@@ -10,6 +10,13 @@ import json
 import os
 import sys
 from pathlib import Path
+if __name__ == "__main__":  # EP 自有开关文件：宿主没设的开关从 <状态根>/config/switches.env 补上（lib/ep_switch_file.py）
+    try:
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        from lib.ep_switch_file import apply_once as _ep_switch_apply
+        _ep_switch_apply()
+    except Exception:
+        pass
 from lib.ep_paths import state_root as _ep_state_root
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))

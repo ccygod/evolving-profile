@@ -364,5 +364,25 @@ python3 host-adapter/mechanism-registry.py check     # 找"有开关没登记 / 
 | `EP_SCAN_PERSONAL_BANK`（`scripts/scan-release-secrets.py`） | 未设（= 按适配器的方式去读） | 发版扫描在仓库里查找的主库编号；没设时扫描自己从状态目录读，并另外标出"名字-memory-…-日期"形的通用库编号。读不到编号时打印"未检查个人库编号"，`release-check.py` 记警告 | — |
 | `EVOLVING_PROFILE_API_RECALL_QUERY_REWRITE`、`..._DAILY_CALLS`、`..._EXPECTED_SECONDS` | 关、300、5 | 让查询改写在线上生效的三行 API 环境文件配置（语义见上面第 3 节）：全局开关、按进程计的每日调用上限、时限保护预留的额外秒数。只有主动检索选入，钩子侧注入永远不改写。预计秒数建议设成你在被触发的题上实测的额外耗时（默认值在机器忙时略乐观）。要重启 API 才读到 | 删掉这几行或把开关设为 false，再重启 API |
 
+## 17. EP 自有开关文件（`<状态根>/config/switches.env`；代码在 `host-adapter/lib/ep_switch_file.py`）
+
+钩子进程、MCP 适配器和调度脚本的开关都从进程环境读，而进程环境来自宿主（Claude Code 的 `settings.json`、Codex 的 `config.toml`）或 LaunchAgent。这个文件是 EP 自己管的一层：不改宿主配置也能打开开关。它只提供“能设”，不改任何开关的默认值。
+
+- 位置：`<状态根>/config/switches.env`（状态根取 `EVOLVING_PROFILE_STATE_ROOT`，缺省 `~/.evolving-profile`）。带说明的示例：`config/switches.env.example`（全部注释掉）。
+- 格式：`KEY=VALUE` 行、`#` 注释、空行；可带 `export` 前缀和成对引号。
+- 收哪些键：只收 `EP_` 或 `EVOLVING_PROFILE_` 开头的名字。像密钥、连接串、地址、路径的键（含 `KEY`、`TOKEN`、`SECRET`、`PASSWORD`、`DSN`、`DATABASE`、`BASE_URL`，或词 `URL`、`PORT`、`ROOT`、`DIR`、`PATH`、`FILE` 等）、进程标识（`EP_SYNTHETIC_TYPE`、`EVOLVING_PROFILE_BANK_ID` 等）以及像网址或路径的取值一律跳过。密钥仍放在各自的环境文件里。
+- 优先级：按 `setdefault` 生效——进程环境里已有的（宿主、LaunchAgent、启动脚本设的）永远优先。状态服务的开关投影里这一层叫 `ep_switch_file`（“EP 开关文件”），排在 LaunchAgent 之下、启动脚本 `${X:-默认}` 与登记表默认值之上；生效值来自这一层时如实标出。
+- 谁读：六个钩子入口（`session_start.py`、`recall.py`、`pre_tool_use.py`、`post_tool_use.py`、`pre_compact.py`、`retain.py`）、`evolving_profile_controller_mcp.py`、`ep` 命令，以及 `events/` 的调度入口（`replay.py`、`ledger.py`、`entity_state.py`、`summarize.py`、`summarize_pending.py`、`proactive_replay.py`）。v6 调度守护进程不改自己的环境，每次派生任务时重读文件补给子进程，所以改了不用重启守护进程。API 进程不读（它有自己的环境文件）。
+- 何时生效：钩子下一轮；MCP 适配器新会话（或重启后）；调度任务下一次运行。
+- 出错时：文件不存在等于这一层未设置；读不了或有坏行都不会让钩子失败，坏行跳过并在 `ep switch list` 里列出。
+- `EVOLVING_PROFILE_SWITCH_FILE`（只能在进程环境里设）：`off`/`0` 关掉这一层，设成路径则改读那个文件。
+
+```bash
+ep switch list            # 文件里的值、是否被进程环境覆盖、跳过的行
+ep switch get EP_FORWARD_INTENTS
+ep switch set EP_FORWARD_INTENTS 1     # 校验键名与取值，原子写入，旧文件备份为 switches.env.bak-<时间戳>（留 10 份）
+ep switch unset EP_FORWARD_INTENTS
+```
+
 回执轨迹、登记表条目统计的口径：登记表条目数按 `host-adapter/mechanism-registry.py list --json` 的条数算；"带下线条件"指有到期日（`model_workaround` 类的 90 天复验），不等于有关闭开关。
 

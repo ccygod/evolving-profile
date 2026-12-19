@@ -245,12 +245,49 @@ def create_daemon_control_server(daemon: SchedulerDaemon, host: str = "127.0.0.1
 
 _EX_TEMPFAIL = 75  # guidance/llm_budget_guard.py: "paused, try again later"
 
+# EP's own switch file (<state root>/config/switches.env, host-adapter/lib/ep_switch_file.py).
+# Set by main() only; None (tests, library use) leaves child environments untouched.
+_SWITCHES: tuple[Any, str] | None = None
+
+
+def enable_switch_file(root: Path) -> dict[str, Any]:
+    """Load host-adapter/lib/ep_switch_file.py by path and remember where the switch file is.
+    The daemon's own environment is not changed: every child gets the file re-read at spawn
+    time (so `ep switch set` reaches the next job run without a daemon restart), with the
+    daemon's inherited environment and each job's explicit env taking precedence."""
+    global _SWITCHES
+    import importlib.util
+
+    try:
+        module_path = _code_dir(root, "host-adapter", root / "runtime" / "host-adapter") / "lib" / "ep_switch_file.py"
+        spec = importlib.util.spec_from_file_location("ep_switch_file_daemon", module_path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        path = module.switch_file_path(root=root)
+        _SWITCHES = (module, path) if path else None
+        return {"status": "enabled" if path else "disabled", "path": path}
+    except Exception as error:
+        _SWITCHES = None
+        return {"status": "unavailable", "error": type(error).__name__}
+
+
+def _child_env(env: dict[str, str] | None) -> dict[str, str] | None:
+    import os
+
+    if _SWITCHES is None:
+        return {**os.environ, **env} if env else None
+    module, path = _SWITCHES
+    try:
+        base = module.overlay(dict(os.environ), path)
+    except Exception:
+        base = dict(os.environ)
+    return {**base, **env} if env else base
+
 
 def _run_cmd(cmd: list[str], *, cwd: Path | None = None, env: dict[str, str] | None = None, timeout: int = 1800) -> dict[str, Any]:
-    import os
     import subprocess
 
-    full_env = {**os.environ, **env} if env else None
+    full_env = _child_env(env)
     proc = subprocess.run(cmd, cwd=str(cwd) if cwd else None, env=full_env, capture_output=True, text=True, timeout=timeout)
     if proc.returncode != 0:
         text = (proc.stderr or proc.stdout or "").strip()
@@ -520,6 +557,7 @@ def main() -> int:
     args = parser.parse_args()
 
     root = Path(args.data_root).expanduser()
+    switches = enable_switch_file(root)
     daemon = SchedulerDaemon(root / "state" / "v6-scheduler.sqlite3")
     for job in build_production_jobs(root, bank_id=args.bank_id):
         daemon.register(job)
@@ -543,7 +581,8 @@ def main() -> int:
     signal.signal(signal.SIGTERM, _handle_signal)
     signal.signal(signal.SIGINT, _handle_signal)
 
-    print(json.dumps({"status": "started", "host": args.host, "port": args.port, "jobs": sorted(daemon._jobs)}, ensure_ascii=False), flush=True)
+    print(json.dumps({"status": "started", "host": args.host, "port": args.port, "jobs": sorted(daemon._jobs),
+                      "switch_file": switches}, ensure_ascii=False), flush=True)
     last_states: dict[str, str] = {}
     try:
         while not daemon._stop_event.is_set():
