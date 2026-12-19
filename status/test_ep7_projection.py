@@ -508,6 +508,40 @@ class SwitchesProjectionTest(unittest.TestCase):
         _, rows = self.rows()
         self.assertEqual((rows["m_env"]["effective"]["value"], rows["m_env"]["effective"]["layer"]), ("off", "api_env_file"))
 
+    def test_switch_file_layer_sits_below_launchagent_and_above_script_default(self):
+        import plistlib
+        write(self.root / "config/switches.env", "# 开关\nEP_TEST_FLAG_MODE=fromfile\nEP_TEST_API_KEY=sk-不收\nOTHER=1\n")
+        out, rows = self.rows()
+        eff = rows["m_env"]["effective"]
+        self.assertEqual((eff["value"], eff["layer"], eff["layer_label"]), ("fromfile", "ep_switch_file", "EP 开关文件"))
+        self.assertEqual(rows["m_env"]["source"], "EP 开关文件")
+        self.assertEqual(out["layer_status"]["ep_switch_file"], "read")
+        self.assertEqual(out["switch_file"]["keys"], 1)
+        self.assertEqual(out["switch_file"]["skipped"], 2)
+        self.assertIn("ep_switch_file", out["layer_priority"])
+        self.assertNotIn("sk-不收", json.dumps(out, ensure_ascii=False))
+        self.assertFalse(rows["m_secret"]["is_set"])  # 密钥类键文件层根本不收
+        # 启动脚本 `:-` 默认值在开关文件之下
+        write(self.root / "bin/start.zsh", 'export EP_TEST_FLAG_MODE="${EP_TEST_FLAG_MODE:-scriptdefault}"\n')
+        _, rows = self.rows()
+        self.assertEqual(rows["m_env"]["effective"]["layer"], "ep_switch_file")
+        self.assertIn("launch_script_default", rows["m_env"]["effective"]["shadowed"])
+        # LaunchAgent 显式值在开关文件之上
+        agents = self.root / "agents"
+        agents.mkdir()
+        (agents / "com.evolving-profile.demo.plist").write_bytes(plistlib.dumps({"EnvironmentVariables": {"EP_TEST_FLAG_MODE": "plist"}}))
+        _, rows = self.rows()
+        eff = rows["m_env"]["effective"]
+        self.assertEqual((eff["value"], eff["layer"]), ("plist", "launchagent"))
+        self.assertIn("ep_switch_file", eff["shadowed"])
+
+    def test_missing_switch_file_is_an_unset_layer_not_an_error(self):
+        out, rows = self.rows()
+        self.assertEqual(out["layer_status"]["ep_switch_file"], "read")
+        self.assertEqual(out["switch_file"]["status"], "missing")
+        states = {e["layer"]: e["state"] for e in rows["m_env"]["effective"]["layers"]}
+        self.assertEqual(states["ep_switch_file"], "not_set")
+
     def test_config_effective_falls_back_to_deployed_file(self):
         write(self.root / "runtime/config/sample.json", json.dumps({"deliver": {"mode": "legacy"}}))
         _, rows = self.rows()

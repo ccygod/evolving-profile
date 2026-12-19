@@ -20,6 +20,12 @@ from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+if __name__ == "__main__":  # EP 自有开关文件（<状态根>/config/switches.env）：环境里没有的开关从这里补
+    try:
+        import ep_switch_loader
+        ep_switch_loader.apply()
+    except Exception:
+        pass
 _PARENT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # In the source tree guidance/ is a sibling; in an installed state root events/ sits beside runtime/.
 _GUIDANCE_SRC = os.environ.get("EVOLVING_PROFILE_GUIDANCE_SRC") or next(

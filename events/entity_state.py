@@ -7,6 +7,12 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+if __name__ == "__main__":  # EP 自有开关文件（<状态根>/config/switches.env）：环境里没有的开关从这里补
+    try:
+        import ep_switch_loader
+        ep_switch_loader.apply()
+    except Exception:
+        pass
 import envelope  # noqa: E402
 
 DDL = """
