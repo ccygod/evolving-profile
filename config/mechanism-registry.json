@@ -3220,6 +3220,48 @@
       "last_verified": "2026-12-18",
       "verified_basis": "主备模型 token 用量功能新增，api/tests/test_member_usage_ledger.py 覆盖开与关",
       "origin": "2026-12-18 用户要求主、备用模型分别显示 token 用量；部分供应商应答不带用量，账上记空会让两边都少算"
+    },
+    {
+      "id": "sample_gates_watch",
+      "name": "样本门槛进度与到线提醒",
+      "category": "运行与预算",
+      "kind": "product_feature",
+      "judgement": "给信息",
+      "compensates": "无：进度看板与提醒，不替模型做判断。要等样本攒够才能启用的功能以前只能靠用户记着回来问",
+      "does": "每天记下各道样本门槛（K1 配对、K4/K6 单条记忆样本、K7 影子决策、K8 标签、K9 每宿主配对、F10、B7、H7、I6、I11、J8、J13、J14、B6、D11）的当前数，算近 7 天速度与预计到线日期；第一次到线发一次本机通知，连续 7 天不涨发一次卡住提醒（每道门每 14 天最多一次）。只读数据源、不调模型、不打开任何开关，auto_action 只是描述",
+      "locations": [
+        {
+          "file": "status/sample_gates.py",
+          "symbol": "def collect"
+        },
+        {
+          "file": "status/ep7_projection.py",
+          "symbol": "gates_projection"
+        },
+        {
+          "file": "v6/daemon.py",
+          "symbol": "\"sample-gates\""
+        }
+      ],
+      "switch": {
+        "type": "code",
+        "file": "v6/daemon.py",
+        "marker": "\"sample-gates\"",
+        "off": "从后台调度列表去掉 sample-gates 任务即不再记历史与提醒；只想停通知可给脚本加 --no-notify。控制台进度只读，无需关闭"
+      },
+      "wiring": {
+        "status": "wired",
+        "effect_of_flipping": "去掉调度任务后历史不再增长，控制台的速度与预计日期停在最后一次记录，不再有到线或卡住的通知",
+        "note": "调度：v6/daemon.py 每天一次跑 <状态根>/bin/ep-sample-gates-watch.py；状态服务 /api/ep7/gates 与概览摘要读同一计算模块。门槛来自 config/utility.json 等现有配置，找不到的标“门槛未在代码中定义”。"
+      },
+      "default_on_tiers": [
+        "weak",
+        "medium",
+        "strong"
+      ],
+      "last_verified": "2026-12-18",
+      "verified_basis": "新增时登记：status/test_sample_gates.py 与 scripts/test_ep_sample_gates_watch.py 覆盖到线/未到线/无数据/无增长/ETA、只通知一次与卡住提醒频率",
+      "origin": "2026-12-18 用户：样本不够或要等时间的功能，不应该靠用户记着回来问，系统要自己盯进度、到线通知"
     }
   ]
 }

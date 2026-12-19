@@ -1,7 +1,7 @@
 // EP 7.0 只读投影的前端侧：资源白名单、类型、取数 hook 和几个纯函数（便于单测）。
 export const EP7_RESOURCES = [
   "overview", "eval", "turn-traces", "outcome-signals", "supersession", "preference-governance",
-  "kb-governance", "evolution", "episodes", "budget", "utility", "switches", "tool-usage",
+  "kb-governance", "evolution", "episodes", "budget", "utility", "switches", "tool-usage", "gates",
 ] as const;
 export type Ep7Resource = (typeof EP7_RESOURCES)[number];
 
@@ -241,4 +241,42 @@ export function ratioText(part: number, whole: number): string {
 /** 选错分析（先空后换）排序成表：[路径, 次数]，次数大的在前。 */
 export function switchRows(counts: Record<string, number> | null | undefined): Array<[string, number]> {
   return Object.entries(counts ?? {}).sort((a, b) => b[1] - a[1]);
+}
+
+// ---------------------------------------------------------------- 样本门槛进度（状态服务 /api/ep7/gates）
+
+export type SampleGateState = "collecting" | "reached" | "blocked" | "unknown";
+export type SampleGate = {
+  id: string; prd: string; title: string; what_it_unlocks: string; current: number | null; threshold: number | null; unit: string;
+  state: SampleGateState; blocked_reason: string | null; rate_per_day: number | null; eta_date: string | null; eta_note: string | null;
+  next_step: string; auto_action: string; detail?: string | null; progress?: number | null; depends_on?: string[];
+};
+
+const GATE_ORDER: Record<SampleGateState, number> = { reached: 0, collecting: 1, blocked: 2, unknown: 3 };
+
+/** 排序：已到线在前，其次在攒的（按预计日期），再是卡住的，最后是没有门槛或读不到的。 */
+export function sortSampleGates(gates: SampleGate[]): SampleGate[] {
+  return gates.slice().sort((a, b) => GATE_ORDER[a.state] - GATE_ORDER[b.state] || String(a.eta_date ?? "9999").localeCompare(String(b.eta_date ?? "9999")));
+}
+
+/** 进度条宽度（0–100）：没有门槛或读不到时为 null，不画条。 */
+export function sampleGateWidth(gate: SampleGate): number | null {
+  if (gate.current == null || !gate.threshold) return null;
+  return Math.max(gate.current > 0 ? 2 : 0, Math.min(100, Math.round((gate.current / gate.threshold) * 100)));
+}
+
+/** 当前 / 门槛 的文字。读不到写“读不到数据”，没有门槛只写当前数。 */
+export function sampleGateCount(gate: SampleGate, tx: (zh: string, en: string) => string = (zh) => zh): string {
+  if (gate.current == null) return tx("读不到数据", "No data");
+  if (gate.threshold == null) return tx(`${gate.current} ${gate.unit}（没有门槛）`, `${gate.current} ${gate.unit} (no threshold)`);
+  return `${gate.current} / ${gate.threshold} ${gate.unit}`;
+}
+
+/** 什么时候到：到线 / 预计日期 / 卡住原因 / 说明。 */
+export function sampleGateWhen(gate: SampleGate, tx: (zh: string, en: string) => string = (zh) => zh): string {
+  if (gate.state === "reached") return tx("已到线", "Reached");
+  if (gate.eta_date) return tx(`预计 ${gate.eta_date} 到线`, `Expected by ${gate.eta_date}`);
+  if (gate.state === "blocked") return tx(`卡住了：${gate.blocked_reason ?? "原因未知"}`, `Stuck: ${gate.blocked_reason ?? "unknown reason"}`);
+  if (gate.state === "unknown") return gate.blocked_reason ?? tx("读不到数据", "No data");
+  return gate.eta_note ?? tx("还在攒，暂时算不出日期", "Collecting; no date yet");
 }

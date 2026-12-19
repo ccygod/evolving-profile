@@ -5,6 +5,7 @@ import { CartesianGrid, Legend, Line, LineChart, ResponsiveContainer, Tooltip, X
 import { useEp7 } from "@/lib/use-ep7";
 import { GROUP_COLORS, GROUP_LABELS, GROUP_LABELS_EN, groupDeltas, pct, trendRows, type EvalRun, type Json } from "@/lib/ep7";
 import { UtilityPanel } from "@/components/utility-panels";
+import { SampleGatesSection } from "@/components/sample-gates-panel";
 import { Badge, BarList, Empty, Gate, PageHeader, ReadOnlyNote, Section, Stat, TABLE_CLASS, TONE_TEXT } from "@/components/ep7-ui";
 import { formatCount, formatDateTime, useTx, type Tx } from "@/lib/ui-text";
 import { cn } from "@/lib/utils";
@@ -129,5 +130,6 @@ export function EvalView() {
     <EvalSection />
     <TraceSection />
     <UtilitySection />
+    <SampleGatesSection />
   </div>;
 }
