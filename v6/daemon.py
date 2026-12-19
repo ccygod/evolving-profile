@@ -452,6 +452,12 @@ def build_production_jobs(data_root: str | Path, *, bank_id: str | None = None) 
         ScheduledJob("outcome-signals", 3600.0, lambda: _run_cmd(
             [py, str(host_adapter / "outcome-signals.py"), "extract", "--since-days", "3"],
             cwd=host_adapter, timeout=600), lane=MAINTENANCE),
+        # A preference the system was unsure about is parked in the situational layer; it moves to
+        # the stable layer once a second independent signal shows up. The step was only ever run
+        # as a dry run, so nothing was ever promoted. Batched, logged, and reversible (--rollback).
+        ScheduledJob("preference-promote", 86400.0, lambda: _run_cmd(
+            [py, str(guidance_dir / "preference_backfill.py"), "--config", str(root / "guidance-v1" / "guidance-v1.json"),
+             "--step", "promote", "--apply"], cwd=guidance_dir, env=guidance_env, timeout=600), lane="catalog"),
         # The injection chain can break without any error reaching the person (a host update drops
         # the hook, the MCP adapter stops listing tools). The probe runs the real hook entries with a
         # synthetic prompt in the probe workspace, calls no model, and raises a health alert when a
