@@ -119,6 +119,15 @@ Notes:
 - Wilson intervals are used for small samples; a Beta prior shrinks small-sample proportions (`beta_shrink`) so that "1 of 1 = 100%" is not read at face value.
 - A failed anchor always blocks; a trap question answered "correctly" always alarms.
 
+### 5.1 Equivalent sources, atomic points and clustered statistics
+
+- **Equivalent-source pool.** A side file next to the bank, `golden-equivalents.jsonl` (or `--equivalents <path>`, or `EP_EVAL_EQUIVALENTS`; `off` disables it), adds sources that also count as "found" for a question, without editing the bank. One line per question:
+  `{"id": "...", "add_sources": ["memory-id", {"ref": "mount:path.md", "channel": "kb"}], "points": [...], "reason": "...", "registered": "YYYY-MM-DD"}`.
+  A `kb` source makes the runner also read `kb_search` for that question. A question that passes only because of the pool is reported in `summary.points.via_equivalent` (and as a gate warning for anchors); `outcome_strict` keeps the old result. **Without the side file every result is byte-for-byte what it was before.**
+- **Atomic points.** A question (field `points`) or its side-file entry may list 2–6 points, each with acceptable sources (`sources`) and/or key strings (`any`). Such a question also gets a continuous `point_recall` (0–1); others keep the binary score. The summary reports both the old binary pass count (with and without the pool) and the mean point recall.
+- **Statistics.** `memory-eval.py stats A B [--cluster-by session|origin_ref|none]` prints exact McNemar on the discordant questions, Wilson intervals corrected for clustering (design effect, still Wilson), and cluster-bootstrap intervals for the paired difference of the binary and the point score. Clusters come from a question's `session_id` (or `origin.session_id`); questions without one count as their own cluster. With a single cluster the bootstrap refuses to give an interval instead of a falsely narrow one. `memory-eval.py clusters --group holdout` shows how concentrated a group is (shares only).
+- **Blind screening.** `eval-blind-screen.py` asks models the questions with no memory at all and flags those answered correctly anyway (they inflate the score). It is a dry run by default; `--apply` calls models through the single budget-guarded model entry.
+
 ## 6. Why a holdout set
 
 Tuning and changes are made on data you have looked at, so they overfit that data by nature. The holdout set exists so that **parameters are chosen on the dev set only and the holdout is reported separately**:

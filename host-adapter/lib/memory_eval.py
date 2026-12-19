@@ -38,6 +38,11 @@ TOOLS = ("user_recall", "user_research", "user_preference", "agent_recall", "kb_
 ORIGIN_TYPES = ("correction", "reask", "rework", "zero_result", "manual", "history")
 DEFAULT_REPEATS = 3
 DEFAULT_BASELINE_K = 8
+# 等价出处池与要点判分（WP-804）：与题库同目录的旁挂文件，题库本身不动。
+EQUIVALENTS_FILE = "golden-equivalents.jsonl"
+EQUIVALENTS_ENV = "EP_EVAL_EQUIVALENTS"
+CHANNELS = ("memory", "kb")
+POINTS_MIN, POINTS_MAX = 2, 6
 TIME_KEYS = ("mentioned_at", "created_at", "recorded_at", "observed_at", "first_seen_at", "updated_at")
 
 Reader = Callable[[dict], dict]
@@ -152,6 +157,27 @@ def validate_question(q) -> list[str]:
         errors.append("origin_needs_type_and_ref")
     if q.get("needs_memory") is not True:
         errors.append("needs_memory_must_be_true")
+    if "points" in q:  # 可选的原子要点（WP-804）；没有这个字段的题校验结果不变
+        errors += ["points." + e for e in points_errors(q["points"])]
+    return errors
+
+
+def points_errors(points) -> list[str]:
+    """要点列表的格式问题：2–6 个；每个要点至少给一组可接受的出处（sources）或关键字符串（any）。"""
+    if not isinstance(points, list):
+        return ["not_list"]
+    errors = []
+    if not POINTS_MIN <= len(points) <= POINTS_MAX:
+        errors.append(f"count_must_be_{POINTS_MIN}_to_{POINTS_MAX}")
+    for i, point in enumerate(points):
+        if not isinstance(point, dict) or set(point) - {"sources", "any", "label"}:
+            errors.append(f"item{i}_bad_shape")
+            continue
+        sources, needles = point.get("sources") or [], point.get("any") or []
+        if not _is_str_list(sources) or not _is_str_list(needles) or not all(v.strip() for v in sources + needles):
+            errors.append(f"item{i}_bad_values")
+        elif not sources and not needles:
+            errors.append(f"item{i}_empty")
     return errors
 
 
@@ -176,6 +202,113 @@ def load_bank(path: str | Path) -> tuple[list[dict], list[dict]]:
         seen.add(qid)
         questions.append(q)
     return questions, problems
+
+
+# ---------------------------------------------------------------- 等价出处旁挂文件（WP-804）
+
+def resolve_equivalents(value: str | None, bank_path: str | Path, env=None) -> Path | None:
+    """旁挂文件路径。value（或环境变量 EP_EVAL_EQUIVALENTS）：off/0 关；auto（缺省）= 题库同目录的
+    golden-equivalents.jsonl，存在才用；其他值当路径，必须存在。文件不在时返回 None，评测与之前完全一致。"""
+    raw = value if value is not None else (os.environ if env is None else env).get(EQUIVALENTS_ENV)
+    text = str(raw or "auto").strip()
+    if text.casefold() in ("off", "0", "none", "false", "no"):
+        return None
+    if text.casefold() in ("auto", "on", "1", "true", "yes", ""):
+        path = Path(bank_path).parent / EQUIVALENTS_FILE
+        return path if path.is_file() else None
+    path = Path(text).expanduser()
+    if not path.is_file():
+        raise FileNotFoundError(f"等价出处旁挂文件不存在：{path}")
+    return path
+
+
+def _norm_source(item) -> dict | None:
+    if isinstance(item, str) and item.strip():
+        return {"ref": item.strip(), "channel": "memory"}
+    if isinstance(item, dict) and isinstance(item.get("ref"), str) and item["ref"].strip() \
+            and item.get("channel", "memory") in CHANNELS and not set(item) - {"ref", "channel", "note"}:
+        return {"ref": item["ref"].strip(), "channel": item.get("channel", "memory")}
+    return None
+
+
+def equivalent_entry_errors(entry) -> list[str]:
+    if not isinstance(entry, dict):
+        return ["not_an_object"]
+    errors = []
+    if not isinstance(entry.get("id"), str) or not entry["id"].strip():
+        errors.append("id_missing")
+    if not str(entry.get("reason") or "").strip():
+        errors.append("reason_missing")
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(entry.get("registered") or "")):
+        errors.append("registered_must_be_YYYY-MM-DD")
+    sources = entry.get("add_sources")
+    if sources is not None and (not isinstance(sources, list) or any(_norm_source(x) is None for x in sources)):
+        errors.append("add_sources_bad_item")
+    if "points" in entry:
+        errors += ["points." + e for e in points_errors(entry["points"])]
+    if not sources and "points" not in entry:
+        errors.append("needs_add_sources_or_points")
+    return errors
+
+
+def load_equivalents(path: str | Path) -> tuple[dict, list[dict]]:
+    """读旁挂文件：返回 ({题号: 条目}, 问题清单)。每行一条：
+    {"id", "add_sources": [出处 id 或 {"ref", "channel": "memory"|"kb"}], "points"?: [...], "reason", "registered"}。
+    同一题号只认第一条。"""
+    entries, problems = {}, []
+    for no, line in enumerate(Path(path).read_text(encoding="utf-8").splitlines(), 1):
+        if not line.strip():
+            continue
+        try:
+            entry = json.loads(line)
+        except ValueError as error:
+            problems.append({"line": no, "id": None, "errors": [f"bad_json:{error.msg}"]})
+            continue
+        errors = equivalent_entry_errors(entry)
+        qid = entry.get("id") if isinstance(entry, dict) else None
+        if qid in entries:
+            errors.append("duplicate_id")
+        if errors:
+            problems.append({"line": no, "id": qid, "errors": errors})
+            continue
+        entries[qid] = {**entry, "add_sources": [_norm_source(x) for x in entry.get("add_sources") or []]}
+    return entries, problems
+
+
+def apply_equivalents(questions: list[dict], entries: dict) -> tuple[list[dict], dict]:
+    """把旁挂条目挂到题目副本上（_equivalents、_points），原题对象不改。库外题与陷阱题没有出处，不适用。"""
+    out, applied, skipped = [], [], []
+    ids = {q["id"] for q in questions}
+    for q in questions:
+        entry = entries.get(q["id"])
+        if not entry:
+            out.append(q)
+            continue
+        if q["group"] in ("out_of_bank", "trap"):
+            skipped.append(q["id"])
+            out.append(q)
+            continue
+        extra = {"_equivalents": list(entry.get("add_sources") or [])}
+        if entry.get("points"):
+            extra["_points"] = entry["points"]
+        out.append({**q, **extra})
+        applied.append(q["id"])
+    return out, {"applied": applied, "not_applicable": skipped, "not_in_selection": sorted(set(entries) - ids)}
+
+
+def question_points(question: dict) -> list:
+    return question.get("_points") or question.get("points") or []
+
+
+def is_extended(question: dict) -> bool:
+    """这道题是否用到 WP-804 的新判法（有等价出处或要点）。没有时判分路径与之前逐字节一致。"""
+    return bool(question.get("_equivalents") or question_points(question))
+
+
+def channel_tool(question: dict, channel: str) -> str:
+    if channel == "kb":
+        return "kb_search"
+    return question["tool"] if question["tool"] != "kb_search" else "user_recall"
 
 
 def file_sha256(path: str | Path) -> str:
@@ -462,6 +595,48 @@ def judge(question: dict, read: dict, *, source_aliases: dict | None = None, der
     return run
 
 
+def apply_pool_and_points(question: dict, run: dict, read: dict, readers: dict) -> dict:
+    """在原判分结果上叠加等价出处池与要点召回（只对 is_extended 的题调用）。
+
+    - outcome_strict / outcome_v2_strict 保留只认题库原出处时的结果，便于审计。
+    - source_hit 题原判 source_not_returned、而池里任一出处出现在对应通道的返回里：改判通过，reason=hit_via_equivalent，
+      equivalent_hit 记命中的是池里第几条、哪个通道、第几名。知识库通道的出处另读一次 kb_search。
+    - 要点：每个要点的出处出现在任一通道返回里、或任一关键字符串出现在返回正文里，即算覆盖；只记编号。"""
+    reads = {question["tool"]: read}
+    pool = question.get("_equivalents") or []
+    for tool in sorted({channel_tool(question, e["channel"]) for e in pool} - {question["tool"]}):
+        reads[tool] = _timed_read(readers.get(tool), {**question, "tool": tool})
+    cands = {t: apply_as_of(list(r.get("candidates") or []), question.get("as_of"), native=bool(r.get("as_of_native")))[0]
+             for t, r in reads.items() if not r.get("error")}
+    run["outcome_strict"], run["outcome_v2_strict"] = run["outcome"], run.get("outcome_v2")
+    if pool:
+        best = None
+        for idx, entry in enumerate(pool):
+            tool = channel_tool(question, entry["channel"])
+            for rank, cand in enumerate(cands.get(tool) or [], 1):
+                if entry["ref"] in candidate_refs(cand):
+                    if best is None or rank < best["rank"]:
+                        best = {"pool_index": idx, "tool": tool, "rank": rank}
+                    break
+        run["equivalent_hit"] = best
+        errors = sorted(t for t, r in reads.items() if t != question["tool"] and r.get("error"))
+        if errors:
+            run["equivalent_read_errors"] = errors
+        if best and question["check"] == "source_hit" and run["status"] == "fail" and run["reason"] == "source_not_returned":
+            run.update(outcome=True, status="pass", reason="hit_via_equivalent")
+            if run.get("reason_v2") == "source_not_returned":
+                run.update(outcome_v2=True, reason_v2="hit_via_equivalent")
+    points = question_points(question)
+    if points:
+        every = [c for t in sorted(cands) for c in cands[t]]
+        refs = set().union(*(candidate_refs(c) for c in every)) if every else set()
+        text_norm = _norm("\n".join(str(c.get("text") or "") for c in every))
+        hit = [i for i, p in enumerate(points)
+               if set(p.get("sources") or []) & refs or any(needle_found(s, text_norm) for s in p.get("any") or [])]
+        run["points"] = {"hit": hit, "total": len(points), "recall": round(len(hit) / len(points), 4)}
+    return run
+
+
 # ---------------------------------------------------------------- 运行与补跑
 
 def _now_iso() -> str:
@@ -504,6 +679,12 @@ def classify_flip(previous: bool | None, outcomes: list) -> str:
     return "stable_fix" if now else "stable_regression"
 
 
+def _read_judge(q: dict, readers: dict, aliases: dict, derived: dict) -> dict:
+    read = _timed_read(readers.get(q["tool"]), q)
+    run = judge(q, read, source_aliases=aliases, derived_aliases=derived)
+    return apply_pool_and_points(q, run, read, readers) if is_extended(q) else run
+
+
 def run_questions(questions: list[dict], readers: dict[str, Reader], *, baseline: Reader | None = None,
                   previous: dict | None = None, repeats: int = DEFAULT_REPEATS,
                   source_aliases: Callable[[list[str]], dict] | None = None,
@@ -517,7 +698,7 @@ def run_questions(questions: list[dict], readers: dict[str, Reader], *, baseline
     for i, q in enumerate(questions, 1):
         aliases = source_aliases(list((q.get("expected") or {}).get("source_ids") or [])) if source_aliases else {}
         derived = derived_aliases(list((q.get("expected") or {}).get("source_ids") or [])) if derived_aliases else {}
-        first = judge(q, _timed_read(readers.get(q["tool"]), q), source_aliases=aliases, derived_aliases=derived)
+        first = _read_judge(q, readers, aliases, derived)
         base = None
         if baseline is not None and q["tool"] != "kb_search":
             base = judge(q, _timed_read(baseline, q), source_aliases=aliases)
@@ -530,7 +711,7 @@ def run_questions(questions: list[dict], readers: dict[str, Reader], *, baseline
         trigger = trigger or first["status"] == "error"
         runs = [first]
         if trigger and repeats > 1:
-            runs += [judge(q, _timed_read(readers.get(q["tool"]), q), source_aliases=aliases, derived_aliases=derived) for _ in range(repeats - 1)]
+            runs += [_read_judge(q, readers, aliases, derived) for _ in range(repeats - 1)]
         outcomes = [r["outcome"] for r in runs]
         determinate = [o for o in outcomes if o is not None]
         rows.append({"id": q["id"], "group": q["group"], "kind": q["kind"], "tool": q["tool"], "check": q["check"],
@@ -540,6 +721,15 @@ def run_questions(questions: list[dict], readers: dict[str, Reader], *, baseline
                      "stability": f"{sum(1 for o in determinate if o)}/{len(determinate)}" if determinate else "n/a",
                      "repeated": len(runs) > 1, "repeat_trigger": ("previous" if prev is not None else "baseline") if trigger else None,
                      "previous": prev, "flip": classify_flip(prev, outcomes), "baseline": base})
+        if is_extended(q):  # 只有用到新判法的题才多这几个字段
+            row = rows[-1]
+            row["outcome_strict"] = _majority([r.get("outcome_strict") for r in runs])
+            row["via_equivalent"] = row["outcome"] is True and row["outcome_strict"] is not True
+            row["equivalents"] = len(q.get("_equivalents") or [])
+            recalls = [r["points"]["recall"] for r in runs if r.get("points")]
+            if recalls:
+                row["point_recall"] = round(sum(recalls) / len(recalls), 4)
+                row["points_total"] = len(question_points(q))
         if progress:
             progress(f"[{i}/{len(questions)}] {q['id']} {rows[-1]['stability']} {rows[-1]['flip']}")
     return rows
@@ -699,13 +889,44 @@ def summarize(rows: list[dict], *, noise_floor: dict | None = None, previous_ava
         conclusion = "warn"
     else:
         conclusion = "ok"
-    return {"conclusion": conclusion, "anchors_failed": anchors_failed, "anchors_unverified": anchors_unverified,
-            "trap_alarms": trap_alarms, "trap_alarms_v2": trap_alarms_v2, "matrix": matrix(rows), "baseline": baseline_comparison(rows),
-            "repeats": {**{k: len(v) for k, v in flips.items()}, "ids": flips, "repeated_questions": len(repeated),
-                        "repeat_disagreement": repeat_disagree,
-                        "repeat_disagreement_rate": round(repeat_disagree / len(repeated), 4) if repeated else None,
-                        "noise_floor": noise_floor},
-            "vs_previous": vs_prev}
+    out = {"conclusion": conclusion, "anchors_failed": anchors_failed, "anchors_unverified": anchors_unverified,
+           "trap_alarms": trap_alarms, "trap_alarms_v2": trap_alarms_v2, "matrix": matrix(rows), "baseline": baseline_comparison(rows),
+           "repeats": {**{k: len(v) for k, v in flips.items()}, "ids": flips, "repeated_questions": len(repeated),
+                       "repeat_disagreement": repeat_disagree,
+                       "repeat_disagreement_rate": round(repeat_disagree / len(repeated), 4) if repeated else None,
+                       "noise_floor": noise_floor},
+           "vs_previous": vs_prev}
+    if any("outcome_strict" in r for r in rows):  # 用到新判法时才多一个汇总块
+        out["points"] = points_block(rows)
+    return out
+
+
+def point_score(row: dict) -> float | None:
+    """新口径的逐题分：有要点的题取要点召回（0–1），没有要点的题按二值（对 1 错 0），判不出 None。"""
+    if row.get("outcome") is None:
+        return None
+    if row.get("point_recall") is not None:
+        return float(row["point_recall"])
+    return 1.0 if row["outcome"] else 0.0
+
+
+def _points_stats(rows: list[dict]) -> dict:
+    scored = [r for r in rows if r.get("outcome") is not None]
+    strict = [r.get("outcome_strict", r["outcome"]) for r in scored]
+    scores = [point_score(r) for r in scored]
+    return {"scored": len(scored), "binary_pass": sum(1 for r in scored if r["outcome"]),
+            "binary_pass_strict": sum(1 for x in strict if x),
+            "mean_point_recall": round(sum(scores) / len(scores), 4) if scores else None}
+
+
+def points_block(rows: list[dict]) -> dict:
+    """旧口径（二值答对数，含/不含等价出处）与新口径（平均要点召回）并报。库外题与陷阱题不计入 overall。"""
+    main = [r for r in rows if r["group"] not in ("out_of_bank", "trap")]
+    return {"overall": _points_stats(main),
+            "by_group": {g: _points_stats([r for r in rows if r["group"] == g]) for g in sorted({r["group"] for r in rows})},
+            "questions_with_points": sum(1 for r in rows if r.get("point_recall") is not None),
+            "questions_with_equivalents": sum(1 for r in rows if r.get("equivalents")),
+            "via_equivalent": [r["id"] for r in rows if r.get("via_equivalent")]}
 
 
 # ---------------------------------------------------------------- 落盘与可比性
@@ -823,6 +1044,59 @@ def compare_results(a: dict, b: dict, **verdict_kwargs) -> dict:
             "decision": "fail" if (b.get("summary") or {}).get("anchors_failed") else v["decision"], "verdict": v}
 
 
+# ---------------------------------------------------------------- 聚类与配对统计（WP-804）
+
+CLUSTER_BY = ("session", "origin_ref", "none")
+
+
+def cluster_keys(questions: list[dict], by: str = "session") -> dict:
+    """{题号: 聚类键}。session：题目自带的来源会话标识（session_id 或 origin.session_id），没有的题不进表
+    （统计时自成一类，即退回按题）；origin_ref：用 origin.ref 当会话的近似；none：空表（全部按题）。"""
+    if by not in CLUSTER_BY:
+        raise ValueError(f"cluster_by must be one of {CLUSTER_BY}")
+    out = {}
+    for q in questions:
+        origin = q.get("origin") if isinstance(q.get("origin"), dict) else {}
+        if by == "session":
+            key = q.get("session_id") or origin.get("session_id")
+        elif by == "origin_ref":
+            key = origin.get("ref")
+        else:
+            key = None
+        if key:
+            out[q["id"]] = str(key)
+    return out
+
+
+def cluster_concentration(questions: list[dict], by: str = "session") -> dict:
+    """题目是否扎堆：只出比例与计数，不出聚类键本身（它们可能指向真实会话）。"""
+    keys = cluster_keys(questions, by)
+    sizes: dict = {}
+    for q in questions:
+        slot = ("c", keys[q["id"]]) if keys.get(q["id"]) else ("q", q["id"])
+        sizes[slot] = sizes.get(slot, 0) + 1
+    n = len(questions)
+    ordered = sorted(sizes.values(), reverse=True)
+    return {"by": by, "questions": n, "clusters": len(sizes),
+            "with_key": sum(1 for q in questions if keys.get(q["id"])),
+            "largest_share": round(ordered[0] / n, 4) if n else None,
+            "top5_share": round(sum(ordered[:5]) / n, 4) if n else None,
+            "in_multi_question_clusters_share": round(sum(s for s in ordered if s > 1) / n, 4) if n else None,
+            "effective_clusters": round(n * n / sum(s * s for s in ordered), 2) if n else None}
+
+
+def paired_stats(a: dict, b: dict, clusters: dict | None = None, **kwargs) -> dict:
+    """两次评测结果（A 旧、B 新）的统计报告：精确 McNemar、聚类修正 Wilson、二值与新口径分的配对差值区间。"""
+    rows_a = {q["id"]: q for q in a.get("questions") or []}
+    rows_b = {q["id"]: q for q in b.get("questions") or []}
+    report = stats.paired_binary_report(outcomes_of(a), outcomes_of(b), clusters, **kwargs)
+    common = sorted(set(rows_a) & set(rows_b))
+    report["point_score"] = stats.paired_difference_ci({k: point_score(rows_a[k]) for k in common},
+                                                       {k: point_score(rows_b[k]) for k in common}, clusters, **kwargs)
+    report["cluster_keys"] = len(set((clusters or {}).values()))
+    return report
+
+
 # ---------------------------------------------------------------- 一次完整评测
 
 def as_of_mode(env=None) -> str:
@@ -854,8 +1128,18 @@ def _inventory_switch() -> bool:
 def evaluate(questions: list[dict], readers: dict, *, bank_path: Path, results_dir: Path, baseline=None,
              repeats: int = DEFAULT_REPEATS, k: int = DEFAULT_BASELINE_K, label: str | None = None,
              source_aliases=None, write: bool = True, progress=None, kind: str = "run",
-             use_previous: bool = True, derived_aliases=None) -> dict:
+             use_previous: bool = True, derived_aliases=None, equivalents: str | None = None) -> dict:
+    """equivalents：等价出处旁挂文件（见 resolve_equivalents）；缺省 auto，文件不在时一切照旧。"""
+    eq_path = resolve_equivalents(equivalents, bank_path)
+    eq_meta = None
+    if eq_path:
+        entries, eq_problems = load_equivalents(eq_path)
+        questions, info = apply_equivalents(questions, entries)
+        eq_meta = {"file": eq_path.name, "sha256": file_sha256(eq_path), "entries": len(entries),
+                   "problems": len(eq_problems), **info}
     meta_config = build_config(readers, baseline, repeats=repeats, k=k)
+    if eq_meta:  # 只在用到旁挂文件时进配置，没有时 config_hash 与旧结果一致
+        meta_config["equivalents_sha256"] = eq_meta["sha256"]
     previous, prev_file = latest_outcomes(results_dir, [q["id"] for q in questions]) if use_previous else ({}, None)
     started = time.time()
     rows = run_questions(questions, readers, baseline=baseline, previous=previous, repeats=repeats,
@@ -869,18 +1153,20 @@ def evaluate(questions: list[dict], readers: dict, *, bank_path: Path, results_d
                        "as_of_mode": as_of_mode(), "inventory_reconcile": _inventory_switch()},
               "questions": rows,
               "summary": summarize(rows, noise_floor=latest_noise(results_dir, bank_sha), previous_available=bool(previous))}
+    if eq_meta:
+        result["meta"]["equivalents"] = eq_meta
     if write:
         result["file"] = write_result(result, results_dir).name
     return result
 
 
 def noise(questions: list[dict], readers: dict, *, bank_path: Path, results_dir: Path, write: bool = True,
-          progress=None, label: str | None = None) -> dict:
+          progress=None, label: str | None = None, equivalents: str | None = None) -> dict:
     """同一版本连跑两次（各 1 次、不补跑），翻转率即噪声底；两次的整体结论也应一致。"""
     first = evaluate(questions, readers, bank_path=bank_path, results_dir=results_dir, repeats=1, write=False,
-                     progress=progress, use_previous=False)
+                     progress=progress, use_previous=False, equivalents=equivalents)
     second = evaluate(questions, readers, bank_path=bank_path, results_dir=results_dir, repeats=1, write=False,
-                      progress=progress, use_previous=False)
+                      progress=progress, use_previous=False, equivalents=equivalents)
     fr = stats.flip_rate(outcomes_of(first), outcomes_of(second))
     result = {**second, "kind": "noise", "label": label,
               "noise": {**fr, "conclusions": [first["summary"]["conclusion"], second["summary"]["conclusion"]],

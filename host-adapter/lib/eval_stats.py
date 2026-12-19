@@ -286,3 +286,120 @@ def quantiles(values: Iterable[float], qs: Sequence[float] = (0.5, 0.95)) -> dic
         idx = min(len(vals) - 1, max(0, math.ceil(q * len(vals)) - 1))
         out[key] = vals[idx]
     return out
+
+
+# ---------------------------------------------------------------- 聚类（按会话）与连续指标（WP-804）
+#
+# 题目常常扎堆出自少数会话：同一会话出的几道题结果高度相关，按"每题独立"算的区间会偏窄。
+# 下面的函数都接受 clusters={题号: 聚类键}；缺省或某题没有键时，该题自成一类（退回按题）。
+
+def _cluster_groups(ids: Sequence[str], clusters: dict | None) -> list[list[str]]:
+    groups: dict = {}
+    for qid in ids:
+        key = (clusters or {}).get(qid)
+        groups.setdefault(("c", key) if key not in (None, "") else ("q", qid), []).append(qid)
+    return list(groups.values())
+
+
+def design_effect(values: dict, clusters: dict | None = None) -> dict:
+    """聚类设计效应：聚类稳健方差 / 独立方差（下限 1）。只有 1 个聚类时无从估计组间方差，按 deff=n 处理
+    （有效样本量退化为 1），宁宽勿窄。values：{题号: 0–1 的数}。"""
+    ids = [k for k, v in values.items() if v is not None]
+    n = len(ids)
+    if n == 0:
+        return {"n": 0, "clusters": 0, "deff": None, "n_eff": 0.0}
+    groups = _cluster_groups(ids, clusters)
+    m = len(groups)
+    mean = sum(float(values[i]) for i in ids) / n
+    var_iid = sum((float(values[i]) - mean) ** 2 for i in ids) / n / n
+    if m == n:  # 每题自成一类（没有聚类信息）：就是独立样本
+        deff = 1.0
+    elif m < 2:
+        deff = float(n)
+    else:
+        resid = [sum(float(values[i]) - mean for i in g) for g in groups]
+        var_cl = m / (m - 1) * sum(r * r for r in resid) / (n * n)
+        deff = max(1.0, var_cl / var_iid) if var_iid > 0 else 1.0
+    return {"n": n, "clusters": m, "deff": round(deff, 4), "n_eff": round(n / deff, 4)}
+
+
+def wilson_clustered(values: dict, clusters: dict | None = None, z: float = 1.96) -> dict:
+    """按会话聚类修正的 Wilson 区间：用设计效应把 n 折成有效样本量，再套 Wilson（不用正态近似）。
+    没有聚类信息时与 wilson(k, n) 相同。values：{题号: True/False/None}，None 不计。"""
+    vals = {k: (1.0 if v else 0.0) for k, v in values.items() if v is not None}
+    de = design_effect(vals, clusters)
+    n = de["n"]
+    if not n:
+        return {**de, "k": 0, "rate": None, "ci95": None, "ci95_iid": None}
+    k = sum(vals.values())
+    p = k / n
+    n_eff = de["n_eff"]
+    return {**de, "k": int(k), "rate": round(p, 4), "ci95": wilson(p * n_eff, n_eff, z=z), "ci95_iid": wilson(int(k), n, z=z)}
+
+
+def _percentile(sorted_vals: list[float], q: float) -> float:
+    if not sorted_vals:
+        raise ValueError("empty")
+    pos = q * (len(sorted_vals) - 1)
+    lo = int(math.floor(pos))
+    hi = min(len(sorted_vals) - 1, lo + 1)
+    return sorted_vals[lo] + (sorted_vals[hi] - sorted_vals[lo]) * (pos - lo)
+
+
+def cluster_bootstrap_ci(values: dict, clusters: dict | None = None, *, n_boot: int = 2000, level: float = 0.95,
+                         seed: int = 7) -> dict:
+    """按会话聚类的自助法（整类有放回重抽）求均值的百分位区间。values：{题号: 数值}（二值用 0/1）。
+
+    聚类不足 2 个时没法估计抽样误差：interval 给 None、reason=single_cluster，不给一个假的窄区间。
+    没有聚类信息时每题自成一类，等于普通自助法。"""
+    ids = [k for k, v in values.items() if v is not None]
+    if not ids:
+        return {"n": 0, "clusters": 0, "estimate": None, "interval": None, "level": level, "reason": "empty"}
+    groups = _cluster_groups(ids, clusters)
+    sums = [(sum(float(values[i]) for i in g), len(g)) for g in groups]
+    estimate = sum(s for s, _ in sums) / len(ids)
+    out = {"n": len(ids), "clusters": len(groups), "estimate": round(estimate, 4), "level": level, "n_boot": n_boot,
+           "method": "cluster_bootstrap_percentile"}
+    if len(groups) < 2:
+        return {**out, "interval": None, "reason": "single_cluster"}
+    rng = random.Random(seed)
+    m = len(sums)
+    boots = []
+    for _ in range(n_boot):
+        tot = cnt = 0.0
+        for _ in range(m):
+            s, c = sums[rng.randrange(m)]
+            tot += s
+            cnt += c
+        boots.append(tot / cnt)
+    boots.sort()
+    tail = (1 - level) / 2
+    return {**out, "interval": [round(_percentile(boots, tail), 4), round(_percentile(boots, 1 - tail), 4)]}
+
+
+def paired_difference_ci(a: dict, b: dict, clusters: dict | None = None, **kwargs) -> dict:
+    """配对差值（B − A）的均值与聚类自助法区间。a、b：{题号: 数值}（连续指标如要点召回，或 0/1）。
+    只用两边都有值的题。区间不含 0 才说明差值方向稳定。"""
+    common = sorted(k for k in set(a) & set(b) if a[k] is not None and b[k] is not None)
+    diffs = {k: float(b[k]) - float(a[k]) for k in common}
+    out = cluster_bootstrap_ci(diffs, clusters, **kwargs)
+    interval = out.get("interval")
+    out["excludes_zero"] = bool(interval and (interval[0] > 0 or interval[1] < 0))
+    out["mean_a"] = round(sum(float(a[k]) for k in common) / len(common), 4) if common else None
+    out["mean_b"] = round(sum(float(b[k]) for k in common) / len(common), 4) if common else None
+    return out
+
+
+def paired_binary_report(a: dict, b: dict, clusters: dict | None = None, *, alpha: float = DEFAULT_ALPHA, **kwargs) -> dict:
+    """两个版本二值结果的配对报告：精确 McNemar（只看结果不同的题）、各自的（聚类修正）Wilson 区间、
+    配对差值的聚类自助法区间。a、b：{题号: True/False/None}。"""
+    pairs = pair_outcomes(a, b)
+    test = mcnemar_exact(len(pairs["fixed"]), len(pairs["broken"]))
+    paired_ids = set(pairs["fixed"] + pairs["broken"] + pairs["both_pass"] + pairs["both_fail"])
+    av = {k: a[k] for k in paired_ids}
+    bv = {k: b[k] for k in paired_ids}
+    return {"paired": pairs["paired"], "fixed": len(pairs["fixed"]), "broken": len(pairs["broken"]),
+            "mcnemar": test, "significant_two_sided": test["p_two_sided"] <= alpha, "alpha": alpha,
+            "a": wilson_clustered(av, clusters), "b": wilson_clustered(bv, clusters),
+            "difference": paired_difference_ci({k: 1.0 if v else 0.0 for k, v in av.items()},
+                                               {k: 1.0 if v else 0.0 for k, v in bv.items()}, clusters, **kwargs)}
