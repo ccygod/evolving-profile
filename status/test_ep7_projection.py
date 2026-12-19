@@ -586,6 +586,61 @@ class UtilityProjectionTest(unittest.TestCase):
             ep7._utility_modules = original
         self.assertFalse(out["available"])
 
+    def _with_root(self, root, fn):
+        saved = os.environ.get("EVOLVING_PROFILE_STATE_ROOT")
+        os.environ["EVOLVING_PROFILE_STATE_ROOT"] = str(root)
+        try:
+            return fn()
+        finally:
+            if saved is None:
+                os.environ.pop("EVOLVING_PROFILE_STATE_ROOT", None)
+            else:
+                os.environ["EVOLVING_PROFILE_STATE_ROOT"] = saved
+
+    def test_nightly_fields_without_state_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = self._with_root(tmp, lambda: ep7._utility_nightly({}, 0))
+        self.assertTrue(out["available"])
+        self.assertFalse(out["state_present"])
+        self.assertIsNone(out["last_night"])
+        self.assertEqual(out["window"], {"timezone": "Asia/Shanghai", "start": "00:10", "end": "05:00"})
+        prog = out["progress"]
+        self.assertEqual((prog["pairs_total"], prog["target_pairs"], prog["pairs_remaining"]), (0, 200, 200))
+        self.assertIsNone(prog["eta_date"])
+        self.assertEqual(prog["pace_pairs_per_night"], 0)
+
+    def test_nightly_last_night_and_eta(self):
+        import datetime as dt
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            today = dt.datetime.now(dt.timezone(dt.timedelta(hours=8))).date()
+            runs = []
+            for back in range(7):
+                night = (today - dt.timedelta(days=back)).isoformat()
+                runs.append({"night": night, "status": "ok", "pairs_ingested": 10, "tokens": {"run": 1, "judge": 1, "probe": 1, "total": 3}})
+            runs.append({"night": (today - dt.timedelta(days=30)).isoformat(), "status": "ok", "pairs_ingested": 999})
+            last = {"night": today.isoformat(), "status": "skipped", "skip_reason": "budget_paused", "pairs_ingested": 0,
+                    "tokens": {"probe": 0, "run": 0, "judge": 0, "total": 0}, "api_key": "不应出现"}
+            write(root / "eval/utility/nightly/runs.jsonl", "\n".join(json.dumps(r) for r in runs) + "\nnot json\n")
+            write(root / "eval/utility/nightly/state.json", json.dumps({"last_night": today.isoformat(), "last_run": last}))
+            out = self._with_root(root, lambda: ep7._utility_nightly({}, 60))
+        self.assertEqual(out["last_night"]["status"], "skipped")
+        self.assertEqual(out["last_night"]["skip_reason"], "budget_paused")
+        self.assertNotIn("api_key", out["last_night"])
+        prog = out["progress"]
+        self.assertEqual((prog["pairs_total"], prog["pairs_remaining"]), (60, 140))
+        self.assertEqual(prog["pairs_in_window"], 70)
+        self.assertEqual(prog["pace_pairs_per_night"], 10.0)
+        self.assertEqual(prog["eta_nights"], 14)
+        self.assertEqual(prog["eta_date"], (today + dt.timedelta(days=14)).isoformat())
+
+    def test_utility_projection_carries_nightly(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = self._with_root(tmp, lambda: ep7.utility_projection(modules=self.fake_modules(4)))
+        self.assertIn("nightly", out)
+        self.assertEqual(out["nightly"]["progress"]["pairs_total"], 4)
+
+
 class UsageAlertTest(unittest.TestCase):
     NOW = 1_797_600_000.0          # 2026-12-18T12:00:00Z
 

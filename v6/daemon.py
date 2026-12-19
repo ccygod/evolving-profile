@@ -452,6 +452,15 @@ def build_production_jobs(data_root: str | Path, *, bank_id: str | None = None) 
         ScheduledJob("outcome-signals", 3600.0, lambda: _run_cmd(
             [py, str(host_adapter / "outcome-signals.py"), "extract", "--since-days", "3"],
             cwd=host_adapter, timeout=600), lane=MAINTENANCE),
+        # K1 nightly paired replay: the only producer of causal "did this memory help" pairs that
+        # credit write-back, demotion lists and the utility board wait on. The script itself
+        # decides: it runs once per Asia/Shanghai night between 00:10 and 05:00 (a state file
+        # claims the night before any model call, so restarts never repeat it) and returns
+        # "idle" otherwise. Its own lane so a long night never delays maintenance; the timeout
+        # is a backstop above the script's internal wall-clock limit. EP_UTILITY_NIGHTLY=0 disables.
+        ScheduledJob("utility-nightly", 600.0, lambda: _run_cmd(
+            [py, str(host_adapter / "utility-nightly.py"), "--state-root", str(root)],
+            cwd=host_adapter, env={"EVOLVING_PROFILE_STATE_ROOT": str(root)}, timeout=5400), lane="utility"),
         # Hosts without a native retain hook (Antigravity) reach the Bank through the ledger.
         ScheduledJob("ledger-bank-bridge", 900.0, lambda: _run_cmd([py, "-m", "v6.ledger_bank_bridge"], timeout=600), lane="bank-write"),
         ScheduledJob("incremental-sync", 3600.0, lambda: _run_cmd([py, "-m", "v6.incremental_sync"], timeout=300), lane=MAINTENANCE),

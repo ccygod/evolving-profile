@@ -1190,6 +1190,23 @@ def _readonly_credit_store(CreditStore, db: Path):
     return store, True
 
 
+def _utility_nightly(cfg: dict, pairs_total, nightly_module=None) -> dict:
+    """K1 夜间调度的进度（lib/utility_nightly.progress_view）：最近一晚的结果、累计配对、离门槛还差多少、预计哪天到。
+
+    字段：available, switch_env, window{timezone,start,end}, state_present,
+    last_night{night,status,skip_reason,stopped_by,pairs_ingested,tokens{probe,run,judge,total},planned_turns,started_at,finished_at,executor,judge,detail,limits}|null,
+    progress{pairs_total,target_pairs,pairs_remaining,reached,pace_window_nights,nights_recorded_in_window,pairs_in_window,pace_pairs_per_night,eta_nights,eta_date}。
+    读不到模块或状态文件时 available=false 或 last_night=null，不报错。"""
+    try:
+        if nightly_module is None:
+            _ensure_path(host_adapter_root())
+            from lib import utility_nightly as nightly_module  # type: ignore
+        view = nightly_module.progress_view(state_root(), cfg, pairs_total=int(pairs_total or 0))
+        return {"available": True, **view}
+    except Exception as error:  # noqa: BLE001
+        return {"available": False, "reason": f"{type(error).__name__}: {str(error)[:120]}", "last_night": None, "progress": None}
+
+
 def utility_projection(root: Path | None = None, modules=None) -> dict:
     """K9 效用看板：主动版（重放的配对结果，可谈因果）与被动版（回执+结果信号，只是相关）。
 
@@ -1219,6 +1236,7 @@ def utility_projection(root: Path | None = None, modules=None) -> dict:
                  "signals_total": len(signals), "signals_with_check_id": sum(1 for s in signals if s.get("check_id")),
                  "sessions_covered": len(covered)}
     return ok(window_days=days, credits_db_present=present, inventory=inventory,
+              nightly=_utility_nightly(cfg, active.get("replayed_pairs", 0)),
               active={"causal": True, "replayed_pairs": active.get("replayed_pairs", 0), "hosts": hosts,
                       "memory_tier_counts": active.get("memory_tier_counts_zh") or {}, "memory_events": active.get("memory_events", 0),
                       "memories_with_credit": active.get("memories_with_credit", 0), "top_harmful": active.get("top_harmful") or [],

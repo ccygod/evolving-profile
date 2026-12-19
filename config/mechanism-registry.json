@@ -1552,8 +1552,8 @@
       }
     },
     {
-      "last_verified": "2026-12-17",
-      "verified_basis": "M5 并入后补登（确认位置与开关存在）",
+      "last_verified": "2026-12-18",
+      "verified_basis": "接入 v6 守护进程 utility-nightly 任务；时间窗、一晚一次、无异家族裁判、护栏暂停、探活失败跳过均有单元测试（test_utility_nightly.py）",
       "id": "utility_k1",
       "name": "效用闭环 K1",
       "category": "效用闭环",
@@ -1561,26 +1561,51 @@
         {
           "file": "host-adapter/utility-replay.py",
           "symbol": "dry-run"
+        },
+        {
+          "file": "host-adapter/lib/utility_nightly.py",
+          "symbol": "EP_UTILITY_NIGHTLY"
+        },
+        {
+          "file": "host-adapter/lib/utility_endpoints.py",
+          "symbol": "no_cross_family_judge"
+        },
+        {
+          "file": "v6/daemon.py",
+          "symbol": "utility-nightly"
         }
       ],
-      "does": "累计 >= 200 次配对后才作为净值证据",
+      "does": "每晚（Asia/Shanghai 00:10–05:00，一晚一次）挑至多 12 轮真实历史轮次，带/不带当时注入的记忆各重答一次，由不同家族的裁判盲评，结果写信用库（K4 写回按现有设计）；累计 >= 200 次配对后才作为净值证据",
       "compensates": "无：测量机制，不替模型做判断",
       "kind": "product_feature",
       "judgement": "固定流程",
       "switch": {
-        "type": "code",
-        "file": "host-adapter/utility-replay.py",
-        "marker": "dry-run",
-        "off": "不运行 utility-replay.py run",
+        "type": "env",
+        "key": "EP_UTILITY_NIGHTLY",
+        "off": "设 0 关闭夜间调度（默认开）；手动 utility-replay.py 仍默认 dry-run",
+        "related": [
+          "EP_UTILITY_NIGHTLY_MAX_TURNS",
+          "EP_UTILITY_NIGHTLY_MAX_TOKENS"
+        ],
         "family_prefix": "EP_UTILITY_"
       },
-      "default_on_tiers": [],
+      "default_on_tiers": [
+        "strong",
+        "medium",
+        "weak"
+      ],
       "origin": "PRD 工作流 K",
       "legacy_utility": {
         "id": "K1",
         "fills": "无：测量机制，不替模型做判断",
-        "off_switch": "不运行 utility-replay.py run；默认 dry-run",
+        "off_switch": "EP_UTILITY_NIGHTLY=0 关闭夜间调度；手动 utility-replay.py 默认 dry-run",
         "data_gate": "累计 >= 200 次配对后才作为净值证据"
+      },
+      "tier_note": "测量任务，与宿主模型档无关",
+      "wiring": {
+        "status": "wired",
+        "effect_of_flipping": "设 0 后守护进程的 utility-nightly 任务每次都直接返回 idle，不选样、不调模型、不写信用库",
+        "note": "执行模型默认取运行设置主供应商（无则 API 环境文件主模型），裁判取第一个不同家族的已配置供应商；EP_UTILITY_REPLAY_* / EP_UTILITY_JUDGE_* 三项齐全时优先。找不到异家族裁判、护栏暂停、探活失败都记为当晚 skipped。上限 12 轮 / 40 万词元（执行+裁判+探活合计），只能调小。降级（K6 demotion.apply_enabled）不在此执行。状态：<状态根>/eval/utility/nightly/state.json 与 runs.jsonl。"
       }
     },
     {
