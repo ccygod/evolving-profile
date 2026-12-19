@@ -3582,6 +3582,90 @@
       "origin": "2026-12-18 R5 调研（低置信记忆注入与测评）与 C1/C3/D1 现状：493/504 候选标低置信、65% 正确答案只在低档",
       "last_verified": "2026-12-18",
       "verified_basis": "新增机制：host-adapter/test_memory_packet_hedged.py 覆盖开关关时逐字节一致、开时无分数与档位标签、日期与回读编号保留、低档句内表态、中英各一例、按宿主开关"
+    },
+    {
+      "category": "效用闭环",
+      "kind": "product_feature",
+      "default_on_tiers": [],
+      "last_verified": "2026-12-18",
+      "origin": "7.0 后调研 R4（小样本因果评估）：平局浪费样本、按事后信号选样估计整体效果系统性偏负",
+      "id": "utility_judge_scale_v2",
+      "name": "K1 裁判多维量表与顺序互换取平均",
+      "judgement": "给信息",
+      "compensates": "无：测量机制。补的是裁判只判胜负时平局多、样本浪费、位置偏差只能靠“两次不一致记平”粗处理",
+      "does": "对话类配对由异家族裁判对两个回答按四维（答对、用对背景、没被带偏、合习惯）各打 1–5 分，A/B 与 B/A 各评一次取平均，得连续差值（带记忆−不带记忆）；|差值|<tie_band 记平，旧胜/负/平字段由差值换算，pair_results 与门槛统计口径不变；各维原始分、两次顺序各自的分、差值写 pair_meta 与结果文件",
+      "locations": [
+        {
+          "file": "host-adapter/lib/utility_judge.py",
+          "symbol": "class ScaleJudge"
+        },
+        {
+          "file": "host-adapter/lib/utility_run.py",
+          "symbol": "_record_meta"
+        },
+        {
+          "file": "host-adapter/lib/utility_report.py",
+          "symbol": "def paired_delta_summary"
+        }
+      ],
+      "switch": {
+        "type": "config",
+        "file": "config/utility.json",
+        "key": "judge_scale_v2.enabled",
+        "off": "false（默认）；环境变量 EP_UTILITY_JUDGE_SCALE_V2=0/1 设了以它为准",
+        "related": [
+          "EP_UTILITY_JUDGE_SCALE_V2"
+        ]
+      },
+      "wiring": {
+        "status": "wired",
+        "effect_of_flipping": "打开后夜间重放与 utility-replay.py ingest --judge 改用量表裁判，信用库多出 pair_meta 表，看板 active_report 多出 paired_delta；关着时裁判、落盘与原来逐字节一致",
+        "note": "顺序互换沿用 judge.swap_positions；裁判调用次数与旧裁判相同（旧裁判本来就互换两次），每次输入多约 1400 词元"
+      },
+      "tier_note": "测量机制，与宿主模型档无关；裁判模型的位置偏差在重判中稳定小于 0.05 分、且 A/B 两次判定一致率 ≥95% 时，可把 swap_positions 关掉省一半裁判调用",
+      "verified_basis": "新增：host-adapter/test_utility_scale_split.py 覆盖开关关闭逐字节一致、偏位置假裁判被抵消、差值换算旧标签"
+    },
+    {
+      "category": "效用闭环",
+      "kind": "product_feature",
+      "default_on_tiers": [],
+      "last_verified": "2026-12-18",
+      "origin": "7.0 后调研 R4（小样本因果评估）：平局浪费样本、按事后信号选样估计整体效果系统性偏负",
+      "id": "utility_sampling_split",
+      "name": "K1 两队列选样（整体估计 / 排错）",
+      "judgement": "固定流程",
+      "compensates": "无：测量机制。补的是按被纠正、失败、回滚等事后信号选样去估计记忆整体效果会系统性偏负",
+      "does": "每晚名额不变；排错队列取 floor(名额×debug_share) 个有事后信号的轮次，写 debug_pair_results，只用于找坏记忆；其余名额从整个可重放池按命中条数×检索最高分分层、按比例随机抽，进 pair_results，只有它计入净胜率与 200 对门槛。每条样本带队列标签、分层、选样权重与处理前特征",
+      "locations": [
+        {
+          "file": "host-adapter/lib/utility_select.py",
+          "symbol": "def select_turns_split"
+        },
+        {
+          "file": "host-adapter/lib/utility_credits.py",
+          "symbol": "debug_pair_results"
+        },
+        {
+          "file": "host-adapter/lib/utility_run.py",
+          "symbol": "queue=task[\"queue\"]"
+        }
+      ],
+      "switch": {
+        "type": "config",
+        "file": "config/utility.json",
+        "key": "sampling_split.enabled",
+        "off": "false（默认）；环境变量 EP_UTILITY_SAMPLING_SPLIT=0/1 设了以它为准",
+        "related": [
+          "EP_UTILITY_SAMPLING_SPLIT"
+        ]
+      },
+      "wiring": {
+        "status": "wired",
+        "effect_of_flipping": "打开后夜间选样改为两队列，排错队列结果不再进 pair_results（门槛与看板只数整体队列）；关着时选样与落盘与原来逐字节一致",
+        "note": "已重放判断同时看两个表；旧样本（stratum=high_leverage/control）留在 pair_results，按旧口径计数"
+      },
+      "tier_note": "测量机制，与宿主模型档无关；不随模型变强下线。整体队列攒够、类别级归因上线后可再议 debug_share",
+      "verified_basis": "新增：host-adapter/test_utility_scale_split.py 覆盖整体队列不看事后信号、排错队列不进 pair_results 与整体统计"
     }
   ]
 }

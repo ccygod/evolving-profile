@@ -107,6 +107,143 @@ def select_turns(turns: dict, signals_by_check: dict, cfg: dict, *, already_repl
             "control_available": len(rest), "excluded": excluded, "budget_turns": budget}
 
 
+# ---------------------------------------------------------------- 两队列选样（sampling_split，默认关）
+#
+# “整体估计”队列只按回答之前就知道的特征选样（命中条数、检索最高分），在每个分层里按比例随机抽，
+# 只有它进 pair_results、计入净胜率与 200 对门槛。被纠正、失败、回滚等事后信号只决定“排错”队列，
+# 排错队列单独落盘（debug_pair_results），用来找坏记忆，不进整体估计。
+
+QUEUE_OVERALL, QUEUE_DEBUG = "overall", "debug"
+
+
+def pre_features(turn: dict) -> dict:
+    """选样时可用的处理前特征（模型回答之前就确定）。拿不到的记 None。"""
+    scores = [float(m["score"]) for m in turn.get("injected") or [] if isinstance(m.get("score"), (int, float))]
+    n = len(turn.get("injected_ids") or [])
+    total = turn.get("candidate_total")
+    try:
+        total = int(total) if total is not None else None
+    except (TypeError, ValueError):
+        total = None
+    types: dict = {}
+    for m in turn.get("injected") or []:
+        key = str(m.get("type") or "unknown")
+        types[key] = types.get(key, 0) + 1
+    return {"top_score": round(max(scores), 6) if scores else None, "n_injected": n, "candidate_total": total,
+            "inject_share": round(n / total, 4) if total else None,
+            "n_with_text": sum(1 for m in turn.get("injected") or [] if m.get("text")),
+            "memory_types": types, "prompt_chars": len(str(turn.get("prompt") or turn.get("prompt_preview") or "")),
+            "host": turn.get("host"), "policy": turn.get("policy")}
+
+
+def _n_bucket(n: int) -> str:
+    return "n1" if n <= 1 else "n2-3" if n <= 3 else "n4+"
+
+
+def feature_strata(pool: dict) -> dict:
+    """check_id → 分层键：命中条数（1 / 2–3 / 4+）× 检索最高分相对当晚池中位数（高 / 低 / 未知）。"""
+    feats = {cid: pre_features(t) for cid, t in pool.items()}
+    tops = sorted(f["top_score"] for f in feats.values() if f["top_score"] is not None)
+    median = tops[len(tops) // 2] if tops else None
+    out = {}
+    for cid, f in feats.items():
+        top = f["top_score"]
+        s = "s?" if top is None or median is None else ("s_hi" if top >= median else "s_lo")
+        out[cid] = (f"{_n_bucket(f['n_injected'])}|{s}", f)
+    return out
+
+
+def _proportional(counts: dict, n: int) -> dict:
+    """按各层大小把 n 个名额按比例分下去（最大余数法；层内名额不超过层大小）。"""
+    total = sum(counts.values())
+    if not total or n <= 0:
+        return {k: 0 for k in counts}
+    n = min(n, total)
+    raw = {k: n * v / total for k, v in counts.items()}
+    alloc = {k: min(counts[k], int(raw[k])) for k in counts}
+    left = n - sum(alloc.values())
+    for k in sorted(counts, key=lambda k: (-(raw[k] - int(raw[k])), _h("stratum", k))):
+        if left <= 0:
+            break
+        if alloc[k] < counts[k]:
+            alloc[k] += 1
+            left -= 1
+    while left > 0:  # 余数分完仍不足（个别层已满）：给还有空位的层
+        room = [k for k in sorted(counts, key=lambda k: _h("stratum", k)) if alloc[k] < counts[k]]
+        if not room:
+            break
+        alloc[room[0]] += 1
+        left -= 1
+    return alloc
+
+
+def select_turns_split(turns: dict, signals_by_check: dict, cfg: dict, *, already_replayed: set | None = None,
+                       max_turns: int | None = None) -> dict:
+    """两队列选样。每晚名额与旧规则相同（累计比例与 nightly_max_turns 取小），其中：
+
+    排错队列名额 = min(有事后信号的轮数, floor(名额 × sampling_split.debug_share))；
+    整体队列名额 = 余下名额，从整个池（不论事后有没有被纠正）按处理前特征分层、按比例、层内按哈希随机抽；
+    排错队列再从没被整体队列抽中的高杠杆轮里按哈希取。返回结构与 select_turns 相同，另加 split 统计。"""
+    rc = cfg["replay"]
+    split_cfg = cfg.get("sampling_split") or {}
+    already = already_replayed or set()
+    excluded: dict = {}
+    pool = {}
+    for cid, turn in turns.items():
+        why = eligibility(turn, cfg)
+        if why:
+            excluded[why] = excluded.get(why, 0) + 1
+        elif cid in already:
+            excluded["already_replayed"] = excluded.get("already_replayed", 0) + 1
+        else:
+            pool[cid] = turn
+    firsts = first_delivery_ids(turns)
+    lever: dict = {}
+    for cid, turn in pool.items():
+        sigs = leverage_signals(signals_by_check.get(cid, []), cfg)
+        new_rule = [m for m in turn["injected_ids"] if firsts.get(m) == cid] if rc.get("first_delivery_leverage") else []
+        if sigs or new_rule:
+            lever[cid] = sorted({s["type"] for s in sigs}) + (["first_delivery"] if new_rule else [])
+    cap = int(max_turns if max_turns is not None else rc["nightly_max_turns"])
+    replayed_n = excluded.get("already_replayed", 0)
+    target_total = math.ceil((len(pool) + replayed_n) * (float(rc["high_leverage_fraction"]) + float(rc["control_fraction"])))
+    target = max(0, target_total - replayed_n) if pool else 0
+    budget = min(cap, target)
+    n_debug = min(len(lever), int(math.floor(budget * float(split_cfg.get("debug_share", 0.4)))))
+    n_overall = min(len(pool), budget - n_debug)
+    strata = feature_strata(pool)
+    by_stratum: dict = {}
+    for cid, (key, _f) in strata.items():
+        by_stratum.setdefault(key, []).append(cid)
+    alloc = _proportional({k: len(v) for k, v in by_stratum.items()}, n_overall)
+    chosen = []
+    for key in sorted(by_stratum):
+        members = sorted(by_stratum[key], key=lambda c: _h("overall", c))[:alloc[key]]
+        for cid in members:
+            chosen.append({"check_id": cid, "reason": ["stratified_random"], "stratum": QUEUE_OVERALL, "queue": QUEUE_OVERALL,
+                           "sampling": {"queue": QUEUE_OVERALL, "design": "stratified_proportional", "stratum_key": key,
+                                        "stratum_pool": len(by_stratum[key]), "stratum_selected": alloc[key],
+                                        "weight": round(len(by_stratum[key]) / alloc[key], 6),
+                                        "features": strata[cid][1],
+                                        # 事后信号只作记录，不参与整体队列选样
+                                        "post_signals": lever.get(cid, [])}})
+    taken = {c["check_id"] for c in chosen}
+    rest_lever = sorted((c for c in lever if c not in taken), key=lambda c: _h("lever", c))
+    for cid in rest_lever[:max(0, budget - len(chosen))]:
+        chosen.append({"check_id": cid, "reason": lever[cid], "stratum": QUEUE_DEBUG, "queue": QUEUE_DEBUG,
+                       "sampling": {"queue": QUEUE_DEBUG, "design": "post_signal_triage", "features": strata[cid][1],
+                                    "post_signals": lever[cid]}})
+    for item in chosen:
+        item["kind"] = task_kind(signals_by_check.get(item["check_id"], []))
+    return {"selected": chosen[:budget] if budget else [], "pool_size": len(pool), "high_leverage_available": len(lever),
+            "control_available": len(pool) - len(lever), "excluded": excluded, "budget_turns": budget,
+            "split": {"overall": sum(1 for c in chosen if c["queue"] == QUEUE_OVERALL),
+                      "debug": sum(1 for c in chosen if c["queue"] == QUEUE_DEBUG),
+                      "overall_with_post_signal": sum(1 for c in chosen if c["queue"] == QUEUE_OVERALL and c["sampling"]["post_signals"]),
+                      "strata_pool": {k: len(v) for k, v in sorted(by_stratum.items())},
+                      "debug_share": float(split_cfg.get("debug_share", 0.4))}}
+
+
 # ---------------------------------------------------------------- 配对输入
 
 def build_task(turn: dict, selection: dict, cfg: dict) -> dict:
@@ -128,6 +265,8 @@ def build_task(turn: dict, selection: dict, cfg: dict) -> dict:
         "arms": [{"arm": ARM_WITH, "drop": []}, {"arm": ARM_WITHOUT, "drop": [m["id"] for m in mem]}],
         "needs_sandbox": selection["kind"] == CODING,
         "runs_initial": cfg["replay"]["runs_initial"], "runs_max": cfg["replay"]["runs_escalated"],
+        # 两队列选样（sampling_split）才有；旧选样的任务不带这两个键，落盘与原来逐字节一致
+        **({"queue": selection["queue"], "sampling": selection.get("sampling")} if selection.get("queue") else {}),
     }
 
 
@@ -155,7 +294,9 @@ def expand_single_drops(task: dict, outcome: dict, cfg: dict) -> list[dict]:
 
 # ---------------------------------------------------------------- 估算
 
-def estimate_tokens(tasks: list[dict], cfg: dict) -> dict:
+def estimate_tokens(tasks: list[dict], cfg: dict, *, judge_scale: bool = False) -> dict:
+    """judge_scale=True（judge_scale_v2）时裁判按量表口径估：顺序数取 judge.swap_positions，
+    并计入背景材料、量表说明与更长的裁判输出。默认 False 与原口径一致。"""
     rc = cfg["replay"]
     cpt = float(rc["chars_per_token"])
     per_task = []
@@ -167,7 +308,13 @@ def estimate_tokens(tasks: list[dict], cfg: dict) -> dict:
             total += (inp + rc["assumed_output_tokens"]) * rc["runs_initial"]
         # 判定器：对话类每个整体对照两次（位置互换）
         judge = 0
-        if t["kind"] == DIALOG:
+        if t["kind"] == DIALOG and judge_scale:
+            js = cfg.get("judge_scale_v2") or {}
+            orders = 2 if (cfg.get("judge") or {}).get("swap_positions", True) else 1
+            judge = orders * (len(str(t["prompt"])) / cpt + 2 * rc["assumed_output_tokens"] + rc["overhead_tokens"]
+                              + js.get("background_tokens", 800) + js.get("template_tokens", 600)
+                              + js.get("judge_output_tokens", 400))
+        elif t["kind"] == DIALOG:
             judge = 2 * (len(str(t["prompt"])) / cpt + 2 * rc["assumed_output_tokens"] + rc["overhead_tokens"])
         # 悲观上界：整体有差异时单删（max_single_drops 条）+ 临界翻转补跑到 runs_max
         mid = sum((len(render_arm_prompt(t, {"drop": []})) / cpt + rc["overhead_tokens"] + rc["assumed_output_tokens"])
