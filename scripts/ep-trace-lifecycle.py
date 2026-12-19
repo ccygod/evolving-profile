@@ -16,6 +16,7 @@ Rules (all age by file mtime):
 EP 7.0 additions (all configurable in <root>/config/trace-retention.json, see DEFAULT_POLICY; defaults below):
   audit/turn-traces/YYYY-MM-DD.jsonl  > 180 days            -> gzip into audit/turn-traces/archive/YYYY-MM-DD.jsonl.gz, original removed only
                                                               after the archive reads back byte-identical. Compressed, never deleted.
+  audit/mechanism-fires/YYYY-MM-DD.jsonl > 90 days        -> same as turn-traces (gzip into its archive/, never deleted); J10 trigger log
   eval/memory-golden/results/         kept in full          -> reported only (keep_days null); set eval_results.compress_after_days to compress old ones
   guidance-v1/worker-runs/_archive/*.tar.gz > 90 days       -> candidates are LISTED (written to state/retention-candidates.json); deleted only when
                                                               worker_run_archive.delete_enabled is true (or --enable-delete). Paths listed in
@@ -49,6 +50,7 @@ from lib import trace_slim  # noqa: E402
 # EP 7.0 retention policy. Deletion defaults off; everything else only compresses or reports.
 DEFAULT_POLICY = {
     "turn_traces": {"compress_after_days": 180},
+    "mechanism_fires": {"compress_after_days": 90},
     "eval_results": {"keep_days": None, "compress_after_days": None},
     "worker_run_archive": {"delete_after_days": 90, "delete_enabled": False, "max_total_gb": None, "keep_newest": 20},
 }
@@ -260,10 +262,12 @@ def _protected(root: Path) -> set[str]:
         return set()
 
 
-def turn_traces(root: Path, now: float, dry: bool, policy: dict, stats: dict) -> None:
-    """Append-only daily trace files: past the window they are gzipped into archive/, never deleted."""
-    days = (policy.get("turn_traces") or {}).get("compress_after_days")
-    tdir = root / "audit" / "turn-traces"
+def turn_traces(root: Path, now: float, dry: bool, policy: dict, stats: dict, *, section: str = "turn_traces",
+                subdir: str = "turn-traces", stat_prefix: str = "turn_traces") -> None:
+    """Append-only daily trace files: past the window they are gzipped into archive/, never deleted.
+    Also used for audit/mechanism-fires (section/subdir/stat_prefix select the policy key, folder and counters)."""
+    days = (policy.get(section) or {}).get("compress_after_days")
+    tdir = root / "audit" / subdir
     if not days or not tdir.is_dir():
         return
     cutoff_name = time.strftime("%Y-%m-%d", time.gmtime(now - float(days) * DAY))
@@ -272,8 +276,8 @@ def turn_traces(root: Path, now: float, dry: bool, policy: dict, stats: dict) ->
             continue
         if now - p.stat().st_mtime < RECENT_SETTLE_SECONDS:
             continue
-        stats["turn_traces_compressed"] += 1
-        stats["turn_traces_bytes"] += _size(p)
+        stats[f"{stat_prefix}_compressed"] += 1
+        stats[f"{stat_prefix}_bytes"] += _size(p)
         if dry:
             continue
         adir = tdir / "archive"
@@ -284,7 +288,7 @@ def turn_traces(root: Path, now: float, dry: bool, policy: dict, stats: dict) ->
         tmp.write_bytes(gzip.compress(raw, 6))
         if hashlib.sha256(gzip.decompress(tmp.read_bytes())).digest() != hashlib.sha256(raw).digest() or p.read_bytes() != raw:
             tmp.unlink(missing_ok=True)
-            stats["errors"].append(f"turn trace archive verify failed {p.name}")
+            stats["errors"].append(f"{subdir} archive verify failed {p.name}")
             continue
         os.replace(tmp, target)
         os.utime(target, (p.stat().st_atime, p.stat().st_mtime))
@@ -380,18 +384,21 @@ def main() -> int:
             "workspaces_archived", "workspaces_archived_saved", "workspaces_slimmed", "workspaces_slimmed_saved",
             "workspace_archives_deleted", "workspace_archives_deleted_bytes", "receipts_archived", "receipts_archived_bytes",
             "worker_runs_archived", "worker_runs_archived_bytes",
-            "turn_traces_compressed", "turn_traces_bytes", "eval_results_compressed", "worker_run_archive_deleted"]
+            "turn_traces_compressed", "turn_traces_bytes", "mechanism_fires_compressed", "mechanism_fires_bytes",
+            "eval_results_compressed", "worker_run_archive_deleted"]
     stats: dict = {k: 0 for k in keys}
     stats["errors"] = []
     dirs = {"audit/memory-route-receipts": root / "audit/memory-route-receipts", "audit/hook-output-receipts": root / "audit/hook-output-receipts", "codex/state": root / "codex/state", "process-memory/workspaces": root / "process-memory/workspaces",
             "audit/guidance-entry-receipts": root / "audit/guidance-entry-receipts", "guidance-v1/worker-runs": root / "guidance-v1/worker-runs",
-            "audit/turn-traces": root / "audit/turn-traces", "eval/memory-golden/results": root / "eval/memory-golden/results"}
+            "audit/turn-traces": root / "audit/turn-traces", "audit/mechanism-fires": root / "audit/mechanism-fires", "eval/memory-golden/results": root / "eval/memory-golden/results"}
     before = {k: _dir_bytes(v) for k, v in dirs.items()}
     for name, fn in (("last_recall", lambda: last_recall(root, now, a.dry_run, not a.no_slim, stats)),
                      ("workspaces", lambda: workspaces(root, now, a.dry_run, not a.no_slim, stats)),
                      *[(f"receipts:{d.relative_to(root)}", (lambda d=d: receipts(d, now, a.dry_run, stats))) for d in RECEIPT_DIRS(root)],
                      ("worker_runs", lambda: worker_runs(root, now, a.dry_run, stats)),
                      ("turn_traces", lambda: turn_traces(root, now, a.dry_run, policy, stats)),
+                     ("mechanism_fires", lambda: turn_traces(root, now, a.dry_run, policy, stats, section="mechanism_fires",
+                                                            subdir="mechanism-fires", stat_prefix="mechanism_fires")),
                      ("eval_results", lambda: eval_results(root, now, a.dry_run, policy, stats)),
                      ("worker_run_archive", lambda: worker_run_archive(root, now, a.dry_run, policy, stats, a.enable_delete))):
         try:

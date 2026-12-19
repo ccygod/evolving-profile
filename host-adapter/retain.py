@@ -305,6 +305,11 @@ def main():
             from memory_turn_check import completion_gate
             decision=completion_gate(hook_input,enabled=True)
             if decision:
+                try:  # J10 触发日志：完成前检查这一轮确实拦了一次收尾（只记录）
+                    from lib.mechanism_fires import record as _fire
+                    _fire('completion_gate', host=resolve_host_id('retain', hook_input), changed_output=True, detail={'decision': decision.get('decision')})
+                except Exception:
+                    pass
                 json.dump(decision,sys.stdout,ensure_ascii=False);sys.stdout.flush()
                 return  # Do not retain a provisional answer as a completed turn.
         except Exception as error:
