@@ -1,14 +1,25 @@
-# Evolving Profile 7.0.0
+# Evolving Profile 7.0.1
 
 **EP 7.0 更新日志**
 
-版本：`7.0.0`　发布日期：`2026-12-19`　基线：EP 6.2.11
+版本：`7.0.1`　发布日期：`2026-12-19`　基线：EP 6.2.11
+
+7.0.0 与 7.0.1 同日发布：7.0.1 只在 7.0.0 之上给控制台加了每页“引导”，见下方「7.0.1」一节；其余内容都是 7.0.0 的。
 
 7.0 的目标是让 EP 从"存得全、取得出"走向"送出去的记忆有用、改动的好坏量得出来、库里的东西有出口"。
 这一版没有堆新功能的数量，重点在三件事：先建尺子（评测地基），再用尺子改读路径和写路径，最后把
 "替模型做判断"的机制登记起来，能关、能对照、能退役。
 
 英文摘要见文末。
+
+## 7.0.1（2026-12-19）
+
+版本：`7.0.1`　基线：EP 7.0.0。只改控制台，不涉及数据库、读写路径和任何开关默认值。
+
+- **每个页面都有“引导”按钮**：控制台顶栏和登录页新增“引导”按钮。点一下，就分四步讲解当前页面：这页是干什么的、页面上有什么、怎么用、要注意什么；讲到哪里，就把左侧菜单项、标签栏或页面主体高亮出来。可以用“上一步 / 下一步”或键盘左右键翻页，按 Esc 或点空白处关闭。
+- **覆盖范围**：记忆库内的 11 个页面（用户记忆、智能体记忆、知识库、检索分析器、文档、链路、评测、进化与约束、开关与机制、工具用量、记忆库配置），以及欢迎页和登录页。
+- **多语言**：讲解文案放在界面语言包的 `pageGuide` 命名空间里，十种界面语言全部提供；测试会检查每种语言、每个页面的四步是否齐全，以及每一步指向的页面元素在源码里确实存在。
+- **不改变任何行为**：引导只读，不调用模型，不发起额外请求；是否看过引导只记在浏览器本地，用来决定按钮上要不要显示提示小点。
 
 ## 怎么读这份日志
 
@@ -676,7 +687,9 @@
 
 ## English summary
 
-**EP 7.0.0** (`VERSION`, the README badge and the release manifest read 7.0.0), `2026-12-18`, baseline EP 6.2.11. Theme: build the ruler first, then use it to change the read and write paths, then register every mechanism that "makes decisions for the model" so it can be switched off, compared and retired. Full detail is in the Chinese text above; this is the faithful short form.
+**EP 7.0.1** (`2026-12-19`, baseline 7.0.0). Console only: every screen now has a Guide button that explains the page you are on in four steps (what it is for, what is on it, how to use it, what to keep in mind) and highlights the sidebar item, tab row or page body as it goes. It covers the eleven memory-bank views plus the welcome and sign-in screens, and the wording ships in all ten interface languages. No database, read-path, write-path or switch-default changes.
+
+**EP 7.0.0** (the feature release; `VERSION`, the README badge and the release manifest now read 7.0.1, see the note above), `2026-12-18`, baseline EP 6.2.11. Theme: build the ruler first, then use it to change the read and write paths, then register every mechanism that "makes decisions for the model" so it can be switched off, compared and retired. Full detail is in the Chinese text above; this is the faithful short form.
 
 - **Evaluation foundation.** A memory-side eval runner (`host-adapter/memory-eval.py`) runs a question bank through the real read path plus a naive raw-text baseline, reports per group (dev, holdout, out-of-bank, anchor, trap), uses deterministic scoring only (zero model tokens per full run), re-runs only discordant questions up to 3 times, and adds a statistics library (Wilson, McNemar, sequential e-value, three-state verdict). Per-turn retrieval receipts, an outcome-signal table and an opt-in commit gate are included. Only a synthetic fixture ships; the author's question bank is private. Holdout is reported separately but is not blind.
 - **Write path and lifecycle.** Supersession chain (`include_superseded`, `as_of`), source-authority levels with taint inheritance, re-import guard, dependency review, append-only consolidation, paged mental models (≤ 10,000 characters per page), failure-ledger cleanup. One switch (`EVOLVING_PROFILE_API_MEMORY_SUPERSESSION_ENABLED`) covers most of it; **off by default in code**. On the author's machine exact-duplicate memories were marked superseded (no physical deletion, reversible by batch); the first batches were later rolled back as a whole and redone under new rules (the grouping key now includes the tag scope and the latest re-affirmation time is recorded), which hides far fewer rows. Backlog adjudication hides an old value automatically only for version-style values; other values are marked as conflicts and both rows stay. A migration `a7c1d2e3f4b5` brings the supersession columns into the alembic chain; it is idempotent.

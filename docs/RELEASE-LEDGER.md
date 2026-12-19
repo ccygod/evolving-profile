@@ -1,5 +1,13 @@
 # Evolving Profile Release Ledger
 
+### 2026-12-19：7.0.1 控制台每页“引导”按钮
+
+- 产品版本：`7.0.1`（[VERSION](../VERSION) 与 [release-manifest.json](../config/release-manifest.json) 的 `product_version`，`build_id` 为 `ep701`）。基线：`main`（`5bde131`，`v7.0.0`）；发版前已 `fetch` 双仓，两仓都在 `5bde131`。
+- 内容：控制台顶栏与登录页新增“引导”按钮，分四步讲解当前页面并高亮对应区域；覆盖记忆库内 11 个页面及欢迎页、登录页；十种界面语言全部提供文案。详见 [CHANGELOG-7.0.md](../CHANGELOG-7.0.md) 的 7.0.1 一节。
+- 范围：只改 `console/`，不涉及数据库迁移、读写路径、后台任务和开关默认值。
+- 验证：控制台测试全部通过（含语言包键一致性、每种语言每页四步齐全、引导指向的页面元素存在）；控制台构建通过；在本机部署的构建上逐页打开引导，中文、日语、德语与窄屏各走一遍。发版预检、密钥与个人信息扫描、一致性检查通过。
+- 没有覆盖：除简体中文和英文外，其余八种语言的文案由模型翻译，未经母语者校对；引导高亮到“页面主体”这一层，没有细到页面内的每个按钮。
+
 ### 2026-12-19：7.0.0 评测地基、取代链、读路径标注与四入口
 
 - 产品版本：`7.0.0`（[VERSION](../VERSION) 与 [release-manifest.json](../config/release-manifest.json) 的 `product_version`，`build_id` 为 `ep700`，`release_channel` 为 `stable`）。基线：`main`（`37750a4`，`v6.2.11`）之上的 7.0 集成分支。

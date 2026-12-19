@@ -11,7 +11,7 @@ agent experience layer, bi-temporal entity state, storage governance, and
 observable execution console on that foundation, and acknowledges related
 research on retain, recall, reflect, and entity/time-aware agent memory.
 
-Read `VERSION` for the exact product version (7.0.0 at the time of writing) and
+Read `VERSION` for the exact product version (7.0.1 at the time of writing) and
 `docs/RELEASE-LEDGER.md` for publication status. A personal release does not imply upstream endorsement.
 
 Preserve this notice and the MIT `LICENSE` (including upstream copyright
