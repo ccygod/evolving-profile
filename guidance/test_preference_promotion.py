@@ -75,3 +75,13 @@ def test_no_write_decision_asks_the_user():
                  for e in (True, False) for q in (["以后都这样"], ["这次先这样"], ["把这个改成红色"], [])
                  for s in ([], [{"type": "explicit_statement", "host": "codex", "day": "2026-12-01"}])}
     assert decisions <= {w.STABLE, w.SITUATIONAL, w.REJECT_ONE_OFF, w.HOLD_TEMPORARY}
+
+
+def test_a_preference_still_tied_to_named_projects_is_held_back():
+    free = unit("free", [ref("2026-12-01"), ref("2026-12-03")])
+    bound = unit("bound", [ref("2026-12-01"), ref("2026-12-03")])
+    bound["governance"]["scope"] = {"project_ids": ["p1", "p2"]}
+    plan = {r["id"]: r for r in pp.plan_promotions([free, bound])}
+    assert plan["free"]["promote"] is True and plan["free"]["held_back"] is None
+    assert plan["bound"]["promote"] is False and plan["bound"]["held_back"] == "project_bound"
+    assert plan["bound"]["groups"] == 2                                                   # 信号数照实报，只是不升

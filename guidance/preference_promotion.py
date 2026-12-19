@@ -49,9 +49,13 @@ def plan_promotions(units: list[dict], *, extra_signals: dict[str, list[dict]] |
         explicit = unit.get("nature") in {"explicit_requirement", "declared_preference"}
         signals = signals_from_locators(evidence_locators(unit), explicit) + list((extra_signals or {}).get(unit["id"], []))
         verdict = independence(signals, config)
-        plan.append({"id": unit["id"], "revision": unit["revision"], "promote": verdict["promote"], "score": verdict["score"],
-                     "groups": verdict["groups"], "hosts": verdict["hosts"], "anchored": verdict["anchored"],
-                     "from_basis": gov.get("tier_basis")})
+        # A preference still tied to named projects stays situational however many signals it has:
+        # two requests inside the same line of project work are not evidence that it holds everywhere.
+        project_bound = bool(((gov.get("scope") or {}).get("project_ids")) or [])
+        plan.append({"id": unit["id"], "revision": unit["revision"], "promote": verdict["promote"] and not project_bound,
+                     "score": verdict["score"], "groups": verdict["groups"], "hosts": verdict["hosts"],
+                     "anchored": verdict["anchored"], "from_basis": gov.get("tier_basis"),
+                     "held_back": "project_bound" if (verdict["promote"] and project_bound) else None})
     return plan
 
 
