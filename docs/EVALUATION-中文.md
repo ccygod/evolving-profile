@@ -126,6 +126,17 @@ python3 memory-eval.py compare A.json B.json            # 两次结果的配对�
 - **统计**：`memory-eval.py stats A B [--cluster-by session|origin_ref|none]` 输出只看结果不同题的精确 McNemar、按会话聚类修正的 Wilson 区间（用设计效应折算有效样本量，仍是 Wilson）、二值与要点分配对差值的聚类自助法区间。聚类键取题目的 `session_id`（或 `origin.session_id`），没有就按题。只有一个聚类时自助法不给区间，而不是给一个假的窄区间。`memory-eval.py clusters --group holdout` 看某组题是否扎堆（只出比例）。
 - **盲答筛选**：`eval-blind-screen.py` 在不给任何记忆的条件下让模型答题，标出"不靠记忆也能答对"的题（它们会让分数虚高）。默认只演练，`--apply` 才经统一的、受每日预算护栏管控的模型入口调用模型。
 
+### 5.2 封印组：只出聚合数字、用满就换
+
+留出集一旦被反复逐题查看，按它的涨跌决定改动去留本身就在泄漏信息。封印组是另一批题，规则更严：
+
+- 题目放在题库目录下的独立文件 `sealed-v1.jsonl`（格式与主题库相同，`group` 固定为 `sealed`），默认不跑，要显式 `memory-eval.py run --group sealed`，且不能与其他组混跑。
+- 终端、结果文件（`results/sealed/<时间戳>.json`）、`compare`、`stats` 只出聚合数字：答对数、比例、Wilson 区间、与上一次的配对差值和精确 McNemar、按题型的小计（每格少于 10 题不单列）。不出题号、题面、出处与错因。
+- 逐题结果另存 `results/sealed/<时间戳>.rows.json`，文件头注明不得用于调试，只给统计函数读来做下一次的配对比较。
+- 暴露账本 `sealed-ledger.jsonl`：每跑一次记一行（时间、标签、代码版本、分数）。用满上限（缺省 12 次，`EP_EVAL_SEALED_LIMIT` 可改）后评测醒目提示"这批封印题该换了"，每日健康检查也会告警；超过上限仍可跑，但结果标为"已过期批次"。`memory-eval.py sealed status` 只读地查看题数、已用与剩余次数。
+- "库里没有"的题成对出：同一对象一道可答、一道不可答（`check: abstain`，`source_ids` 为空），用 `twin: {"pair", "role": "answerable"|"absent", "type"}` 标出；汇总同报弃答率与孪生可答题的误拒率。
+- 出题时不要用当前系统去跑这批题再回头改题，否则等于把题调成系统答得对的样子。
+
 ## 6. 为什么要留出集
 
 调参和改动都是在看过的数据上做的，天然会对这批题过拟合。留出集的作用是：**参数只看开发集定，留出集单独报分**，

@@ -128,6 +128,17 @@ Notes:
 - **Statistics.** `memory-eval.py stats A B [--cluster-by session|origin_ref|none]` prints exact McNemar on the discordant questions, Wilson intervals corrected for clustering (design effect, still Wilson), and cluster-bootstrap intervals for the paired difference of the binary and the point score. Clusters come from a question's `session_id` (or `origin.session_id`); questions without one count as their own cluster. With a single cluster the bootstrap refuses to give an interval instead of a falsely narrow one. `memory-eval.py clusters --group holdout` shows how concentrated a group is (shares only).
 - **Blind screening.** `eval-blind-screen.py` asks models the questions with no memory at all and flags those answered correctly anyway (they inflate the score). It is a dry run by default; `--apply` calls models through the single budget-guarded model entry.
 
+### 5.2 The sealed set: aggregates only, retired after use
+
+Once a holdout has been looked at question by question many times, keeping or dropping changes by its score leaks information. The sealed set is a separate batch with stricter rules:
+
+- Questions live in their own file next to the bank, `sealed-v1.jsonl` (same format, `group` is always `sealed`). It never runs by default; use `memory-eval.py run --group sealed`, which cannot be mixed with other groups.
+- The terminal, the result file (`results/sealed/<timestamp>.json`), `compare` and `stats` show aggregates only: pass count, rate, Wilson interval, the paired difference and exact McNemar against the previous run, and per-kind subtotals (cells under 10 questions are not shown). No question ids, text, sources or failure reasons.
+- Per-question outcomes go to `results/sealed/<timestamp>.rows.json`, headed with a do-not-debug notice; only the statistics functions read it, for the next paired comparison.
+- Exposure ledger `sealed-ledger.jsonl`: one row per run (time, label, code version, score). After the limit (default 12, `EP_EVAL_SEALED_LIMIT`) the run prints a prominent "time to replace this sealed batch" notice and the daily health check raises an alert; later runs still work but are marked as an expired batch. `memory-eval.py sealed status` shows the size, uses and remaining uses (read only).
+- "Not in memory" questions come in twins: one answerable and one unanswerable question about the same subject (`check: abstain`, empty `source_ids`), marked `twin: {"pair", "role": "answerable"|"absent", "type"}`; the summary reports both the abstention rate and the false-refusal rate on the answerable twins.
+- While writing the questions, do not run them through the current system and then edit them; that tunes the questions to what the system already gets right.
+
 ## 6. Why a holdout set
 
 Tuning and changes are made on data you have looked at, so they overfit that data by nature. The holdout set exists so that **parameters are chosen on the dev set only and the holdout is reported separately**:
