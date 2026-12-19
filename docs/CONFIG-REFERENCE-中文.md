@@ -386,3 +386,24 @@ ep switch unset EP_FORWARD_INTENTS
 
 回执轨迹、登记表条目统计的口径：登记表条目数按 `host-adapter/mechanism-registry.py list --json` 的条数算；"带下线条件"指有到期日（`model_workaround` 类的 90 天复验），不等于有关闭开关。
 
+## 18. 7.1 新增的开关
+
+| 开关 | 位置 | 默认 | 作用 |
+|---|---|---|---|
+| `EP_HUMAN_CHECKUP` | 环境变量 / 开关文件 | 开 | 人工体检队列总开关；队列不拦任何自动流程 |
+| 分诊规则、每周上限、过期天数、`prompt.live_questions` 等 | `config/human-checkup.json` | 见文件 | 每条规则可单独关；现场补测默认关 |
+| `flywheel.judge_checkup_schedule` | 知识平面配置 | 关 | 每周裁判体检 |
+| `flywheel.judge_checkup_gate` | 知识平面配置 | 关 | 体检不过或过期时暂停新的自动修订并重测 |
+| `EVOLVING_PROFILE_MECHANISM_FIRE_LOG` | 环境变量 | 开 | 机制触发日志，只记录 |
+| `revisions.revision_lineage_cleanup` | 知识平面配置 | 关 | 撤销修订时清理依赖它的后代 |
+| `revisions.revision_watch` | 知识平面配置 | `off` | 修订生效后盯梢；`shadow` 只记录 |
+| `EP_EVAL_EQUIVALENTS` | 环境变量 | `auto` | 评测等价出处旁挂文件；`off` 关闭 |
+| `EP_EVAL_SEALED_LIMIT` | 环境变量 | `12` | 封印题一批最多使用次数 |
+| `prohibition_tiers` | `guidance/preference_governance.json` | 关 | 禁令分档 |
+| `promotion_independent_evidence` / `promotion_same_slot_check` / `one_off_marker_scan` | 同上 | 关 | 偏好升级三条硬规则 |
+| `EVOLVING_PROFILE_PACK_NEAR_DUP_FOLD_ENABLED` | 环境变量 / 开关文件 | 关 | 打包时折叠近似重复 |
+| `EVOLVING_PROFILE_PACK_ITEM_QUOTA_ENABLED` | 环境变量 / 开关文件 | 关 | 打包时单条限长 |
+| `EVOLVING_PROFILE_HEDGED_FORMAT` | 环境变量 / 开关文件 | `off` | 把不确定写进句子的注入格式；可填宿主列表 |
+| `judge_scale_v2.enabled` / `sampling_split.enabled` | `config/utility.json` | 关 | 夜间对照的多维量表裁判与两队列选样 |
+
+说明见 [CHANGELOG-7.1.md](../CHANGELOG-7.1.md)。

@@ -1,0 +1,102 @@
+# Evolving Profile 7.1.0
+
+**EP 7.1 更新日志**
+
+版本：`7.1.0`　发布日期：`2026-12-19`　基线：EP 7.0.1
+
+7.0 建了尺子。7.1 做三件事：把尺子校准（裁判体检、封印题、多个等价出处），让系统知道什么事该问人
+（人工体检队列），以及把"替模型做判断"的机制分成墙、保险丝和拐杖，为以后拆拐杖做准备。
+
+阅读约定与 [7.0 更新日志](CHANGELOG-7.0.md#怎么读这份日志)相同：**默认开 / 默认关**指仓库随附的配置与代码默认值；
+实测结论来自作者本机的单用户环境和自建题库，本日志只写方向、方法与局限，不列本机的条数与分数。
+开关清单见 [docs/CONFIG-REFERENCE-中文.md](docs/CONFIG-REFERENCE-中文.md) 第 18 节。英文摘要见文末。
+
+## 一、人工体检队列（默认开）
+
+系统自己拿不准、或只有用户本人知道答案的事，自动进入一个待判断队列。用户有空时把队列给出的提示词复制给任意 AI 助手，
+助手按固定格式出题，用户作答，结果回写并触发改善。**队列只是提醒和记录，不拦任何自动流程，没有待审闸门。**
+
+- **入口**：控制台新增“人工体检”页（侧栏带数字角标，绿 / 橙 / 红三色）；MCP 工具 `human_checkup`；命令行 `ep checkup`；
+  状态服务 `/api/ep7/checkup`。总开关 `EP_HUMAN_CHECKUP`。
+- **什么事进队列**：分诊规则在 `config/human-checkup.json`，每条可单独关、阈值可调。类别有四种：出过事
+  （自动修订被退回或撤销、同一条规则被来回改）、系统拿不准（证据少却改动大、裁判换顺序后意见相反或接近平局）、
+  影响面大（改全局性文档、换掉了近期仍在使用的记忆、修订生效一段时间后的延迟回看）、只有你知道（口味取舍、
+  与已有偏好冲突或只有单次对话证据的长期习惯）。另有小比例的校准抽样：系统很有把握的事也随机抽一点，用来核对它的把握准不准。
+- **控量**：每周入队按条数和题数双封顶；一次领题有题数上限，多出的留到下次；按类别设过期时间，过期后系统自行处理并留记录。
+- **逐级降频，可回升**：某类事项与用户判断连续一致达到设定次数后入队比例减半，最低降到只走校准抽样；
+  降频后近期不一致达到阈值、或执行 / 裁判模型换了，自动恢复全问。状态可用 `ep checkup freq` 查看。
+  之所以逐级降而不是一次关掉：少量连续一致在统计上不足以证明高一致率。
+- **题面**：长期习惯题先贴出带日期的用户原话再问“实际是不是这样做的”，拿不到原话就不出题；
+  选项含“以前常这样，但以后想改”（记为历史习惯，不删除）。出题助手只能原样转述题面，
+  不得补充自己的看法、不得在作答前透露系统或裁判的结论。现场补测默认关。
+- **局限**：记忆库一侧的“取代 / 降冷”事件尚未接入（入队函数已提供）；“提示词大改后恢复全问”只有手动复位；
+  自我一致性抽测默认关；规则阈值来自文献推演，没有单用户场景的直接实验。
+
+## 二、裁判体检与机制三分类
+
+- **裁判体检（任务与门禁默认关）**：`host-adapter/judge-checkup.py` 把人为掺错的答案（改数字、编路径、删步骤、
+  删前提、结论反转、泄露密钥形态的字符串）、无缺陷对照和改写复测交给当前裁判，统计抓住率、极端错误是否全抓、
+  打分有无区分度，并记录误报率与改写翻转率。开关 `flywheel.judge_checkup_schedule`（每周任务）与
+  `flywheel.judge_checkup_gate`（体检不过或过期时暂停新的自动修订并自动重测；不产生待审队列）。
+  已知较弱的一类是“删掉前提条件”。
+- **机制三分类（默认开，只标注）**：登记表每项新增 `class`：墙（任何模型都需要，如授权与隐私边界）、
+  保险丝（很少触发但出事后果严重）、拐杖（弥补当前模型短板，应随模型变强退场）。当前登记 114 项：
+  墙 4、保险丝 10、拐杖 100。分类由 `lib/mechanism_class.py` 的确定性规则给出，有测试保证登记表与规则一致。
+  其中一部分拐杖是按默认规则归类的，尚未逐项复核。
+- **机制触发日志（默认开，只记录）**：`EVOLVING_PROFILE_MECHANISM_FIRE_LOG`；`mechanism-registry.py fires --days N`
+  列出各机制的触发次数和从未触发的项，为退场评估提供数据。
+
+## 三、评测
+
+- **多个等价出处与按要点计分**：同一事实常有多条等价记忆。旁挂文件 `golden-equivalents.jsonl` 可为题目追加等价出处并拆分要点，
+  不改原题库；`EP_EVAL_EQUIVALENTS`（默认 `auto`：文件存在即生效）。`memory-eval.py validate --equivalents` 校验。
+- **封印题**：`memory-eval.py run --group sealed` 只输出聚合数字（答对数、区间、与上次的配对差、按题型小计），
+  逐题对错另存并标明不得用于调试；暴露账本记录使用次数，用满上限（`EP_EVAL_SEALED_LIMIT`，默认 12）后提示换题并进入健康检查。
+  用途是得到一个没有被反复对着调过的成绩。仓库不含任何题目。
+- **统计**：新增 `stats`、`compare` 的配对检验与区间；`scripts/eval-gate.py`；盲答筛题 `eval-blind-screen.py`
+  （不靠记忆就能答对的题不进题库）。
+- **局限**：封印题由模型出题、模型筛选，可解性门禁偏宽；尚未覆盖过程记忆与知识库两类题。
+
+## 四、读路径与打包
+
+- **禁令分档（默认关）**：`prohibition_tiers`。全局红线每轮都给，其余禁令只在本轮动作相关时带出，
+  减少无关请求里的常驻规则。配置 `guidance/prohibition_tiers.json`，预演工具 `prohibition_tiers_preview.py`。
+- **近似重复折叠与单条限长（默认关）**：`EVOLVING_PROFILE_PACK_NEAR_DUP_FOLD_ENABLED`、
+  `EVOLVING_PROFILE_PACK_ITEM_QUOTA_ENABLED`。本机对照显示无害、返回体积略减，但差异在考卷噪声之内，未证明有效。
+- **把不确定写进句子的注入格式（默认关）**：`EVOLVING_PROFILE_HEDGED_FORMAT`（off / on / 宿主列表）。
+  现有考卷测不出它的好坏，需要专门的误用测评，所以不默认开。
+
+## 五、写路径与闭环
+
+- **偏好升级三条硬规则（默认关）**：独立证据折算（同会话只算一次）、同槽位判定、一次性指示词扫描。
+  关着的原因：现有证据缺“约束对象 / 方向 / 任务类别”字段，打开会让升级判定过严。
+- **夜间对照**：多维量表裁判 `judge_scale_v2` 与两队列选样 `sampling_split`（均默认关）；`utility-replay.py rejudge` 可重判历史样本。
+- **修订血缘清理与自动盯梢（默认关）**：`revisions.revision_lineage_cleanup` 在撤销一次修订时找出依赖它的后代；
+  `revisions.revision_watch`（off / shadow / on）在修订生效后观察负面信号。回放显示：单篇文档相关对话很少，
+  二级负面累积难以触发，多数修订以“证据不足到期”结束；建议先以 shadow 运行。未做：重建执行器、自动复核动作。
+
+## 六、迁移与升级说明
+
+- 无数据库迁移。
+- 新增配置文件 `config/human-checkup.json`、`guidance/prohibition_tiers.json`；`config/utility.json` 新增两段；
+  `config/mechanism-registry.json` 每项新增 `class` 与 `class_basis`。自有登记表条目需补这两个字段，否则登记表检查会报缺失。
+- 人工体检队列与机制触发日志默认开，二者都只写本机状态目录，不调用模型（校准抽样与分诊均为确定性规则）。
+- 升级后需重启状态服务与控制台，MCP 宿主需重开才能看到 `human_checkup` 工具；按四入口暴露工具的宿主列表里看不到它，
+  提示词里附了命令行兜底。
+
+## 证据边界
+
+与 7.0 相同：所有结论来自单用户本机与自建题库，无第三方复现。人工体检的整条流程（领题、作答、回写、清零）
+在发布时只经过自动测试与页面核对，尚无足够的真实作答数据来评价分诊规则的准确度。
+
+## English summary
+
+**EP 7.1.0**, `2026-12-19`, baseline EP 7.0.1. No database migration.
+
+- **Human checkup queue (on).** Things the system cannot judge well, or that only the user knows, are queued automatically. The user copies a generated prompt to any assistant, answers fixed-format questions, and the result is written back. The queue never blocks an automatic flow. Triage rules live in `config/human-checkup.json`; weekly caps by item and by question; per-category expiry; step-down frequency with automatic step-up; console page, MCP tool `human_checkup`, `ep checkup` CLI.
+- **Judge checkup (off).** Seeded-defect, clean-control and paraphrase samples measure the current judge; an optional gate pauses new automatic revisions when the judge fails or the checkup is stale.
+- **Mechanism classes (on, annotation only).** Every registered mechanism is a wall, a fuse or a crutch; a fire log records how often each one triggers.
+- **Evaluation.** Equivalent sources and key-point scoring via a sidecar file; a sealed group that reports aggregates only and keeps an exposure ledger; paired statistics; blind-answer screening. The repository ships no questions.
+- **Read path (off).** Prohibition tiers, near-duplicate folding, per-item quota, hedged injection format.
+- **Write path and loop (off).** Three promotion rules for preferences, a multi-dimension judge scale and split sampling for the nightly replay, revision lineage cleanup and a post-revision watch.
+- **Evidence boundary.** One user's machine and a self-built question bank; rule thresholds for the queue come from the literature, not from direct single-user experiments.

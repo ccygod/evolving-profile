@@ -1,5 +1,13 @@
 # Evolving Profile Release Ledger
 
+### 2026-12-19：7.1.0 人工体检队列、裁判体检、封印题与机制三分类
+
+- 产品版本：`7.1.0`（[VERSION](../VERSION) 与 [release-manifest.json](../config/release-manifest.json) 的 `product_version`，`build_id` 为 `ep710`）。
+- 内容：人工体检队列（控制台页面、MCP 工具、命令行，默认开，不拦任何自动流程）；裁判体检与门禁（默认关）；机制登记表三分类与触发日志；评测的等价出处、要点计分与封印组；禁令分档、打包折叠与限长、注入新格式、偏好升级硬规则、夜间对照新裁判、修订血缘清理与盯梢（均默认关）。详见 [CHANGELOG-7.1.md](../CHANGELOG-7.1.md)。
+- 范围：无数据库迁移；新增两个配置文件，登记表每项新增 `class` 字段。
+- 验证：host-adapter、guidance、status、scripts、v6 与控制台测试全部通过；控制台构建通过；去敏扫描通过。
+- 没有覆盖：人工体检的完整流程在发布时尚无足够的真实作答数据；默认关的各项只有回放或小样本对照；封印题与等价出处文件属于本机数据，不随仓库发布。
+
 ### 2026-12-19：7.0.1 控制台每页“引导”按钮
 
 - 产品版本：`7.0.1`（[VERSION](../VERSION) 与 [release-manifest.json](../config/release-manifest.json) 的 `product_version`，`build_id` 为 `ep701`）。基线：`main`（`5bde131`，`v7.0.0`）；发版前已 `fetch` 双仓，两仓都在 `5bde131`。

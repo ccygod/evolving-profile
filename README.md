@@ -2,7 +2,7 @@
 
 <div align="center">
 
-[![Version](https://img.shields.io/badge/version-7.0.1-0ea5e9?style=flat-square)](VERSION)
+[![Version](https://img.shields.io/badge/version-7.1.0-0ea5e9?style=flat-square)](VERSION)
 [![License: MIT](https://img.shields.io/badge/license-MIT-22c55e?style=flat-square)](LICENSE)
 [![PersonaMem-32K](https://img.shields.io/badge/PersonaMem--32K-94.6%25-10b981?style=flat-square)](benchmarks/README.md)
 [![LongMemEval-S](https://img.shields.io/badge/LongMemEval--S-91.7%25-06b6d4?style=flat-square)](benchmarks/README.md)
@@ -82,7 +82,7 @@ This release does not add features for their own sake; it builds the ruler first
 
 **Evidence boundary**: all numbers above come from the author's single-user machine and a self-built bank, with no third-party reproduction; a hit rate measures "the expected source appears in the returned candidates", not "the model answered correctly";
 the holdout and anchor groups are small, so the intervals are wide. The utility loop does not yet have enough samples to show memory making results better or worse. For the full account, migration notes and every switch default see
-**[CHANGELOG-7.0.md](CHANGELOG-7.0.md)**, the [7.0 architecture](docs/ARCHITECTURE-v7.md) and the [configuration reference](docs/CONFIG-REFERENCE.md).
+**[CHANGELOG-7.1.md](CHANGELOG-7.1.md)** (latest), [CHANGELOG-7.0.md](CHANGELOG-7.0.md), the [7.0 architecture](docs/ARCHITECTURE-v7.md) and the [configuration reference](docs/CONFIG-REFERENCE.md).
 
 > On the "164 ms Recall" figure above: that is retrieval-call time in the PersonaMem-32K benchmark environment. On the author's real read path (including MCP adaptation and result shaping)
 > the end-to-end p50 with 7.0 annotation on is about one third higher than before. The two numbers are measured differently; do not substitute one for the other.
@@ -261,7 +261,7 @@ Full per-host checklists: **[docs/AGENT-SETUP.md](docs/AGENT-SETUP.md)** · Day-
 
 - **Setup**: [Deployment Guide](docs/DEPLOYMENT.md) · [Host Setup](docs/HOST-SETUP.md) · [Claude Desktop & CLI](docs/host-integrations/CLAUDE-DESKTOP-CLI.md) · [Local Setup & Rollback](docs/LOCAL-SETUP.md)
 - **Agents**: [Agent Setup Prompts](docs/AGENT-SETUP.md) · [Agent Operating Guide](docs/AGENT-USAGE.md) · [Memory Capabilities](docs/MEMORY-CAPABILITIES.md)
-- **Engineering**: [CHANGELOG 7.0](CHANGELOG-7.0.md) · [Architecture v7](docs/ARCHITECTURE-v7.md) · [Configuration reference](docs/CONFIG-REFERENCE.md) · [Evaluation guide](docs/EVALUATION.md) · [Architecture v6](docs/ARCHITECTURE-v6.md) · [CHANGELOG 6.2](CHANGELOG-6.2.md) · [CHANGELOG 6.1](CHANGELOG-6.1.md) · [CHANGELOG 6.0](CHANGELOG-6.0.md) · [Deep Dive](docs/DEEP-DIVE.md)
+- **Engineering**: [CHANGELOG 7.1](CHANGELOG-7.1.md) · [CHANGELOG 7.0](CHANGELOG-7.0.md) · [Architecture v7](docs/ARCHITECTURE-v7.md) · [Configuration reference](docs/CONFIG-REFERENCE.md) · [Evaluation guide](docs/EVALUATION.md) · [Architecture v6](docs/ARCHITECTURE-v6.md) · [CHANGELOG 6.2](CHANGELOG-6.2.md) · [CHANGELOG 6.1](CHANGELOG-6.1.md) · [CHANGELOG 6.0](CHANGELOG-6.0.md) · [Deep Dive](docs/DEEP-DIVE.md)
 - **Governance**: [Contributing](CONTRIBUTING.md) · [Security Policy](SECURITY.md) · [Attribution Notice](NOTICE.md) · [MIT License](LICENSE)
 
 ---

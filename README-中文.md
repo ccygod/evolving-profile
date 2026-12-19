@@ -2,7 +2,7 @@
 
 <div align="center">
 
-[![Version](https://img.shields.io/badge/version-7.0.1-0ea5e9?style=flat-square)](VERSION)
+[![Version](https://img.shields.io/badge/version-7.1.0-0ea5e9?style=flat-square)](VERSION)
 [![License: MIT](https://img.shields.io/badge/license-MIT-22c55e?style=flat-square)](LICENSE)
 [![PersonaMem-32K](https://img.shields.io/badge/PersonaMem--32K-94.6%25-10b981?style=flat-square)](benchmarks/README.md)
 [![LongMemEval-S](https://img.shields.io/badge/LongMemEval--S-91.7%25-06b6d4?style=flat-square)](benchmarks/README.md)
@@ -82,7 +82,7 @@ https://github.com/user-attachments/assets/4cf22d95-1d7a-4c70-b912-2e69eb123347
 
 **证据边界**：以上数字全部来自作者本机单用户环境和自建题库，没有第三方复现；命中率衡量的是"期望出处是否出现在返回里"，不是"模型答对"；
 留出集与锚点样本量小，区间很宽。效用闭环目前没有足够样本，不能证明记忆让结果变好或变坏。完整说明、迁移注意与各开关默认值见
-**[CHANGELOG-7.0.md](CHANGELOG-7.0.md)**、[7.0 架构](docs/ARCHITECTURE-v7-中文.md)与[配置参考](docs/CONFIG-REFERENCE-中文.md)。
+**[CHANGELOG-7.1.md](CHANGELOG-7.1.md)**（最新）、[CHANGELOG-7.0.md](CHANGELOG-7.0.md)、[7.0 架构](docs/ARCHITECTURE-v7-中文.md)与[配置参考](docs/CONFIG-REFERENCE-中文.md)。
 
 > 关于上文的"164 ms 极速召回"：那是 PersonaMem-32K 评测环境里的检索调用耗时。在作者本机的真实读路径（含 MCP 适配与结果整理）上，
 > 7.0 开启标注后端到端延迟 p50 比之前高约三分之一，两个数字口径不同，不要互相替代。
@@ -261,7 +261,7 @@ node --env-file=.env console/bin/cli.js --hostname 127.0.0.1 --port 9999 --api-u
 
 - **安装与接入**：[完整部署指南](docs/DEPLOYMENT-中文.md) · [宿主配置指南](docs/HOST-SETUP-中文.md) · [Claude Desktop & CLI 专项](docs/host-integrations/CLAUDE-DESKTOP-CLI-中文.md) · [本地安装与回滚](docs/LOCAL-SETUP.md)
 - **智能体协同**：[Agent 一键配置指令](docs/AGENT-SETUP-中文.md) · [Agent 日常操作规范](docs/AGENT-USAGE-中文.md) · [记忆能力说明](docs/MEMORY-CAPABILITIES-中文.md)
-- **工程与演进**：[CHANGELOG 7.0](CHANGELOG-7.0.md) · [v7 架构文档](docs/ARCHITECTURE-v7-中文.md) · [配置参考](docs/CONFIG-REFERENCE-中文.md) · [评测说明](docs/EVALUATION-中文.md) · [v6 架构文档](docs/ARCHITECTURE-v6.md) · [CHANGELOG 6.2](CHANGELOG-6.2.md) · [CHANGELOG 6.1](CHANGELOG-6.1.md) · [CHANGELOG 6.0](CHANGELOG-6.0.md) · [中文技术详版](docs/DEEP-DIVE-中文.md)
+- **工程与演进**：[CHANGELOG 7.1](CHANGELOG-7.1.md) · [CHANGELOG 7.0](CHANGELOG-7.0.md) · [v7 架构文档](docs/ARCHITECTURE-v7-中文.md) · [配置参考](docs/CONFIG-REFERENCE-中文.md) · [评测说明](docs/EVALUATION-中文.md) · [v6 架构文档](docs/ARCHITECTURE-v6.md) · [CHANGELOG 6.2](CHANGELOG-6.2.md) · [CHANGELOG 6.1](CHANGELOG-6.1.md) · [CHANGELOG 6.0](CHANGELOG-6.0.md) · [中文技术详版](docs/DEEP-DIVE-中文.md)
 - **开源治理**：[贡献指南](CONTRIBUTING.md) · [安全策略](SECURITY.md) · [归属与致谢](NOTICE.md) · [MIT 协议](LICENSE)
 
 ---

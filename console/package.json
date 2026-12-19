@@ -1,6 +1,6 @@
 {
   "name": "@evolving-profile/console",
-  "version": "7.0.1",
+  "version": "7.1.0",
   "description": "Evolving Profile control center",
   "bin": {
     "evolving-profile-console": "./bin/cli.js"

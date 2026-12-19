@@ -1,8 +1,8 @@
 {
   "product": "Evolving Profile",
-  "product_version": "7.0.1",
+  "product_version": "7.1.0",
   "release_channel": "stable",
-  "build_id": "ep701",
+  "build_id": "ep710",
   "schema_versions": {
     "runtime_settings": "1",
     "backup_settings": "1",

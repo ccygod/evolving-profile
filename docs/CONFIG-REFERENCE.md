@@ -388,3 +388,24 @@ ep switch unset EP_FORWARD_INTENTS
 
 Counting convention: the number of registry entries is what `host-adapter/mechanism-registry.py list --json` returns; "has a retirement condition" means an expiry date (the 90-day re-verification of `model_workaround` entries), not a switch that turns it off.
 
+## 18. Switches added in 7.1
+
+| Switch | Where | Default | Effect |
+|---|---|---|---|
+| `EP_HUMAN_CHECKUP` | environment / switch file | on | Master switch of the human checkup queue; the queue never blocks an automatic flow |
+| triage rules, weekly caps, expiry days, `prompt.live_questions` | `config/human-checkup.json` | see file | Each rule can be turned off; live questions are off |
+| `flywheel.judge_checkup_schedule` | knowledge-plane config | off | Weekly judge checkup |
+| `flywheel.judge_checkup_gate` | knowledge-plane config | off | Pause new automatic revisions and re-test when the judge fails or the checkup is stale |
+| `EVOLVING_PROFILE_MECHANISM_FIRE_LOG` | environment | on | Mechanism fire log, record only |
+| `revisions.revision_lineage_cleanup` | knowledge-plane config | off | Clean up descendants when a revision is undone |
+| `revisions.revision_watch` | knowledge-plane config | `off` | Watch a revision after it takes effect; `shadow` records only |
+| `EP_EVAL_EQUIVALENTS` | environment | `auto` | Sidecar file of equivalent sources for the eval; `off` disables |
+| `EP_EVAL_SEALED_LIMIT` | environment | `12` | Maximum uses of one sealed batch |
+| `prohibition_tiers` | `guidance/preference_governance.json` | off | Prohibition tiers |
+| `promotion_independent_evidence` / `promotion_same_slot_check` / `one_off_marker_scan` | same file | off | Three promotion rules for preferences |
+| `EVOLVING_PROFILE_PACK_NEAR_DUP_FOLD_ENABLED` | environment / switch file | off | Fold near-duplicates when packing |
+| `EVOLVING_PROFILE_PACK_ITEM_QUOTA_ENABLED` | environment / switch file | off | Per-item length quota when packing |
+| `EVOLVING_PROFILE_HEDGED_FORMAT` | environment / switch file | `off` | Hedged injection format; accepts a host list |
+| `judge_scale_v2.enabled` / `sampling_split.enabled` | `config/utility.json` | off | Multi-dimension judge scale and split sampling for the nightly replay |
+
+See [CHANGELOG-7.1.md](../CHANGELOG-7.1.md).
