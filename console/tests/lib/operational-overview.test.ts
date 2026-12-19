@@ -134,6 +134,18 @@ describe("operational overview", () => {
     ], llm: { status: "observed", items: [] }, operations: { status: "observed", items: [] }, map: { status: "ready", checked_at: "2026-09-20T11:59:00Z" } });
     expect(view.incidents.some((issue) => issue.category === "backup" && issue.detail.includes("数据库导出失败"))).toBe(true);
     expect(view.incidents.find((issue) => issue.category === "backup")?.at).toBe("2026-09-19T15:00:00Z");
+    const issue = view.incidents.find((row) => row.category === "backup" && row.detail.includes("数据库导出失败"))!;
+    expect(issue.severity).toBe("warning");
+    expect(issue.title).toBe("备份曾失败，之后已成功");
+  });
+  it("keeps a failed backup critical while no later backup has succeeded", () => {
+    const stale = { ...runtime, backup: { ...runtime.backup, local: { ...runtime.backup.local, latestAt: "2026-09-19T03:25:00Z" } } };
+    const view = buildOperationalOverview({ now, runtime: stale, backupEvents: [
+      { at: "2026-09-19T15:00:00Z", status: "failed", code: "backup_exit_1", detail: "数据库导出失败" },
+    ], llm: { status: "observed", items: [] }, operations: { status: "observed", items: [] }, map: { status: "ready", checked_at: "2026-09-20T11:59:00Z" } });
+    const issue = view.incidents.find((row) => row.category === "backup" && row.detail.includes("数据库导出失败"))!;
+    expect(issue.severity).toBe("critical");
+    expect(issue.title).toBe("备份运行失败");
   });
 
   it("does not call a configured API key connected without a successful request", () => {

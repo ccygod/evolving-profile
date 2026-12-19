@@ -258,8 +258,15 @@ export function buildOperationalOverview(input: Input) {
   const pendingMemories = input.bankStats?.status === "observed" ? input.bankStats.pending_consolidation ?? null : null;
   const pipelineState: HealthState = failedMemories == null || pendingMemories == null ? "unknown" : failedMemories > 0 ? "critical" : pendingMemories > 0 ? "warning" : "healthy";
   const add = (incident: OperationalIncident) => incidents.push(incident);
+  // A failed run stays visible for a day, but once a later backup has succeeded (a newer local set or a
+  // later successful receipt) it is a recovered notice, not a fault that needs handling.
+  const backupRecoveredAt = Math.max(
+    Date.parse(runtime.backup?.local?.latestVerified ? runtime.backup.local.latestAt ?? "" : "") || 0,
+    ...input.backupEvents.filter((row) => ["ok", "completed", "success", "succeeded"].includes(row.status)).map((row) => Date.parse(row.at) || 0),
+  );
   for (const event of input.backupEvents.filter((row) => recent(row.at, now) && row.status === "failed")) {
-    add({ id: `backup:${event.at}:${event.code}`, category: "backup", severity: "critical", title: "备份运行失败", detail: event.detail.slice(0, 300), at: event.at, source: "本地备份回执", sourceId: event.code, action: "backup" });
+    const recovered = backupRecoveredAt > (Date.parse(event.at) || Infinity);
+    add({ id: `backup:${event.at}:${event.code}`, category: "backup", severity: recovered ? "warning" : "critical", title: recovered ? "备份曾失败，之后已成功" : "备份运行失败", detail: (recovered ? `${event.detail}；之后的备份已于 ${compactTime(new Date(backupRecoveredAt).toISOString())} 成功，无需处理` : event.detail).slice(0, 300), at: event.at, source: "本地备份回执", sourceId: event.code, action: "backup" });
   }
   const backup = runtime.backup;
   const backupAt = backup?.local?.latestAt ?? null;
