@@ -601,9 +601,26 @@ def _read_prompt(level):
         return fh.read()
 
 
+def release_before_call(conn, llm):
+    """Wrap llm so the connection holds no open transaction while the model is called.
+
+    A read leaves the connection "idle in transaction"; the database ends such a connection after its
+    idle-in-transaction timeout, and a model call on a long session takes longer than that. The write
+    that follows then failed, every hour, for exactly the sessions that matter most. Every write in
+    this module commits as it goes, so ending the transaction here only releases reads.
+    """
+    def call(system, user):
+        try:
+            conn.commit()
+        except Exception:  # noqa: BLE001 - a closed or fake connection must not block the model call
+            pass
+        return llm(system, user)
+    return call
+
+
 def run_session(conn, cfg, store, host, session_id, now, llm=None, hook=None):
     """llm(system, user) -> str 可注入（调度入口用来计词元）；hook(ctx) 在写出成功后调用（如意图抽取），异常不影响纪要。"""
-    llm = llm or (lambda s, u: call_llm(cfg, s, u))
+    llm = release_before_call(conn, llm or (lambda s, u: call_llm(cfg, s, u)))
     cur = conn.cursor()
     cur.execute(SQL_SESSION_TURNS, (host, session_id))
     turns = cur.fetchall()
@@ -759,9 +776,14 @@ def main(argv=None):
         finally:
             conn.close()
 
+    failed = 0
     for key, (status, val) in run_sessions(keys, work, workers=SESSION_WORKERS):
         print(key, val if status == "ok" else "ERROR " + val)
-    return 0
+        failed += status != "ok"
+    # A run in which sessions failed must not read as a clean success to the scheduler.
+    if failed:
+        print("summarize: %d of %d sessions failed" % (failed, len(keys)), file=sys.stderr)
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":

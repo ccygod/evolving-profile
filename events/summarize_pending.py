@@ -399,7 +399,7 @@ def make_runner(cfg, counter, now, hook_factory=None):
         conn = envelope.connect()
         try:
             llm = CountingLlm(lambda s, u: sm.call_llm(cfg, s, u), counter)
-            hook = hook_factory(conn, llm) if hook_factory else None
+            hook = hook_factory(conn, sm.release_before_call(conn, llm)) if hook_factory else None
             return sm.run_session(conn, cfg, sm.DbStore(conn), c["host"], c["session_id"], now, llm=llm, hook=hook)
         finally:
             conn.close()

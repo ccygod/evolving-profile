@@ -530,3 +530,44 @@ def test_concurrent_generate_git_commits_match_calls(tmp_path):
         res = list(ex.map(one, range(n)))
     assert all(r["action"] == "written" for r in res)
     assert int(git(tmp_path, "rev-list", "--count", "HEAD").strip()) == n
+
+
+class _Conn:
+    def __init__(self, fail=False):
+        self.events, self.fail = [], fail
+
+    def commit(self):
+        if self.fail:
+            raise RuntimeError("connection already closed")
+        self.events.append("commit")
+
+
+def test_read_transaction_is_released_before_every_model_call():
+    conn = _Conn()
+    llm = sm.release_before_call(conn, lambda s, u: conn.events.append("model") or "out")
+    assert llm("sys", "user") == "out" and llm("sys", "again") == "out"
+    assert conn.events == ["commit", "model", "commit", "model"]
+
+
+def test_a_dead_connection_does_not_block_the_model_call():
+    assert sm.release_before_call(_Conn(fail=True), lambda s, u: "out")("s", "u") == "out"
+
+
+def test_session_run_reports_failure_when_a_session_fails(monkeypatch, tmp_path, capsys):
+    import sys, types
+    monkeypatch.setattr(sm, "SUMMARY_ROOT", str(tmp_path))
+    monkeypatch.setattr(sm, "git_init", lambda root: None)
+    monkeypatch.setattr(sm, "llm_config", lambda *a, **k: {"model": "m", "base_url": "http://x", "api_key": "k"}, raising=False)
+    monkeypatch.setattr(sm, "dry_run_candidates", lambda *a, **k: [{"key": "host:ok"}, {"key": "host:bad"}])
+    fake = types.SimpleNamespace(connect=lambda: types.SimpleNamespace(close=lambda: None))
+    monkeypatch.setitem(sys.modules, "envelope", fake)
+
+    def run_session(conn, cfg, store, host, sid, now, **kw):
+        if sid == "bad":
+            raise RuntimeError("connection already closed")
+        return {"action": "written"}
+    monkeypatch.setattr(sm, "run_session", run_session)
+    monkeypatch.setattr(sm, "DbStore", lambda conn: None)
+    code = sm.main(["--level", "session", "--since", "2026-01-01"])
+    out = capsys.readouterr()
+    assert code == 1 and "ERROR" in out.out and "1 of 2 sessions failed" in out.err
