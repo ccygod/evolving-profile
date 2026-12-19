@@ -32,7 +32,7 @@ function MechanismTable({ rows }: { rows: Mechanism[] }) {
   const [open, setOpen] = useState<string | null>(null);
   const shown = filterMechanisms(rows, filter);
   return <div className="space-y-3">
-    <div className="flex flex-wrap gap-1.5" role="tablist" aria-label={tx("机制筛选", "Mechanism filters")}>
+    <div className="flex flex-wrap gap-1.5" data-guide="evolution-filters" role="tablist" aria-label={tx("机制筛选", "Mechanism filters")}>
       {filters(tx).map(({ key, label }) => <FilterChip key={key} testId={`mech-filter-${key}`} active={filter === key} onClick={() => setFilter(key)}>
         {label} <span className="tabular-nums opacity-75">{filterMechanisms(rows, key).length}</span></FilterChip>)}
     </div>
@@ -62,7 +62,7 @@ function MechanismTable({ rows }: { rows: Mechanism[] }) {
 
 function MechanismSection({ state }: { state: Ep7State }) {
   const tx = useTx();
-  return <Section id="registry" title={tx("机制登记表", "Mechanism registry")} hint={tx("EP 里“替模型做判断或限制它怎么做”的机制逐个登记补的是哪个模型短板（补偿类，换模型要做有无对照、到期未续验建议休眠）；给模型它不可能自己知道的东西的不变类长期保留。休眠建议只列清单，不会自动关闭。", "Every mechanism that judges for the model or constrains it records which model weakness it compensates for (compensating: A/B on model change, sunset if not re-verified). Invariants that give the model facts it cannot know stay. Sunset advice is a list only; nothing is switched off automatically.")}>
+  return <Section guide="evolution-registry" id="registry" title={tx("机制登记表", "Mechanism registry")} hint={tx("EP 里“替模型做判断或限制它怎么做”的机制逐个登记补的是哪个模型短板（补偿类，换模型要做有无对照、到期未续验建议休眠）；给模型它不可能自己知道的东西的不变类长期保留。休眠建议只列清单，不会自动关闭。", "Every mechanism that judges for the model or constrains it records which model weakness it compensates for (compensating: A/B on model change, sunset if not re-verified). Invariants that give the model facts it cannot know stay. Sunset advice is a list only; nothing is switched off automatically.")}>
     <Gate state={state}>{(data: Json) => <div className="space-y-4">
       <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-5">
         <Stat label={tx("登记机制", "Registered")} value={data.counts.total} />
@@ -78,7 +78,7 @@ function MechanismSection({ state }: { state: Ep7State }) {
 
 function TierSection({ state }: { state: Ep7State }) {
   const tx = useTx();
-  return <Section id="tiers" title={tx("各模型当前能力档与依据", "Model tiers and basis")} hint={tx("强模型多给原料、少下结论；弱模型保留更多引导。裁决以 EP 自己的对照为准，榜单只给新模型初始档。依据列是该档的来源（对照/手工/家族判断/榜单/默认）。", "Strong models get more raw material and fewer conclusions; weak models keep more guidance. EP's own A/B decides; leaderboards only seed new models. Basis shows where the tier came from (A/B, manual, family, leaderboard, default).")}>
+  return <Section guide="evolution-tiers" id="tiers" title={tx("各模型当前能力档与依据", "Model tiers and basis")} hint={tx("强模型多给原料、少下结论；弱模型保留更多引导。裁决以 EP 自己的对照为准，榜单只给新模型初始档。依据列是该档的来源（对照/手工/家族判断/榜单/默认）。", "Strong models get more raw material and fewer conclusions; weak models keep more guidance. EP's own A/B decides; leaderboards only seed new models. Basis shows where the tier came from (A/B, manual, family, leaderboard, default).")}>
     <Gate state={state}>{(data: Json) => <div className="space-y-5">
       <div className="overflow-x-auto"><table className={cn(TABLE_CLASS, "min-w-[720px]")} data-testid="tier-rules"><thead><tr><th>{tx("模型标识匹配", "Model match")}</th><th>{tx("档", "Tier")}</th><th>{tx("投递方式", "Delivery")}</th><th>{tx("来源层", "Layer")}</th><th>{tx("定档日", "Decided")}</th><th>{tx("依据", "Basis")}</th></tr></thead>
         <tbody>{(data.tier_rules as Json[]).map((row, index) => <tr key={`${row.match}-${index}`} className="align-top">
@@ -98,7 +98,7 @@ function TierSection({ state }: { state: Ep7State }) {
 function RuleLedgerSection() {
   const tx = useTx();
   const state = useEp7("kb-governance");
-  return <Section id="rules" title={tx("规则台账概况", "Rule ledger")} hint={tx("元认知文档里每条规则的类别（domain_invariant 不随模型变；model_workaround 换模型时成组对照）、有益/有害累计与回放核验。只显示规则编号。", "Category of each rule in the metacognition docs (domain_invariant stays; model_workaround is A/B-tested on model change), helpful / harmful counts and replay checks. Only rule ids are shown.")}>
+  return <Section guide="evolution-rules" id="rules" title={tx("规则台账概况", "Rule ledger")} hint={tx("元认知文档里每条规则的类别（domain_invariant 不随模型变；model_workaround 换模型时成组对照）、有益/有害累计与回放核验。只显示规则编号。", "Category of each rule in the metacognition docs (domain_invariant stays; model_workaround is A/B-tested on model change), helpful / harmful counts and replay checks. Only rule ids are shown.")}>
     <Gate state={state}>{(data: Json) => {
       const ledger = data.rule_ledger;
       if (!ledger) return <Empty>{tx("规则台账暂无数据", "No rule ledger data yet")}</Empty>;
@@ -119,7 +119,7 @@ function RuleLedgerSection() {
 function BudgetSection() {
   const tx = useTx();
   const state = useEp7("budget");
-  return <Section id="budget" title={tx("预算与离账用量", "Budget and off-ledger usage")} hint={tx("离账（不走统一预算闸门）的模型调用，按调用方汇总；新增的消耗方必须先登记子预算。", "Model calls that bypass the unified budget gate, grouped by caller. New consumers must register a sub-budget first.")}>
+  return <Section guide="evolution-budget" id="budget" title={tx("预算与离账用量", "Budget and off-ledger usage")} hint={tx("离账（不走统一预算闸门）的模型调用，按调用方汇总；新增的消耗方必须先登记子预算。", "Model calls that bypass the unified budget gate, grouped by caller. New consumers must register a sub-budget first.")}>
     <Gate state={state}>{(data: Json) => <div className="space-y-4">
       <div className="grid grid-cols-2 gap-3 xl:grid-cols-4">
         <Stat label={tx(`近 ${data.window_days} 天调用`, `Calls, last ${data.window_days} days`)} value={data.calls} hint={tx(`失败 ${formatCount(data.failed)}`, `${formatCount(data.failed)} failed`)} tone={data.failed ? "warn" : undefined} />
@@ -135,7 +135,7 @@ function BudgetSection() {
 function EpisodeSection() {
   const tx = useTx();
   const state = useEp7("episodes");
-  return <Section id="episodes" title={tx("纪要与交接卡", "Episodes and handoff cards")} hint={tx("情景纪要按层的篇数与长度；交接卡由会话现场生成，字数上限由配置决定。", "Episode summaries per level with counts and lengths; handoff cards are generated live per session, with a configured character limit.")}>
+  return <Section guide="evolution-episodes" id="episodes" title={tx("纪要与交接卡", "Episodes and handoff cards")} hint={tx("情景纪要按层的篇数与长度；交接卡由会话现场生成，字数上限由配置决定。", "Episode summaries per level with counts and lengths; handoff cards are generated live per session, with a configured character limit.")}>
     <Gate state={state}>{(data: Json) => <div className="space-y-4">
       <div className="grid grid-cols-2 gap-3 xl:grid-cols-4">
         {Object.entries(data.levels as Record<string, Json>).map(([level, row]) => <Stat key={level} label={tx(`${level} 层纪要`, `${level} episodes`)} value={row.docs} hint={tx(`字符 p50 ${formatCount(row.chars_p50)} · 最大 ${formatCount(row.chars_max)}`, `Chars p50 ${formatCount(row.chars_p50)} · max ${formatCount(row.chars_max)}`)} />)}

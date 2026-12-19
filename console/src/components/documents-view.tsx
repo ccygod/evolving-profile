@@ -1041,7 +1041,7 @@ export function DocumentsView() {
       {/* Page header: the bank-page title for the Documents tab, with the
           Export/Import Actions menu on the same row (right-aligned). */}
       <div className="mb-6 flex items-start justify-between gap-4">
-        <div>
+        <div data-guide="documents-header">
           <h1 className="text-3xl font-bold mb-2 text-foreground">{tBank("documents")}</h1>
           <p className="text-muted-foreground">{tBank("documentsDescription")}</p>
         </div>
@@ -1196,12 +1196,12 @@ export function DocumentsView() {
         </div>
       ) : documents.length > 0 || pendingRows.length > 0 ? (
         <>
-          <div className="mb-4 text-sm text-muted-foreground">
+          <div className="mb-4 text-sm text-muted-foreground" data-guide="documents-count">
             {t("totalDocuments", { total: displayTotal })}
           </div>
           {/* Documents Table */}
           <div className="w-full">
-            <div className="px-5 mb-4">
+            <div className="px-5 mb-4" data-guide="documents-search">
               <Input
                 type="text"
                 value={searchQuery}
@@ -1211,7 +1211,7 @@ export function DocumentsView() {
               />
             </div>
 
-            <div className="overflow-x-auto px-5 pb-5">
+            <div className="overflow-x-auto px-5 pb-5" data-guide="documents-table">
               <Table>
                 <TableHeader>
                   <TableRow>

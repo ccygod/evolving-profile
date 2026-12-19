@@ -7,8 +7,8 @@ import { GraduationCap, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
   GUIDE_SEEN_KEY,
-  GUIDE_STEP_KEYS,
   guideStepTargets,
+  guideSteps,
   placeGuideCard,
   type GuideRect,
   type GuideView,
@@ -44,20 +44,26 @@ export function PageGuideOverlay({ view, onClose }: { view: GuideView; onClose: 
   const [rect, setRect] = React.useState<GuideRect | null>(null);
   const [cardHeight, setCardHeight] = React.useState(240);
   const cardRef = React.useRef<HTMLDivElement>(null);
-  const step = GUIDE_STEP_KEYS[index];
-  const total = GUIDE_STEP_KEYS.length;
+  const steps = guideSteps(view);
+  const step = steps[Math.min(index, steps.length - 1)];
+  const total = steps.length;
   const isLast = index === total - 1;
+  const textKey = step.shared ? `shared.${step.key}` : `views.${view}.steps.${step.key}`;
 
   const measure = React.useCallback(() => {
-    const found = visibleRect(guideStepTargets(view, step));
+    const found = visibleRect(guideStepTargets(step));
     setRect(found ? clipToViewport(found.rect) : null);
-  }, [view, step]);
+  }, [step]);
 
   // Bring the step's element on screen first, then frame it.
   React.useEffect(() => {
-    const found = visibleRect(guideStepTargets(view, step));
-    if (found && (found.rect.top < 0 || found.rect.top > window.innerHeight * 0.7)) {
-      found.el.scrollIntoView({ block: found.rect.height > window.innerHeight * 0.6 ? "start" : "center" });
+    const found = visibleRect(guideStepTargets(step));
+    if (found) {
+      const { top, height } = found.rect;
+      const tall = height > window.innerHeight * 0.6;
+      // Below the sticky top bar and fully on screen is good enough; otherwise bring it there.
+      const comfortable = tall ? top >= 0 && top < window.innerHeight * 0.4 : top >= 64 && top + height <= window.innerHeight - 16;
+      if (!comfortable) found.el.scrollIntoView({ block: tall ? "start" : "center" });
     }
     measure();
     const timer = window.setTimeout(measure, 180);
@@ -68,7 +74,7 @@ export function PageGuideOverlay({ view, onClose }: { view: GuideView; onClose: 
       window.removeEventListener("resize", measure);
       window.removeEventListener("scroll", measure, true);
     };
-  }, [view, step, measure]);
+  }, [step, measure]);
 
   React.useEffect(() => {
     if (cardRef.current) setCardHeight(cardRef.current.offsetHeight);
@@ -137,7 +143,7 @@ export function PageGuideOverlay({ view, onClose }: { view: GuideView; onClose: 
             <div className="text-[11px] font-semibold uppercase tracking-wider text-sky-600 dark:text-sky-400">
               {t(`views.${view}.title`)} · {t("progress", { current: index + 1, total })}
             </div>
-            <h2 className="mt-1 text-base font-semibold leading-snug">{t(`views.${view}.${step}.title`)}</h2>
+            <h2 className="mt-1 text-base font-semibold leading-snug">{t(`${textKey}.title`)}</h2>
           </div>
           <button
             type="button"
@@ -149,11 +155,11 @@ export function PageGuideOverlay({ view, onClose }: { view: GuideView; onClose: 
             <X className="h-4 w-4" />
           </button>
         </div>
-        <p className="whitespace-pre-line text-sm leading-relaxed text-muted-foreground">{t(`views.${view}.${step}.body`)}</p>
+        <p className="whitespace-pre-line text-sm leading-relaxed text-muted-foreground">{t(`${textKey}.body`)}</p>
         <div className="mt-4 flex items-center justify-between gap-2">
           <div className="flex items-center gap-1.5" aria-hidden="true">
-            {GUIDE_STEP_KEYS.map((key, i) => (
-              <span key={key} className={`h-1.5 rounded-full transition-all ${i === index ? "w-5 bg-sky-500" : "w-1.5 bg-muted-foreground/30"}`} />
+            {steps.map((item, i) => (
+              <span key={item.key} className={`h-1.5 rounded-full transition-all ${i === index ? "w-5 bg-sky-500" : "w-1.5 bg-muted-foreground/30"}`} />
             ))}
           </div>
           <div className="flex items-center gap-2">

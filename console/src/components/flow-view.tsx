@@ -756,7 +756,7 @@ export function FlowView() {
             </div>
           </div>
         </div>
-        <div className="flex flex-wrap items-center justify-end gap-2">
+        <div data-guide="flow-filters" className="flex flex-wrap items-center justify-end gap-2">
           <label className="flex items-center gap-2 rounded-full border bg-background px-3 py-1.5 text-xs text-muted-foreground">
             <span>{flowText("promptSourceFilter")}</span>
             <select aria-label={flowText("promptSourceFilter")} value={promptSource} onChange={event=>{setCursor(0);setPromptSource(event.target.value);}} className="bg-transparent font-medium text-foreground outline-none">
@@ -789,8 +789,8 @@ export function FlowView() {
       </div>
 
       <div className="grid min-w-0 gap-4 lg:grid-cols-[240px_minmax(0,1fr)]">
-        <aside className="min-w-0 overflow-hidden rounded-2xl border bg-background shadow-sm">
-          <div className="border-b bg-muted/20 px-3 py-3">
+        <aside data-guide="flow-prompt-list" className="min-w-0 overflow-hidden rounded-2xl border bg-background shadow-sm">
+          <div data-guide="flow-prompt-search" className="border-b bg-muted/20 px-3 py-3">
             <div className="flex items-center justify-between text-xs font-medium text-muted-foreground">
               <span className="flex items-center gap-2">
                 {promptSource==='natural' ? (english ? copy.prompts : inlineUiText(copy.prompts)) : 'Prompt'}
@@ -873,7 +873,7 @@ export function FlowView() {
           </div>
         </aside>
 
-        <main className="min-w-0 rounded-2xl border bg-gradient-to-b from-slate-50/80 to-background p-2 shadow-sm sm:p-3 dark:from-slate-950/50">
+        <main data-guide="flow-journey" className="min-w-0 rounded-2xl border bg-gradient-to-b from-slate-50/80 to-background p-2 shadow-sm sm:p-3 dark:from-slate-950/50">
           <div>
             <div className="mb-5">
               {detailLoading && selected && !currentRow ? (

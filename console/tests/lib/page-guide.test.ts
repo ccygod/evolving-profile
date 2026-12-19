@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { locales } from "@/i18n/config";
-import { GUIDE_STEP_KEYS, GUIDE_VIEWS, guideStepTargets, guideViewFor, placeGuideCard } from "@/lib/page-guide";
+import { GUIDE_STEPS, GUIDE_VIEWS, guideStepTargets, guideSteps, guideViewFor, placeGuideCard } from "@/lib/page-guide";
 
 const ROOT = join(__dirname, "..", "..");
 const catalog = (locale: string) =>
@@ -32,8 +32,28 @@ describe("guideViewFor", () => {
   });
 });
 
+describe("guide steps", () => {
+  it("has a step table for every screen and nothing else", () => {
+    expect(Object.keys(GUIDE_STEPS).sort()).toEqual([...GUIDE_VIEWS].sort());
+  });
+  it("walks each memory-bank page panel by panel, opening on the page and closing on the top bar", () => {
+    for (const view of GUIDE_VIEWS) {
+      const steps = guideSteps(view);
+      expect(new Set(steps.map((s) => s.key)).size, view).toBe(steps.length);
+      if (view === "welcome" || view === "login") continue;
+      expect(steps[0].key).toBe("pageIntro");
+      expect(steps[0].anchors[0]).toMatch(/^nav-/);
+      expect(steps.at(-1)).toMatchObject({ key: "topBar", shared: true });
+      // at least four steps that point inside the page itself
+      const inside = steps.filter((s) => !s.shared && !s.key.startsWith("page"));
+      expect(inside.length, view).toBeGreaterThanOrEqual(4);
+      for (const s of inside) expect(s.anchors.at(-1), `${view}.${s.key}`).toBe("page-main");
+    }
+  });
+});
+
 describe("guide wording", () => {
-  it.each(locales)("%s explains every screen in four steps", (locale) => {
+  it.each(locales)("%s has a title and a body for every step of every screen", (locale) => {
     const guide = catalog(locale).pageGuide;
     for (const key of ["button", "buttonTitle", "prev", "next", "done", "close"]) expect(guide[key], key).toBeTruthy();
     expect(guide.progress).toContain("{current}");
@@ -41,9 +61,12 @@ describe("guide wording", () => {
     expect(Object.keys(guide.views).sort()).toEqual([...GUIDE_VIEWS].sort());
     for (const view of GUIDE_VIEWS) {
       expect(guide.views[view].title, `${view}.title`).toBeTruthy();
-      for (const step of GUIDE_STEP_KEYS) {
-        expect(guide.views[view][step].title, `${view}.${step}.title`).toBeTruthy();
-        expect(guide.views[view][step].body.length, `${view}.${step}.body`).toBeGreaterThan(8);
+      const own = guideSteps(view).filter((s) => !s.shared).map((s) => s.key);
+      expect(Object.keys(guide.views[view].steps).sort(), view).toEqual([...own].sort());
+      for (const step of guideSteps(view)) {
+        const text = step.shared ? guide.shared[step.key] : guide.views[view].steps[step.key];
+        expect(text?.title, `${view}.${step.key}.title`).toBeTruthy();
+        expect(text?.body?.length, `${view}.${step.key}.body`).toBeGreaterThan(8);
       }
     }
   });
@@ -56,26 +79,36 @@ describe("guide wording", () => {
 });
 
 describe("guide anchors", () => {
+  const sources = ["src/components", "src/app"].flatMap((dir) => {
+    const walk = (d: string): string[] =>
+      readdirSync(join(ROOT, d), { withFileTypes: true }).flatMap((e) =>
+        e.isDirectory() ? walk(join(d, e.name)) : e.name.endsWith(".tsx") ? [readFileSync(join(ROOT, d, e.name), "utf-8")] : [],
+      );
+    return walk(dir);
+  }).join("\n");
+  // An anchor may be written as a literal attribute, passed through a `guide` prop, or built for sidebar items.
+  const count = (name: string) =>
+    sources.split(`data-guide="${name}"`).length - 1 + (sources.split(`guide="${name}"`).length - 1 - (sources.split(`data-guide="${name}"`).length - 1)) +
+    (sources.split(`? undefined : "${name}"`).length - 1);
   it("every anchor a step points at exists in the source", () => {
-    const sources = ["src/components", "src/app"].flatMap((dir) => {
-      const walk = (d: string): string[] =>
-        readdirSync(join(ROOT, d), { withFileTypes: true }).flatMap((e) =>
-          e.isDirectory() ? walk(join(d, e.name)) : e.name.endsWith(".tsx") ? [readFileSync(join(ROOT, d, e.name), "utf-8")] : [],
-        );
-      return walk(dir);
-    }).join("\n");
     const names = new Set<string>();
-    for (const view of GUIDE_VIEWS)
-      for (const step of GUIDE_STEP_KEYS)
-        for (const selector of guideStepTargets(view, step)) names.add(selector.match(/data-guide="([^"]+)"/)![1]);
+    for (const view of GUIDE_VIEWS) for (const step of guideSteps(view)) for (const name of step.anchors) names.add(name);
     for (const name of names) {
-      const literal = sources.includes(`data-guide="${name}"`);
       const navItem = name.startsWith("nav-") && sources.includes("data-guide={`nav-${item.id}`}");
-      expect(literal || navItem, name).toBe(true);
+      expect(navItem || count(name) >= 1, name).toBe(true);
     }
   });
-  it("always falls back to something on the page", () => {
-    for (const view of GUIDE_VIEWS) for (const step of GUIDE_STEP_KEYS) expect(guideStepTargets(view, step).length).toBeGreaterThan(0);
+  it("a panel anchor is defined once, so a step highlights one place", () => {
+    for (const view of GUIDE_VIEWS) {
+      if (view === "welcome" || view === "login") continue;
+      for (const step of guideSteps(view)) {
+        if (step.shared || step.key.startsWith("page")) continue;
+        expect(count(step.anchors[0]), step.anchors[0]).toBe(1);
+      }
+    }
+  });
+  it("turns anchors into selectors, most specific first", () => {
+    expect(guideStepTargets({ key: "x", anchors: ["a-b", "page-main"] })).toEqual(['[data-guide="a-b"]', '[data-guide="page-main"]']);
   });
 });
 

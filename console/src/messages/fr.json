@@ -2340,252 +2340,468 @@
     "done": "Compris",
     "close": "Fermer le guide",
     "progress": "{current} / {total}",
+    "shared": {
+      "topBar": {
+        "title": "Barre supérieure : des outils disponibles partout",
+        "body": "Changez de banque de mémoire à gauche. Ajoutez un document pour importer du nouveau matériel, ou utilisez l'entrée de récupération pour ramener les conversations qui ont été manquées.\nÀ droite, changez le thème et la langue de l'interface. Cliquez de nouveau sur Guide quand vous voulez."
+      }
+    },
     "views": {
       "data": {
         "title": "Mémoire utilisateur",
-        "s1": {
-          "title": "Ce qu'EP a retenu",
-          "body": "Tout ce qu'EP a retenu de vos conversations avec vos assistants AI se trouve sur cette page. Commencez ici pour savoir ce qu'il sait réellement de vous."
-        },
-        "s2": {
-          "title": "Sections par catégorie",
-          "body": "Faits : informations objectives sur vous et vos projets.\nExpériences : ce qui s'est passé.\nEntités : personnes, projets et outils, et leurs liens.\nPréférences : la façon dont vous voulez que l'AI travaille.\nIl existe aussi des sections pour les chaînes de remplacement, les modèles mentaux et les résumés de scénarios. Utilisez ces onglets pour changer."
-        },
-        "s3": {
-          "title": "Chercher et corriger",
-          "body": "Recherchez et filtrez pour affiner, puis ouvrez un élément pour voir les mots d'origine dont il est issu. Modifiez ce qui est faux ; invalidez ce qui ne doit plus servir, et l'AI ne le recevra plus."
-        },
-        "s4": {
-          "title": "Deux choses à savoir",
-          "body": "Un enregistrement remplacé par une déclaration plus récente n'est pas supprimé : il est marqué comme remplacé, et l'historique reste disponible. Tout est stocké sur votre propre ordinateur."
+        "steps": {
+          "pageIntro": {
+            "title": "Ce qu'EP a retenu",
+            "body": "Tout ce qu'EP a retenu de vos conversations avec vos assistants AI se trouve sur cette page. Commencez ici pour savoir ce qu'il sait réellement de vous."
+          },
+          "pageOverview": {
+            "title": "Sections par catégorie",
+            "body": "Faits : informations objectives sur vous et vos projets.\nExpériences : ce qui s'est passé.\nEntités : personnes, projets et outils, et leurs liens.\nPréférences : la façon dont vous voulez que l'AI travaille.\nIl existe aussi des sections pour les chaînes de remplacement, les modèles mentaux et les résumés de scénarios. Utilisez ces onglets pour changer."
+          },
+          "factsPanel": {
+            "title": "Zone des faits",
+            "body": "Cette zone liste les faits qu'EP a enregistrés, c'est-à-dire des informations objectives sur vous et vos projets. La ligne du haut explique ce type de mémoire.\nEn dessous se trouvent les filtres, le sélecteur de vue et les souvenirs eux-mêmes."
+          },
+          "memoryCount": {
+            "title": "Nombre de souvenirs",
+            "body": "Ce nombre indique combien de souvenirs il y a. Une fois filtré, il indique combien correspondent. Si seule une partie est chargée, un lien « Charger plus » apparaît à côté ; cliquez dessus pour lire la suite."
+          },
+          "filters": {
+            "title": "Filtres de texte et d'étiquettes",
+            "body": "La zone de gauche filtre par texte : saisissez quelque chose et appuyez sur Entrée. Le filtre d'étiquettes à côté restreint par étiquettes. Utilisez-les pour raccourcir la liste avant de lire."
+          },
+          "viewSwitch": {
+            "title": "Quatre façons de voir",
+            "body": "Ces boutons affichent les mêmes souvenirs de différentes manières : « Constellation » est une carte, « Graphe » montre les liens entre les souvenirs, « Tableau » les liste un par un et « Chronologie » les range par date. Utilisez Tableau pour lire de près et Graphe pour trouver des liens."
+          },
+          "constellation": {
+            "title": "Carte en constellation",
+            "body": "La vue par défaut : chaque point est un souvenir, et les souvenirs proches se regroupent. Faites défiler pour zoomer, faites glisser pour déplacer, survolez pour voir les éléments liés et cliquez sur un point pour ouvrir ses détails."
+          },
+          "pageNotes": {
+            "title": "Deux choses à savoir",
+            "body": "Un enregistrement remplacé par une déclaration plus récente n'est pas supprimé : il est marqué comme remplacé, et l'historique reste disponible. Tout est stocké sur votre propre ordinateur."
+          }
         }
       },
       "agentMemory": {
         "title": "Mémoire agent",
-        "s1": {
-          "title": "L'expérience de travail de l'AI elle-même",
-          "body": "Cette page ne parle pas de vous. Elle consigne la façon dont l'AI a travaillé : où elle a échoué, comment le problème a été corrigé et si la correction a été vérifiée. Un autre assistant peut ainsi éviter le même piège."
-        },
-        "s2": {
-          "title": "Ce que contient la page",
-          "body": "Aperçu des processus, trajectoires brutes, événements d'échec, schémas de réparation, observations de capacités, stratégies de processus réutilisables, migration et revalidation. De haut en bas, elle suit une expérience depuis le moment où elle s'est produite jusqu'à celui où elle peut être réutilisée."
-        },
-        "s3": {
-          "title": "Comment l'utiliser",
-          "body": "Ouvrez un événement d'échec pour le suivre jusqu'à la réparation et aux preuves de vérification. Les éléments marqués comme candidats n'ont pas encore été vérifiés une seconde fois."
-        },
-        "s4": {
-          "title": "Bon à savoir",
-          "body": "Une AI qui dit « corrigé » ne vaut pas vérification. Seule une expérience appuyée par des preuves est promue en stratégie réutilisable."
+        "steps": {
+          "pageIntro": {
+            "title": "L'expérience de travail de l'AI elle-même",
+            "body": "Cette page ne parle pas de vous. Elle consigne la façon dont l'AI a travaillé : où elle a échoué, comment le problème a été corrigé et si la correction a été vérifiée. Un autre assistant peut ainsi éviter le même piège."
+          },
+          "pageOverview": {
+            "title": "Ce que contient la page",
+            "body": "Aperçu des processus, trajectoires brutes, événements d'échec, schémas de réparation, observations de capacités, stratégies de processus réutilisables, migration et revalidation. De haut en bas, elle suit une expérience depuis le moment où elle s'est produite jusqu'à celui où elle peut être réutilisée."
+          },
+          "stats": {
+            "title": "Compteurs de processus en un coup d'œil",
+            "body": "Ces cartes comptent l'expérience de processus de l'agent : enregistrements, épisodes d'échec, schémas de réparation, stratégies réutilisables et plus encore.\nLes « candidats » n'ont pas été vérifiés de façon indépendante ; les éléments de « revalidation » doivent être revérifiés."
+          },
+          "filters": {
+            "title": "Filtrer par type",
+            "body": "Ces boutons filtrent tout ce qui est en dessous par type d'enregistrement, de l'aperçu aux épisodes d'échec, aux schémas de réparation et à la migration et revalidation. Cliquez sur l'un pour n'afficher que ce type ; revenez à l'aperçu pour tout voir."
+          },
+          "viewSwitch": {
+            "title": "Quatre façons de regarder",
+            "body": "Les mêmes enregistrements peuvent s'afficher en constellation, en graphe, en tableau ou en chronologie. Cliquez sur un onglet pour changer ; le contenu est le même, seule la disposition change. Utilisez la chronologie pour parcourir par date, le graphe pour voir ce qui découle de quoi."
+          },
+          "canvas": {
+            "title": "Zone d'affichage des enregistrements",
+            "body": "Les enregistrements de processus sont dessinés ici dans la vue choisie, avec des couleurs qui marquent les différents types. Cliquez sur un nœud de la constellation ou du graphe, ou sur une ligne du tableau ou de la chronologie, pour ouvrir ses détails à droite."
+          },
+          "detail": {
+            "title": "Légende et détails",
+            "body": "Le haut indique ce que signifie chaque couleur et combien d'enregistrements il y a. Une fois un enregistrement sélectionné, le bas affiche son texte complet, sa chaîne de sources (cliquez pour remonter plus loin) et ses preuves de vérification. Sans preuve, il n'est pas vérifié."
+          },
+          "pageNotes": {
+            "title": "Bon à savoir",
+            "body": "Une AI qui dit « corrigé » ne vaut pas vérification. Seule une expérience appuyée par des preuves est promue en stratégie réutilisable."
+          }
         }
       },
       "knowledge": {
         "title": "Base de connaissances",
-        "s1": {
-          "title": "C'est ici que vivent les méthodes et les connaissances métier",
-          "body": "La mémoire utilisateur parle de vous en tant que personne. La base de connaissances contient des connaissances structurées : méthodes, documentation de domaine et règles de travail. Les deux sont stockées séparément."
-        },
-        "s2": {
-          "title": "Ce que contient la page",
-          "body": "Montages : quelles bases de connaissances sont connectées.\nLes plus consultées : ce que l'AI a cherché récemment.\nCherché mais introuvable : ce qui mérite d'être ajouté.\nVous y trouverez aussi des suggestions de révision, des contrôles d'état, des sauvegardes et le journal d'audit."
-        },
-        "s3": {
-          "title": "Pour commencer",
-          "body": "Si aucune base de connaissances n'est encore connectée, suivez les trois étapes affichées sur la page. Ensuite, l'AI la consulte avant de travailler et soumet des révisions lorsqu'elle apprend quelque chose de nouveau."
-        },
-        "s4": {
-          "title": "Aucune approbation de votre part",
-          "body": "Les révisions prennent effet automatiquement une fois les contrôles de sécurité passés. Vous n'avez pas à les approuver une à une ; si vous n'êtes pas d'accord, annulez une modification d'un clic dans « Réviser et annuler »."
+        "steps": {
+          "pageIntro": {
+            "title": "C'est ici que vivent les méthodes et les connaissances métier",
+            "body": "La mémoire utilisateur parle de vous en tant que personne. La base de connaissances contient des connaissances structurées : méthodes, documentation de domaine et règles de travail. Les deux sont stockées séparément."
+          },
+          "pageOverview": {
+            "title": "Ce que contient la page",
+            "body": "Montages : quelles bases de connaissances sont connectées.\nLes plus consultées : ce que l'AI a cherché récemment.\nCherché mais introuvable : ce qui mérite d'être ajouté.\nVous y trouverez aussi des suggestions de révision, des contrôles d'état, des sauvegardes et le journal d'audit."
+          },
+          "header": {
+            "title": "En-tête et points de montage",
+            "body": "Une courte note sur ce qu'est la base de connaissances. La rangée d'étiquettes en dessous liste les bibliothèques connectées (points de montage), et le voyant indique si chacune fonctionne. Cliquez sur une étiquette pour parcourir ses documents ; « 刷新 » (actualiser) recharge l'état."
+          },
+          "sections": {
+            "title": "Navigation par sections",
+            "body": "La base de connaissances est divisée en sections telles que aperçu, parcourir, graphe, recherche, documents populaires, réviser et annuler, santé, index et paramètres. Cliquez sur un onglet pour changer ; l'onglet actif est mis en évidence. Vous pouvez rester sur l'aperçu au début."
+          },
+          "libraryGuide": {
+            "title": "La bibliothèque en trois étapes",
+            "body": "Une image du flux : les bibliothèques à gauche, la fréquence à laquelle l'AI consulte au milieu, et à droite les nouvelles connaissances que l'AI soumet. Les soumissions qui passent le contrôle de sécurité prennent effet automatiquement ; vous n'annulez que ce qui ne vous plaît pas. Cliquez sur les chiffres ou les boutons pour explorer le détail."
+          },
+          "lights": {
+            "title": "Voyants d'état",
+            "body": "Quelques voyants indiquent si la base de connaissances est utilisable : vert signifie que tout va bien, orange que l'index est en retard, rouge qu'elle ne peut pas être ouverte. Cliquez sur un voyant pour accéder à la section qui en explique la raison."
+          },
+          "numbers": {
+            "title": "Chiffres de contrôle de la bibliothèque",
+            "body": "Ces cartes sont des chiffres de contrôle comme le nombre de documents, les changements de la semaine, les soumissions retenues et les liens cassés (liens vers des documents qui n'existent pas). Elles sont grises ou vertes quand tout va bien et passent au jaune ou au rouge en cas de problème. Cliquez sur une carte pour le détail."
+          },
+          "zeroHit": {
+            "title": "Recherches sans résultat",
+            "body": "Liste les questions récentes que l'AI a cherchées sans rien trouver, ce qui signale des lacunes dans la base de connaissances. Cliquez sur l'une pour aller à la page de recherche. S'il n'y en a aucune, c'est indiqué."
+          },
+          "pageNotes": {
+            "title": "Aucune approbation de votre part",
+            "body": "Les révisions prennent effet automatiquement une fois les contrôles de sécurité passés. Vous n'avez pas à les approuver une à une ; si vous n'êtes pas d'accord, annulez une modification d'un clic dans « Réviser et annuler »."
+          }
         }
       },
       "recall": {
         "title": "Analyseur de rappel",
-        "s1": {
-          "title": "Essayez un rappel vous-même",
-          "body": "Saisissez une phrase et voyez quels souvenirs EP trouve pour elle. Utilisez cette page pour vérifier si quelque chose peut réellement être retrouvé."
-        },
-        "s2": {
-          "title": "Ce que contient la page",
-          "body": "En haut, la zone de requête et une description du chemin de rappel actuel ; en dessous, les candidats trouvés, la voie de récupération dont chacun provient et son score."
-        },
-        "s3": {
-          "title": "Comment l'utiliser",
-          "body": "Posez votre question avec les phrases courtes que vous employez d'habitude. Regardez où se classe le bon élément. S'il manque, reformulez et comparez les deux résultats."
-        },
-        "s4": {
-          "title": "Bon à savoir",
-          "body": "C'est un outil de débogage et il affiche des candidats. Dans une vraie conversation, c'est l'AI qui décide lesquels utiliser : un candidat n'est donc pas la même chose qu'un élément utilisé."
+        "steps": {
+          "pageIntro": {
+            "title": "Essayez un rappel vous-même",
+            "body": "Saisissez une phrase et voyez quels souvenirs EP trouve pour elle. Utilisez cette page pour vérifier si quelque chose peut réellement être retrouvé."
+          },
+          "pageOverview": {
+            "title": "Ce que contient la page",
+            "body": "En haut, la zone de requête et une description du chemin de rappel actuel ; en dessous, les candidats trouvés, la voie de récupération dont chacun provient et son score."
+          },
+          "paths": {
+            "title": "Comment fonctionne la récupération",
+            "body": "Quatre petites cartes expliquent comment EP cherche des souvenirs : rappel ciblé, recherche plus large, lecture des préférences, et consultation de scénarios avec vérification des sources. La dernière ligne précise que cette page ne sert qu'à déboguer le rappel direct ; les vraies conversations s'affichent sur la page Flux."
+          },
+          "query": {
+            "title": "Zone de requête et bouton Recall",
+            "body": "Saisissez ce que vous voulez trouver dans une phrase de tous les jours, puis appuyez sur Entrée ou cliquez sur « Recall ». EP trouve des souvenirs candidats et les affiche en dessous."
+          },
+          "filters": {
+            "title": "Paramètres de recherche",
+            "body": "Cette rangée contrôle le déroulement de la recherche : choisissez les types de mémoire à chercher, un niveau de budget (bas, moyen, élevé), une limite de taille du texte candidat et une plage de temps facultative, et cochez si vous voulez inclure les segments sources et les relations entre entités. En cas de doute, gardez les valeurs par défaut."
+          },
+          "tags": {
+            "title": "Filtre d'étiquettes",
+            "body": "Si vos souvenirs portent des étiquettes, saisissez-les à gauche, séparées par des virgules, et choisissez à droite le mode de correspondance, par exemple n'importe laquelle, toutes ou exacte. Laissez vide pour chercher sans limite d'étiquettes."
+          },
+          "pageNotes": {
+            "title": "Bon à savoir",
+            "body": "C'est un outil de débogage et il affiche des candidats. Dans une vraie conversation, c'est l'AI qui décide lesquels utiliser : un candidat n'est donc pas la même chose qu'un élément utilisé."
+          }
         }
       },
       "documents": {
         "title": "Documents",
-        "s1": {
-          "title": "Les documents sont la source des souvenirs",
-          "body": "Chaque conversation et chaque fichier importé est stocké sous forme de document. Les souvenirs sont extraits de ces documents."
-        },
-        "s2": {
-          "title": "Ce que contient la page",
-          "body": "La liste des documents, avec recherche et filtres par tag. Ouvrez un document pour voir le texte d'origine et les segments en lesquels il a été découpé."
-        },
-        "s3": {
-          "title": "Comment l'utiliser",
-          "body": "Pour vérifier qu'un souvenir est exact, revenez ici et lisez les mots d'origine. Pour ajouter du contenu, utilisez la fonction d'ajout de la barre du haut."
-        },
-        "s4": {
-          "title": "Bon à savoir",
-          "body": "Les documents sont la preuve derrière chaque souvenir. Réfléchissez avant d'en supprimer un : les souvenirs qui en ont été extraits perdent leur source."
+        "steps": {
+          "pageIntro": {
+            "title": "Les documents sont la source des souvenirs",
+            "body": "Chaque conversation et chaque fichier importé est stocké sous forme de document. Les souvenirs sont extraits de ces documents."
+          },
+          "pageOverview": {
+            "title": "Ce que contient la page",
+            "body": "La liste des documents, avec recherche et filtres par tag. Ouvrez un document pour voir le texte d'origine et les segments en lesquels il a été découpé."
+          },
+          "header": {
+            "title": "En-tête des documents",
+            "body": "Cette page gère tous les documents, la source d'origine de vos souvenirs. Chaque conversation ou élément importé est stocké comme un document. Les sections suivantes travaillent toutes sur cette liste."
+          },
+          "count": {
+            "title": "Total des documents",
+            "body": "Ce nombre indique combien de documents il y a. Les fichiers qui viennent d'être téléversés et qui sont encore en cours de traitement apparaissent en haut de la liste avec un statut en cours ou échoué."
+          },
+          "search": {
+            "title": "Rechercher des documents",
+            "body": "Saisissez un ID de document dans cette zone et appuyez sur Entrée pour chercher. Utilisez-la pour aller directement à un élément précis."
+          },
+          "table": {
+            "title": "Liste des documents",
+            "body": "Chaque ligne est un document, avec son ID, ses dates de création et de mise à jour, ses étiquettes, ses métadonnées, sa taille et le nombre de souvenirs qui en proviennent. Cliquez sur une ligne pour l'ouvrir et lire le texte d'origine et les segments. Venez ici pour vérifier si un souvenir est exact."
+          },
+          "pageNotes": {
+            "title": "Bon à savoir",
+            "body": "Les documents sont la preuve derrière chaque souvenir. Réfléchissez avant d'en supprimer un : les souvenirs qui en ont été extraits perdent leur source."
+          }
         }
       },
       "flow": {
         "title": "Flux",
-        "s1": {
-          "title": "Voir ce qu'EP a fait à chaque tour",
-          "body": "Depuis l'envoi de votre message, en passant par le rappel, jusqu'à ce qui a été fourni à l'AI et à sa réponse, chaque étape laisse une trace. Utilisez cette page pour voir ce que l'AI a réellement reçu lors d'un tour."
-        },
-        "s2": {
-          "title": "Deux sections",
-          "body": "Flux : une carte d'ensemble et un enregistrement détaillé de chaque tour.\nMoteur de qualité : observations sur la qualité de l'écriture, du rappel et de la livraison.\nPassez de l'une à l'autre ici."
-        },
-        "s3": {
-          "title": "Comment l'utiliser",
-          "body": "Chaque nœud de la carte d'ensemble peut être ouvert pour voir ses données. Choisissez un tour en dessous pour voir ce qui a été fourni lors de ce tour et ce que l'AI a réellement lu."
-        },
-        "s4": {
-          "title": "Bon à savoir",
-          "body": "Cette page est en lecture seule et ne modifie rien. Un candidat n'est pas la même chose qu'un élément fourni, et un élément renvoyé n'est pas la même chose qu'un élément utilisé par l'AI. Fiez-vous aux libellés de la page."
+        "steps": {
+          "pageIntro": {
+            "title": "Voir ce qu'EP a fait à chaque tour",
+            "body": "Depuis l'envoi de votre message, en passant par le rappel, jusqu'à ce qui a été fourni à l'AI et à sa réponse, chaque étape laisse une trace. Utilisez cette page pour voir ce que l'AI a réellement reçu lors d'un tour."
+          },
+          "pageOverview": {
+            "title": "Deux sections",
+            "body": "Flux : une carte d'ensemble et un enregistrement détaillé de chaque tour.\nMoteur de qualité : observations sur la qualité de l'écriture, du rappel et de la livraison.\nPassez de l'une à l'autre ici."
+          },
+          "chainMap": {
+            "title": "Carte de la chaîne de mécanismes",
+            "body": "Cette carte déroule tout le parcours d'un souvenir sous forme de rangée de nœuds, avec un badge d'état en bas de chacun. Cliquez sur un nœud pour accéder à sa page et voir les données. La carte elle-même est en lecture seule."
+          },
+          "filters": {
+            "title": "Filtrer par source et par hôte",
+            "body": "« Prompt 来源 » (source du Prompt) n'affiche par défaut que les Prompt saisis par une personne ; choisissez l'option de toutes les sources pour inclure les sous-agents et les tâches automatiques. « 宿主 » (hôte) est l'application d'AI que vous utilisez, ce qui permet de n'en voir qu'une. Le nombre à droite indique combien de lignes sont listées."
+          },
+          "promptSearch": {
+            "title": "Recherche et actualisation",
+            "body": "Saisissez quelques mots pour chercher parmi les Prompt que vous avez envoyés. Le petit bouton d'actualisation à côté du titre recharge les derniers enregistrements. Les boutons de pagination sont en bas de la liste."
+          },
+          "promptList": {
+            "title": "Liste par tour",
+            "body": "Les Prompt sont listés ici par ordre chronologique, chacun avec de petites étiquettes indiquant si des préférences ont été fournies et si l'historique a été cherché. Cliquez sur l'un pour que la droite affiche la trace détaillée de ce tour."
+          },
+          "journey": {
+            "title": "Trace du tour sélectionné",
+            "body": "Une fois un tour choisi, cette zone dessine chaque étape traversée : entrée, routage de la mémoire, chaque voie de récupération, assemblage du contexte et réponse. Cliquez sur un nœud pour voir ce que cette étape a renvoyé pendant ce tour.\nAvant d'en choisir un, vous verrez une indication vide."
+          },
+          "pageNotes": {
+            "title": "Bon à savoir",
+            "body": "Cette page est en lecture seule et ne modifie rien. Un candidat n'est pas la même chose qu'un élément fourni, et un élément renvoyé n'est pas la même chose qu'un élément utilisé par l'AI. Fiez-vous aux libellés de la page."
+          }
         }
       },
       "evaluation": {
         "title": "Évaluation",
-        "s1": {
-          "title": "L'examen qu'EP se fait passer",
-          "body": "Après chaque modification, EP repasse le même ensemble de questions. Ce sont les résultats affichés ici qui disent si une modification était bonne."
-        },
-        "s2": {
-          "title": "Ce que contient la page",
-          "body": "La dernière exécution complète, la tendance de chaque groupe de questions, les comparaisons avec l'exécution précédente et avec la référence, les questions d'ancrage échouées et la progression vers le seuil d'échantillons de chaque fonctionnalité."
-        },
-        "s3": {
-          "title": "Comment la lire",
-          "body": "Regardez la tendance plutôt qu'une seule exécution. Les questions d'ancrage doivent toutes être réussies. Le panneau du seuil d'échantillons indique combien de données supplémentaires chaque fonctionnalité demande avant de pouvoir être activée."
-        },
-        "s4": {
-          "title": "Bon à savoir",
-          "body": "Les questions pièges et les questions hors banque vérifient que le système n'invente rien : ce sont donc des indicateurs inversés. Les exécutions qui n'ont couvert que quelques questions sont masquées par défaut."
+        "steps": {
+          "pageIntro": {
+            "title": "L'examen qu'EP se fait passer",
+            "body": "Après chaque modification, EP repasse le même ensemble de questions. Ce sont les résultats affichés ici qui disent si une modification était bonne."
+          },
+          "pageOverview": {
+            "title": "Ce que contient la page",
+            "body": "La dernière exécution complète, la tendance de chaque groupe de questions, les comparaisons avec l'exécution précédente et avec la référence, les questions d'ancrage échouées et la progression vers le seuil d'échantillons de chaque fonctionnalité."
+          },
+          "latestRun": {
+            "title": "Dernière exécution complète",
+            "body": "Les quatre cartes du haut montrent la dernière exécution complète, son taux de réussite global, le résultat net par rapport à une référence naïve (l'approche la plus simple possible) et combien de cas d'ancrage ont échoué.\nLes ancres sont des cas clés à réussir absolument, donc une carte rouge mérite attention."
+          },
+          "trend": {
+            "title": "Tendance du taux de réussite par groupe",
+            "body": "Le graphique en courbes trace les taux de réussite globaux et par groupe dans l'ordre des exécutions. Survolez un point pour voir quand cette exécution a eu lieu.\nCochez « Inclure les petites exécutions » en haut à droite pour ajouter les tests rapides qui n'ont utilisé que quelques cas."
+          },
+          "compare": {
+            "title": "Comparaison avec l'exécution précédente",
+            "body": "Ce tableau liste pour chaque groupe le nombre de cas réussis, le taux de réussite, la plage de confiance et s'il a augmenté ou baissé depuis l'exécution précédente.\nLes groupes pièges et hors banque testent si EP refuse à bon escient, donc lisez leur taux de réussite à l'envers."
+          },
+          "anchors": {
+            "title": "Cas d'ancrage échoués",
+            "body": "Seuls les ids des cas sont affichés, jamais le texte de la question. Les derniers échecs viennent en premier, et les barres en dessous comptent combien de fois chaque cas a échoué au fil du temps.\nSi tout passe, vous verrez une courte note de confirmation."
+          },
+          "turnTraces": {
+            "title": "Reçus de tour",
+            "body": "Chaque fois qu'EP injecte de la mémoire ou qu'une AI appelle un outil, un reçu est enregistré. Ce bloc les additionne par hôte, modèle et action de récupération, avec les dernières entrées en dessous.\nSeuls les préfixes d'id de reçu apparaissent, jamais le contenu des conversations."
+          },
+          "utility": {
+            "title": "Tableau d'utilité",
+            "body": "Il montre si la mémoire a vraiment aidé : le taux de victoire net de chaque hôte par rapport à l'absence de mémoire, la part de cas utiles, neutres et nuisibles, et les éléments les plus nuisibles.\nAvec trop peu d'échantillons, seule la taille de l'échantillon est affichée."
+          },
+          "sampleGates": {
+            "title": "Progression des seuils d'échantillons",
+            "body": "Certaines fonctionnalités n'ont de sens qu'avec assez d'échantillons. Chaque seuil a une barre de progression, un statut (« Atteint », « Collecte en cours », « Bloqué », « Comptage seul ») et une date estimée.\nUne fois atteint, le système s'en charge ; vous n'avez qu'à annuler si vous n'en voulez pas."
+          },
+          "pageNotes": {
+            "title": "Bon à savoir",
+            "body": "Les questions pièges et les questions hors banque vérifient que le système n'invente rien : ce sont donc des indicateurs inversés. Les exécutions qui n'ont couvert que quelques questions sont masquées par défaut."
+          }
         }
       },
       "evolution": {
         "title": "Évolution et contraintes",
-        "s1": {
-          "title": "Tout mécanisme qui décide à la place du modèle est enregistré ici",
-          "body": "Filtres, classement, barrières, règles de prompt : tout ce qui décide à la place du modèle ou le restreint doit être enregistré ici, avec la faiblesse du modèle qu'il compense."
-        },
-        "s2": {
-          "title": "Ce que contient la page",
-          "body": "Le registre des mécanismes, filtrable par catégorie : faiblesse du modèle, invariant de sécurité, limite de ressources, contrat de données, fonctionnalité produit. Il liste aussi les mécanismes sur le point d'expirer ou dont la mise en sommeil est suggérée."
-        },
-        "s3": {
-          "title": "Comment l'utiliser",
-          "body": "Filtrez par catégorie et consultez la dernière revalidation de chaque mécanisme et ses preuves. Après un passage à un modèle plus puissant, revenez voir quels mécanismes sont désormais suggérés pour la mise en sommeil."
-        },
-        "s4": {
-          "title": "Bon à savoir",
-          "body": "Une suggestion de mise en sommeil n'est qu'une liste ; rien n'est désactivé automatiquement. Les invariants de sécurité sont conservés sur le long terme."
+        "steps": {
+          "pageIntro": {
+            "title": "Tout mécanisme qui décide à la place du modèle est enregistré ici",
+            "body": "Filtres, classement, barrières, règles de prompt : tout ce qui décide à la place du modèle ou le restreint doit être enregistré ici, avec la faiblesse du modèle qu'il compense."
+          },
+          "pageOverview": {
+            "title": "Ce que contient la page",
+            "body": "Le registre des mécanismes, filtrable par catégorie : faiblesse du modèle, invariant de sécurité, limite de ressources, contrat de données, fonctionnalité produit. Il liste aussi les mécanismes sur le point d'expirer ou dont la mise en sommeil est suggérée."
+          },
+          "registry": {
+            "title": "Registre des mécanismes",
+            "body": "Chaque ligne est un mécanisme qui juge à la place du modèle ou le limite, avec la faiblesse du modèle qu'il couvre. Les cartes du haut comptent le total, les compensatoires, les invariants, les expirés et les conseils de retrait.\nCliquez sur une ligne pour voir ce qu'elle fait et sur quoi repose sa dernière vérification."
+          },
+          "filters": {
+            "title": "Filtrer par catégorie",
+            "body": "Ces boutons restreignent le tableau. « Compensatoires » regroupe les contournements pour le modèle qui disparaissent à mesure que les modèles progressent, « Invariants » regroupe ceux de longue durée comme les règles de sécurité, et il existe des filtres pour les éléments qui expirent et ceux dont le retrait est conseillé.\nLe nombre sur chaque bouton indique combien de mécanismes il contient."
+          },
+          "tiers": {
+            "title": "Niveaux de modèles",
+            "body": "EP classe les modèles d'AI en trois niveaux, fort, moyen et faible : les modèles forts reçoivent plus de matière brute et moins de conclusions, les faibles gardent plus de consignes. Le tableau montre le niveau de chaque modèle et pourquoi.\nEn dessous figurent les modèles vus récemment."
+          },
+          "rules": {
+            "title": "Registre des règles",
+            "body": "Les documents de métacognition de la base de connaissances contiennent beaucoup de règles. Ce bloc les compte par catégorie et montre les candidates au retrait, des règles dont la relecture montre qu'elles ne sont plus nécessaires.\nLes règles nuisibles sont listées par id avec leurs nombres d'utiles et de nuisibles ; le texte des règles n'est jamais affiché."
+          },
+          "budget": {
+            "title": "Budget et usage hors registre",
+            "body": "Certains appels de modèle contournent la porte de budget unifiée, ce qu'on appelle hors registre. Ce bloc additionne les appels récents, les échecs et l'usage de Token par appelant.\nTout nouvel appelant qui dépense doit d'abord enregistrer un sous-budget."
+          },
+          "episodes": {
+            "title": "Épisodes et fiches de relais",
+            "body": "Les épisodes sont des résumés de sessions passées ; ce bloc les compte par niveau avec leurs longueurs. L'encadré gris explique les colonnes d'une fiche de relais, qui est générée à la volée et non archivée.\nAu-delà de la limite de longueur, les colonnes les moins importantes sont coupées en premier."
+          },
+          "pageNotes": {
+            "title": "Bon à savoir",
+            "body": "Une suggestion de mise en sommeil n'est qu'une liste ; rien n'est désactivé automatiquement. Les invariants de sécurité sont conservés sur le long terme."
+          }
         }
       },
       "switches": {
         "title": "Commutateurs et mécanismes",
-        "s1": {
-          "title": "Chaque fonctionnalité est-elle activée ou désactivée",
-          "body": "Cette page liste tous les commutateurs de fonctionnalités : leur valeur actuelle, qui l'a définie, comment la modifier et comment revenir en arrière."
-        },
-        "s2": {
-          "title": "Ce que contient la page",
-          "body": "Une ligne par commutateur : le mécanisme auquel il appartient, son nom, sa valeur actuelle, l'origine de cette valeur (variable d'environnement, fichier de configuration ou valeur par défaut), la façon dont elle prend effet et la manière de revenir en arrière."
-        },
-        "s3": {
-          "title": "Comment l'utiliser",
-          "body": "Recherchez par mécanisme ou par nom de commutateur. Pour activer une fonctionnalité, cliquez sur le bouton de copie de la commande d'activation et exécutez la commande dans un terminal. Chaque commutateur est accompagné d'une commande de retour en arrière."
-        },
-        "s4": {
-          "title": "Bon à savoir",
-          "body": "Cette page est en lecture seule et ne modifie pas directement les commutateurs. Un commutateur marqué comme sans effet n'est lu par aucun code pour l'instant : le modifier ne change rien."
+        "steps": {
+          "pageIntro": {
+            "title": "Chaque fonctionnalité est-elle activée ou désactivée",
+            "body": "Cette page liste tous les commutateurs de fonctionnalités : leur valeur actuelle, qui l'a définie, comment la modifier et comment revenir en arrière."
+          },
+          "pageOverview": {
+            "title": "Ce que contient la page",
+            "body": "Une ligne par commutateur : le mécanisme auquel il appartient, son nom, sa valeur actuelle, l'origine de cette valeur (variable d'environnement, fichier de configuration ou valeur par défaut), la façon dont elle prend effet et la manière de revenir en arrière."
+          },
+          "overview": {
+            "title": "Aperçu des commutateurs",
+            "body": "Ces cartes comptent combien de commutateurs sont enregistrés, combien de chaque sorte, combien ont été définis explicitement et combien sont « Sans effet ».\n« Sans effet » signifie qu'aucun code ne lit encore ce commutateur, donc le modifier ne change rien."
+          },
+          "gates": {
+            "title": "Progression des seuils de données",
+            "body": "Certains mécanismes n'ont de sens qu'avec assez d'échantillons et sont désactivés par défaut. Chacun a une barre de progression qui montre sa distance au seuil.\nL'activer n'est suggéré qu'une fois le seuil atteint ; une note indiquant l'absence de fichier de données signifie qu'il n'existe pas encore d'échantillons."
+          },
+          "filters": {
+            "title": "Filtres des commutateurs",
+            "body": "Ces boutons filtrent le tableau des commutateurs ci-dessous, par exemple « Défini explicitement », « Compensatoire » ou « Sans effet », ou selon l'endroit où le réglage se trouve (variable d'environnement, fichier de configuration, constante de code).\nLe nombre sur chaque bouton indique combien de commutateurs il contient."
+          },
+          "search": {
+            "title": "Zone de recherche",
+            "body": "Saisissez ici une partie du nom d'un mécanisme ou d'un commutateur et le tableau ne garde aussitôt que les lignes correspondantes.\nElle fonctionne avec le bouton de filtre sélectionné."
+          },
+          "table": {
+            "title": "Tableau de tous les commutateurs",
+            "body": "Chaque ligne est le commutateur d'un mécanisme : valeur actuelle, valeur par défaut, manière dont il prend effet et manière de revenir en arrière. Cliquez sur une ligne pour voir ce qu'elle fait et les commandes d'activation et de retour arrière.\nPour activer quelque chose, cliquez sur « Copier la commande d'activation » en fin de ligne et collez-la dans un terminal ; cette page ne modifie rien elle-même."
+          },
+          "pageNotes": {
+            "title": "Bon à savoir",
+            "body": "Cette page est en lecture seule et ne modifie pas directement les commutateurs. Un commutateur marqué comme sans effet n'est lu par aucun code pour l'instant : le modifier ne change rien."
+          }
         }
       },
       "toolUsage": {
         "title": "Utilisation des outils",
-        "s1": {
-          "title": "Comment l'AI appelle les outils d'EP",
-          "body": "On compte ici quels outils d'EP chaque assistant AI a appelés, à quelle fréquence et s'il a trouvé quelque chose."
-        },
-        "s2": {
-          "title": "Ce que contient la page",
-          "body": "Le tableau d'utilisation des outils (les anciens noms d'outils et les nouveaux points d'entrée peuvent être affichés séparément ou fusionnés), le détail par canal, l'analyse des mauvais choix et les enregistrements « vide, puis changement »."
-        },
-        "s3": {
-          "title": "Comment la lire",
-          "body": "Regardez quels outils sont les plus utilisés et lesquels reviennent souvent vides. « Vide, puis changement » signifie que le premier appel n'a rien trouvé et qu'un autre outil a été essayé ensuite ; ces cas méritent votre attention."
-        },
-        "s4": {
-          "title": "Bon à savoir",
-          "body": "Cette page se contente de compter ; elle n'interfère pas avec ce que l'AI appelle. Les données proviennent du service d'état local."
+        "steps": {
+          "pageIntro": {
+            "title": "Comment l'AI appelle les outils d'EP",
+            "body": "On compte ici quels outils d'EP chaque assistant AI a appelés, à quelle fréquence et s'il a trouvé quelque chose."
+          },
+          "pageOverview": {
+            "title": "Ce que contient la page",
+            "body": "Le tableau d'utilisation des outils (les anciens noms d'outils et les nouveaux points d'entrée peuvent être affichés séparément ou fusionnés), le détail par canal, l'analyse des mauvais choix et les enregistrements « vide, puis changement »."
+          },
+          "overview": {
+            "title": "Aperçu de l'utilisation",
+            "body": "Ces cartes additionnent combien de fois les AI ont appelé des outils d'EP sur la période, combien sont passées par les quatre nouvelles entrées et combien utilisaient encore d'anciens noms d'outils.\nServez-vous-en pour voir où en sont les hôtes dans leur passage aux nouvelles entrées."
+          },
+          "mode": {
+            "title": "Vue fusionnée ou séparée",
+            "body": "Ces deux boutons changent la façon dont le tableau par outil compte. « Fusionnée » regroupe les appels aux anciens noms sous leur entrée, tandis que « Séparée » liste chaque nom exactement tel qu'il a été appelé.\nLe choix par défaut est « Fusionnée »."
+          },
+          "byTool": {
+            "title": "Par outil",
+            "body": "Deux vues des mêmes appels : combien de fois chaque outil ou entrée a été appelé, combien ont échoué et combien n'ont rien renvoyé. Le petit chiffre gris à côté des résultats vides est leur part des appels de cette ligne.\nLes outils qui ne renvoient souvent rien méritent un coup d'œil."
+          },
+          "channels": {
+            "title": "Détail par canal",
+            "body": "Une entrée cherche dans plusieurs canaux à la fois. Ce tableau montre pour chaque canal les appels, les dépassements de délai, les échecs, les résultats vides et la latence.\n« Vide, autre résultat » signifie que ce canal n'a rien trouvé alors qu'un autre canal du même appel a trouvé, il s'agissait donc d'une recherche supplémentaire."
+          },
+          "wrongChoice": {
+            "title": "Analyse des mauvais choix d'outil",
+            "body": "Ceci compte les cas où une AI n'a rien obtenu d'un outil puis est passée à un autre, le schéma vide puis changement. Le côté gauche utilise les noms tels qu'appelés, le côté droit regroupe les anciens noms sous leur entrée.\nUn chemin qui revient souvent suggère que l'AI choisit souvent le mauvais outil en premier."
+          },
+          "pageNotes": {
+            "title": "Bon à savoir",
+            "body": "Cette page se contente de compter ; elle n'interfère pas avec ce que l'AI appelle. Les données proviennent du service d'état local."
+          }
         }
       },
       "profile": {
         "title": "Paramètres de la banque de mémoire",
-        "s1": {
-          "title": "Tous les paramètres de cette banque de mémoire",
-          "body": "Quel modèle utiliser, les clés, ce qu'il faut retenir, comment rappeler, comment sauvegarder : tout se règle sur cette page."
-        },
-        "s2": {
-          "title": "Une rangée d'onglets, un domaine chacun",
-          "body": "Général, données, défense de la mémoire, modèles, fournisseurs, intégrations hôtes, scénarios, sauvegarde, journal d'audit et plus encore. Cliquez sur un onglet pour ouvrir ce groupe de paramètres."
-        },
-        "s3": {
-          "title": "Deux endroits à visiter en premier",
-          "body": "Intégrations hôtes : connectez Claude Code, Codex et d'autres assistants AI à EP.\nModèles : choisissez le modèle qui traite les souvenirs en arrière-plan.\nEnregistrez vos modifications ; elles s'appliquent dès le prochain tour."
-        },
-        "s4": {
-          "title": "Bon à savoir",
-          "body": "Les clés sont stockées uniquement sur votre propre ordinateur. La sauvegarde permet d'exporter et de restaurer. Le menu Actions, en haut à droite, regroupe les opérations sur toute la banque de mémoire ; lisez la description avant d'en lancer une."
+        "steps": {
+          "pageIntro": {
+            "title": "Tous les paramètres de cette banque de mémoire",
+            "body": "Quel modèle utiliser, les clés, ce qu'il faut retenir, comment rappeler, comment sauvegarder : tout se règle sur cette page."
+          },
+          "pageOverview": {
+            "title": "Une rangée d'onglets, un domaine chacun",
+            "body": "Général, données, défense de la mémoire, modèles, fournisseurs, intégrations hôtes, scénarios, sauvegarde, journal d'audit et plus encore. Cliquez sur un onglet pour ouvrir ce groupe de paramètres."
+          },
+          "actions": {
+            "title": "Menu d'actions",
+            "body": "Ce menu regroupe les actions portant sur toute la banque de mémoire, comme exporter un modèle, lancer la consolidation, effacer les observations et réinitialiser les paramètres. La suppression de la banque est tout en bas.\nLes éléments en couleurs d'alerte modifient ou retirent du contenu, lisez donc le nom avant de cliquer."
+          },
+          "overview": {
+            "title": "Aperçu des opérations",
+            "body": "Un bilan de santé des dernières 24 heures. La barre du haut indique si tout semble sain dans l'ensemble, les cartes en dessous le détaillent par voie, et la liste du bas montre les éventuels problèmes. Cliquez sur un problème pour voir le détail et accéder à la page concernée.\nIl ne juge qu'à partir de preuves qui peuvent être relues."
+          },
+          "stats": {
+            "title": "Statistiques de la banque",
+            "body": "Un instantané de cette banque de mémoire : combien de souvenirs, de documents et de liens elle contient, à quels types appartiennent les souvenirs, où en est la consolidation, et un graphique des souvenirs ajoutés au fil du temps. Regardez ici pour savoir ce que contient la banque."
+          },
+          "operations": {
+            "title": "Opérations en arrière-plan",
+            "body": "Les tâches qui tournent en arrière-plan, ou déjà terminées, sont listées ici, comme la rétention de souvenirs, la consolidation et l'actualisation des modèles mentaux. Filtrez par type ou statut et ouvrez une tâche échouée pour le détail. Consultez cette liste pour savoir si le travail s'exécute vraiment."
+          },
+          "directives": {
+            "title": "Directives",
+            "body": "Les directives sont des règles strictes que cette banque de mémoire doit suivre quand elle réfléchit. Cliquez sur « Ajouter » à droite pour écrire une nouvelle règle ; cliquez sur une règle existante pour la voir, la modifier ou la supprimer. Vous pouvez laisser vide si vous n'avez pas d'exigence particulière."
+          },
+          "pageNotes": {
+            "title": "Bon à savoir",
+            "body": "Les clés sont stockées uniquement sur votre propre ordinateur. La sauvegarde permet d'exporter et de restaurer. Le menu Actions, en haut à droite, regroupe les opérations sur toute la banque de mémoire ; lisez la description avant d'en lancer une."
+          }
         }
       },
       "welcome": {
         "title": "Bienvenue",
-        "s1": {
-          "title": "Voici la console EP",
-          "body": "Evolving Profile est la mémoire locale partagée par tous vos assistants AI. Cette console montre ce qu'elle a retenu et comment elle fonctionne."
-        },
-        "s2": {
-          "title": "Choisissez d'abord une banque de mémoire",
-          "body": "Cliquez ici pour choisir une banque de mémoire. Une fois qu'une banque est sélectionnée, le menu apparaît à gauche."
-        },
-        "s3": {
-          "title": "Ce que contient le menu de gauche",
-          "body": "Des pages pour les souvenirs, la base de connaissances, le rappel, le flux, l'évaluation, les commutateurs et plus encore. Chaque page a un rôle précis ; Mémoire utilisateur est un bon point de départ."
-        },
-        "s4": {
-          "title": "Cliquez à nouveau sur Guide à tout moment",
-          "body": "Chaque page a ce bouton en haut à droite. Cliquez dessus pour obtenir une explication de la page où vous vous trouvez et de la façon de l'utiliser."
+        "steps": {
+          "s1": {
+            "title": "Voici la console EP",
+            "body": "Evolving Profile est la mémoire locale partagée par tous vos assistants AI. Cette console montre ce qu'elle a retenu et comment elle fonctionne."
+          },
+          "s2": {
+            "title": "Choisissez d'abord une banque de mémoire",
+            "body": "Cliquez ici pour choisir une banque de mémoire. Une fois qu'une banque est sélectionnée, le menu apparaît à gauche."
+          },
+          "s3": {
+            "title": "Ce que contient le menu de gauche",
+            "body": "Des pages pour les souvenirs, la base de connaissances, le rappel, le flux, l'évaluation, les commutateurs et plus encore. Chaque page a un rôle précis ; Mémoire utilisateur est un bon point de départ."
+          },
+          "s4": {
+            "title": "Cliquez à nouveau sur Guide à tout moment",
+            "body": "Chaque page a ce bouton en haut à droite. Cliquez dessus pour obtenir une explication de la page où vous vous trouvez et de la façon de l'utiliser."
+          }
         }
       },
       "login": {
         "title": "Se connecter",
-        "s1": {
-          "title": "L'entrée de la console EP",
-          "body": "Une fois connecté, vous pouvez voir ce qu'EP a retenu et ce qu'il a fait à chaque tour de conversation."
-        },
-        "s2": {
-          "title": "Saisissez la clé d'accès",
-          "body": "Saisissez la clé d'accès définie lors du déploiement d'EP, puis cliquez sur Se connecter. La clé est envoyée uniquement à votre propre service EP."
-        },
-        "s3": {
-          "title": "Chaque page intérieure a un bouton Guide",
-          "body": "Il se trouve en haut à droite de chaque page. Cliquez dessus pour obtenir une explication de la page où vous vous trouvez."
-        },
-        "s4": {
-          "title": "Si vous ne parvenez pas à vous connecter",
-          "body": "Si la clé est signalée comme invalide, vérifiez qu'elle ne contient pas de faute de frappe. Si le serveur est injoignable, assurez-vous que le service EP fonctionne sur votre ordinateur."
+        "steps": {
+          "s1": {
+            "title": "L'entrée de la console EP",
+            "body": "Une fois connecté, vous pouvez voir ce qu'EP a retenu et ce qu'il a fait à chaque tour de conversation."
+          },
+          "s2": {
+            "title": "Saisissez la clé d'accès",
+            "body": "Saisissez la clé d'accès définie lors du déploiement d'EP, puis cliquez sur Se connecter. La clé est envoyée uniquement à votre propre service EP."
+          },
+          "s3": {
+            "title": "Chaque page intérieure a un bouton Guide",
+            "body": "Il se trouve en haut à droite de chaque page. Cliquez dessus pour obtenir une explication de la page où vous vous trouvez."
+          },
+          "s4": {
+            "title": "Si vous ne parvenez pas à vous connecter",
+            "body": "Si la clé est signalée comme invalide, vérifiez qu'elle ne contient pas de faute de frappe. Si le serveur est injoignable, assurez-vous que le service EP fonctionne sur votre ordinateur."
+          }
         }
       }
     }

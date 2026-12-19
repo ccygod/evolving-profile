@@ -249,7 +249,7 @@ export default function BankPage() {
                   </div>
                   <DropdownMenu>
                     <DropdownMenuTrigger asChild>
-                      <Button variant="outline" size="sm">
+                      <Button variant="outline" size="sm" data-guide="profile-actions">
                         {t("actions")}
                         <MoreVertical className="w-4 h-4 ml-2" />
                       </Button>
@@ -496,13 +496,19 @@ export default function BankPage() {
                 <div>
                   {bankConfigTab === "general" && (
                     <div>
-                      <OperationalOverview />
+                      <div data-guide="profile-overview">
+                        <OperationalOverview />
+                      </div>
                       <div className="space-y-6">
-                        <BankStatsView />
-                        <div id="bank-operations">
+                        <div data-guide="profile-stats">
+                          <BankStatsView />
+                        </div>
+                        <div id="bank-operations" data-guide="profile-operations">
                           <BankOperationsView />
                         </div>
-                        <BankProfileView hideReflectFields />
+                        <div data-guide="profile-directives">
+                          <BankProfileView hideReflectFields />
+                        </div>
                       </div>
                     </div>
                   )}
@@ -674,7 +680,7 @@ export default function BankPage() {
 
                 <div>
                   {subTab === "world" && (
-                    <div>
+                    <div data-guide="data-panel">
                       <p className="text-sm text-muted-foreground mb-4">
                         {t("worldFactsDescription")}
                       </p>

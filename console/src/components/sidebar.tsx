@@ -149,7 +149,7 @@ export function Sidebar({ currentTab, onTabChange }: SidebarProps) {
                       {item.id === "knowledge" && kbPending > 0 && (
                         <span
                           className={cn("rounded-full bg-red-500 text-[10px] font-semibold text-white", isCollapsed ? "absolute right-1 top-1 h-2 w-2" : "ml-auto grid h-[18px] min-w-[18px] place-items-center px-1")}
-                          title={isZh ? `${kbPending} 条提案等你审核` : `${kbPending} proposals awaiting review`}
+                          title={isZh ? `${kbPending} 条提案待处理` : `${kbPending} pending proposals`}
                           data-testid="kb-pending-badge"
                         >{isCollapsed ? "" : kbPending}</span>
                       )}

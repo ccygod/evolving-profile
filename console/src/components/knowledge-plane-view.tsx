@@ -62,8 +62,8 @@ const fmtTime = (v?: string | number | null) => {
   return Number.isNaN(d.getTime()) ? String(v) : d.toLocaleString("zh-CN", { hour12: false });
 };
 
-function Section({ title, hint, actions, children, testId }: { title: ReactNode; hint?: ReactNode; actions?: ReactNode; children: ReactNode; testId?: string }) {
-  return <section className="scroll-mt-4 rounded-xl border bg-card p-4" data-testid={testId} id={testId}>
+function Section({ title, hint, actions, children, testId, guide }: { title: ReactNode; hint?: ReactNode; actions?: ReactNode; children: ReactNode; testId?: string; guide?: string }) {
+  return <section className="scroll-mt-4 rounded-xl border bg-card p-4" data-testid={testId} data-guide={guide} id={testId}>
     <div className="mb-3 flex flex-wrap items-start justify-between gap-3">
       <div><h2 className="text-sm font-semibold">{title}</h2>{hint && <p className="mt-1 text-xs text-muted-foreground">{hint}</p>}</div>
       {actions && <div className="flex flex-wrap items-center gap-2">{actions}</div>}
@@ -353,7 +353,7 @@ export function KnowledgePlaneView() {
   const friction = pendingPoll.data?.friction;
 
   return <KbNavCtx.Provider value={nav}><div className="space-y-5" data-testid="knowledge-plane">
-    <header className="flex flex-col gap-4 rounded-2xl border bg-card p-6 shadow-sm md:flex-row md:items-start md:justify-between">
+    <header data-guide="kb-header" className="flex flex-col gap-4 rounded-2xl border bg-card p-6 shadow-sm md:flex-row md:items-start md:justify-between">
       <div>
         <div className="mb-2 flex items-center gap-2 text-xs font-bold uppercase tracking-[0.18em] text-primary"><BookOpen className="h-4 w-4" /> Knowledge Plane · 知识平面</div>
         <h1 className="text-2xl font-semibold tracking-tight">知识库</h1>
@@ -366,7 +366,7 @@ export function KnowledgePlaneView() {
       </div>
       <ActionButton variant="outline" type="button" onAction={async () => { await status.reload(); }} className="inline-flex items-center gap-2"><RefreshCw className="h-4 w-4" /> 刷新</ActionButton>
     </header>
-    <nav className="flex gap-1 overflow-x-auto rounded-xl border bg-card p-1.5 pt-2" aria-label="知识库分区">
+    <nav data-guide="kb-sections" className="flex gap-1 overflow-x-auto rounded-xl border bg-card p-1.5 pt-2" aria-label="知识库分区">
       {visibleTabs.map(({ key, label, icon: Icon }) => <button key={key} type="button" onClick={() => setTab(key)} data-testid={`kb-tab-${key}`}
         className={`relative inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg px-3 py-2 text-xs font-medium ${activeTab === key ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:bg-accent hover:text-foreground"}`}>
         <Icon className="h-3.5 w-3.5" />{label}{key === "review" && pending > 0 && <span data-testid="kb-review-badge" title={`${pending} 条提案被安全检查拦下，未生效`}
@@ -502,7 +502,7 @@ const TAB_GUIDE: [string, string][] = [
 
 function LibraryGuide({ mounts, ownership, pending, searches4w, goTab }: { mounts: Json[]; ownership: Json[]; pending: number; searches4w: number; goTab: (t: KbTab) => void }) {
   const nav = useNav();
-  return <section className="rounded-2xl border bg-gradient-to-br from-sky-50 to-white p-5" data-testid="kb-library-guide">
+  return <section className="rounded-2xl border bg-gradient-to-br from-sky-50 to-white p-5" data-testid="kb-library-guide" data-guide="kb-library-guide">
     <h2 className="text-base font-semibold">一句话：知识库是 AI 的<b>私人图书馆</b>——AI 干活前来借书，想补充时交提案并自动上架，你只保留撤销。</h2>
     <div className="mt-4 grid items-stretch gap-3 lg:grid-cols-[1.4fr_auto_1fr_auto_1fr]">
       <div className="rounded-xl border bg-white p-3">
@@ -580,7 +580,7 @@ function OverviewTab({ goTab, goSearch, openDoc, mounts, ownership, pending }: {
   return <div className="space-y-4">
     <LibraryGuide mounts={mounts} ownership={ownership} pending={pending} searches4w={searches4w} goTab={goTab} />
     <Q>书库现在能不能用（灯：绿=正常，橙=索引没跟上，红=打不开）</Q>
-    <section className="grid gap-3 md:grid-cols-3">
+    <section data-guide="kb-lights" className="grid gap-3 md:grid-cols-3">
       {data.lights.map((l: Json) => <button key={l.id} type="button" onClick={() => goTab(l.light === "red" ? "settings" : l.light === "orange" ? "index" : "health")}
         className="flex items-center gap-3 rounded-xl border bg-card p-4 text-left hover:bg-accent/40">
         <Light light={l.light} /><div className="min-w-0"><div className="text-sm font-semibold">{l.name}</div><div className="truncate text-xs text-muted-foreground">{l.reason}</div></div>
@@ -588,7 +588,7 @@ function OverviewTab({ goTab, goSearch, openDoc, mounts, ownership, pending }: {
     </section>
     <CoverageMap openDoc={openDoc} goSearch={goSearch} />
     <Q>书库体检数字（正常是灰绿色，出问题会变黄或红）</Q>
-    <section className="grid gap-3 md:grid-cols-4 xl:grid-cols-8">
+    <section data-guide="kb-numbers" className="grid gap-3 md:grid-cols-4 xl:grid-cols-8">
       <Stat label="主库文档" value={n.docs} onClick={() => nav.browse({ mount: primaryMount })} action="浏览" hint={<span className="flex flex-wrap gap-x-2">{Object.entries(n.by_type).map(([k, v]) => <span key={k} role="link" tabIndex={0}
         className="cursor-pointer hover:text-primary hover:underline" onClick={(e) => { e.stopPropagation(); nav.browse({ mount: primaryMount, type: k === "(无)" ? "" : k }); }}>{k} {String(v)}</span>)}</span>} />
       <Stat label="本周改动文件" value={n.week_changed_files} onClick={() => document.getElementById("kb-recent-commits")?.scrollIntoView({ behavior: "smooth", block: "start" })} action="看提交" />
@@ -615,7 +615,7 @@ function OverviewTab({ goTab, goSearch, openDoc, mounts, ownership, pending }: {
           <Line type="monotone" dataKey="inbox_out" name="生效" stroke="#8b5cf6" dot={false} />
         </LineChart></ResponsiveContainer></div>
       </Section>
-      <Section title="AI 想借却没借到的（该补什么书）" hint="近 7 天零结果查询。Agent 查了但没查到的问题，最直接的“该补什么知识”信号。">
+      <Section guide="kb-zero-hit" title="AI 想借却没借到的（该补什么书）" hint="近 7 天零结果查询。Agent 查了但没查到的问题，最直接的“该补什么知识”信号。">
         {data.zero_hit_queries.length ? <ul className="space-y-1.5 text-sm">{data.zero_hit_queries.map((z: Json) => <li key={z.query} className="flex items-center justify-between gap-2">
           <button type="button" className="truncate text-left text-primary hover:underline" onClick={() => goSearch(z.query)}>{z.query}</button><Badge>{z.count} 次</Badge></li>)}</ul>
           : <Empty>近 7 天没有零结果查询</Empty>}

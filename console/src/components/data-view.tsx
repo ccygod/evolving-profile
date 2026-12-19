@@ -594,7 +594,7 @@ export function DataView({
         <>
           {/* Always visible filters */}
           {!compactMode && (
-            <div className="mb-4 space-y-2">
+            <div className="mb-4 space-y-2" data-guide={documentId || chunkId ? undefined : "data-filters"}>
               <div className="flex items-center gap-2">
                 {/* Text search */}
                 <div className="relative max-w-xs flex-1">
@@ -682,7 +682,7 @@ export function DataView({
                     Compact
                   </Button>
                 )}
-                <div className="text-sm text-muted-foreground">
+                <div className="text-sm text-muted-foreground" data-guide={documentId || chunkId ? undefined : "data-memory-count"}>
                   {searchQuery || tagFilters.length > 0 ? (
                     t("matchingMemories", { count: filteredTableRows.length })
                   ) : data.table_rows?.length < data.total_units ? (
@@ -761,7 +761,7 @@ export function DataView({
                   </span>
                 )}
               </div>
-              <div className="flex items-center gap-2 bg-muted rounded-lg p-1">
+              <div className="flex items-center gap-2 bg-muted rounded-lg p-1" data-guide={documentId || chunkId ? undefined : "data-view-switch"}>
                 <button
                   onClick={() => setViewMode("constellation")}
                   className={`px-3 py-1.5 rounded-md text-sm font-medium whitespace-nowrap transition-all flex items-center gap-1.5 ${
@@ -1047,7 +1047,7 @@ export function DataView({
 
           {(compactMode || viewMode === "constellation") && (
             <div className="flex gap-0">
-              <div className="flex-1 min-w-0 border border-border rounded-lg overflow-hidden">
+              <div className="flex-1 min-w-0 border border-border rounded-lg overflow-hidden" data-guide={compactMode || documentId || chunkId ? undefined : "data-constellation"}>
                 <Constellation
                   key={compactMode ? "compact" : "full"}
                   data={graph2DData}
