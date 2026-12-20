@@ -30,6 +30,9 @@ from .process_relevance_memo import memoized_classification
 from . import process_search_view as _psv
 from . import process_prerank as _prerank
 from . import process_journal as _journal
+
+# 来源在宿主对话记录里、不在过程记忆库里的引用前缀
+EXTERNAL_SOURCE_PREFIXES = ("codex_thread_history:",)
 from . import process_distill_gate as _gate
 from . import process_layers as _layers
 
@@ -484,9 +487,16 @@ class ProcessMemoryStore:
         invalid = [source for source in references if not isinstance(source, str) or not source.strip()]
         if raw_sources is not None and not isinstance(raw_sources, list):
             invalid.append(raw_sources)
-        missing = [source for source in sources if source not in known_ids]
-        status = "dangling" if missing else ("invalid" if invalid else ("resolved" if sources else "unavailable"))
-        return {**record, "source_integrity": {"status": status, "missing_source_trace_ids": missing, "invalid_source_trace_ids": invalid, "resolved_source_trace_ids": [source for source in sources if source in known_ids], "boundary": "local_record_link_audit_not_verification_of_source_claims"}}
+        # 指向宿主对话线程（如 codex_thread_history:<线程>:<轮>）的来源不在过程记忆库里，本来就查不到，
+        # 不能算“悬空”；过去 349 条这样的引用被误报成来源丢失。
+        external = [source for source in sources if source not in known_ids and source.startswith(EXTERNAL_SOURCE_PREFIXES)]
+        missing = [source for source in sources if source not in known_ids and source not in external]
+        resolved = [source for source in sources if source in known_ids]
+        status = "dangling" if missing else ("invalid" if invalid else ("resolved" if resolved else ("external" if external else "unavailable")))
+        integrity = {"status": status, "missing_source_trace_ids": missing, "invalid_source_trace_ids": invalid, "resolved_source_trace_ids": resolved, "boundary": "local_record_link_audit_not_verification_of_source_claims"}
+        if external:
+            integrity["external_source_ids"] = external
+        return {**record, "source_integrity": integrity}
 
     def _resolve_sources(self, source_ids: list[str]) -> list[dict[str, Any]]:
         records = {str(item.get("process_memory_id")): item for item in self.all()}

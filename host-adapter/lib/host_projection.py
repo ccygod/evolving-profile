@@ -56,6 +56,17 @@ _NAVIGATION_FIELDS = ('memory_id', 'document_id', 'subject', 'relation', 'title'
 _MEMORY_TOOLS = frozenset({'recall', 'research', 'user_recall', 'user_research', 'read_research', 'find_sources'})
 _PREFERENCE_TOOLS = frozenset({'user_preference', 'get_preference', 'get_task_guidance', 'refresh_runtime_guidance'})
 _CATALOG_LIST_TOOLS = frozenset({'catalog_list', 'catalog_search'})
+# 过程记忆（Agent 过去怎么做）列表：每条带 30 多个版本号、打分明细和信封副本，
+# 8 条记录 4.7 万字里正文只占 1 万。读全文用 read_agent_process_memory，不在这里投影。
+_PROCESS_TOOLS = frozenset({'agent_recall', 'agent_research', 'search_agent_process_memory', 'research_agent_process_memory'})
+_PROCESS_AUDIT_FIELDS = frozenset({
+    'schema_version', 'taxonomy_version', 'dimension_registry_version', 'evaluation_set_version',
+    'selection_exposure', 'memory_envelope', 'recall_match_audit', 'relevance_match_signals',
+    'environment_fingerprint', 'model_capability_fingerprint', 'readback_boundary', 'readback_tool',
+    'created_at', 'scope_status', 'temporal_role', 'truth_status',
+})
+_PROCESS_READBACK = {'tool': 'read_agent_process_memory',
+                     'note': 'pm_* 编号是 Agent 过程记忆，用 read_agent_process_memory 读全文，不要传给用户记忆的 read_source'}
 
 _EMPTY = (None, '', [], {})
 CATALOG_OVERVIEW_CHARS = 240
@@ -217,6 +228,19 @@ def _slim_annotate_rows(rows: list) -> dict:
     return header
 
 
+def _process_record(row):
+    if not isinstance(row, dict):
+        return row
+    item = {key: value for key, value in row.items() if key not in _PROCESS_AUDIT_FIELDS and value not in _EMPTY}
+    integrity = row.get('source_integrity')
+    if isinstance(integrity, dict):
+        item['source_integrity'] = integrity.get('status')
+    context = row.get('primary_context')
+    if isinstance(context, dict):
+        item['primary_context'] = _pick(context, ('project', 'session_id'))
+    return item
+
+
 def project(tool: str, value):
     """The Agent-facing form of one tool result. Non-dict values pass through."""
     if not isinstance(value, dict):
@@ -257,6 +281,23 @@ def project(tool: str, value):
     elif tool in _CATALOG_LIST_TOOLS:
         if isinstance(result.get('items'), list):
             result['items'] = [_catalog(row) for row in result['items']]
+    elif tool in _PROCESS_TOOLS:
+        for key in ('records', 'results'):
+            if isinstance(result.get(key), list):
+                result[key] = [_process_record(row) for row in result[key]]
+                result['readback'] = _PROCESS_READBACK
+        if isinstance(result.get('workspace'), dict):
+            result['workspace'] = _pick(result['workspace'], ('workspace_id', 'candidate_count', 'selected_count'))
+        gate = result.get('research_gate')
+        if isinstance(gate, dict):
+            result['research_gate'] = _pick(gate, ('status', 'needs_research', 'recommended_tool', 'reasons'))
+        followup = result.get('scenario_followup')
+        if isinstance(followup, dict):
+            slim = _scenario_followup(followup)
+            contexts = [_pick(row, ('session_id', 'process_memory_ids')) for row in followup.get('unresolved_contexts') or [] if isinstance(row, dict)]
+            if contexts:
+                slim['unresolved_contexts'] = contexts
+            result['scenario_followup'] = slim
     elif tool == 'memory_check':
         if isinstance(result.get('catalog_hints'), list):
             result['catalog_hints'] = [_pick(row, ('topic_id', 'title', 'time_range', 'source_count')) if isinstance(row, dict) else row

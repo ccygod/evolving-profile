@@ -119,3 +119,35 @@ class HostReceiptCompatibilityTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+def test_agent_recall_keeps_process_content_and_drops_scoring_detail():
+    from lib.host_projection import project
+    row = {'process_memory_id': 'pm_1', 'text': '先查日志再改配置', 'failure_signature': 'timeout', 'outcome': 'success',
+           'schema_version': 'v1', 'taxonomy_version': 'v1', 'memory_envelope': {'kind': 'evidence'},
+           'relevance_match_signals': {'matched_terms': ['日志'] * 50}, 'recall_match_audit': {'lexical_term_hits': 3},
+           'environment_fingerprint': {'project': '/x'}, 'counterevidence': [],
+           'source_integrity': {'status': 'dangling', 'missing_source_trace_ids': ['pm_gone']},
+           'primary_context': {'project': '/x', 'session_id': 's1', 'capture_fingerprint': 'f'}}
+    out = project('agent_recall', {'records': [row], 'workspace': {'workspace_id': 'w', 'path': '/p', 'new_candidate_ids': ['a'] * 9},
+                                   'research_gate': {'status': 'recommended', 'recommended_tool': 'agent_research', 'boundary': 'x' * 100}})
+    item = out['records'][0]
+    assert item['text'] == '先查日志再改配置' and item['failure_signature'] == 'timeout' and item['process_memory_id'] == 'pm_1'
+    for dropped in ('schema_version', 'memory_envelope', 'relevance_match_signals', 'recall_match_audit', 'environment_fingerprint', 'counterevidence'):
+        assert dropped not in item
+    assert item['source_integrity'] == 'dangling'
+    assert item['primary_context'] == {'project': '/x', 'session_id': 's1'}
+    assert out['workspace'] == {'workspace_id': 'w'}
+    assert out['readback']['tool'] == 'read_agent_process_memory'
+    assert 'boundary' not in out['research_gate']
+
+
+def test_process_audit_keeps_admitted_decisions_and_exact_exclusion_counts():
+    import evolving_profile_controller_mcp as mcp
+    decisions = [{'id': f'k{i}', 'kept': True} for i in range(3)] + [{'id': f'x{i}', 'kept': False, 'exclusion_reason': 'low' if i % 2 else 'scope'} for i in range(500)]
+    bounded = mcp._bounded_process_audit({'decisions': decisions, 'policy_version': 'p'})
+    assert [d['id'] for d in bounded['decisions'][:3]] == ['k0', 'k1', 'k2']
+    assert len(bounded['decisions']) == 3 + mcp.PROCESS_AUDIT_EXCLUDED_SAMPLES
+    assert bounded['decisions_total'] == 503 and bounded['excluded_total'] == 500
+    assert bounded['excluded_by_reason'] == {'scope': 250, 'low': 250}
+    assert bounded['policy_version'] == 'p' and bounded['decisions_bounded'] is True

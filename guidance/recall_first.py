@@ -13,6 +13,7 @@ import re
 from pathlib import Path
 
 VERSION='recall-first.v2-20260922'
+HOST_VISIBLE_FIELDS = ('id','revision','content_sha256','text','applies_when','exceptions','effect_on_action')
 DEFAULT_CANDIDATE_LIMIT = 6
 MAX_CANDIDATE_LIMIT = 20
 INTENTS={
@@ -411,7 +412,10 @@ def select(repo,request,char_budget=None):
     page=ranked[start:start+candidate_limit]
     for index,(u,why) in enumerate(page,start):
         item=compact_unit(u,why)
-        cost=len(json.dumps(item,ensure_ascii=False,separators=(',',':')))
+        # 预算按宿主真正收到的内容计：证据清单、打分理由、治理视图在交给宿主前会被投影掉
+        # （host_projection._PREFERENCE_FIELDS）。过去按投影前整条计，一页只装得下 3 条，
+        # 排第 4 的正确偏好常被挤到下一页（2026-12-20：pf-0020、pf-0021）。
+        cost=len(json.dumps({k:item.get(k) for k in HOST_VISIBLE_FIELDS},ensure_ascii=False,separators=(',',':')))
         if (u['id'],u['revision'],item['content_sha256']) in loaded:result['already_loaded_valid'].append({'id':u['id'],'revision':u['revision'],'content_sha256':item['content_sha256']});continue
         if next_offset is None and used+cost<=budget:
             result['included'].append(item);used+=cost

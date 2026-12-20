@@ -200,3 +200,20 @@ def test_main_dry_run_end_to_end(tmp_path, monkeypatch, capsys):
     assert out["dry_run"] is True and out["stats"]["turn_traces_compressed"] == 1
     assert out["policy"]["worker_run_archive"]["delete_enabled"] is False
     assert (traces / f"{day_name(500)}.jsonl").exists()
+
+
+def test_worker_archive_age_uses_packing_time_in_file_name(tmp_path):
+    # 修改时间被迁移刷新成“刚刚”，但文件名记着 100 天前打的包：应按文件名算，过期。
+    adir = tmp_path / "guidance-v1" / "worker-runs" / "_archive"
+    adir.mkdir(parents=True)
+    old_name = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime(NOW - 100 * 86400)) + ".tar.gz"
+    new_name = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime(NOW - 2 * 86400)) + ".tar.gz"
+    for name in (old_name, new_name, "unnamed.tar.gz"):
+        (adir / name).write_bytes(b"x")
+        os.utime(adir / name, (NOW - 3600, NOW - 3600))
+    policy = tl.load_policy(tmp_path)
+    policy["worker_run_archive"].update(delete_enabled=True, keep_newest=0, delete_after_days=30)
+    stats = stats_with_archive()
+    tl.worker_run_archive(tmp_path, NOW, False, policy, stats)
+    assert not (adir / old_name).exists()
+    assert (adir / new_name).exists() and (adir / "unnamed.tar.gz").exists()

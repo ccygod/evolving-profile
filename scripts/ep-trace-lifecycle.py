@@ -27,7 +27,7 @@ Usage: ep-trace-lifecycle.py [--dry-run] [--no-slim] [--root ~/.evolving-profile
 """
 from __future__ import annotations
 
-import argparse, fcntl, gzip, hashlib, io, json, os, re, shutil, sys, tarfile, time
+import argparse, calendar, fcntl, gzip, hashlib, io, json, os, re, shutil, sys, tarfile, time
 from pathlib import Path
 
 DAY = 86400
@@ -324,13 +324,27 @@ def eval_results(root: Path, now: float, dry: bool, policy: dict, stats: dict) -
         p.unlink()
 
 
+def _archive_time(p: Path) -> float:
+    """归档的年龄以文件名里的打包时间（如 20261007T144519Z.tar.gz）为准，取它与修改时间中较早的一个。
+    2026-11-24 一次迁移把 2606 个归档的修改时间统一刷新成当天，按修改时间算，30 天删除被推迟了一个月。"""
+    mtime = p.stat().st_mtime
+    match = re.match(r"(\d{8}T\d{6}Z)", p.name)
+    if match:
+        try:
+            named = calendar.timegm(time.strptime(match.group(1), "%Y%m%dT%H%M%SZ"))
+            return min(mtime, float(named))
+        except ValueError:
+            pass
+    return mtime
+
+
 def worker_run_archive(root: Path, now: float, dry: bool, policy: dict, stats: dict, enable_delete: bool = False) -> None:
     """Age/size based expiry of guidance-v1/worker-runs/_archive. Lists candidates; deletes only when switched on."""
     cfg = policy.get("worker_run_archive") or {}
     adir = root / "guidance-v1" / "worker-runs" / "_archive"
     if not adir.is_dir():
         return
-    items = sorted(((p.stat().st_mtime, p) for p in adir.glob("*.tar.gz") if p.is_file()), key=lambda t: t[0])
+    items = sorted(((_archive_time(p), p) for p in adir.glob("*.tar.gz") if p.is_file()), key=lambda t: t[0])
     keep_newest = int(cfg.get("keep_newest") or 0)
     eligible = items[:-keep_newest] if keep_newest else items
     candidates: dict[str, str] = {}

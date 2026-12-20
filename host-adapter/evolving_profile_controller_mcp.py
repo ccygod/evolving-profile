@@ -226,6 +226,23 @@ def _workspace_signature(query: str, facets: list[str]) -> str:
     return hashlib.sha256(json.dumps({'query': query, 'facets': facets}, ensure_ascii=False, sort_keys=True).encode('utf-8')).hexdigest()[:24]
 
 
+PROCESS_AUDIT_EXCLUDED_SAMPLES = 20
+
+
+def _bounded_process_audit(audit):
+    if not isinstance(audit, dict) or not isinstance(audit.get('decisions'), list):
+        return audit
+    decisions = audit['decisions']
+    kept = [row for row in decisions if isinstance(row, dict) and row.get('kept')]
+    excluded = [row for row in decisions if not (isinstance(row, dict) and row.get('kept'))]
+    from collections import Counter
+    reasons = Counter(str(row.get('exclusion_reason') or 'unknown') for row in excluded if isinstance(row, dict))
+    return {**audit, 'decisions': kept + excluded[:PROCESS_AUDIT_EXCLUDED_SAMPLES],
+            'decisions_total': len(decisions), 'excluded_total': len(excluded),
+            'excluded_by_reason': dict(reasons.most_common()),
+            'decisions_bounded': len(excluded) > PROCESS_AUDIT_EXCLUDED_SAMPLES}
+
+
 def _snapshot_page(store: ProcessMemoryStore, workspace_id: str, signature: str, *, query: str, facets: list[str], compatibility: dict, task_archetype: str | None, primary_context: dict | None, include_unverified: bool, offset: int, limit: int, relevance_policy: dict | None = None) -> tuple[dict, dict]:
     """Use a stable candidate ID order for all pages in one task workspace."""
     policy = relevance_policy or resolve_min_relevance(load_runtime_settings(), 'agent_memory')
@@ -241,6 +258,9 @@ def _snapshot_page(store: ProcessMemoryStore, workspace_id: str, signature: str,
     order = list(snapshot_state.get('candidate_order') or [])
     # A single current read validates scope, maturity and links for every page.
     records, audit = store._ranked_search_with_audit(query, main_query=query if facets else None, policy=policy, compatibility=compatibility, task_archetype=task_archetype, primary_context=primary_context, include_unverified=include_unverified)
+    # 全量判定有一万多条（2026-12 实测 16276 条、22.8MB），每次都随结果序列化和写进工作区；
+    # 只留放行的判定和少量排除样本，被排除的按原因计数，计数保持精确。
+    audit = _bounded_process_audit(audit)
     for record in records:
         record['matched_facets'] = [facet for facet in facets if classify_candidate(facet,record)['level'] not in {'none','unknown'}]
     if facets:

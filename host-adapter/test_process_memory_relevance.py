@@ -148,3 +148,15 @@ def test_missing_record_ids_and_nonlist_references_do_not_fabricate_links(tmp_pa
     assert malformed["status"] == "invalid"
     assert malformed["invalid_source_trace_ids"] == ["source-id"]
     assert malformed["missing_source_trace_ids"] == []
+
+
+def test_host_thread_reference_is_external_not_dangling(tmp_path):
+    from lib.process_memory import ProcessMemoryStore
+    store = ProcessMemoryStore(tmp_path / "records.json")
+    record = {"process_memory_id": "pm_x", "source_trace_ids": ["codex_thread_history:019f-thread:1"]}
+    integrity = store.audit_source_integrity(record, known_ids=set())["source_integrity"]
+    assert integrity["status"] == "external"
+    assert integrity["missing_source_trace_ids"] == []
+    assert integrity["external_source_ids"] == ["codex_thread_history:019f-thread:1"]
+    mixed = store.audit_source_integrity({**record, "source_trace_ids": ["codex_thread_history:t:1", "pm_gone"]}, known_ids=set())
+    assert mixed["source_integrity"]["status"] == "dangling"
