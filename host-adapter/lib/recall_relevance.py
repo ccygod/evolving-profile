@@ -574,7 +574,11 @@ def classify_candidate(query: str, record: Any, main_query: str | None = None) -
         independent = any(left != right and not (left[1] == right[0] or right[1] == left[0]) for left in short_terms for right in short_terms)
         if independent or any(subject in short_terms for subject in subjects):
             signals["independent_short_cjk_anchors"] = short_terms
-            return result("weak", "meaningful_short_subject_or_independent_cjk_anchors", 0.4)
+            # 按覆盖面计分，与下面 partial_content_relation 同一把尺子（0.3 + 覆盖率×0.2）：
+            # 过去固定给 0.4，只碰上“箭头”“错位”两个短词的记录会压过命中八个词的正确答案。
+            coverage = len(short_terms) / len(query_terms)
+            signals["query_coverage"] = coverage
+            return result("weak", "meaningful_short_subject_or_independent_cjk_anchors", 0.3 + min(coverage, 1) * 0.2)
         return result("none", "only_ambiguous_cjk_atom_overlap", 0.0)
     coverage = len(overlap) / len(query_terms)
     signals["query_coverage"] = coverage

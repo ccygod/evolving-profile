@@ -316,3 +316,12 @@ def test_three_or_more_latin_names_match_as_an_enumeration_not_one_literal():
     query = "指导节点 Hint Recommend Scaffold Guard 是哪四个标"
     assert rr.subject_witness(query, "补上 Hint、Recommend、Scaffold、Guard 四个标签")["matched"]
     assert not rr.subject_witness(query, "只提到了 Hint 和 Guard")["matched"]
+
+
+def test_two_short_anchors_do_not_outrank_a_record_matching_many_query_terms():
+    """虚构例子：只碰上两个短词的记录，分数不能高过命中多个查询词的记录。"""
+    api = engine()
+    query = "流程图节点和箭头老是错位，之前查出的根因是什么"
+    many = api.classify_candidate(query, {"text": "之前流程图反复错位：节点和箭头不在同一套坐标里，根因是布局和连线各算各的。"})
+    few = api.classify_candidate(query, {"text": "这里的箭头颜色太浅，图标也有点错位。"})
+    assert few["level"] == "weak" and few["score"] < many["score"]
