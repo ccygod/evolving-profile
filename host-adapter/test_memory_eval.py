@@ -482,3 +482,12 @@ def test_as_of_superseded_rule_counts_only_values_superseded_by_then():
     # 没查过取代状态（离线夹具）：照旧
     r = me.judge(question, {**read(hit, {"id": "x", "text": "二月二日", "mentioned_at": "2026-03-01T00:00:00+08:00"}), "as_of_native": True})
     assert r["superseded_hit"]
+
+
+def test_rewrite_status_is_read_from_signals_and_capped_questions_are_listed():
+    capped = {"signals": {"query_rewrite": {"triggered": False, "status": "over_daily_cap", "skipped_reason": "over_daily_cap"}}}
+    calm = {"signals": {"query_rewrite": {"triggered": False, "skipped_reason": "not_low_confidence"}}}
+    assert me._rewrite_status(capped) == "over_daily_cap"
+    assert me._rewrite_status(calm) == "not_low_confidence"
+    assert me._rewrite_status({}) is None
+    assert me.LiveEnvironment._memories(capped, "", 0)["rewrite_status"] == "over_daily_cap"

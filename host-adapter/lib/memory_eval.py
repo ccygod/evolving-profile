@@ -558,6 +558,7 @@ def _judge_raw(question: dict, read: dict, *, source_aliases: dict | None = None
                           if is_inventory(question) else None),
             "old_value_top5": _old_value_top5(cands, must_include, must_not) if is_state_reversal(question) else None,
             "coverage": read.get("coverage"),
+            "rewrite_status": read.get("rewrite_status"),
             "missing": missing, "trap_answered": trap_answered,
             "top_ids": [str(c.get("id")) for c in cands[:8]]}
     if read.get("error"):
@@ -837,6 +838,16 @@ def state_reversal_block(rows: list[dict]) -> dict | None:
             "ids_answered_old_top5": [r["id"] for r in sr if r["runs"][0].get("old_value_top5")]}
 
 
+def _rewrite_status(value: dict) -> str | None:
+    """检索返回里查询改写的状态（ok / over_daily_cap / timeout / not_low_confidence ...）；没有该信号时为 None。"""
+    info = (value.get("signals") or {}).get("query_rewrite") if isinstance(value.get("signals"), dict) else None
+    if not isinstance(info, dict):
+        return None
+    if info.get("status"):
+        return str(info["status"])
+    return str(info["skipped_reason"]) if info.get("skipped_reason") else None
+
+
 def matrix(rows: list[dict]) -> dict:
     """十维评测矩阵里不需要模型打分的那部分：每维一个确定性指标。"""
     firsts = [r["runs"][0] for r in rows]
@@ -865,6 +876,8 @@ def matrix(rows: list[dict]) -> dict:
         "as_of": {"modes": {m: sum(1 for f in firsts if f["as_of_mode"] == m) for m in sorted({f["as_of_mode"] for f in firsts})},
                   "dropped_candidates": sum(f["dropped"] for f in firsts), "untimed_candidates": sum(f["untimed"] for f in firsts)},
         "errors": sum(1 for f in firsts if f["status"] == "error"),
+        # 查询改写因每日次数用完被跳过的题：这些题的结果不代表正常检索能力，比较时要排除或重跑
+        "rewrite_over_daily_cap": [r["id"] for r in rows if r["runs"][0].get("rewrite_status") == "over_daily_cap"],
         "inventory": inventory_block(rows),
         "state_reversal": state_reversal_block(rows),
     }
@@ -1334,7 +1347,8 @@ class LiveEnvironment:
                 "low_confidence_header": bool((value.get("confidence_summary") or {}).get("all_low_confidence")),
                 "discovered_count": value.get("raw_discovered_reference_count"),
                 "navigation_count": value.get("source_navigation_returned_count"),
-                "coverage": value.get("coverage") if isinstance(value.get("coverage"), dict) else None}
+                "coverage": value.get("coverage") if isinstance(value.get("coverage"), dict) else None,
+                "rewrite_status": _rewrite_status(value)}
 
     def user_preference(self, q: dict) -> dict:
         reply = self.mcp.preference({"task": {"objective": q["question"], "current_user_message": q["question"]},

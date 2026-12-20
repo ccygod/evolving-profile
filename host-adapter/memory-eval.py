@@ -77,6 +77,9 @@ def _print_summary(result):
         n2 = v2.get(g) or {}
         print(f"  [{g}] {r['pass']}/{r['scored']} = {r['rate']}  95%区间 {r['ci95']}  待模型裁判 {r['needs_judge']}"
               f"  新口径 {n2.get('pass')}/{n2.get('scored')}")
+    capped = m.get("rewrite_over_daily_cap") or []
+    if capped:
+        print(f"  ⚠ 查询改写当日次数已用完，{len(capped)} 题没走改写（结果偏低，不宜与其他轮直接比较）：{', '.join(capped[:20])}")
     if m.get("hit_via_derived"):
         print(f"  经衍生记忆命中 {m['hit_via_derived']['count']} 题")
     b = s["baseline"]
