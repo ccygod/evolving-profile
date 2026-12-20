@@ -680,7 +680,9 @@ def prompt_for(items: list[dict], remaining: list[dict] | None = None, config: d
         f"{step + 3}. 结项：每条事项调用 {{\"action\":\"complete\",\"item_id\":\"编号\",\"summary\":\"你做了哪些改善（一两句话）\"}}。全部结项后告诉我清掉了几条。",
         "不许做的事：",
         "- 不许替我作答或替我猜答案；不许跳题。",
-        "- 题面和选项必须原样转述：不许改写、删减或概括题面，不许调整选项顺序，也不许改选项字母。",
+        "- 题面和选项必须原样转述：不许改写、删减或概括题面，不许调整选项顺序，也不许改选项字母。"
+        "题面里带【】的小标题、【怎么选】、【举个例子】和选项括号里的“选了之后”都要保留，按原来的换行分段发。",
+        "- 我说哪道题看不懂时，你可以用大白话解释题面里的词、指出两段话差在哪，但仍然不许说哪个选项更好。",
         "- 不许补充你自己的看法、分析或推荐，也不许暗示哪个选项更好。",
         "- 在我作答之前，不许透露系统或裁判的结论、倾向或打分。",
         "- 盲测题不许透露、也不许猜测哪个回答用了记忆。",
@@ -1089,6 +1091,54 @@ def _clip(text, limit: int) -> str:
     return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
+def _plain(value) -> str:
+    """把列表或元组写成“甲；乙”，不把方括号和引号露给用户。"""
+    if isinstance(value, (list, tuple, set)):
+        return "；".join(str(v).strip() for v in value if str(v or "").strip())
+    return str(value or "")
+
+
+def _how(tip: str, example: str) -> str:
+    """每道题末尾固定带的“怎么选”和例子（例子都是虚构的日常小事，不取自用户数据）。"""
+    return f"【怎么选】{tip}\n【举个例子】{example}"
+
+
+_UNSURE = "说不清：看不懂或拿不准（选了之后：什么都不改，这题不算数）"
+_OPT_REVISION = [("A", "改得对：改后的说法更符合我的实际做法（选了之后：保持现状）"),
+                 ("B", "改错了或改坏了：改前的才对，或改后意思变了（选了之后：系统记下这次改错，能撤销的自动撤销，恢复成改前的样子）"),
+                 ("C", _UNSURE)]
+_OPT_ROLLBACK = [("A", "退回得对，原来那样就好：改前的说法才符合我（选了之后：保持现状）"),
+                 ("B", "退回错了，这次修改其实是对的：改后的说法才符合我（选了之后：Agent 会把这条修改重新提出来）"),
+                 ("C", _UNSURE)]
+_OPT_RETIRED = [("A", "换得对：原来那条的意思都还在，没丢东西（选了之后：保持现状）"),
+                ("B", "换错了，原来那条应该恢复：原来那条有的要求丢了，或意思被改了（选了之后：系统自动把原来那条恢复使用）"),
+                ("C", _UNSURE)]
+_OPT_DELAYED = [("A", "帮上忙了：这段时间 AI 在这件事上做得更合我意（选了之后：保留这次修改）"),
+                ("B", "添乱了：这段时间 AI 在这件事上反而做得不对（选了之后：系统自动撤销这次修改，恢复成改前的样子）"),
+                ("C", "没感觉，说不清：没注意到有什么变化（选了之后：什么都不改，这题不算数）")]
+_OPT_PREFERENCE = [("A", "一直是这样：以后遇到同样的场合，还照这条做（选了之后：保留，继续当长期习惯用）"),
+                   ("B", "只是那一次：当时情况特殊，不是我的习惯（选了之后：Agent 会把它限定在当时那个场合，别处不再用）"),
+                   ("C", "以前常这样，但以后想改：过去确实如此，今后不要了（选了之后：自动记为历史习惯，不再推荐，原话和记录都留着）"),
+                   ("D", "不对：我没这样要求过，或意思记错了（选了之后：Agent 会按你补充的说法改正，请在补充里写上正确的说法）")]
+_HOW_REVISION = _how("只看意思，不看措辞：对比“改前”和“改后”，哪个更符合你现在的实际做法。",
+                     "改前是“周报每周五交”，改后是“周报每周一交”。你现在确实改成周一交了，选 A；你还是周五交，选 B。")
+_HOW_ROLLBACK = _how("现在生效的是“改前”的说法。对比“改前”和“改后”，哪个更符合你现在的实际做法。",
+                     "改前是“周报每周五交”，改后是“周报每周一交”，系统又退回成了周五。你确实是周五交，选 A；你其实已经改成周一交了，选 B。")
+_HOW_RETIRED = _how("对着两条看：原来那条里你在意的要求，现在这条里是不是都还在。",
+                    "原来是“汇报要用表格”，现在是“汇报要用表格，并在开头写结论”，原来的要求还在，选 A。"
+                    "要是现在变成了“汇报要用图表”，原来的“用表格”丢了，选 B。")
+_HOW_DELAYED = _how("回想这段时间 AI 在这件事上的表现，是比以前更合你意，还是反而出过错。",
+                    "系统把“周报每周五交”改成了“周报每周一交”。这段时间 AI 都按周一提醒你，正合适，选 A；"
+                    "你其实还是周五交，AI 却老在周一催，选 B。")
+_HOW_PREFERENCE = _how("这段话是系统自己总结的，写得绕也没关系，只看意思：以后遇到同样的场合，你还希望 AI 照这条做吗？",
+                       "系统记的是“交付文件用 PDF”。你一直都要 PDF，选 A；只是那一次对方要求 PDF，选 B；"
+                       "以前都用 PDF、现在想改成发链接，选 C；你从没这样要求过，或意思记反了，选 D。")
+_HOW_PAIR = _how("把自己当成提问的人：哪个回答你拿到手更能直接用。看有没有答对问题、合不合你的要求，不看长短和文采。"
+                 "你的选择只用来校准系统的自动裁判，不会改动任何记忆。",
+                 "问的是“帮我写一张请假条”。甲直接给了一张能用的请假条，乙讲了一堆写请假条的注意事项，甲更好。")
+_OPT_PAIR = [("A", "回答甲更好"), ("B", "回答乙更好"), ("C", "差不多：两个都能用，或两个都不能用")]
+
+
 def _kb_events(root: Path, since: dt.datetime, cfg: dict) -> tuple[list[dict], dt.datetime | None]:
     """知识库自动复盘：每个生效（或被自动退回）的批次一个事件，带分诊特征。"""
     runs = _read_jsonl(root / "knowledge-plane" / "auto-reflect-runs.jsonl")
@@ -1168,10 +1218,11 @@ def _kb_question(ev: dict) -> dict:
     ref = {"kind": "kb_revision", "commit": ev["commit"] or None, "run_id": ev["run_id"], "target": ev["target"],
            "target_kb_id": ev["target_kb_id"], "doc_title": ev["title"], "rule_ids": ev["rule_ids"], "incident": ev["reverted"]}
     if ev["reverted"]:
-        text = f"系统自动改了{head}，随后又自动退回了这次修改。改动是：\n" + "\n".join(shown) + more + "\n退回得对吗？"
-        return make_question("q1", "judge", text, [("A", "退回得对，原来那样就好"), ("B", "退回错了，这次修改其实是对的"), ("C", "说不清")], ref)
-    text = f"系统自动改了{head}：\n" + "\n".join(shown) + more + "\n这样改对吗？"
-    return make_question("q1", "judge", text, [("A", "改得对"), ("B", "改错了或改坏了"), ("C", "说不清")], ref)
+        text = (f"【发生了什么】系统自动改了{head}，随后又自己把这次修改退回了，现在用的还是改前的说法。改动是：\n" + "\n".join(shown) + more +
+                "\n【要你判断】退回得对吗？\n" + _HOW_ROLLBACK)
+        return make_question("q1", "judge", text, _OPT_ROLLBACK, ref)
+    text = f"【发生了什么】系统自动改了{head}：\n" + "\n".join(shown) + more + "\n【要你判断】这样改对吗？\n" + _HOW_REVISION
+    return make_question("q1", "judge", text, _OPT_REVISION, ref)
 
 
 def _guidance_db(root: Path) -> Path | None:
@@ -1323,10 +1374,11 @@ def _preference_question(ev: dict, cfg: dict | None = None) -> dict | None:
         return None
     params = ((rule_any(cfg or {}, "preference_long_term") or {}).get("params") or {})
     max_quotes, chars = int(params.get("max_quotes", 3)), int(params.get("quote_chars", 80))
-    when = f"（适用场合：{_clip(ev['applies_when'], 80)}）" if ev["applies_when"] else ""
     shown = quotes[-max_quotes:]  # 最近的几条
-    lines = [f"系统记下了你的一条习惯：“{_clip(ev['text'], 220)}”{when}",
-             f"它的依据是你说过的这些原话（共 {len(quotes)} 条，列出 {len(shown)} 条）："]
+    lines = [f"【系统记下的你的习惯】“{_clip(ev['text'], 220)}”"]
+    if ev["applies_when"]:
+        lines.append(f"【适用场合】{_clip(_plain(ev['applies_when']), 80)}")
+    lines.append(f"【依据：你说过的原话】（共 {len(quotes)} 条，列出 {len(shown)} 条）")
     for q in shown:
         day = q["at"].date().isoformat() if q["at"] else "日期不详"
         lines.append(f"· {day}：“{_clip(q['quote'], chars)}”")
@@ -1335,10 +1387,11 @@ def _preference_question(ev: dict, cfg: dict | None = None) -> dict | None:
         lines.append(f"（这条只在 {first.date().isoformat()} 的一次对话里出现过）" if first else "（这条只在某一次对话里出现过）")
     if ev.get("conflict"):
         lines.append("（它和你已有的另一条偏好可能互相矛盾）")
-    lines.append("回想最近几次，你实际是不是这样做的？")
+    lines.append("【要你判断】回想最近几次，你实际是不是这样做的？")
+    lines.append(_HOW_PREFERENCE)
     system_view = "long_term" if ev.get("tier") in (params.get("tiers") or ["stable"]) else "situational"
     return make_question("q1", "pick4", "\n".join(lines),
-                         [("A", "一直是这样"), ("B", "只是那一次"), ("C", "以前常这样，但以后想改"), ("D", "不对")],
+                         _OPT_PREFERENCE,
                          {"kind": "preference", "version": 2, "unit_id": ev["unit_id"], "revision": ev["revision"],
                           "system_view": system_view, "n_quotes": len(quotes), "sessions": ev.get("sessions", 0)})
 
@@ -1406,8 +1459,8 @@ def _pair_question(root: Path, ev: dict, rng: random.Random) -> tuple[dict, dict
     rng.shuffle(order)
     full = {"with": answers["with_memory"], "without": answers["without_memory"]}
     text = (f"同一个问题，两个回答哪个更好？\n问题：“{_clip(task.get('prompt'), 300)}”\n"
-            f"回答甲：“{_clip(full[order[0]], 600)}”\n回答乙：“{_clip(full[order[1]], 600)}”")
-    q = make_question("q1", "pick3", text, [("A", "回答甲更好"), ("B", "回答乙更好"), ("C", "差不多")],
+            f"回答甲：“{_clip(full[order[0]], 600)}”\n回答乙：“{_clip(full[order[1]], 600)}”\n" + _HOW_PAIR)
+    q = make_question("q1", "pick3", text, _OPT_PAIR,
                       {"kind": "pair", "task_id": ev["task_id"], "check_id": ev["check_id"], "batch_id": ev["batch_id"],
                        "judge_outcome": ev["outcome"], "judge_delta": ev["delta"], "judge_consistent": ev["consistent"]})
     return q, {"blind": {"q1": {"A": order[0], "B": order[1]}}}
@@ -1545,19 +1598,25 @@ def _retired_triage(ev: dict, cfg: dict) -> str | None:
 def _retired_question(ev: dict, cfg: dict | None = None) -> dict | None:
     window = int(((rule_any(cfg or {}, "retired_in_use") or {}).get("params") or {}).get("hit_window_days", 30))
     day = ev["at"].date().isoformat() if ev.get("at") else "最近"
-    used = f"它在那之前 {window} 天里被用到过 {ev['hits']} 次。" if ev.get("hits") is not None else ""
+    used = f"\n（原来那条在停用前 {window} 天里被用到过 {ev['hits']} 次。）" if ev.get("hits") is not None else ""
     if ev["store"] == "kb":
-        new = f"，换成了《{_clip(ev['new_title'], 40)}》" if ev.get("new_title") else ""
-        text = f"{day}，系统把知识库文档《{_clip(ev['path'], 60)}》标为“已取代”{new}。{used}\n这条换得对不对？"
+        new = f"，以后改用《{_clip(ev['new_title'], 40)}》" if ev.get("new_title") else ""
+        text = (f"【发生了什么】{day}，系统把知识库文档《{_clip(ev['path'], 60)}》停用了{new}。{used}"
+                f"\n【要你判断】这条换得对不对？\n" + _HOW_RETIRED)
         ref = {"kind": "retired", "store": "kb", "commit": ev.get("commit"), "path": ev["path"], "kb_id": ev.get("kb_id"),
                "hits": ev.get("hits")}
     else:
         if not ev.get("text"):
             return None
-        into = f"，并进了另一条“{_clip(ev['canonical_text'], 120)}”" if ev.get("canonical_text") else ""
-        text = f"{day}，系统自动去重时把你的一条偏好“{_clip(ev['text'], 160)}”标为已取代{into}，原来这条不再单独使用。{used}\n这条换得对不对？"
+        if ev.get("canonical_text"):
+            head = (f"【发生了什么】{day}，系统整理你的习惯时，觉得下面两条说的是同一件事，就把“原来那条”停用了，以后只用“现在这条”。"
+                    f"\n【原来那条（已停用）】“{_clip(ev['text'], 160)}”\n【现在这条（在用）】“{_clip(ev['canonical_text'], 160)}”")
+        else:
+            head = (f"【发生了什么】{day}，系统整理你的习惯时，把下面这条当成重复的停用了。"
+                    f"\n【原来那条（已停用）】“{_clip(ev['text'], 160)}”")
+        text = head + used + "\n【要你判断】这条换得对不对？\n" + _HOW_RETIRED
         ref = {"kind": "retired", "store": "preference", "unit_id": ev["unit_id"], "revision": ev.get("revision"), "hits": ev.get("hits")}
-    return make_question("q1", "judge", text, [("A", "换得对"), ("B", "换错了，原来那条应该恢复"), ("C", "说不清")], ref)
+    return make_question("q1", "judge", text, _OPT_RETIRED, ref)
 
 
 def enqueue_retired_in_use(*, store: str, memory_id: str, text: str, hits: int, at: dt.datetime | None = None,
@@ -1575,8 +1634,11 @@ def enqueue_retired_in_use(*, store: str, memory_id: str, text: str, hits: int, 
     if not frequency_allows(cfg, _load_freq(root), "retired_in_use", ev["key"]):
         return {"status": "frequency_skipped"}
     q = _retired_question(ev, cfg) if store in ("kb", "preference") else make_question(
-        "q1", "judge", f"系统自动把一条记忆“{_clip(text, 160)}”换掉了（标为已取代或降到冷存档）。它最近被用到过 {int(hits)} 次。\n这条换得对不对？",
-        [("A", "换得对"), ("B", "换错了，原来那条应该恢复"), ("C", "说不清")],
+        "q1", "judge", (f"【发生了什么】系统自动把下面这条记忆停用了（换成了别的，或收进了不常用的存档）。"
+                        f"\n【原来那条（已停用）】“{_clip(text, 160)}”\n（它最近被用到过 {int(hits)} 次。）"
+                        f"\n【要你判断】这条换得对不对？\n" + _HOW_RETIRED),
+        [("A", "换得对：这条确实用不着了（选了之后：保持现状）"),
+         ("B", "换错了，原来那条应该恢复：这条我还要用（选了之后：Agent 会把它恢复使用）"), ("C", _UNSURE)],
         {"kind": "retired", "store": store, "memory_id": memory_id, "recover": recover or {}, "hits": int(hits)})
     if q is None:
         return {"status": "skipped_no_text"}
@@ -1621,11 +1683,11 @@ def _delayed_question(ev: dict) -> dict:
     head = f"知识库《{_clip(ev['title'] or ev['target'], 40)}》" if (ev["title"] or ev["target"]) else "知识库里的一份文档"
     used = (f"这段时间它实际被用到约 {ev['uses']} 次。" if ev["uses"] is not None
             else "（系统拿不到它被用到的次数，只按天数来问。）")
-    text = (f"大约 {ev['age_days']} 天前（{ev['at'].date().isoformat()}），系统自动改了{head}：\n" + "\n".join(shown) + more +
-            f"\n{used}\n这段时间它帮上忙了还是添乱了？")
+    text = (f"【发生了什么】大约 {ev['age_days']} 天前（{ev['at'].date().isoformat()}），系统自动改了{head}：\n" + "\n".join(shown) + more +
+            f"\n{used}\n【要你判断】这段时间它帮上忙了还是添乱了？\n" + _HOW_DELAYED)
     ref = {"kind": "delayed", "commit": ev["commit"] or None, "run_id": ev["run_id"], "target": ev["target"], "doc_title": ev["title"],
            "rule_ids": ev["rule_ids"], "uses": ev["uses"], "uncounted": ev["uses"] is None, "age_days": ev["age_days"]}
-    return make_question("q1", "judge", text, [("A", "帮上忙了"), ("B", "添乱了"), ("C", "没感觉，说不清")], ref)
+    return make_question("q1", "judge", text, _OPT_DELAYED, ref)
 
 
 def _self_consistency_plan(root: Path, now: dt.datetime, cfg: dict, state: dict, rng: random.Random) -> dict | None:

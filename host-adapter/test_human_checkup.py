@@ -293,7 +293,7 @@ def test_scan_preference_only_single_session_or_conflict(tmp_path):
     items = {i["questions"][0]["ref"]["unit_id"]: i for i in hc.overview(tmp_path, NOW, c)["items"]}
     assert set(items) == {"guidance:single", "guidance:clash"}
     single = items["guidance:single"]["questions"][0]
-    assert single["type"] == "pick4" and [o["text"] for o in single["options"]] == ["一直是这样", "只是那一次", "以前常这样，但以后想改", "不对"]
+    assert single["type"] == "pick4" and [o["text"].split("：")[0] for o in single["options"]] == ["一直是这样", "只是那一次", "以前常这样，但以后想改", "不对"]
     assert "· 2026-03-01：“虚构原话0" in single["text"] and "只在 2026-03-01 的一次对话里出现过" in single["text"]
     assert "回想最近几次，你实际是不是这样做的？" in single["text"] and "guidance:" not in single["text"]
     clash = items["guidance:clash"]["questions"][0]["text"]
@@ -832,3 +832,19 @@ def test_old_format_items_still_show_claim_submit_and_undo(tmp_path):
     assert row["answer"] == "wrong" and row["question_version"] == 1 and res["followups"][0]["type"] == "advice"
     assert hc.undo("hc-20260301-bbbbbb", "q1", root=tmp_path, sinks=sinks)["ok"] and sinks.undone == ["0ld0001"]
     assert hc.complete("hc-20260301-bbbbbb", "已撤销旧修订。", root=tmp_path)["ok"]
+
+
+def test_questions_carry_plain_guide_example_and_option_consequences():
+    """每类题都带“怎么选”和例子；选项写明选了之后会怎样；列表不以方括号形式露出。"""
+    at = dt.datetime(2026, 1, 5, tzinfo=dt.timezone.utc)
+    retired = hc._retired_question({"store": "preference", "at": at, "hits": 2, "text": "虚构旧条", "canonical_text": "虚构新条",
+                                    "unit_id": "u1", "revision": "r1"})
+    assert "【原来那条（已停用）】“虚构旧条”" in retired["text"] and "【现在这条（在用）】“虚构新条”" in retired["text"]
+    kb = hc._kb_question({"diff": [{"change": "改动", "before": "虚构前", "after": "虚构后"}], "title": "虚构文档", "target": "", "commit": "c1",
+                          "run_id": "r", "target_kb_id": None, "rule_ids": [], "reverted": False})
+    pref = hc._preference_question({"text": "虚构习惯", "applies_when": ["场合甲", "场合乙"], "quotes": [{"at": at, "quote": "虚构原话"}],
+                                    "sessions": 1, "conflict": False, "tier": "stable", "unit_id": "u2", "revision": "r2"})
+    assert "【适用场合】场合甲；场合乙" in pref["text"] and "['" not in pref["text"]
+    for q in (retired, kb, pref):
+        assert "【要你判断】" in q["text"] and "【怎么选】" in q["text"] and "【举个例子】" in q["text"]
+        assert all("选了之后" in o["text"] for o in q["options"])
