@@ -72,3 +72,34 @@ def test_samples_prefer_live_memories_over_warm_ones():
     # with too few live ones the warm memories still fill the sample
     few = select_samples(rows, vectors, [0, 1, 3, 5, 7, 9, 11, 13, 15, 17, 19, 21, 23], 12)
     assert any(rows[i]['warm'] for i in few)
+
+
+def test_relabel_only_when_samples_really_changed_and_backs_off_after_failure():
+    from bank_hierarchy import relabel_decision, RELABEL_MAX_AGE, FAILED_BACKOFF
+    now = 1_000_000.0
+    base = [f'm{i}' for i in range(12)]
+    entry = {'fingerprint': 'f0', 'value': {'title': 't'}, 'sample_ids': base, 'labeled_at': now - 60}
+    assert relabel_decision(None, 'f1', base, now) == 'label'
+    assert relabel_decision(entry, 'f0', base, now) == 'reuse'
+    # 新进来 3 条：主题没变，沿用旧标题
+    assert relabel_decision(entry, 'f1', base[3:] + ['n1', 'n2', 'n3'], now) == 'reuse'
+    # 换了 4 条：重写
+    assert relabel_decision(entry, 'f2', base[4:] + ['n1', 'n2', 'n3', 'n4'], now) == 'label'
+    # 标题太旧：哪怕只换 1 条也重写
+    old = {**entry, 'labeled_at': now - RELABEL_MAX_AGE - 1}
+    assert relabel_decision(old, 'f3', base[1:] + ['n1'], now) == 'label'
+    # 同一组样本刚失败过：24 小时内不重试；样本变了或过了退避期就再试
+    failed = {**entry, 'failed_fingerprint': 'f9', 'failed_at': now - 600}
+    assert relabel_decision(failed, 'f9', base, now) == 'skip_failed'
+    assert relabel_decision(failed, 'f9', base, now + FAILED_BACKOFF) != 'skip_failed'
+    # 旧缓存（没有基准样本）：样本指纹一变就重写
+    legacy = {'fingerprint': 'f0', 'value': {'title': 't'}}
+    assert relabel_decision(legacy, 'f1', base, now) == 'label'
+
+
+def test_brand_rename_applies_to_sources_and_labels_alike():
+    from bank_hierarchy import public_brand, validate_leaf
+    leaf = validate_leaf(dict(title='Hindsight 验证', summary='Hindsight 0.8.6 的功能验证资料', questions=['Hindsight 有哪些待验证项？'],
+                              aliases=['Hindsight 0.8.6'], source_ids=['s1']), {'s1'})
+    source = public_brand('记录了 Hindsight 0.8.6 的验证过程')
+    assert leaf['aliases'][0] in source

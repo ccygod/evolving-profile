@@ -32,6 +32,27 @@ def public_brand(value):
     return re.sub(r'(?i)hindsight', 'Evolving Profile（EP）', str(value or ''))
 
 
+RELABEL_MIN_CHANGED = 4          # 样本里至少换了这么多条才重写标题；新增一两条不足以改变一个几百条的主题
+RELABEL_MAX_AGE = 7 * 86400      # 但标题最多沿用 7 天，到期按新样本重写
+FAILED_BACKOFF = 24 * 3600       # 同一组样本审核失败后 24 小时内不再重试（过去每 10 分钟重试，一天白花数百万词元）
+
+
+def relabel_decision(entry, fingerprint, sample_ids, now):
+    """这一组主题要不要请模型重写标题：label（重写）/ reuse（沿用旧标题）/ skip_failed（刚失败过，先不试）。"""
+    entry = entry or {}
+    if entry.get('failed_fingerprint') == fingerprint and now - float(entry.get('failed_at') or 0) < FAILED_BACKOFF:
+        return 'skip_failed'
+    if 'value' not in entry:
+        return 'label'
+    if entry.get('fingerprint') == fingerprint:
+        return 'reuse'
+    old = entry.get('sample_ids')
+    if old is not None and len(set(sample_ids) - set(old)) < RELABEL_MIN_CHANGED \
+            and now - float(entry.get('labeled_at') or 0) < RELABEL_MAX_AGE:
+        return 'reuse'
+    return 'label'
+
+
 def validate_leaf(value, allowed_ids):
     fields = {key:public_brand(' '.join(str(value.get(key) or '').split())) for key in ('title','summary')}
     ids=list(dict.fromkeys(str(v) for v in value.get('source_ids') or []))
@@ -246,13 +267,23 @@ def refresh_hierarchy(catalog_path, output, bank_id, *, force=False, workers=3):
     atomic(output.with_suffix('.partition.json'),{'groups':{k:[rows[i]['id'] for i in v] for k,v in groups.items()},'centers':centers})
     print(json.dumps({'stage':'clustered','groups':len(groups),'changed':changed}),flush=True)
     cache_path=output.with_suffix('.labels.json');cache=json.loads(cache_path.read_text()) if cache_path.exists() else {}
-    leaves={};jobs=[];sampled={}
+    leaves={};jobs=[];sampled={};now=time.time();cache_dirty=False
     for key,indices in groups.items():
         samples=select_samples(rows,vectors,indices,12);sampled[key]=samples
         fingerprint=sha256(json.dumps([(rows[i]['id'],rows[i]['revision']) for i in samples]).encode()).hexdigest()
-        if cache.get(key,{}).get('fingerprint')==fingerprint:
-            leaves[key]=cache[key]['value'];continue
-        jobs.append({'id':key,'fingerprint':fingerprint,'sources':[{'id':rows[i]['id'],'text':rows[i]['text'][:300],'type':rows[i]['fact_type']} for i in samples]})
+        sample_ids=[rows[i]['id'] for i in samples]
+        decision=relabel_decision(cache.get(key),fingerprint,sample_ids,now)
+        if decision=='reuse':
+            leaves[key]=cache[key]['value']
+            if 'sample_ids' not in cache[key]:  # 旧缓存补上基准样本，之后按“换了几条”判断
+                cache[key].update(sample_ids=sample_ids,labeled_at=now);cache_dirty=True
+            continue
+        if decision=='skip_failed':
+            continue  # 旧标题（如有）在下面标为 pending_update 保留
+        # 送审的原文与校验后的标题用同一套名称：校验会把旧名改成 EP，原文不改的话审核永远判“别名无出处”
+        jobs.append({'id':key,'fingerprint':fingerprint,'sample_ids':sample_ids,
+                     'sources':[{'id':rows[i]['id'],'text':public_brand(rows[i]['text'][:300]),'type':rows[i]['fact_type']} for i in samples]})
+    if cache_dirty:atomic(cache_path,cache)
     failures=[];usage=[]
     def label_batch(batch):
         wire=[];wire_sources={};wire_items={}
@@ -301,10 +332,20 @@ def refresh_hierarchy(catalog_path, output, bank_id, *, force=False, workers=3):
         for future in as_completed(futures):
             batch=futures[future]
             try:
+                done=set()
                 for item,value in future.result():
-                    key=item['id'];leaves[key]=value;cache[key]={'fingerprint':item['fingerprint'],'value':value}
+                    key=item['id'];leaves[key]=value;done.add(key)
+                    cache[key]={'fingerprint':item['fingerprint'],'value':value,'sample_ids':item['sample_ids'],'labeled_at':now}
+                for item in batch:
+                    if item['id'] not in done:  # 审核两轮都没过：记下这组样本，24 小时内不再重试
+                        cache[item['id']]={**cache.get(item['id'],{}),'failed_fingerprint':item['fingerprint'],'failed_at':now}
                 atomic(cache_path,cache)
+            except BudgetPaused:
+                raise
             except Exception as exc:
+                for item in batch:
+                    cache[item['id']]={**cache.get(item['id'],{}),'failed_fingerprint':item['fingerprint'],'failed_at':now}
+                atomic(cache_path,cache)
                 failures.append({'ids':[v['id'] for v in batch],'error':type(exc).__name__})
                 print(json.dumps({'stage':'batch_error','type':type(exc).__name__,'reason':str(exc)[:160]}),flush=True)
             print(json.dumps({'stage':'labels','ready':len(leaves),'total':len(groups),'failed_batches':len(failures)}),flush=True)
@@ -404,6 +445,10 @@ def main():
         try:
             result=refresh_hierarchy(args.catalog,args.output,args.bank_id,force=args.force,workers=args.workers)
             atomic(status,{**result,'at':datetime.now(timezone.utc).isoformat()});print(json.dumps(result),flush=True)
+        except BudgetPaused:
+            # 每日预算到线：已完成的组已写入缓存，下一轮接着做；不算失败，也不进 24 小时退避
+            atomic(status,{'status':'paused_budget','at':datetime.now(timezone.utc).isoformat()});print('{"status":"paused_budget"}',flush=True)
+            raise SystemExit(EX_TEMPFAIL)
         except Exception as exc:
             atomic(status,{'status':'failed','error_type':type(exc).__name__,'at':datetime.now(timezone.utc).isoformat()})
             raise
