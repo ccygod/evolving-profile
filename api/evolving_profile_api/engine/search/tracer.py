@@ -252,7 +252,7 @@ class SearchTracer:
 
     def add_retrieval_results(
         self,
-        method_name: Literal["semantic", "bm25", "graph", "temporal", "value"],
+        method_name: Literal["semantic", "bm25", "graph", "temporal", "value", "semantic_v2"],
         results: list[tuple],  # List of (doc_id, data) tuples
         duration_seconds: float,
         score_field: str,  # e.g., "similarity", "bm25_score"

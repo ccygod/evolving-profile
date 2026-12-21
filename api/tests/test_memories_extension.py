@@ -275,7 +275,7 @@ class InMemoryMemories(MemoriesExtension):
         nxt = str(start + limit) if start + limit < len(self.rows) else ""
         return ScanPage(memories=ordered, next_page_token=nxt)
 
-    async def count_memories(self, *, conn, fq_table, bank_id):
+    async def count_memories(self, *, conn, fq_table, bank_id, exclude_retired_observations=False):
         self.calls.append("count_memories")
         counts: dict[str, int] = {}
         for row in self.rows.values():

@@ -449,6 +449,10 @@ EP 统一按 Asia/Shanghai 计日（"今天/本周"、预算日切、注入模�
 
 要在 API 环境文件里加三行才会生效：`EVOLVING_PROFILE_API_RECALL_QUERY_REWRITE=true`、`EVOLVING_PROFILE_API_RECALL_QUERY_REWRITE_DAILY_CALLS=<上限>`、`EVOLVING_PROFILE_API_RECALL_QUERY_REWRITE_EXPECTED_SECONDS=<秒数>`，然后重启 API。它是"全局开关加请求选入"：主动检索（`user_recall`、`user_research`、`ep_find`）经 MCP 适配器带上 `allow_query_rewrite=true` 与 30 秒预算，所以更新前启动的适配器进程不带这个字段，等于不改写；钩子侧注入永远不带。验证：经 `user_recall` 问一个含糊的问题，看 API 回包里的 `signals.query_rewrite.triggered`；钩子注入的召回只会出现 `not_opted_in`。回退：删掉这三行（或把开关设为 false）并重启 API；客户端设 `EP_RECALL_ALLOW_QUERY_REWRITE=0` 可以不选入。
 
+### 打开第二路语义检索
+
+第二路语义检索（EP 7.1.1）默认关，要在 API 环境文件里加 `EVOLVING_PROFILE_API_RECALL_DENSE_V2=true` 才会生效。前提是 API 的 Python 环境装有 `llama-cpp-python`（即可选依赖 `local-llm`：`pip install "evolving-profile-api-slim[local-llm]"`），模型文件放在 `~/.evolving-profile/models/embeddinggemma-300M-Q8_0.gguf`（或用 `EVOLVING_PROFILE_API_RECALL_DENSE_V2_MODEL_PATH` 指定）；推理在本机完成，完全离线。融合权重同时改成 `EVOLVING_PROFILE_API_RECALL_FUSION_WEIGHTS=graph:0.5,semantic:0.6,semantic_v2:0.6`（原来是 `graph:0.5`）：两路语义高度相关，不降权的话两路都认可的记录拿双票，会把只靠关键词命中的记录挤出最终截断。副表 `memory_unit_dense_v2` 由迁移建立；API 若设了 `EVOLVING_PROFILE_API_RUN_MIGRATIONS_ON_STARTUP=false`，要手动跑一次：`python -c "from evolving_profile_api.migrations import run_migrations; run_migrations('<数据库URL>')"`。然后重启 API。API 进程内的后台循环每隔 `EVOLVING_PROFILE_API_RECALL_DENSE_V2_SYNC_SECONDS`（默认 300）秒把热层记忆补编码进副表；E5 仍是 `semantic` 臂，所有相似度阈值不变。验证：API 日志出现 `dense_v2 sync loop started`，之后有带编码条数的 `[dense_v2] sync:` 行，召回 trace 里出现 `semantic_v2` 臂。黄金集影子对比里，加这一路后融合前 10 命中从 134 升到 144（这一路单独的 anchor+holdout MRR 为 0.620，E5 为 0.515）。回退：把开关设为 false（融合权重改回 `graph:0.5`）并重启 API；副表可以留着，也可以用 `alembic downgrade` 删掉。
+
 ### 知识库自动复盘
 
 文件装好后默认就开（知识平面配置里的 `auto_reflect.enabled`），不用重启、也不新增定时任务：控制台角标轮询、检索前的新鲜度检查与每晚刷新都会检查门槛，到点在后台起一个脱离父进程的进程。运行设置的供应商链里至少要有两个可用模型。常用命令（在 `host-adapter/` 下）：`kb-auto-reflect.py models`（看会用哪个起草、哪个互审）、`kb-auto-reflect.py run --dry-run`（起草加互审并打印补丁，不写入；会花词元）、`kb-auto-reflect.py run --force --trigger manual`（立刻真跑一次）、`kb-auto-reflect.py status`。结果在控制台「飞轮与元认知 → 自动复盘记录」，每批和每次结案各有撤销按钮（7 天）。关掉它：知识平面配置写 `"auto_reflect": {"enabled": false}`。要看到新页面需要重新构建并替换控制台；Python 侧改动在下次起进程时加载。

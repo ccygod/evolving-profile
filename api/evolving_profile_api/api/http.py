@@ -4141,6 +4141,16 @@ def create_app(
 
         loop_watchdog = start_loop_watchdog(asyncio.get_running_loop())
 
+        # Second dense recall arm (dense_v2): keep its side table current while the switch is on.
+        # Runs here, in the API process that also encodes the queries, so the model is loaded once.
+        dense_v2_task = None
+        if initialize_memory and memory._pool is not None:
+            from ..engine.search import dense_v2
+
+            if dense_v2.enabled():
+                dense_v2_task = asyncio.create_task(dense_v2.sync_loop(memory._pool))
+                logging.info("dense_v2 sync loop started (model %s)", dense_v2.model_id())
+
         # Start worker poller if the backend supports it.
         # All current backends (PostgreSQL, Oracle) support async worker/poller.
         if config.worker_enabled and memory._backend.supports_worker_poller:
@@ -4188,6 +4198,13 @@ def create_app(
         # Stop the loop watchdog first so it doesn't fire during teardown.
         if loop_watchdog is not None:
             loop_watchdog.stop()
+
+        if dense_v2_task is not None:
+            dense_v2_task.cancel()
+            try:
+                await dense_v2_task
+            except asyncio.CancelledError:
+                pass
 
         # Shutdown worker poller if running
         if poller is not None:

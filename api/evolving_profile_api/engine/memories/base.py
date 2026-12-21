@@ -487,6 +487,9 @@ class RecallArms:
     # Typed-value arm (EP 7.0 M3, D4). Empty unless ``recall_value_channel`` is on and the
     # query names a typed value; a store without the arm simply leaves it empty.
     value: list = field(default_factory=list)
+    # Second dense arm (EP 7.1.1, dense_v2). Empty unless ``EVOLVING_PROFILE_API_RECALL_DENSE_V2``
+    # is on; a store without the side table leaves it empty.
+    semantic_v2: list = field(default_factory=list)
 
 
 class MemoriesExtension(Extension, ABC):

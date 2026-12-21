@@ -26,13 +26,16 @@ python3 host-adapter/mechanism-registry.py check     # 找"有开关没登记 / 
 | `RECALL_VALUE_CHANNEL_LIMIT` | 200 | 数值臂每类事实的候选上限 | — |
 | `RECALL_SEMANTIC_EXACT` | 关 | 语义臂用精确扫描代替近似索引 | 用近似索引，最差情况有漏召；规模大时更省时间 |
 | `RECALL_STABLE_ORDERING` | **开** | 分数相等时按 id 打破并列（SQL、Python 排序、融合、图臂预算截断） | 并列项次序可能随运行变化，同一查询两次结果可能不同 |
-| `RECALL_FUSION_WEIGHTS` | 空（= 原 RRF） | 按臂加权的融合，如 `graph:0.5,value:1`；臂名限 `semantic,bm25,graph,temporal,value`；写错的项被忽略并告警，权重 0 表示丢弃该臂的票 | 恢复等权 RRF |
+| `RECALL_FUSION_WEIGHTS` | 空（= 原 RRF） | 按臂加权的融合，如 `graph:0.5,value:1`；臂名限 `semantic,bm25,graph,temporal,value`（第二路语义另有 `semantic_v2`）；写错的项被忽略并告警，权重 0 表示丢弃该臂的票。开了 `RECALL_DENSE_V2` 时建议从 `graph:0.5` 改成 `graph:0.5,semantic:0.6,semantic_v2:0.6`：两路语义高度相关，不降权的话两路都认可的记录拿到两张整票，会把只靠关键词命中的记录挤出最终截断 | 恢复等权 RRF |
 | `RECALL_COVERAGE_REPORT` | 关 | 召回响应里附 `coverage`：范围总数、各臂候选数、饱和臂、各截断点、是否穷尽 | 响应不带覆盖信息 |
 | `RECALL_ALIAS_EXPANSION` | 关 | 查询时别名展开：查询里提到的实体名或别名，把它的其他名称并入关键词臂与数值臂（`RECALL_ALIAS_MAX_TERMS`，默认 12，限制并入的词数）。作者本机题库离线对比净效果为负，没有测过就不要开 | 不做别名展开 |
 | `RECALL_QUERY_REWRITE` | 关 | 首轮检索偏弱时（语义臂最高分低于 `RECALL_QUERY_REWRITE_MIN_TOP_SCORE` 0.89，或语义臂与关键词臂的共同候选少于 `RECALL_QUERY_REWRITE_MIN_AGREEMENT` 1 条，或候选总数少于 `RECALL_QUERY_REWRITE_MIN_CANDIDATES` 5 条）让模型给 `RECALL_QUERY_REWRITE_VARIANTS`（3）个改写并合并；`RECALL_QUERY_REWRITE_TIMEOUT` 8 秒，`RECALL_QUERY_REWRITE_DAILY_CALLS` 每进程每天 300 次；任何失败都只是没有变体 | 不改写，不调模型 |
 | `RECALL_POOL_FOLLOWS_BUDGET` | 关 | 重排器为透传型时，候选池跟随调用方的 token 预算，不用固定的配置值 | 候选池大小固定 |
 | `RECALL_QUERY_REWRITE_EXPECTED_SECONDS`、`RECALL_QUERY_REWRITE_TIME_BUDGET` | 5、20 | 改写的时限保护。请求可带 `time_budget_seconds`（0–600）；没带就用 `RECALL_QUERY_REWRITE_TIME_BUDGET` 秒（`0` 不设上限）。已用时间加 `RECALL_QUERY_REWRITE_EXPECTED_SECONDS`（一次触发改写实测多出的耗时）超出预算就不改写，回包标 `skipped_reason: over_time_budget` | 没有时限保护 |
 | 请求字段 `allow_query_rewrite` | `false` | **全局开关 `RECALL_QUERY_REWRITE` 开、请求带 `allow_query_rewrite=true`、时限允许，三者同时满足才改写。** 主动检索（`user_recall`、`user_research`、`ep_find`，经 `host-adapter/evidence_workspace.py`）选入并带 `time_budget_seconds=30`；钩子侧注入召回不带这个字段，全局开关开着也零触发、延迟不变。回包 `signals.query_rewrite` 标 `triggered`，没触发时有 `skipped_reason`（`not_opted_in`、`not_low_confidence`、`over_daily_cap`、`timeout`、`over_time_budget`、`empty`、`error`、`retrieval_error`、`not_applicable`）；全局开关关着时没有这个键。客户端环境变量 `EP_RECALL_ALLOW_QUERY_REWRITE=0` 让宿主适配器不再选入（评测运行器 `memory-eval.py` 用 `--query-rewrite on|off` 做成对对比） | 没有人选入 |
+| `RECALL_DENSE_V2` | 关 | 第二路语义检索（EP 7.1.1）：EmbeddingGemma-300M 向量，用 llama.cpp 在本机计算（完全离线），与 E5 臂并排检索。E5 仍是 `semantic` 臂，所有相似度阈值（去重、图种子、改写触发、时间入口）不变；新路分数写进 `similarity_v2`，只以 `semantic_v2` 的名字在 RRF 融合里按名次投票。两个向量模型前 10 名几乎不重合（共有不到 2 条）时，查询改写也会触发（原因记为 `dense_disagree`）。开启后 API 进程内有一个后台循环，把热层记忆补编码进副表 `memory_unit_dense_v2`（由迁移 `c9e3f5a7b2d4` 建立，按事实类型各有一个 HNSW 部分索引），文本变了的记录会重新编码。需要 API 环境装有 `llama-cpp-python`，并备好下面的模型文件。黄金集影子对比：dev 组 180 道题目标进语义前 300 的，E5 165 道、Gemma 175 道；anchor+holdout 组 MRR 0.515→0.620；按线上融合重放，加这一路后融合前 10 命中从 134 升到 144 | 这一路不运行，副表被忽略 |
+| `RECALL_DENSE_V2_MODEL_PATH` | `~/.evolving-profile/models/embeddinggemma-300M-Q8_0.gguf` | 第二路语义的 GGUF 模型文件（每个进程加载一次，约 330 MB）。每条向量都记下模型文件名，换成别的模型后同步循环会把所有行重新编码 | — |
+| `RECALL_DENSE_V2_SYNC_SECONDS` | 300 | 副表同步的间隔秒数；某一轮失败只会推迟到下一轮 | — |
 | `RECALL_EMBEDDING_GUARD` | 关 | 检索前比较 bank 戳记的嵌入模型标识与运行中的模型；不一致时跳过稠密类检索臂（语义、图、时间）并在响应里写明（`signals.embedding_model`）；未戳记的 bank 行为不变。前提：先用 `api/tools/stamp_embedding_model.py` 盖戳（默认 dry-run，`--apply --expect-db` 才写，戳记可从 bank 配置里移除） | 不校验 |
 | `RECALL_SUFFICIENCY_SIGNAL` | 关 | 响应里附 `signals.sufficiency`（`sufficient`/`partial`/`insufficient`/`not_applicable`）：数值、时间、版本问点与多对象问句里每个对象是否出现在返回候选里。只标注。**仓库里的 host-adapter 还没有任何地方读这个字段**，打开只改响应、不改模型看到的内容 | 没有该信号 |
 | `RECALL_CROSS_LAYER_CHECK` | 关 | 对前 10 条结果附 `signals.cross_layer`：事实、观察、原文三层一致（`consistent`）、冲突（`conflict`）或只有一层（`single_layer`）。只标注，每次请求多一些 SQL；和充分性信号一样**host-adapter 尚未读取** | 没有该信号 |
@@ -363,6 +366,7 @@ python3 host-adapter/mechanism-registry.py check     # 找"有开关没登记 / 
 | `EVOLVING_PROFILE_GUIDANCE_CONFIG` | 未设（= 状态目录下 `guidance-v1/guidance-v1.json`） | 没设 `EVOLVING_PROFILE_BANK_ID` 时，从这个 guidance 配置文件里读 `bank_id` | — |
 | `EP_SCAN_PERSONAL_BANK`（`scripts/scan-release-secrets.py`） | 未设（= 按适配器的方式去读） | 发版扫描在仓库里查找的主库编号；没设时扫描自己从状态目录读，并另外标出"名字-memory-…-日期"形的通用库编号。读不到编号时打印"未检查个人库编号"，`release-check.py` 记警告 | — |
 | `EVOLVING_PROFILE_API_RECALL_QUERY_REWRITE`、`..._DAILY_CALLS`、`..._EXPECTED_SECONDS` | 关、300、5 | 让查询改写在线上生效的三行 API 环境文件配置（语义见上面第 3 节）：全局开关、按进程计的每日调用上限、时限保护预留的额外秒数。只有主动检索选入，钩子侧注入永远不改写。预计秒数建议设成你在被触发的题上实测的额外耗时（默认值在机器忙时略乐观）。要重启 API 才读到 | 删掉这几行或把开关设为 false，再重启 API |
+| `EVOLVING_PROFILE_API_RECALL_DENSE_V2`、`..._MODEL_PATH`、`..._SYNC_SECONDS`，以及 `EVOLVING_PROFILE_API_RECALL_FUSION_WEIGHTS` | 关、`~/.evolving-profile/models/embeddinggemma-300M-Q8_0.gguf`、300、空 | 让第二路语义检索在线上生效的 API 环境文件配置（语义见上面第 1 节）；同时把融合权重设成 `graph:0.5,semantic:0.6,semantic_v2:0.6`。API 若设了 `EVOLVING_PROFILE_API_RUN_MIGRATIONS_ON_STARTUP=false`，要手动跑一次迁移才会建副表。要重启 API 才读到 | 把开关设为 false 并重启 API；副表可以留着，也可以用 `alembic downgrade` 删掉 |
 
 ## 17. EP 自有开关文件（`<状态根>/config/switches.env`；代码在 `host-adapter/lib/ep_switch_file.py`）
 

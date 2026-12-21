@@ -204,6 +204,36 @@ class PostgresMemories(MemoriesExtension):
 
             value_task = asyncio.ensure_future(_run_value())
 
+        # Second dense arm (dense_v2, off by default): own connection, concurrent with the graph arm.
+        # A failure (model file missing, side table absent) only drops this arm.
+        dense_v2_task = None
+        from ..search import dense_v2 as _dense_v2
+
+        if _dense_v2.enabled():
+
+            async def _run_dense_v2() -> dict[str, list]:
+                try:
+                    async with acquire_with_retry(pool) as v2_conn:
+                        return await _dense_v2.retrieve_dense_v2_sql(
+                            v2_conn,
+                            query_text,
+                            bank_id,
+                            fact_types,
+                            limit,
+                            tags=tags,
+                            tags_match=tags_match,
+                            tag_groups=tag_groups,
+                            created_after=created_after,
+                            created_before=created_before,
+                        )
+                except Exception:
+                    import logging
+
+                    logging.getLogger(__name__).warning("dense_v2 arm failed; arm skipped", exc_info=True)
+                    return {}
+
+            dense_v2_task = asyncio.ensure_future(_run_dense_v2())
+
         # Graph per fact_type in parallel, on the pool, after the dense connection is released —
         # seeded by the dense results (preselected_semantic_seeds), matching the prior path.
         graph_by_ft: dict[str, list] = {ft: [] for ft in fact_types}
@@ -232,6 +262,7 @@ class PostgresMemories(MemoriesExtension):
             graph_by_ft = dict(zip(fact_types, graph_lists))
 
         value_by_ft: dict[str, list] = await value_task if value_task is not None else {}
+        dense_v2_by_ft: dict[str, list] = await dense_v2_task if dense_v2_task is not None else {}
 
         return {
             ft: RecallArms(
@@ -240,6 +271,7 @@ class PostgresMemories(MemoriesExtension):
                 graph=graph_by_ft.get(ft, []),
                 temporal=temporal_by_ft.get(ft, []),
                 value=value_by_ft.get(ft, []),
+                semantic_v2=dense_v2_by_ft.get(ft, []),
             )
             for ft in fact_types
         }
