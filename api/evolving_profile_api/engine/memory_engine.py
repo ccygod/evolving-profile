@@ -7334,6 +7334,31 @@ class MemoryEngine(MemoryEngineInterface):
                 if strategy_boosts:
                     log_buffer.append(f"  [4.7] Strategy boosts applied: {strategy_boosts}")
 
+                # Step 4.8: optional head rerank. Only on the user-facing path with a
+                # passthrough reranker, so a configured neural reranker is never doubled
+                # and dedup/interleave callers keep their authoritative order.
+                from .search import head_rerank
+
+                if reranking == "cross_encoder" and is_passthrough and head_rerank.enabled():
+                    if request_context is not None:
+                        request_context.raise_if_cancelled()
+                    head_start = time.time()
+                    try:
+                        report = await asyncio.get_running_loop().run_in_executor(
+                            None, head_rerank.rerank_head, query, scored_results
+                        )
+                    except Exception as exc:  # noqa: BLE001 - advisory step, never fail recall
+                        report = None
+                        logger.warning("head rerank skipped: %s", exc)
+                    head_seconds = time.time() - head_start
+                    if report:
+                        log_buffer.append(
+                            f"  [4.8] Head rerank ({report['mode']}): top {report['head']}, "
+                            f"{report['moved']} moved in {head_seconds:.3f}s"
+                        )
+                    if tracer:
+                        tracer.add_phase_metric("head_rerank", head_seconds, report or {"skipped": True})
+
             # Step 4.9: post-query min_scores filters (reranker + final). The
             # semantic/text floors are applied earlier inside the SQL arms (see
             # retrieve_semantic_bm25_combined_sql); here we apply the post-rank floors on

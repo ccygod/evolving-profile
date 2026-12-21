@@ -1,0 +1,147 @@
+"""Head rerank: a local cross-encoder reorders only the top of the fused list.
+
+Why only the head. A cross-encoder's cost grows linearly with the candidate
+count (bge-reranker-v2-m3 on an M4: ~4.7 s for 100 pairs, ~1.8 s for 30), while
+on the dev set 161 of 180 targets that make the returned pool are already in the
+fused top 30. Reordering just the head buys most of the precision for a third of
+the time; the tail keeps its fusion order, so pool coverage cannot regress.
+
+Why fuse instead of replace. Taking the cross-encoder order outright lifted
+rank-1 hits from 69 to 93 but also pushed 32 queries down; fusing its rank with
+the incoming rank (reciprocal-rank, k=60) kept 82 rank-1 hits with only 15
+queries worse. The switch keeps the fused variant; ``..._MODE=replace`` exists
+for experiments.
+
+The step is advisory: any failure (model missing, load error, timeout) leaves
+the incoming order untouched and logs once. Recall never fails because of it.
+
+Environment:
+    EVOLVING_PROFILE_API_RECALL_HEAD_RERANK              true/false (default false)
+    EVOLVING_PROFILE_API_RECALL_HEAD_RERANK_MODEL_PATH   local model directory
+    EVOLVING_PROFILE_API_RECALL_HEAD_RERANK_TOP_N        head size (default 30)
+    EVOLVING_PROFILE_API_RECALL_HEAD_RERANK_MAX_LENGTH   tokens per pair (default 256)
+    EVOLVING_PROFILE_API_RECALL_HEAD_RERANK_MODE         fuse | replace (default fuse)
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import threading
+from typing import Any
+
+logger = logging.getLogger(__name__)
+
+ENV_SWITCH = "EVOLVING_PROFILE_API_RECALL_HEAD_RERANK"
+ENV_MODEL_PATH = "EVOLVING_PROFILE_API_RECALL_HEAD_RERANK_MODEL_PATH"
+ENV_TOP_N = "EVOLVING_PROFILE_API_RECALL_HEAD_RERANK_TOP_N"
+ENV_MAX_LENGTH = "EVOLVING_PROFILE_API_RECALL_HEAD_RERANK_MAX_LENGTH"
+ENV_MODE = "EVOLVING_PROFILE_API_RECALL_HEAD_RERANK_MODE"
+
+DEFAULT_MODEL_PATH = "~/.evolving-profile/models/bge-reranker-v2-m3"
+DEFAULT_TOP_N = 30
+DEFAULT_MAX_LENGTH = 256
+RRF_K = 60
+DOC_CHAR_LIMIT = 1000
+
+_model: Any = None
+_load_failed = False
+_lock = threading.Lock()
+
+
+def enabled() -> bool:
+    return os.getenv(ENV_SWITCH, "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def _int_env(name: str, default: int) -> int:
+    try:
+        value = int(os.getenv(name, "") or default)
+    except ValueError:
+        return default
+    return value if value > 0 else default
+
+
+def top_n() -> int:
+    return _int_env(ENV_TOP_N, DEFAULT_TOP_N)
+
+
+def mode() -> str:
+    value = os.getenv(ENV_MODE, "fuse").strip().lower()
+    return value if value in ("fuse", "replace") else "fuse"
+
+
+def model_path() -> str:
+    return os.path.expanduser(os.getenv(ENV_MODEL_PATH, "") or DEFAULT_MODEL_PATH)
+
+
+def _load():
+    """Load the cross-encoder once; a failed load is remembered, not retried per query."""
+    global _model, _load_failed
+    if _model is not None or _load_failed:
+        return _model
+    with _lock:
+        if _model is not None or _load_failed:
+            return _model
+        try:
+            import torch
+            from sentence_transformers import CrossEncoder
+
+            device = "mps" if torch.backends.mps.is_available() else "cpu"
+            _model = CrossEncoder(
+                model_path(), device=device, max_length=_int_env(ENV_MAX_LENGTH, DEFAULT_MAX_LENGTH)
+            )
+            logger.info("head rerank model loaded from %s on %s", model_path(), device)
+        except Exception as exc:  # noqa: BLE001 - advisory step, never fail recall
+            _load_failed = True
+            logger.warning("head rerank disabled for this process: %s", exc)
+    return _model
+
+
+def document_text(retrieval: Any) -> str:
+    """The text the reranker scored offline: ``[date] text`` with the date when known."""
+    stamp = getattr(retrieval, "occurred_start", None) or getattr(retrieval, "mentioned_at", None)
+    prefix = f"[{stamp.date().isoformat()}] " if stamp is not None and hasattr(stamp, "date") else ""
+    return prefix + (getattr(retrieval, "text", "") or "")[:DOC_CHAR_LIMIT]
+
+
+def reorder(order: list[int], scores: list[float], how: str) -> list[int]:
+    """Return a permutation of ``order`` (incoming positions) by reranker score.
+
+    ``fuse`` adds 1/(k+rank) from the reranker to 1/(k+rank) from the incoming order;
+    ties keep the incoming order. ``replace`` sorts by reranker score alone.
+    """
+    by_score = sorted(range(len(order)), key=lambda i: (-scores[i], i))
+    if how == "replace":
+        return [order[i] for i in by_score]
+    fused = [1.0 / (RRF_K + i + 1) for i in range(len(order))]
+    for rank, i in enumerate(by_score, 1):
+        fused[i] += 1.0 / (RRF_K + rank)
+    return [order[i] for i in sorted(range(len(order)), key=lambda i: (-fused[i], i))]
+
+
+def rerank_head(query: str, scored_results: list) -> dict[str, Any] | None:
+    """Reorder the first ``top_n()`` of ``scored_results`` in place (blocking; run in a thread).
+
+    The head's existing weights are kept as a set and handed out again in the new
+    order, so every later stage that sorts or cuts by weight sees the new order and
+    nothing below the head moves. Returns a small report, or None when skipped.
+    """
+    n = min(top_n(), len(scored_results))
+    if n < 2:
+        return None
+    model = _load()
+    if model is None:
+        return None
+    head = scored_results[:n]
+    pairs = [(query, document_text(sr.candidate.retrieval)) for sr in head]
+    scores = [float(s) for s in model.predict(pairs, batch_size=32, show_progress_bar=False)]
+    new_order = reorder(list(range(n)), scores, mode())
+    weights = sorted((sr.weight for sr in head), reverse=True)
+    reordered = [head[i] for i in new_order]
+    # Only the order changes: cross_encoder_score keeps its meaning for the
+    # min_scores.reranker floor and the response's per-result score breakdown.
+    for sr, w in zip(reordered, weights):
+        sr.weight = w
+    scored_results[:n] = reordered
+    moved = sum(1 for pos, i in enumerate(new_order) if pos != i)
+    return {"head": n, "moved": moved, "mode": mode()}
