@@ -103,3 +103,11 @@ def test_timeout_comes_from_env(monkeypatch):
     assert head_rerank.timeout_seconds() == 1.5
     monkeypatch.setenv(head_rerank.ENV_TIMEOUT_MS, "800")
     assert head_rerank.timeout_seconds() == 0.8
+
+
+def test_half_precision_only_on_gpu_and_switchable(monkeypatch):
+    monkeypatch.delenv(head_rerank.ENV_FP16, raising=False)
+    assert head_rerank.half_precision("mps") is True
+    assert head_rerank.half_precision("cpu") is False
+    monkeypatch.setenv(head_rerank.ENV_FP16, "false")
+    assert head_rerank.half_precision("mps") is False
