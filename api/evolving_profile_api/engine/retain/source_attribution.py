@@ -14,10 +14,19 @@ from typing import get_args
 from pydantic import ConfigDict, Field, create_model
 
 
+HOST_HOOK_BATCH_SUFFIX = "-hook-token-batch"
+
+
+def is_host_hook_batch(metadata) -> bool:
+    """A host transcript batch, whatever the host: the legacy hook path labels every
+    host ``codex-hook-token-batch`` and retention_worker labels it ``<host>-hook-token-batch``.
+    Matching only the codex spelling let other hosts' batches skip both guards below."""
+    source = (metadata or {}).get("source")
+    return isinstance(source, str) and source.endswith(HOST_HOOK_BATCH_SUFFIX)
+
+
 def requires_attribution(metadata):
-    return (metadata or {}).get("source_attribution_required") == "role_quote_v1" or (metadata or {}).get(
-        "source"
-    ) == "codex-hook-token-batch"
+    return (metadata or {}).get("source_attribution_required") == "role_quote_v1" or is_host_hook_batch(metadata)
 
 
 def source_messages(chunk):
@@ -77,7 +86,7 @@ def source_messages(chunk):
 
 def validate_write_policy(chunk, metadata):
     metadata = metadata or {}
-    host_source = metadata.get("source") == "codex-hook-token-batch"
+    host_source = is_host_hook_batch(metadata)
     policy_version = metadata.get("retention_write_policy")
     if not host_source and policy_version != "per_turn_v1":
         return

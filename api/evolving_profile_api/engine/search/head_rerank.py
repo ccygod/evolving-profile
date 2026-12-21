@@ -37,12 +37,16 @@ ENV_MODEL_PATH = "EVOLVING_PROFILE_API_RECALL_HEAD_RERANK_MODEL_PATH"
 ENV_TOP_N = "EVOLVING_PROFILE_API_RECALL_HEAD_RERANK_TOP_N"
 ENV_MAX_LENGTH = "EVOLVING_PROFILE_API_RECALL_HEAD_RERANK_MAX_LENGTH"
 ENV_MODE = "EVOLVING_PROFILE_API_RECALL_HEAD_RERANK_MODE"
+ENV_TIMEOUT_MS = "EVOLVING_PROFILE_API_RECALL_HEAD_RERANK_TIMEOUT_MS"
 
 DEFAULT_MODEL_PATH = "~/.evolving-profile/models/bge-reranker-v2-m3"
 DEFAULT_TOP_N = 10
 DEFAULT_MAX_LENGTH = 256
 RRF_K = 60
 DOC_CHAR_LIMIT = 1000
+# Whole-step deadline. Rerank is advisory: past this the recall keeps its fused
+# order instead of making the hook wait (12-21: busy machine pushed it to 26 s).
+DEFAULT_TIMEOUT_MS = 1500
 
 _model: Any = None
 _load_failed = False
@@ -64,6 +68,10 @@ def _int_env(name: str, default: int) -> int:
 
 def top_n() -> int:
     return _int_env(ENV_TOP_N, DEFAULT_TOP_N)
+
+
+def timeout_seconds() -> float:
+    return _int_env(ENV_TIMEOUT_MS, DEFAULT_TIMEOUT_MS) / 1000.0
 
 
 def mode() -> str:
@@ -132,12 +140,12 @@ def reorder(order: list[int], scores: list[float], how: str) -> list[int]:
     return [order[i] for i in sorted(range(len(order)), key=lambda i: (-fused[i], i))]
 
 
-def rerank_head(query: str, scored_results: list) -> dict[str, Any] | None:
-    """Reorder the first ``top_n()`` of ``scored_results`` in place (blocking; run in a thread).
+def score_head(query: str, scored_results: list, lock_wait: float | None = None) -> list[int] | None:
+    """Return the new order of the first ``top_n()`` results, or None when skipped.
 
-    The head's existing weights are kept as a set and handed out again in the new
-    order, so every later stage that sorts or cuts by weight sees the new order and
-    nothing below the head moves. Returns a small report, or None when skipped.
+    Pure: never touches ``scored_results``, so a caller that stopped waiting can
+    drop the answer safely. Skips (None) when another query holds the model longer
+    than ``lock_wait`` seconds instead of queueing behind it.
     """
     n = min(top_n(), len(scored_results))
     if n < 2:
@@ -145,19 +153,41 @@ def rerank_head(query: str, scored_results: list) -> dict[str, Any] | None:
     model = _load()
     if model is None:
         return None
-    head = scored_results[:n]
-    pairs = [(query, document_text(sr.candidate.retrieval)) for sr in head]
+    pairs = [(query, document_text(sr.candidate.retrieval)) for sr in scored_results[:n]]
+    wait = timeout_seconds() if lock_wait is None else lock_wait
     # Parallel facet requests share one model; one inference at a time keeps the
     # device from thrashing and the model's tokenizer state thread-safe.
-    with _predict_lock:
+    if not _predict_lock.acquire(timeout=max(0.0, wait)):
+        return None
+    try:
         scores = [float(s) for s in model.predict(pairs, batch_size=32, show_progress_bar=False)]
-    new_order = reorder(list(range(n)), scores, mode())
+    finally:
+        _predict_lock.release()
+    return reorder(list(range(n)), scores, mode())
+
+
+def apply_order(scored_results: list, new_order: list[int]) -> dict[str, Any]:
+    """Apply ``score_head``'s order in place.
+
+    The head's existing weights are kept as a set and handed out again in the new
+    order, so every later stage that sorts or cuts by weight sees the new order and
+    nothing below the head moves. Only the order changes: cross_encoder_score keeps
+    its meaning for the min_scores.reranker floor and the per-result breakdown.
+    """
+    n = len(new_order)
+    head = scored_results[:n]
     weights = sorted((sr.weight for sr in head), reverse=True)
     reordered = [head[i] for i in new_order]
-    # Only the order changes: cross_encoder_score keeps its meaning for the
-    # min_scores.reranker floor and the response's per-result score breakdown.
     for sr, w in zip(reordered, weights):
         sr.weight = w
     scored_results[:n] = reordered
     moved = sum(1 for pos, i in enumerate(new_order) if pos != i)
     return {"head": n, "moved": moved, "mode": mode()}
+
+
+def rerank_head(query: str, scored_results: list) -> dict[str, Any] | None:
+    """Blocking score-and-apply (tests and synchronous callers)."""
+    new_order = score_head(query, scored_results)
+    if new_order is None:
+        return None
+    return apply_order(scored_results, new_order)

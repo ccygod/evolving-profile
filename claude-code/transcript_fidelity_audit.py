@@ -21,6 +21,11 @@ BASE = Path(__file__).resolve().parent
 sys.path.insert(0, str(BASE))
 import desktop_rollout as dr
 
+# 压缩续接摘要的前缀：读取器（desktop_rollout）按 isCompactSummary 标志整条跳过；这里的前缀只用于识别
+# 旧 rollout 里已存的摘要行（blocked 判定），不用来排除候选文本。含 Artifact 的变体读取器无常量，在此补充。
+COMPACT_SUMMARY_PREFIXES = (getattr(dr, 'COMPACT_SUMMARY_PREFIX', 'This session is being continued from a previous conversation'),
+                            'The summarized conversation included Artifact content')
+
 UUID = r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}'
 DESKTOP = ('claude-desktop', 'claude-desktop-3p')
 # Host-generated text the person never typed. Extend this list only with evidence.
@@ -28,7 +33,9 @@ HOST_TEXT = re.compile('|'.join([
     r'<system-reminder\b[\s\S]*?</system-reminder>', r'<(ep_[\w-]*|evolving_profile[\w-]*)\b[^>]*>[\s\S]*?</\1>',
     r'\[Image:[^\]]*\]', r'\[Request interrupted by user[^\]]*\]', r'\[Your previous response had no visible output[^\]]*\]',
     r'The user sent a new message while you were working:?', r'This is how Claude Code surfaces[^\n]*',
-    r'Base directory for this skill:[^\n]*', r'^\s*Tool loaded\.\s*$',
+    r'Base directory for this skill:[^\n]*', r'<artifact-content-authored-by-others/>',
+    # 宿主 isMeta 提示在 API 重放里丢了标记：额度告警与其解除通知
+    r'\[Usage limit reached;[^\]]*\]', r'\[Earlier usage-limit notes no longer apply[^\]]*\]', r'^\s*Tool loaded\.\s*$',
     # whole lines only: an unclosed reminder, another session's notice, a slash-command record
     r'(?m:^[ \t]*</?system-reminder[^>]*>[ \t]*$)', r'(?m:^Another Claude session sent a message[^\n]*$)',
     r'(?m:^This came from another Claude session[^\n]*$)', r'(?m:^That "other Claude session"[^\n]*$)',
@@ -39,7 +46,9 @@ HOST_TEXT = re.compile('|'.join([
 ]))
 HOST_WHOLE = ('<task-notification', '<side-sessions-event', '<ci-monitor-event', '<command-', '<local-command',
               '<scheduled-task', '[SCHEDULED TASK', '<agent-message ', 'Another Claude session sent a message',
-              'Base directory for this skill', '# ')   # '# ' = a skill document injected as a user entry
+              'Base directory for this skill', '# ',
+              'Codebase and user instructions are shown below',
+              '(Re-invocation of /')                              # 宿主重放技能文档的开头说明   # CLAUDE.md 注入块，宿主文本   # '# ' = a skill document injected as a user entry
 
 
 def _texts(value):
@@ -55,22 +64,54 @@ def _texts(value):
     return []
 
 
+def _norm(t):
+    return ' '.join(t.split())
+
+
+def _flagged_summaries(path):
+    """Normalised heads of the continuation summaries the host marked with isCompactSummary."""
+    heads = set()
+    for raw in open(path, encoding='utf-8', errors='replace'):
+        if 'isCompactSummary' not in raw:
+            continue
+        try:
+            e = json.loads(raw)
+        except Exception:
+            continue
+        if e.get('isCompactSummary') is True:
+            msg = e.get('message') if isinstance(e.get('message'), dict) else {}
+            t = _norm('\n'.join(_texts(msg.get('content'))))
+            if t:
+                heads.add(t[:200])
+    return heads
+
+
 def candidates(path):
     """Texts in user-side entries that could carry what the person typed."""
+    summaries = _flagged_summaries(path)
+
+    def keep(content):
+        # An API-request replay carries the summary again as an unflagged text item. Drop only an item whose head equals
+        # a summary this same transcript flagged, so a manually pasted look-alike is still audited.
+        if isinstance(content, list):
+            return [c for c in content if _norm('\n'.join(_texts(c)))[:200] not in summaries]
+        if isinstance(content, str) and _norm(content)[:200] in summaries:
+            return ''
+        return content
     for raw in open(path, encoding='utf-8', errors='replace'):
         try:
             e = json.loads(raw)
         except Exception:
             continue
-        if e.get('isSidechain') or e.get('isMeta'):
-            continue
+        if e.get('isSidechain') or e.get('isMeta') or e.get('isCompactSummary') is True:
+            continue        # 与读取器一致：续接摘要按标志位整条跳过
         msg = e.get('message') if isinstance(e.get('message'), dict) else {}
         att = e.get('attachment') if isinstance(e.get('attachment'), dict) else {}
         if e.get('type') == 'attachment' and att.get('type') == 'queued_command':
             yield '\n'.join(_texts(att.get('prompt')))
         elif e.get('type') in ('user', 'api-request-blob') and msg.get('role') == 'user':
             # Join the entry first: a host block can open in one text item and close in the next.
-            yield '\n'.join(_texts(msg.get('content')))
+            yield '\n'.join(_texts(keep(msg.get('content'))))
 
 
 def residue(text):
@@ -182,7 +223,7 @@ def run(projects, since, apply, backup_root, quiet_seconds):
             fresh = ' '.join(' '.join(r['payload']['content'][0]['text'] for r in rows
                                       if r['type'] == 'response_item' and r['payload']['role'] == 'user').split())
             # line by line: a replay may have glued two separate messages into one entry
-            lost = [line[:60] for u in stored_users(old) for line in residue_lines(u) if line[:30] not in fresh]
+            lost = [line[:60] for u in stored_users(old) if not _norm(HOST_TEXT.sub(' ', u)).startswith(COMPACT_SUMMARY_PREFIXES) for line in residue_lines(u) if line[:30] not in fresh]
             if lost:
                 report['blocked'].append({'session_id': sid, 'would_lose': lost[:3]})
                 continue

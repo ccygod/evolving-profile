@@ -247,12 +247,15 @@ def check_repo_hygiene(repo: Path) -> list[dict]:
         out.append(finding(f"repo:untracked:{path}", "info", f"{path} is neither committed nor ignored",
                            fix=f"git add '{path}' (or add it to .gitignore)"))
     email = (_git(repo, "config", "user.email") or "").strip()
-    if not email:
+    # The identity only leaks once commits are pushed; a repo with no remote (the
+    # local state repo ~/.evolving-profile) never publishes, so it is not a finding.
+    published = bool((_git(repo, "remote") or "").strip())
+    if published and not email:
         out.append(finding("repo:author_email_unset", "warn",
                            "git user.email is not configured, so git builds one from this machine's host name (user@host.local) "
                            "and every commit exposes it in public history",
                            fix="git config --global user.email '<id>+<login>@users.noreply.github.com' (history stays as is)"))
-    if email and (email.endswith((".local", ".lan", ".home", ".localdomain")) or "@localhost" in email):
+    if published and email and (email.endswith((".local", ".lan", ".home", ".localdomain")) or "@localhost" in email):
         out.append(finding("repo:author_email_has_hostname", "warn",
                            "git user.email carries this machine's host name; every new commit exposes it in public history",
                            fix="git config user.email '<id>+<login>@users.noreply.github.com' (history stays as is; a local mailmap "

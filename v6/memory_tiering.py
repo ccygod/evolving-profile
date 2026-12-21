@@ -70,6 +70,14 @@ def log(event):
 
 
 def ensure_schema(cur):
+    # CREATE INDEX takes a SHARE lock on the table even when the index exists, and
+    # inside the batch transaction that lock blocked every API write to the warm
+    # table until the batch ended -> deadlock with the API holding a memory_units
+    # row (12-21 20:55). Skip DDL when everything exists; otherwise commit it alone.
+    cur.execute("SELECT to_regclass('memory_unit_warm') IS NOT NULL "
+                "AND to_regclass('idx_memory_unit_warm_reason') IS NOT NULL")
+    if cur.fetchone()[0]:
+        return
     # The warm copy uses the same type as memory_units.embedding (halfvec since 6.2).
     cur.execute("SELECT format_type(atttypid, atttypmod) FROM pg_attribute "
                 "WHERE attrelid = 'memory_units'::regclass AND attname = 'embedding'")
@@ -85,6 +93,7 @@ def ensure_schema(cur):
           links_removed integer NOT NULL DEFAULT 0
         )""")
     cur.execute("CREATE INDEX IF NOT EXISTS idx_memory_unit_warm_reason ON memory_unit_warm(reason)")
+    cur.connection.commit()
 
 
 def move_to_warm(cur, unit_ids, reason, merged_into=None, dry=False):

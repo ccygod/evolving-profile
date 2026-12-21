@@ -7343,12 +7343,21 @@ class MemoryEngine(MemoryEngineInterface):
                     if request_context is not None:
                         request_context.raise_if_cancelled()
                     head_start = time.time()
+                    report = None
                     try:
-                        report = await asyncio.get_running_loop().run_in_executor(
-                            None, head_rerank.rerank_head, query, scored_results
+                        # score_head never mutates scored_results, so when the deadline
+                        # passes the late answer is simply dropped and the fused order stands.
+                        new_order = await asyncio.wait_for(
+                            asyncio.get_running_loop().run_in_executor(
+                                None, head_rerank.score_head, query, scored_results
+                            ),
+                            timeout=head_rerank.timeout_seconds(),
                         )
+                        if new_order is not None:
+                            report = head_rerank.apply_order(scored_results, new_order)
+                    except asyncio.TimeoutError:
+                        logger.info("head rerank skipped: over %.1fs deadline", head_rerank.timeout_seconds())
                     except Exception as exc:  # noqa: BLE001 - advisory step, never fail recall
-                        report = None
                         logger.warning("head rerank skipped: %s", exc)
                     head_seconds = time.time() - head_start
                     if report:

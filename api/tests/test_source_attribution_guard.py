@@ -350,3 +350,12 @@ async def test_legacy_host_payload_without_turn_permission_requires_recovery():
             _make_config(llm_max_retries=0),
             metadata={"source": "codex-hook-token-batch"},
         )
+
+
+def test_every_host_hook_batch_requires_attribution():
+    from evolving_profile_api.engine.retain.source_attribution import requires_attribution
+
+    assert requires_attribution({"source": "codex-hook-token-batch"})
+    assert requires_attribution({"source": "claude-desktop-hook-token-batch"})
+    assert not requires_attribution({"source": "workbuddy-session-bridge"})
+    assert not requires_attribution({"source": None})

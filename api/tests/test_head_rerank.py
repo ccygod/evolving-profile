@@ -76,3 +76,30 @@ def test_load_failure_is_remembered_and_order_kept(monkeypatch):
     assert head_rerank._load_failed is True
     assert [r.candidate.retrieval.text for r in results] == ["a 1", "b 3"]
     monkeypatch.setattr(head_rerank, "_load_failed", False)
+
+
+def test_score_head_never_mutates_so_a_late_answer_can_be_dropped(monkeypatch, fake_model):
+    monkeypatch.setenv(head_rerank.ENV_TOP_N, "3")
+    monkeypatch.setenv(head_rerank.ENV_MODE, "replace")
+    results = [_sr("a 1", 0.9), _sr("b 3", 0.8), _sr("c 2", 0.7)]
+    before = [(r.candidate.retrieval.text, r.weight) for r in results]
+    order = head_rerank.score_head("q", results)
+    assert order == [1, 2, 0]
+    assert [(r.candidate.retrieval.text, r.weight) for r in results] == before
+
+
+def test_busy_model_is_skipped_instead_of_queued(monkeypatch, fake_model):
+    results = [_sr("a 1", 0.9), _sr("b 3", 0.8)]
+    assert head_rerank._predict_lock.acquire()
+    try:
+        assert head_rerank.score_head("q", results, lock_wait=0.05) is None
+    finally:
+        head_rerank._predict_lock.release()
+    assert fake_model.calls == []
+
+
+def test_timeout_comes_from_env(monkeypatch):
+    monkeypatch.delenv(head_rerank.ENV_TIMEOUT_MS, raising=False)
+    assert head_rerank.timeout_seconds() == 1.5
+    monkeypatch.setenv(head_rerank.ENV_TIMEOUT_MS, "800")
+    assert head_rerank.timeout_seconds() == 0.8
