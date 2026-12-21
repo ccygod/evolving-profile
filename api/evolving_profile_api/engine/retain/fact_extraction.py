@@ -37,7 +37,9 @@ from .source_attribution import (
     is_source_message,
     iter_source_fragments,
     requires_attribution,
+    UNVERIFIED_PREFIX,
     source_quote_catalog,
+    unverified_witness,
     validate_write_policy,
     verbatim_witnesses,
     verify_attribution,
@@ -1660,6 +1662,7 @@ async def _extract_facts_from_chunk(
             chunk_facts = []
             has_malformed_facts = False
             source_attribution_errors: list[str] = []
+            unverified_kept = 0
 
             # Handle malformed LLM responses
             coerced_response_json = _coerce_fact_response(extraction_response_json)
@@ -1709,9 +1712,15 @@ async def _extract_facts_from_chunk(
                         witness = verify_attribution(chunk, llm_fact, metadata)
                     except (RuntimeError, ValueError) as exc:
                         source_attribution_errors.append(str(exc))
-                        logger.error("Source attribution rejected fact %s: %s", i, exc)
                         has_malformed_facts = True
-                        continue
+                        # Keep it labelled at the lowest authority instead of dropping it;
+                        # a retry below still gets the chance to prove a real witness.
+                        witness = unverified_witness(llm_fact, exc)
+                        if witness is None:
+                            logger.error("Source attribution rejected fact %s: %s", i, exc)
+                            continue
+                        logger.warning("Source attribution unverified for fact %s (kept, labelled): %s", i, exc)
+                        unverified_kept += 1
 
                 # Helper to get non-empty value
                 def get_value(field_name):
@@ -1734,7 +1743,7 @@ async def _extract_facts_from_chunk(
 
                 combined_text: str | None = None
                 if not what:
-                    if witness is not None:
+                    if witness is not None and witness[0] is not None:
                         # A valid source witness is enough to retain the fact;
                         # ``what`` is model metadata, not authority in this
                         # mode.  Use the exact canonical source text below.
@@ -1908,7 +1917,12 @@ async def _extract_facts_from_chunk(
 
                 # Build Fact model instance
                 try:
-                    if witness is not None:
+                    if witness is not None and witness[0] is None:
+                        # Unverified: the model's own wording, labelled, never a quotation.
+                        combined_text = UNVERIFIED_PREFIX + combined_text
+                        fact_type = witness[1]
+                        fact_data["metadata"] = witness[2]
+                    elif witness is not None:
                         combined_text, fact_type, fact_data["metadata"] = witness
                     fact = Fact(fact=combined_text, fact_type=fact_type, **fact_data)
                     chunk_facts.append(fact)
@@ -1918,7 +1932,12 @@ async def _extract_facts_from_chunk(
                     continue
 
             # If we got malformed facts and haven't exhausted retries, try again
-            if has_malformed_facts and len(chunk_facts) < len(raw_facts) * 0.8 and attempt < outer_attempts - 1:
+            # Unverified facts count as missing here, so a retry still gets to prove witnesses.
+            if (
+                has_malformed_facts
+                and len(chunk_facts) - unverified_kept < len(raw_facts) * 0.8
+                and attempt < outer_attempts - 1
+            ):
                 logger.warning(
                     f"Got {len(raw_facts) - len(chunk_facts)} malformed facts out of {len(raw_facts)} on attempt {attempt + 1}/{outer_attempts}. Retrying..."
                 )
@@ -2628,15 +2647,18 @@ async def extract_facts_from_contents_batch_api(
                 try:
                     witness = verify_attribution(chunk_content, llm_fact, contents[content_index].metadata)
                 except (RuntimeError, ValueError) as exc:
-                    message = f"{custom_id}: invalid source attribution for fact {i}: {exc}"
-                    logger.error(message)
-                    extraction_errors.add(
-                        message,
-                        code="source_attribution_invalid",
-                        raw_text=chunk_content,
-                        candidate=json.dumps(llm_fact, ensure_ascii=False),
-                    )
-                    continue
+                    witness = unverified_witness(llm_fact, exc)
+                    if witness is None:
+                        message = f"{custom_id}: invalid source attribution for fact {i}: {exc}"
+                        logger.error(message)
+                        extraction_errors.add(
+                            message,
+                            code="source_attribution_invalid",
+                            raw_text=chunk_content,
+                            candidate=json.dumps(llm_fact, ensure_ascii=False),
+                        )
+                        continue
+                    logger.warning(f"{custom_id}: source attribution unverified for fact {i} (kept, labelled): {exc}")
 
             def get_value(field_name):
                 value = llm_fact.get(field_name)
@@ -2650,7 +2672,7 @@ async def extract_facts_from_contents_batch_api(
             if not what:
                 what = _coerce_fact_text(get_value("text"))
             if not what:
-                if witness is not None:
+                if witness is not None and witness[0] is not None:
                     what = witness[0]
                 else:
                     # Same schema-drift signal as the streaming path (#3708): a fact object
@@ -2803,7 +2825,11 @@ async def extract_facts_from_contents_batch_api(
             fact_data["mentioned_at"] = event_date.isoformat() if event_date is not None else None
 
             try:
-                if witness is not None:
+                if witness is not None and witness[0] is None:
+                    combined_text = UNVERIFIED_PREFIX + combined_text
+                    fact_type = witness[1]
+                    fact_data["metadata"] = witness[2]
+                elif witness is not None:
                     combined_text, fact_type, fact_data["metadata"] = witness
                 fact = Fact(fact=combined_text, fact_type=fact_type, **fact_data)
                 chunk_facts.append(fact)

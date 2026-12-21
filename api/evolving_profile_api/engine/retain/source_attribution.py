@@ -412,6 +412,60 @@ def _repair_source_quote(messages, index, role, quote):
                      "model_quote_sha256": hashlib.sha256(quote.encode()).hexdigest()}
 
 
+def _locate_quote_without_index(messages, role, quote):
+    """A missing/out-of-range index is only a pointer: find the one message that holds the quote.
+
+    Source bytes decide, never the model: the quote must occur verbatim in exactly one message
+    (of the claimed role when one was given), and the role returned is that message's own role.
+    Near-verbatim quotes are left to the normal repair path once an index exists.
+    """
+    if not _quote_repair_enabled() or not isinstance(quote, str) or not quote.strip():
+        return None
+    pool = [
+        (i, m) for i, m in enumerate(messages)
+        if m.get("role") in ("user", "assistant") and (role not in ("user", "assistant") or m.get("role") == role)
+    ]
+    hits = [(i, m.get("role")) for i, m in pool if quote in _text(m)]
+    return hits[0] if len(hits) == 1 else None
+
+
+#: Facts whose source could not be proved are kept, labelled, at the lowest authority
+#: (PRD principle: annotate at the gate, do not silently drop). Off restores fail-closed.
+ENV_KEEP_UNVERIFIED = "EVOLVING_PROFILE_API_RETAIN_KEEP_UNVERIFIED"
+UNVERIFIED_PREFIX = "Unverified extraction (source not matched): "
+
+
+def keep_unverified_enabled():
+    return os.environ.get(ENV_KEEP_UNVERIFIED, "1").strip().lower() not in ("0", "false", "off", "no")
+
+
+def unverified_witness(raw_fact, reason):
+    """Metadata for a fact the verifier rejected, or None when it must still be dropped.
+
+    The text stays the model's own ``what`` (prefixed by the caller), so nothing here claims
+    to be a quotation; ``ep_source_authority=system_inferred`` puts it below every attributed
+    row, so it can never supersede or outrank a proved statement.
+    """
+    if not keep_unverified_enabled():
+        return None
+    claimed = raw_fact.get("source_role")
+    quote = raw_fact.get("source_quote")
+    metadata = {
+        "source_role": "unverified",
+        "statement_kind": "unverified_extraction",
+        "independent_user_evidence": "false",
+        "source_attribution_status": "unverified",
+        "source_attribution_error": str(reason),
+        "ep_source_authority": "system_inferred",
+        "ep_source_authority_basis": "retain:unverified_source",
+    }
+    if claimed in ("user", "assistant"):
+        metadata["claimed_source_role"] = claimed
+    if isinstance(quote, str) and quote.strip():
+        metadata["claimed_source_quote"] = quote[:500]
+    return None, "experience", metadata
+
+
 def verify_attribution(chunk, raw_fact, metadata):
     """Return canonical text/type/metadata, or reject an unproved source alias."""
     if not requires_attribution(metadata):
@@ -421,7 +475,10 @@ def verify_attribution(chunk, raw_fact, metadata):
     quote = raw_fact.get("source_quote")
     role = raw_fact.get("source_role")
     if isinstance(index, bool) or not isinstance(index, int) or index < 0 or index >= len(messages):
-        raise ValueError("source_message_index_missing_or_invalid")
+        located = _locate_quote_without_index(messages, role, quote)
+        if located is None:
+            raise ValueError("source_message_index_missing_or_invalid")
+        index, role = located
     quote_repair = None
     # Quote repair is deterministic and source-byte based, so it is safe to
     # attempt even when the model supplied a selector.  A stale selector must
@@ -432,6 +489,19 @@ def verify_attribution(chunk, raw_fact, metadata):
             index, quote, quote_repair = fixed
     message = messages[index]
     text = _text(message)
+    if (
+        role != message.get("role")
+        and message.get("role") in ("user", "assistant")
+        and _quote_repair_enabled()
+        and isinstance(quote, str)
+        and quote.strip()
+        and quote in text
+    ):
+        # The bytes say who spoke: an exact quote from an assistant message is an assistant
+        # statement whatever role the model claimed. Correcting downward (or upward to the
+        # true author) never launders authority; it only records the real speaker.
+        quote_repair = {"kind": "role_corrected_from_source", "model_role": role, "model_index": index}
+        role = message.get("role")
     if role not in ("user", "assistant") or role != message.get("role"):
         raise ValueError("source_role_mismatch")
     selector = raw_fact.get("source_quote_ref")

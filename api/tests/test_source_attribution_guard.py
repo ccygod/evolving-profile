@@ -47,23 +47,88 @@ async def test_assistant_proposal_cannot_become_user_confirmed_rule():
     assert json.loads(facts[0].metadata["source_record"])["line"] == 12
 
 
+def _assert_unverified(fact):
+    """An unproved fact is kept only as a labelled, lowest-authority experience row."""
+    assert fact.fact.startswith("Unverified extraction (source not matched): ")
+    assert fact.fact_type == "experience"
+    assert fact.metadata["statement_kind"] == "unverified_extraction"
+    assert fact.metadata["independent_user_evidence"] == "false"
+    assert fact.metadata["ep_source_authority"] == "system_inferred"
+    assert fact.metadata["source_role"] == "unverified"
+
+
 @pytest.mark.asyncio
-async def test_role_lie_and_nonexistent_source_span_fail_closed():
+async def test_role_lie_is_corrected_to_the_real_speaker():
     rows = [{"role": "user", "content": "请解释这个方案。"}, {"role": "assistant", "content": "我建议先保存再回读。"}]
-    for quote, role, index in [("我建议先保存再回读。", "user", 1), ("用户说必须保存。", "user", 0)]:
-        with pytest.raises(RuntimeError, match="source"):
-            await extract(
-                rows,
-                [
-                    {
-                        "what": "用户明确保存规则。",
-                        "fact_type": "world",
-                        "source_quote": quote,
-                        "source_role": role,
-                        "source_message_index": index,
-                    }
-                ],
-            )
+    facts, _ = await extract(
+        rows,
+        [
+            {
+                "what": "用户明确保存规则。",
+                "fact_type": "world",
+                "source_quote": "我建议先保存再回读。",
+                "source_role": "user",
+                "source_message_index": 1,
+            }
+        ],
+    )
+    assert len(facts) == 1
+    assert facts[0].metadata["source_role"] == "assistant"
+    assert facts[0].metadata["independent_user_evidence"] == "false"
+    assert "用户明确" not in facts[0].fact
+    assert facts[0].metadata["source_quote_resolution"] == "repaired_role_corrected_from_source"
+
+
+@pytest.mark.asyncio
+async def test_nonexistent_source_span_is_kept_only_as_unverified():
+    rows = [{"role": "user", "content": "请解释这个方案。"}, {"role": "assistant", "content": "我建议先保存再回读。"}]
+    facts, _ = await extract(
+        rows,
+        [
+            {
+                "what": "用户明确保存规则。",
+                "fact_type": "world",
+                "source_quote": "用户说必须保存。",
+                "source_role": "user",
+                "source_message_index": 0,
+            }
+        ],
+    )
+    assert len(facts) == 1
+    _assert_unverified(facts[0])
+    assert facts[0].metadata["claimed_source_role"] == "user"
+    assert facts[0].metadata["claimed_source_quote"] == "用户说必须保存。"
+
+
+@pytest.mark.asyncio
+async def test_role_lie_and_nonexistent_source_span_fail_closed_when_switched_off(monkeypatch):
+    monkeypatch.setenv("EVOLVING_PROFILE_API_RETAIN_KEEP_UNVERIFIED", "false")
+    rows = [{"role": "user", "content": "请解释这个方案。"}, {"role": "assistant", "content": "我建议先保存再回读。"}]
+    with pytest.raises(RuntimeError, match="source"):
+        await extract(
+            rows,
+            [
+                {
+                    "what": "用户明确保存规则。",
+                    "fact_type": "world",
+                    "source_quote": "用户说必须保存。",
+                    "source_role": "user",
+                    "source_message_index": 0,
+                }
+            ],
+        )
+
+
+@pytest.mark.asyncio
+async def test_missing_index_is_located_from_the_source_bytes():
+    text = "以后提交前必须让我检查最终文件。"
+    facts, _ = await extract(
+        [{"role": "assistant", "content": "好的。"}, {"role": "user", "content": text}],
+        [{"what": text, "fact_type": "world", "source_quote": text, "source_role": "user"}],
+    )
+    assert facts[0].metadata["source_role"] == "user"
+    assert facts[0].metadata["source_message_index"] == "1"
+    assert facts[0].metadata["independent_user_evidence"] == "true"
 
 
 @pytest.mark.asyncio
@@ -102,6 +167,17 @@ async def test_quoted_old_memory_is_not_a_new_independent_user_vote():
 
 @pytest.mark.asyncio
 async def test_missing_witness_cannot_silently_store_world_claim():
+    facts, _ = await extract(
+        [{"role": "user", "content": "请分析。"}, {"role": "assistant", "content": "建议先验证。"}],
+        [{"what": "用户明确先验证。", "fact_type": "world"}],
+    )
+    assert len(facts) == 1
+    _assert_unverified(facts[0])
+
+
+@pytest.mark.asyncio
+async def test_missing_witness_fails_closed_when_switched_off(monkeypatch):
+    monkeypatch.setenv("EVOLVING_PROFILE_API_RETAIN_KEEP_UNVERIFIED", "0")
     with pytest.raises(RuntimeError, match="source"):
         await extract(
             [{"role": "user", "content": "请分析。"}, {"role": "assistant", "content": "建议先验证。"}],
@@ -141,17 +217,18 @@ async def test_valid_source_witness_survives_non_string_fact_fields():
 
 @pytest.mark.asyncio
 async def test_invalid_source_witness_still_fails_closed_with_non_string_fields():
-    """Schema coercion must never turn an unproved claim into a memory."""
-    with pytest.raises(RuntimeError, match="source"):
-        await extract(
-            [{"role": "user", "content": "请解释这个方案。"}],
-            [
-                {
-                    "what": ["没有原文见证"],
-                    "fact_type": "world",
-                }
-            ],
-        )
+    """Schema coercion must never turn an unproved claim into a proved one."""
+    facts, _ = await extract(
+        [{"role": "user", "content": "请解释这个方案。"}],
+        [
+            {
+                "what": ["没有原文见证"],
+                "fact_type": "world",
+            }
+        ],
+    )
+    assert len(facts) == 1
+    _assert_unverified(facts[0])
 
 
 @pytest.mark.asyncio
