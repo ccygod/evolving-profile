@@ -19,3 +19,14 @@ def test_failure_query_is_plain_text_without_hash_or_json(tmp_path, monkeypatch)
 def test_falls_back_to_detail_when_no_error_text():
     q = midtask._error_recall_query({"tool_response": {"exit_code": 2}}, "Bash", 2, "make test")
     assert q == "Bash 报错，过去怎么修：make test"
+
+
+def test_home_and_project_prefix_is_dropped_but_relative_path_kept():
+    import os
+    home = os.path.expanduser("~")
+    q = midtask._error_recall_query(
+        {"tool_input": {"command": f"ls {home}/Projects/ep-v6/console/[locale]/page.tsx"},
+         "tool_response": {"error": f"no matches found: {home}/Projects/ep-v6/console/[locale]/page.tsx"}},
+        "Bash", 1, "")
+    assert home not in q and "ep-v6" not in q
+    assert "console/[locale]/page.tsx" in q

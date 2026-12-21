@@ -367,6 +367,15 @@ def _classify(hook_input: dict):
     return None
 
 
+_HOME_PREFIX = re.compile(r"(?:" + re.escape(os.path.expanduser("~")) + r"|~)/(?:[^/\s'\"]+/){0,2}")
+
+
+def _strip_home_prefix(text: str) -> str:
+    """Drop home + project prefix from paths: the project name pulled in unrelated project
+    notes, while the relative tail (e.g. [locale]/page.tsx) carries the error's shape (12-22)."""
+    return _HOME_PREFIX.sub("", text or "")
+
+
 def _error_recall_query(hook_input: dict, tool: str, exit_code: int, detail: str) -> str:
     """Plain-language query for past fixes: tool, error text, command. The signature hash and raw
     JSON receipts are noise to retrieval (12-22: they pulled unrelated artifact listings)."""
@@ -377,8 +386,9 @@ def _error_recall_query(hook_input: dict, tool: str, exit_code: int, detail: str
     elif response:
         error_text = str(response)
     command = _command_from_input(_tool_input(hook_input)) or _path_from_input(_tool_input(hook_input))
+    error_text, command = _strip_home_prefix(error_text), _strip_home_prefix(command)
     if not error_text:
-        return _short(f"{tool} 报错，过去怎么修：{detail}", 1800)
+        return _short(f"{tool} 报错，过去怎么修：{_strip_home_prefix(detail)}", 1800)
     query = f"{tool} 报错，过去怎么修：exit {exit_code} {_short(error_text, 900)}"
     if command:
         query += f"；命令：{_short(command, 500)}"
