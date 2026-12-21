@@ -18,7 +18,7 @@ the incoming order untouched and logs once. Recall never fails because of it.
 Environment:
     EVOLVING_PROFILE_API_RECALL_HEAD_RERANK              true/false (default false)
     EVOLVING_PROFILE_API_RECALL_HEAD_RERANK_MODEL_PATH   local model directory
-    EVOLVING_PROFILE_API_RECALL_HEAD_RERANK_TOP_N        head size (default 30)
+    EVOLVING_PROFILE_API_RECALL_HEAD_RERANK_TOP_N        head size (default 10)
     EVOLVING_PROFILE_API_RECALL_HEAD_RERANK_MAX_LENGTH   tokens per pair (default 256)
     EVOLVING_PROFILE_API_RECALL_HEAD_RERANK_MODE         fuse | replace (default fuse)
 """
@@ -39,7 +39,7 @@ ENV_MAX_LENGTH = "EVOLVING_PROFILE_API_RECALL_HEAD_RERANK_MAX_LENGTH"
 ENV_MODE = "EVOLVING_PROFILE_API_RECALL_HEAD_RERANK_MODE"
 
 DEFAULT_MODEL_PATH = "~/.evolving-profile/models/bge-reranker-v2-m3"
-DEFAULT_TOP_N = 30
+DEFAULT_TOP_N = 10
 DEFAULT_MAX_LENGTH = 256
 RRF_K = 60
 DOC_CHAR_LIMIT = 1000
@@ -47,6 +47,7 @@ DOC_CHAR_LIMIT = 1000
 _model: Any = None
 _load_failed = False
 _lock = threading.Lock()
+_predict_lock = threading.Lock()
 
 
 def enabled() -> bool:
@@ -97,6 +98,18 @@ def _load():
     return _model
 
 
+def warm_up() -> None:
+    """Load the model and run one tiny inference, so the first real query is fast."""
+    model = _load()
+    if model is None:
+        return
+    try:
+        with _predict_lock:
+            model.predict([("warm up", "warm up")], show_progress_bar=False)
+    except Exception as exc:  # noqa: BLE001 - advisory step
+        logger.warning("head rerank warm-up failed: %s", exc)
+
+
 def document_text(retrieval: Any) -> str:
     """The text the reranker scored offline: ``[date] text`` with the date when known."""
     stamp = getattr(retrieval, "occurred_start", None) or getattr(retrieval, "mentioned_at", None)
@@ -134,7 +147,10 @@ def rerank_head(query: str, scored_results: list) -> dict[str, Any] | None:
         return None
     head = scored_results[:n]
     pairs = [(query, document_text(sr.candidate.retrieval)) for sr in head]
-    scores = [float(s) for s in model.predict(pairs, batch_size=32, show_progress_bar=False)]
+    # Parallel facet requests share one model; one inference at a time keeps the
+    # device from thrashing and the model's tokenizer state thread-safe.
+    with _predict_lock:
+        scores = [float(s) for s in model.predict(pairs, batch_size=32, show_progress_bar=False)]
     new_order = reorder(list(range(n)), scores, mode())
     weights = sorted((sr.weight for sr in head), reverse=True)
     reordered = [head[i] for i in new_order]

@@ -10,6 +10,7 @@ import json
 import logging
 import os
 import re
+import threading
 import uuid
 from collections.abc import Awaitable
 from contextlib import asynccontextmanager
@@ -4153,6 +4154,13 @@ def create_app(
                     "dense_v2 sync loop started (models %s)",
                     ", ".join(f"{a.arm}={a.model_id()}" for a in dense_v2.enabled_arms()),
                 )
+
+            # Head rerank loads lazily; warm it in a thread so the first recall after a
+            # restart does not pay the ~10 s model load.
+            from ..engine.search import head_rerank
+
+            if head_rerank.enabled():
+                threading.Thread(target=head_rerank.warm_up, name="head-rerank-warmup", daemon=True).start()
 
         # Start worker poller if the backend supports it.
         # All current backends (PostgreSQL, Oracle) support async worker/poller.

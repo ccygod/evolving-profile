@@ -38,9 +38,9 @@ python3 host-adapter/mechanism-registry.py check     # 找"有开关没登记 / 
 | `RECALL_DENSE_V2_SYNC_SECONDS` | 300 | 副表同步的间隔秒数；某一轮失败只会推迟到下一轮 | — |
 | `RECALL_DENSE_V3` | 关 | 第三路语义检索（EP 7.1.1）：Qwen3-Embedding-0.6B 向量（1024 维、取最后一个 token、本机 llama.cpp），副表 `memory_unit_dense_v3`，分数写入 `similarity_v3`。规则同第二路，由同一个同步循环按同一间隔（`RECALL_DENSE_V2_SYNC_SECONDS`）补编码。打开时在 `RECALL_FUSION_WEIGHTS` 里加 `semantic_v3:0.6` | — |
 | `RECALL_DENSE_V3_MODEL_PATH` | `~/.evolving-profile/models/Qwen3-Embedding-0.6B-Q8_0.gguf` | 第三路语义的 GGUF 模型文件（约 640 MB，每个进程加载一次） | — |
-| `RECALL_HEAD_RERANK` | `false` | 面向用户的检索里，用本地交叉编码器只重排融合结果的前几名（默认参数下 M4 每次查询多约 1.8 秒）。只在 `RERANKER_PROVIDER=rrf` 时生效；出错时保留融合顺序。耗时按每个检索请求计：宿主把一个问题拆成多个并行子查询时，每个子查询都要在同一个模型上排队重排（实测 4 个子查询时延迟中位数 3.3 秒 → 8.6 秒，并出现 40 秒超时），子查询多时请保持关闭 | — |
+| `RECALL_HEAD_RERANK` | `false` | 面向用户的检索里，用本地交叉编码器只重排融合结果的前几名（默认参数下 M4 每个请求约 0.4 秒）。只在 `RERANKER_PROVIDER=rrf` 时生效；出错时保留融合顺序。耗时按每个检索请求计，多个请求在同一个模型上排队：宿主把一个问题拆成 4 个子查询时约多 1.5 秒。dev 组实测：重排前 10 条答对数持平 279/301，MRR 0.465 → 0.481；重排前 30 条时延迟中位数 3.3 秒 → 8.6 秒并出现 40 秒超时 | — |
 | `RECALL_HEAD_RERANK_MODEL_PATH` | `~/.evolving-profile/models/bge-reranker-v2-m3` | 头部重排用的本地模型目录（sentence-transformers CrossEncoder，约 2.1 GB） | — |
-| `RECALL_HEAD_RERANK_TOP_N` | `30` | 重排融合结果的前多少条，其余保持原顺序 | — |
+| `RECALL_HEAD_RERANK_TOP_N` | `10` | 重排融合结果的前多少条，其余保持原顺序 | — |
 | `RECALL_HEAD_RERANK_MAX_LENGTH` | `256` | 每对“问题 + 记忆”的 token 上限 | — |
 | `RECALL_HEAD_RERANK_MODE` | `fuse` | `fuse` 把重排名次与融合名次再融合一次（变差的题更少）；`replace` 只用重排器的顺序 | — |
 | `RECALL_EMBEDDING_GUARD` | 关 | 检索前比较 bank 戳记的嵌入模型标识与运行中的模型；不一致时跳过稠密类检索臂（语义、图、时间）并在响应里写明（`signals.embedding_model`）；未戳记的 bank 行为不变。前提：先用 `api/tools/stamp_embedding_model.py` 盖戳（默认 dry-run，`--apply --expect-db` 才写，戳记可从 bank 配置里移除） | 不校验 |
