@@ -471,7 +471,9 @@ def main():
     elif compact:
         payload['ep_post_compact'] = compact
     tstate, nrec = 'n/a', None
-    if event in ('session', 'recall', 'retain', 'precompact', 'posttool'):
+    # PostToolUse fires after every tool call and post_tool_use.py never reads the
+    # transcript; re-parsing it there cost 0.7-1.3 s per call on an 85 MB session (12-22).
+    if event in ('session', 'recall', 'retain', 'precompact'):
         path, nrec, tstate = normalize_transcript(incoming.get('transcript_path') or '', session_id)
         payload['transcript_path'] = path
     if 'prompt' in payload and 'user_prompt' not in payload:

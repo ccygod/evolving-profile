@@ -53,6 +53,13 @@ class BridgeFlow(unittest.TestCase):
         self.assertEqual(got["payload"]["host_id"], "claude-desktop")
         self.assertEqual(got["env"]["HINDSIGHT_AGENT_NAME"], "claude-desktop")
 
+    def test_posttool_skips_the_transcript_snapshot(self):
+        got = self.fire("posttool", tool_name="Bash", tool_input={"command": "ls"})
+        self.assertEqual(got["payload"]["transcript_path"], str(self.transcript))   # passed through, not rewritten
+        self.assertFalse((self.home / ".evolving-profile" / "claude-code" / "transcripts" / "revisions").exists())
+        got = self.fire("recall", prompt="继续")
+        self.assertIn("revisions", got["payload"]["transcript_path"])
+
     def test_model_change_mid_session_is_followed(self):
         self.fire("session", model="claude-opus-5-5")
         self.fire("posttool", model="claude-sonnet-5-5", tool_name="Bash")

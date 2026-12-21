@@ -1939,7 +1939,8 @@ async def _extract_facts_from_chunk(
                 and attempt < outer_attempts - 1
             ):
                 logger.warning(
-                    f"Got {len(raw_facts) - len(chunk_facts)} malformed facts out of {len(raw_facts)} on attempt {attempt + 1}/{outer_attempts}. Retrying..."
+                    f"Got {len(raw_facts) - len(chunk_facts)} dropped and {unverified_kept} unverified facts "
+                    f"out of {len(raw_facts)} on attempt {attempt + 1}/{outer_attempts}. Retrying..."
                 )
                 if requires_attribution(metadata):
                     # Change the failed attempt's input, not its validation.
