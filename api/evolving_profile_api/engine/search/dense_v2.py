@@ -27,6 +27,9 @@ Pieces:
 
 Switch: ``EVOLVING_PROFILE_API_RECALL_DENSE_V2`` (default off). Off = the arm never runs and the
 side table is ignored. Model file: ``EVOLVING_PROFILE_API_RECALL_DENSE_V2_MODEL_PATH``.
+
+A third arm, ``semantic_v3`` (Qwen3-Embedding-0.6B, 1024 dims, side table ``memory_unit_dense_v3``),
+reuses the same code through a :class:`DenseArm` spec; switch ``EVOLVING_PROFILE_API_RECALL_DENSE_V3``.
 """
 
 from __future__ import annotations
@@ -36,6 +39,7 @@ import hashlib
 import logging
 import os
 import threading
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -46,29 +50,91 @@ from .types import RetrievalResult
 
 logger = logging.getLogger(__name__)
 
-ENV_SWITCH = "EVOLVING_PROFILE_API_RECALL_DENSE_V2"
-ENV_MODEL_PATH = "EVOLVING_PROFILE_API_RECALL_DENSE_V2_MODEL_PATH"
+@dataclass(frozen=True)
+class DenseArm:
+    """One extra dense arm: which model, which side table, how texts are framed for it."""
+
+    arm: str  # fusion arm name, also the RecallArms attribute
+    score_field: str  # RetrievalResult attribute the arm's cosine goes to
+    table: str
+    dimensions: int
+    env_switch: str
+    env_model_path: str
+    default_model_path: str
+    query_prefix: str
+    doc_prefix: str
+    last_token_pooling: bool = False  # Qwen3-Embedding: hidden state of the appended <|endoftext|>
+
+    def enabled(self) -> bool:
+        return os.environ.get(self.env_switch, "").strip().lower() in ("1", "true", "yes", "on")
+
+    def model_path(self) -> str:
+        return str(Path(os.environ.get(self.env_model_path) or self.default_model_path).expanduser())
+
+    def model_id(self) -> str:
+        """What the stored vectors were made with; rows from another model are re-embedded."""
+        return "gguf:" + Path(self.model_path()).name
+
+
+GEMMA = DenseArm(
+    arm="semantic_v2",
+    score_field="similarity_v2",
+    table="memory_unit_dense_v2",
+    dimensions=768,
+    env_switch="EVOLVING_PROFILE_API_RECALL_DENSE_V2",
+    env_model_path="EVOLVING_PROFILE_API_RECALL_DENSE_V2_MODEL_PATH",
+    default_model_path="~/.evolving-profile/models/embeddinggemma-300M-Q8_0.gguf",
+    query_prefix="task: search result | query: ",
+    doc_prefix="title: none | text: ",
+)
+#: Third dense arm (EP 7.1.1). Qwen3-Embedding-0.6B on its own is not better than EmbeddingGemma on
+#: the golden dev group (MRR 0.456 vs 0.512 within fact type) but it finds different sources: replayed
+#: through the live fusion as an extra arm at weight 0.6 it raised the fused top 5 from 124 to 132 and
+#: the top 60 from 161 to 166 of 180 questions and dropped none; replacing EmbeddingGemma lost two.
+QWEN3 = DenseArm(
+    arm="semantic_v3",
+    score_field="similarity_v3",
+    table="memory_unit_dense_v3",
+    dimensions=1024,
+    env_switch="EVOLVING_PROFILE_API_RECALL_DENSE_V3",
+    env_model_path="EVOLVING_PROFILE_API_RECALL_DENSE_V3_MODEL_PATH",
+    default_model_path="~/.evolving-profile/models/Qwen3-Embedding-0.6B-Q8_0.gguf",
+    query_prefix=(
+        "Instruct: Given a question about the user's past work and life, retrieve memory records that answer it\n"
+        "Query:"
+    ),
+    doc_prefix="",
+    last_token_pooling=True,
+)
+ARMS = (GEMMA, QWEN3)
+
+# Backward-compatible names for the EmbeddingGemma arm.
+ENV_SWITCH = GEMMA.env_switch
+ENV_MODEL_PATH = GEMMA.env_model_path
 ENV_SYNC_SECONDS = "EVOLVING_PROFILE_API_RECALL_DENSE_V2_SYNC_SECONDS"
-DEFAULT_MODEL_PATH = "~/.evolving-profile/models/embeddinggemma-300M-Q8_0.gguf"
-TABLE = "memory_unit_dense_v2"
-DIMENSIONS = 768
+DEFAULT_MODEL_PATH = GEMMA.default_model_path
+TABLE = GEMMA.table
+DIMENSIONS = GEMMA.dimensions
 MAX_CHARS = 1500  # same cut as the knowledge plane's GGUF encoder; ~512 tokens of Chinese text
-QUERY_PREFIX = "task: search result | query: "
-DOC_PREFIX = "title: none | text: "
+QUERY_PREFIX = GEMMA.query_prefix
+DOC_PREFIX = GEMMA.doc_prefix
 SYNC_BATCH = 64
 
 
 def enabled() -> bool:
-    return os.environ.get(ENV_SWITCH, "").strip().lower() in ("1", "true", "yes", "on")
+    return GEMMA.enabled()
 
 
 def model_path() -> str:
-    return str(Path(os.environ.get(ENV_MODEL_PATH) or DEFAULT_MODEL_PATH).expanduser())
+    return GEMMA.model_path()
 
 
 def model_id() -> str:
-    """What the stored vectors were made with; rows from another model are re-embedded."""
-    return "gguf:" + Path(model_path()).name
+    return GEMMA.model_id()
+
+
+def enabled_arms() -> list[DenseArm]:
+    return [a for a in ARMS if a.enabled()]
 
 
 def text_sha(text: str | None) -> str:
@@ -76,39 +142,60 @@ def text_sha(text: str | None) -> str:
     return hashlib.sha256((text or "").encode("utf-8")).hexdigest()[:16]
 
 
-_lock = threading.Lock()
-_model: Any = None
+# One model and one lock per arm (a llama context is not thread-safe; two models may run side by side).
+_locks: dict[str, threading.Lock] = {a.arm: threading.Lock() for a in ARMS}
+_models: dict[str, Any] = {}
 
 
-def _llama() -> Any:
-    global _model
-    if _model is None:
-        from llama_cpp import Llama  # type: ignore
+def _llama(spec: DenseArm) -> Any:
+    llm = _models.get(spec.arm)
+    if llm is None:
+        import llama_cpp  # type: ignore
 
-        _model = Llama(model_path=model_path(), embedding=True, n_ctx=2048, n_batch=2048, n_ubatch=2048,
-                       n_gpu_layers=-1, verbose=False)
-    return _model
+        kwargs: dict[str, Any] = {}
+        if spec.last_token_pooling:
+            kwargs["pooling_type"] = llama_cpp.LLAMA_POOLING_TYPE_LAST
+        llm = llama_cpp.Llama(model_path=spec.model_path(), embedding=True, n_ctx=2048, n_batch=2048,
+                              n_ubatch=2048, n_gpu_layers=-1, verbose=False, **kwargs)
+        if spec.last_token_pooling:
+            # Last-token pooling reads the hidden state of <|endoftext|>; llama.cpp does not append it.
+            orig, eos = llm.tokenize, llm.token_eos()
+
+            def tokenize(text: bytes, add_bos: bool = True, special: bool = False) -> list[int]:
+                toks = orig(text, add_bos=False, special=True)
+                return toks if toks and toks[-1] == eos else toks + [eos]
+
+            llm.tokenize = tokenize
+        _models[spec.arm] = llm
+    return llm
 
 
-def _embed(texts: list[str]) -> list[list[float]]:
-    with _lock:
-        llm = _llama()
+def _embed(texts: list[str], spec: DenseArm = GEMMA) -> list[list[float]]:
+    with _locks[spec.arm]:
+        llm = _llama(spec)
         return [list(llm.embed(t, normalize=True)) for t in texts]
 
 
-def encode_query(text: str) -> list[float]:
-    return _embed([QUERY_PREFIX + (text or "")[:MAX_CHARS]])[0]
+def encode_query(text: str, spec: DenseArm = GEMMA) -> list[float]:
+    return _embed([spec.query_prefix + (text or "")[:MAX_CHARS]], spec)[0]
 
 
-def encode_documents(texts: list[str]) -> list[list[float]]:
-    return _embed([DOC_PREFIX + (t or "")[:MAX_CHARS] for t in texts])
+def encode_documents(texts: list[str], spec: DenseArm = GEMMA) -> list[list[float]]:
+    return _embed([spec.doc_prefix + (t or "")[:MAX_CHARS] for t in texts], spec)
 
 
 def vector_literal(vec: list[float]) -> str:
     return "[" + ",".join(f"{x:.7g}" for x in vec) + "]"
 
 
-async def retrieve_dense_v2_sql(
+async def retrieve_dense_v2_sql(conn, query_text: str, bank_id: str, fact_types: list[str], limit: int,
+                                **kwargs: Any) -> dict[str, list[RetrievalResult]]:
+    """The EmbeddingGemma arm (kept for callers and tests that predate the third arm)."""
+    return await retrieve_dense_sql(GEMMA, conn, query_text, bank_id, fact_types, limit, **kwargs)
+
+
+async def retrieve_dense_sql(
+    spec: DenseArm,
     conn,
     query_text: str,
     bank_id: str,
@@ -121,13 +208,13 @@ async def retrieve_dense_v2_sql(
     created_before: datetime | None = None,
     query_vector: list[float] | None = None,
 ) -> dict[str, list[RetrievalResult]]:
-    """Per fact type, the ``limit`` hot units nearest to the query under EmbeddingGemma."""
+    """Per fact type, the ``limit`` hot units nearest to the query under ``spec``'s model."""
     result: dict[str, list[RetrievalResult]] = {ft: [] for ft in fact_types}
     if not fact_types or limit <= 0 or not (query_text or "").strip():
         return result
     if getattr(conn, "backend_type", "postgresql") != "postgresql":
         return result
-    vec = query_vector if query_vector is not None else await asyncio.to_thread(encode_query, query_text)
+    vec = query_vector if query_vector is not None else await asyncio.to_thread(encode_query, query_text, spec)
 
     # $1 bank, $2 query vector, $3 model, $4 limit, then tags / tag groups / window.
     tags_clause = build_tags_where_clause_simple(tags, 5, table_alias="u.", match=tags_match)
@@ -155,8 +242,8 @@ async def retrieve_dense_v2_sql(
     for ft in fact_types:
         safe_ft = ft.replace("'", "")
         arms.append(
-            f"""(SELECT {cols}, 1 - (v.embedding <=> $2::vector) AS similarity_v2
-                 FROM {fq_table(TABLE)} v JOIN {fq_table("memory_units")} u ON u.id = v.unit_id
+            f"""(SELECT {cols}, 1 - (v.embedding <=> $2::vector) AS dense_score
+                 FROM {fq_table(spec.table)} v JOIN {fq_table("memory_units")} u ON u.id = v.unit_id
                  WHERE v.bank_id = $1 AND v.fact_type = '{safe_ft}' AND v.model = $3
                    AND u.bank_id = $1 AND u.fact_type = '{safe_ft}'
                    AND u.embedding IS NOT NULL
@@ -166,7 +253,7 @@ async def retrieve_dense_v2_sql(
                  ORDER BY v.embedding <=> $2::vector, u.id
                  LIMIT $4)"""
         )
-    params: list[Any] = [bank_id, vector_literal(vec), model_id(), int(limit)]
+    params: list[Any] = [bank_id, vector_literal(vec), spec.model_id(), int(limit)]
     if tags:
         params.append(tags)
     params.extend(groups_params)
@@ -176,23 +263,27 @@ async def retrieve_dense_v2_sql(
         data = dict(row)
         ft = data.get("fact_type")
         if ft in result:
+            score = float(data.pop("dense_score"))
             item = RetrievalResult.from_db_row(data)
-            item.similarity_v2 = float(data["similarity_v2"])
+            setattr(item, spec.score_field, score)
             result[ft].append(item)
     return result
 
 
-async def sync_once(pool, batch: int = SYNC_BATCH, max_batches: int | None = None) -> dict[str, int]:
+async def sync_once(pool, batch: int = SYNC_BATCH, max_batches: int | None = None,
+                    spec: DenseArm = GEMMA) -> dict[str, int]:
     """Embed hot units that have no current row. Returns counts; never raises past a failed batch."""
     from ..db_utils import acquire_with_retry
 
+    table = spec.table
+    mid = spec.model_id()
     sha_sql = "left(encode(sha256(convert_to(u.text, 'UTF8')), 'hex'), 16)"
     done = failed = rounds = 0
     # Units moved to the warm tier since (their E5 vector left memory_units) drop out of this arm too;
     # the query already skips them, this only keeps the side table and its indexes small.
     async with acquire_with_retry(pool) as conn:
         status = await conn.execute(
-            f"""DELETE FROM {fq_table(TABLE)} v USING {fq_table("memory_units")} u
+            f"""DELETE FROM {fq_table(table)} v USING {fq_table("memory_units")} u
                 WHERE u.id = v.unit_id AND u.embedding IS NULL"""
         )
     removed = int(str(status).split()[-1]) if str(status).startswith("DELETE") else 0
@@ -202,31 +293,31 @@ async def sync_once(pool, batch: int = SYNC_BATCH, max_batches: int | None = Non
             rows = await conn.fetch(
                 f"""SELECT u.id, u.bank_id, u.fact_type, u.text
                     FROM {fq_table("memory_units")} u
-                    LEFT JOIN {fq_table(TABLE)} v ON v.unit_id = u.id
+                    LEFT JOIN {fq_table(table)} v ON v.unit_id = u.id
                     WHERE u.embedding IS NOT NULL
                       AND (v.unit_id IS NULL OR v.model <> $1 OR v.text_sha <> {sha_sql})
                     ORDER BY u.id
                     LIMIT $2""",
-                model_id(),
+                mid,
                 int(batch),
             )
         if not rows:
             break
         try:
-            vecs = await asyncio.to_thread(encode_documents, [r["text"] or "" for r in rows])
+            vecs = await asyncio.to_thread(encode_documents, [r["text"] or "" for r in rows], spec)
         except Exception:
-            logger.warning("[dense_v2] embedding batch failed", exc_info=True)
+            logger.warning("[%s] embedding batch failed", spec.arm, exc_info=True)
             failed += len(rows)
             break
         async with acquire_with_retry(pool) as conn:
             await conn.executemany(
-                f"""INSERT INTO {fq_table(TABLE)} (unit_id, bank_id, fact_type, model, text_sha, embedding, updated_at)
+                f"""INSERT INTO {fq_table(table)} (unit_id, bank_id, fact_type, model, text_sha, embedding, updated_at)
                     VALUES ($1, $2, $3, $4, $5, $6::vector, now())
                     ON CONFLICT (unit_id) DO UPDATE SET bank_id = EXCLUDED.bank_id, fact_type = EXCLUDED.fact_type,
                       model = EXCLUDED.model, text_sha = EXCLUDED.text_sha, embedding = EXCLUDED.embedding,
                       updated_at = now()""",
                 [
-                    (r["id"], r["bank_id"], r["fact_type"], model_id(), text_sha(r["text"]), vector_literal(v))
+                    (r["id"], r["bank_id"], r["fact_type"], mid, text_sha(r["text"]), vector_literal(v))
                     for r, v in zip(rows, vecs, strict=True)
                 ],
             )
@@ -236,16 +327,16 @@ async def sync_once(pool, batch: int = SYNC_BATCH, max_batches: int | None = Non
 
 
 async def sync_loop(pool, interval: float | None = None) -> None:
-    """Keep the side table current while the switch is on. Cancelled with the API."""
+    """Keep every switched-on arm's side table current. Cancelled with the API."""
     every = interval or float(os.environ.get(ENV_SYNC_SECONDS) or 300)
     while True:
-        if enabled():
+        for spec in enabled_arms():
             try:
-                counts = await sync_once(pool)
+                counts = await sync_once(pool, spec=spec)
                 if counts["embedded"] or counts["failed"] or counts["removed"]:
-                    logger.info("[dense_v2] sync: %s", counts)
+                    logger.info("[%s] sync: %s", spec.arm, counts)
             except asyncio.CancelledError:
                 raise
             except Exception:
-                logger.warning("[dense_v2] sync round failed", exc_info=True)
+                logger.warning("[%s] sync round failed", spec.arm, exc_info=True)
         await asyncio.sleep(every)

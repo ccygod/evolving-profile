@@ -6824,6 +6824,7 @@ class MemoryEngine(MemoryEngineInterface):
             temporal_results = []
             value_results = []
             semantic_v2_results = []
+            semantic_v3_results = []
             aggregated_timings = {
                 "semantic": 0.0,
                 "bm25": 0.0,
@@ -6861,6 +6862,7 @@ class MemoryEngine(MemoryEngineInterface):
                     temporal_results.extend(retrieval_result.temporal)
                 value_results.extend(getattr(retrieval_result, "value", None) or [])
                 semantic_v2_results.extend(getattr(retrieval_result, "semantic_v2", None) or [])
+                semantic_v3_results.extend(getattr(retrieval_result, "semantic_v3", None) or [])
                 # Track max timing for each method (since they run in parallel across fact types)
                 for method, duration in retrieval_result.timings.items():
                     aggregated_timings[method] = max(aggregated_timings.get(method, 0.0), duration)
@@ -6896,6 +6898,8 @@ class MemoryEngine(MemoryEngineInterface):
             if semantic_v2_results:
                 # Second dense arm: one cosine scale across fact types, so a global sort is meaningful.
                 semantic_v2_results.sort(key=lambda r: (-(r.similarity_v2 or 0.0), r.id))
+            if semantic_v3_results:
+                semantic_v3_results.sort(key=lambda r: (-(r.similarity_v3 or 0.0), r.id))
             # D8: per-arm candidate counts before any cap, for the coverage report.
             arm_counts_raw = {
                 "semantic": len(semantic_results),
@@ -6904,6 +6908,7 @@ class MemoryEngine(MemoryEngineInterface):
                 "temporal": len(temporal_results) if temporal_results else 0,
                 "value": len(value_results),
                 "semantic_v2": len(semantic_v2_results),
+                "semantic_v3": len(semantic_v3_results),
             }
 
             # Cap each source independently before fusion so a single
@@ -6924,6 +6929,8 @@ class MemoryEngine(MemoryEngineInterface):
                     value_results = cap_per_source(value_results, per_source_cap)
                 if semantic_v2_results:
                     semantic_v2_results = cap_per_source(semantic_v2_results, per_source_cap)
+                if semantic_v3_results:
+                    semantic_v3_results = cap_per_source(semantic_v3_results, per_source_cap)
                 if pre_cap_counts != (len(semantic_results), len(bm25_results), len(graph_results)):
                     logger.debug(
                         f"[RECALL {recall_id}] Per-source cap ({per_source_cap}) applied: "
@@ -7040,6 +7047,16 @@ class MemoryEngine(MemoryEngineInterface):
                             fact_type=ft_name,
                         )
 
+                    if getattr(rr, "semantic_v3", None):
+                        tracer.add_retrieval_results(
+                            method_name="semantic_v3",
+                            results=to_tuple_format(rr.semantic_v3),
+                            duration_seconds=0.0,
+                            score_field="similarity_v3",
+                            metadata={"limit": thinking_budget},
+                            fact_type=ft_name,
+                        )
+
                     if getattr(rr, "value", None):
                         tracer.add_retrieval_results(
                             method_name="value",
@@ -7132,6 +7149,9 @@ class MemoryEngine(MemoryEngineInterface):
                 if semantic_v2_results:
                     result_lists.append(semantic_v2_results)
                     fusion_names.append("semantic_v2")
+                if semantic_v3_results:
+                    result_lists.append(semantic_v3_results)
+                    fusion_names.append("semantic_v3")
                 if reranking == "interleave":
                     merged_candidates = interleave_fusion(result_lists, names=fusion_names)
                 else:
@@ -8216,7 +8236,7 @@ class MemoryEngine(MemoryEngineInterface):
         every = {
             x.id
             for r in per_ft
-            for lst in (r.semantic, r.bm25, r.graph, r.temporal or [], r.value, getattr(r, "semantic_v2", None) or [])
+            for lst in (r.semantic, r.bm25, r.graph, r.temporal or [], r.value, getattr(r, "semantic_v2", None) or [], getattr(r, "semantic_v3", None) or [])
             for x in lst
         }
         decision = assess_first_round(
@@ -8293,11 +8313,15 @@ class MemoryEngine(MemoryEngineInterface):
                 base.semantic_v2 = merge_arm_lists(
                     base.semantic_v2, [o.semantic_v2 for o in others], "similarity_v2", "max", thinking_budget
                 )
+            if getattr(base, "semantic_v3", None) or any(getattr(o, "semantic_v3", None) for o in others):
+                base.semantic_v3 = merge_arm_lists(
+                    base.semantic_v3, [o.semantic_v3 for o in others], "similarity_v3", "max", thinking_budget
+                )
         after = {
             x.id
             for ft in fact_types
             if (r := multi_result.results_by_fact_type.get(ft))
-            for lst in (r.semantic, r.bm25, r.graph, r.temporal or [], r.value, getattr(r, "semantic_v2", None) or [])
+            for lst in (r.semantic, r.bm25, r.graph, r.temporal or [], r.value, getattr(r, "semantic_v2", None) or [], getattr(r, "semantic_v3", None) or [])
             for x in lst
         }
         info["new_candidates"] = len(after - before)

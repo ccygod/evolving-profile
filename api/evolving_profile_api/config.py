@@ -1147,7 +1147,7 @@ DEFAULT_RECALL_BOOST_LEVEL = "medium"
 
 #: Arms a fusion weight may name (the four classic arms, the M3 typed-value arm and the optional
 #: second dense arm ``semantic_v2``, see :mod:`engine.search.dense_v2`).
-RECALL_FUSION_ARM_NAMES = ("semantic", "bm25", "graph", "temporal", "value", "semantic_v2")
+RECALL_FUSION_ARM_NAMES = ("semantic", "bm25", "graph", "temporal", "value", "semantic_v2", "semantic_v3")
 
 
 def _parse_fusion_weights(raw: str | None) -> dict[str, float]:

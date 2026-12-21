@@ -28,7 +28,7 @@ class _FakeConn:
 def _row(ft, sim, text="t"):
     return {"id": uuid.uuid4(), "text": text, "context": None, "event_date": None, "occurred_start": None,
             "occurred_end": None, "mentioned_at": None, "fact_type": ft, "document_id": None, "chunk_id": None,
-            "tags": None, "metadata": None, "proof_count": None, "similarity_v2": sim}
+            "tags": None, "metadata": None, "proof_count": None, "dense_score": sim}
 
 
 def test_switch_defaults_off_and_reads_truthy_values(monkeypatch):
@@ -132,3 +132,29 @@ def test_rewrite_triggers_when_dense_models_disagree():
     # Second arm sharing <2 of the top 10: trigger with its own reason.
     d = assess_first_round(sem, 0.95, kw, 50, semantic_v2_ids=[sem[0]] + [f"g{i}" for i in range(9)], **kwargs)
     assert d.trigger and d.reasons == ["dense_disagree"]
+
+
+def test_third_arm_uses_its_own_table_model_and_score_slot(monkeypatch):
+    spec = dense_v2.QWEN3
+    assert spec.dimensions == 1024 and spec.table == "memory_unit_dense_v3" and spec.last_token_pooling
+    monkeypatch.delenv(spec.env_switch, raising=False)
+    monkeypatch.setenv(dense_v2.ENV_SWITCH, "1")
+    assert [a.arm for a in dense_v2.enabled_arms()] == ["semantic_v2"]
+    monkeypatch.setenv(spec.env_switch, "true")
+    assert [a.arm for a in dense_v2.enabled_arms()] == ["semantic_v2", "semantic_v3"]
+    conn = _FakeConn([_row("world", 0.44)])
+    out = asyncio.run(dense_v2.retrieve_dense_sql(spec, conn, "q", "b", ["world"], 10, query_vector=[0.0] * 1024))
+    item = out["world"][0]
+    assert item.similarity_v3 == pytest.approx(0.44)
+    assert item.similarity_v2 is None and item.similarity is None
+    query, params = conn.calls[0]
+    assert "memory_unit_dense_v3" in query and "memory_unit_dense_v2" not in query
+    assert params[2] == "gguf:Qwen3-Embedding-0.6B-Q8_0.gguf"
+
+
+def test_fusion_weight_and_containers_accept_third_dense_arm():
+    from evolving_profile_api.config import _parse_fusion_weights
+
+    assert _parse_fusion_weights("semantic_v2:0.6,semantic_v3:0.6") == {"semantic_v2": 0.6, "semantic_v3": 0.6}
+    assert RecallArms().semantic_v3 == []
+    assert ParallelRetrievalResult(semantic=[], bm25=[], graph=[], temporal=None).semantic_v3 == []

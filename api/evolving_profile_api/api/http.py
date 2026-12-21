@@ -4147,9 +4147,12 @@ def create_app(
         if initialize_memory and memory._pool is not None:
             from ..engine.search import dense_v2
 
-            if dense_v2.enabled():
+            if dense_v2.enabled_arms():
                 dense_v2_task = asyncio.create_task(dense_v2.sync_loop(memory._pool))
-                logging.info("dense_v2 sync loop started (model %s)", dense_v2.model_id())
+                logging.info(
+                    "dense_v2 sync loop started (models %s)",
+                    ", ".join(f"{a.arm}={a.model_id()}" for a in dense_v2.enabled_arms()),
+                )
 
         # Start worker poller if the backend supports it.
         # All current backends (PostgreSQL, Oracle) support async worker/poller.

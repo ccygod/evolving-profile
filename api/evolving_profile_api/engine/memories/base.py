@@ -490,6 +490,8 @@ class RecallArms:
     # Second dense arm (EP 7.1.1, dense_v2). Empty unless ``EVOLVING_PROFILE_API_RECALL_DENSE_V2``
     # is on; a store without the side table leaves it empty.
     semantic_v2: list = field(default_factory=list)
+    # Third dense arm (Qwen3-Embedding, switch ``EVOLVING_PROFILE_API_RECALL_DENSE_V3``).
+    semantic_v3: list = field(default_factory=list)
 
 
 class MemoriesExtension(Extension, ABC):

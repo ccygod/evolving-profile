@@ -204,18 +204,20 @@ class PostgresMemories(MemoriesExtension):
 
             value_task = asyncio.ensure_future(_run_value())
 
-        # Second dense arm (dense_v2, off by default): own connection, concurrent with the graph arm.
-        # A failure (model file missing, side table absent) only drops this arm.
-        dense_v2_task = None
-        from ..search import dense_v2 as _dense_v2
+        # Extra dense arms (dense_v2: EmbeddingGemma, dense_v3: Qwen3; off by default): each on its own
+        # connection, concurrent with the graph arm. A failure (model file missing, side table absent)
+        # only drops that arm.
+        from ..search import dense_v2 as _dense
 
-        if _dense_v2.enabled():
+        dense_tasks: dict[str, asyncio.Future] = {}
+        for _spec in _dense.enabled_arms():
 
-            async def _run_dense_v2() -> dict[str, list]:
+            async def _run_dense(spec=_spec) -> dict[str, list]:
                 try:
-                    async with acquire_with_retry(pool) as v2_conn:
-                        return await _dense_v2.retrieve_dense_v2_sql(
-                            v2_conn,
+                    async with acquire_with_retry(pool) as d_conn:
+                        return await _dense.retrieve_dense_sql(
+                            spec,
+                            d_conn,
                             query_text,
                             bank_id,
                             fact_types,
@@ -229,10 +231,10 @@ class PostgresMemories(MemoriesExtension):
                 except Exception:
                     import logging
 
-                    logging.getLogger(__name__).warning("dense_v2 arm failed; arm skipped", exc_info=True)
+                    logging.getLogger(__name__).warning("%s arm failed; arm skipped", spec.arm, exc_info=True)
                     return {}
 
-            dense_v2_task = asyncio.ensure_future(_run_dense_v2())
+            dense_tasks[_spec.arm] = asyncio.ensure_future(_run_dense())
 
         # Graph per fact_type in parallel, on the pool, after the dense connection is released —
         # seeded by the dense results (preselected_semantic_seeds), matching the prior path.
@@ -262,7 +264,7 @@ class PostgresMemories(MemoriesExtension):
             graph_by_ft = dict(zip(fact_types, graph_lists))
 
         value_by_ft: dict[str, list] = await value_task if value_task is not None else {}
-        dense_v2_by_ft: dict[str, list] = await dense_v2_task if dense_v2_task is not None else {}
+        dense_by_arm: dict[str, dict[str, list]] = {arm: await t for arm, t in dense_tasks.items()}
 
         return {
             ft: RecallArms(
@@ -271,7 +273,8 @@ class PostgresMemories(MemoriesExtension):
                 graph=graph_by_ft.get(ft, []),
                 temporal=temporal_by_ft.get(ft, []),
                 value=value_by_ft.get(ft, []),
-                semantic_v2=dense_v2_by_ft.get(ft, []),
+                semantic_v2=dense_by_arm.get("semantic_v2", {}).get(ft, []),
+                semantic_v3=dense_by_arm.get("semantic_v3", {}).get(ft, []),
             )
             for ft in fact_types
         }

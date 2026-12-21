@@ -76,6 +76,8 @@ class RetrievalResult:
     value_rank: int | None = None  # Typed-value arm: position in its (cross-fact-type) SQL order
     # Second dense arm (dense_v2, EmbeddingGemma). Its own scale: never compare with ``similarity``.
     similarity_v2: float | None = None
+    # Third dense arm (Qwen3-Embedding), same rule.
+    similarity_v3: float | None = None
 
     @classmethod
     def from_db_row(cls, row: dict[str, Any]) -> "RetrievalResult":

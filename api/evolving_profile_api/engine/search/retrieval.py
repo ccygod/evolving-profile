@@ -61,6 +61,7 @@ class ParallelRetrievalResult:
     timings: dict[str, float] = field(default_factory=dict)
     value: list[RetrievalResult] = field(default_factory=list)  # typed-value arm (D4)
     semantic_v2: list[RetrievalResult] = field(default_factory=list)  # second dense arm (dense_v2)
+    semantic_v3: list[RetrievalResult] = field(default_factory=list)  # third dense arm (Qwen3)
     temporal_constraint: tuple | None = None  # (start_date, end_date)
     graph_timings: list[GraphRetrievalTimings] = field(
         default_factory=list
@@ -1108,6 +1109,7 @@ async def retrieve_all_fact_types_parallel(
             temporal=temporal_arm,
             value=list(getattr(arms, "value", None) or []),
             semantic_v2=list(getattr(arms, "semantic_v2", None) or []),
+            semantic_v3=list(getattr(arms, "semantic_v3", None) or []),
             timings={
                 "semantic": 0.0,
                 "bm25": 0.0,
