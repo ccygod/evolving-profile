@@ -367,6 +367,24 @@ def _classify(hook_input: dict):
     return None
 
 
+def _error_recall_query(hook_input: dict, tool: str, exit_code: int, detail: str) -> str:
+    """Plain-language query for past fixes: tool, error text, command. The signature hash and raw
+    JSON receipts are noise to retrieval (12-22: they pulled unrelated artifact listings)."""
+    response = _tool_response(hook_input)
+    error_text = ""
+    if isinstance(response, dict):
+        error_text = str(response.get("error") or response.get("stderr") or response.get("output") or "")
+    elif response:
+        error_text = str(response)
+    command = _command_from_input(_tool_input(hook_input)) or _path_from_input(_tool_input(hook_input))
+    if not error_text:
+        return _short(f"{tool} 报错，过去怎么修：{detail}", 1800)
+    query = f"{tool} 报错，过去怎么修：exit {exit_code} {_short(error_text, 900)}"
+    if command:
+        query += f"；命令：{_short(command, 500)}"
+    return _short(query, 1800)
+
+
 def _error_signature(tool: str, detail: str, exit_code: int) -> str:
     normalized = re.sub(r"\b\d+\b", "#", _redact(detail).lower())
     normalized = re.sub(r"/[^\s:]+", "<path>", normalized)
@@ -424,7 +442,7 @@ def record_tool_event(hook_input: dict) -> dict:
                     return result
         result.update(recorded=True, new_error=bool(signature), signature=signature)
         if signature:
-            result["recall_query"] = _short(f"排查错误 {signature}：{detail}", 1800)
+            result["recall_query"] = _error_recall_query(hook_input or {}, tool, exit_code, detail)
         return result
     except Exception:
         return result

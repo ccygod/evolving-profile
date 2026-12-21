@@ -36,11 +36,21 @@ from source_driven_hook import enabled as source_driven_enabled
 
 
 def _memory_text(response):
+    """Top memories for a failed tool. File-listing (artifact lane) hits are skipped: they are
+    prepended to recall results and used to fill the whole budget with unrelated paths (12-22).
+    Each memory is capped so one long item cannot crowd out the rest."""
     values = []
-    for result in (response or {}).get("results", [])[:5]:
-        if isinstance(result, dict):
-            values.append(str(result.get("content") or result.get("memory") or result.get("text") or ""))
-    return "\n".join(value for value in values if value).strip()[:2048]
+    for result in (response or {}).get("results", []):
+        if not isinstance(result, dict):
+            continue
+        if (result.get("metadata") or {}).get("retrieval_lane") == "artifact":
+            continue
+        text = str(result.get("content") or result.get("memory") or result.get("text") or "").strip()
+        if text:
+            values.append("- " + (text if len(text) <= 300 else text[:290] + " …"))
+        if len(values) >= 5:
+            break
+    return "\n".join(values)[:2048]
 
 
 def main():
@@ -95,12 +105,13 @@ def main():
         client = HindsightClient(api_url, config.get("evolvingProfileApiToken"))
         response = client.recall(
             bank_id=derive_bank_id(hook_input, config), query=result["recall_query"],
-            max_tokens=512, budget="low", timeout=12,
+            max_tokens=512, budget="low", timeout=6,  # blocks the agent after a failed tool; keep it short
         )
         memories = _memory_text(response)
         if memories:
+            # Room for ~5 capped memories; the 512 default cut most past fixes off after one item.
             error_context = bound_additional_context(
-                f"<evolving_profile_error_recall>\n{memories}\n</evolving_profile_error_recall>"
+                f"<evolving_profile_error_recall>\n{memories}\n</evolving_profile_error_recall>", 1600
             )
             context = '\n'.join(v for v in (preflight,error_context) if v)
     except Exception as error:

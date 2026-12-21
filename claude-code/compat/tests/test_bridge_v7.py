@@ -60,6 +60,38 @@ class BridgeFlow(unittest.TestCase):
         got = self.fire("recall", prompt="继续")
         self.assertIn("revisions", got["payload"]["transcript_path"])
 
+    def test_posttool_context_reaches_the_agent(self):
+        ad = self.home / ".evolving-profile" / "runtime" / "host-adapter" / "post_tool_use.py"
+        ad.write_text(FAKE_ADAPTER + 'print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse", '
+                      '"additionalContext": "<evolving_profile_error_recall>上次这样修好</evolving_profile_error_recall>"}}))\n',
+                      encoding="utf-8")
+        payload = {"session_id": self.sid, "transcript_path": str(self.transcript), "cwd": "/work", "tool_name": "Bash"}
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE", "CODEX", "EVOLVING", "HINDSIGHT"))}
+        env.update({"HOME": str(self.home), "CLAUDE_CODE_ENTRYPOINT": "claude-desktop", "FAKE_CAPTURE": str(self.capture)})
+        p = subprocess.run([sys.executable, str(BRIDGE), "posttool"], input=json.dumps(payload), text=True,
+                           capture_output=True, timeout=60, env=env)
+        out = json.loads(p.stdout)["hookSpecificOutput"]
+        self.assertEqual(out["hookEventName"], "PostToolUse")
+        self.assertIn("上次这样修好", out["additionalContext"])
+
+    def test_tool_failure_becomes_an_error_response_and_injects(self):
+        ad = self.home / ".evolving-profile" / "runtime" / "host-adapter" / "post_tool_use.py"
+        ad.write_text(FAKE_ADAPTER + 'print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse", '
+                      '"additionalContext": "<evolving_profile_error_recall>换个路径</evolving_profile_error_recall>"}}))\n',
+                      encoding="utf-8")
+        payload = {"session_id": self.sid, "transcript_path": str(self.transcript), "cwd": "/work",
+                   "tool_name": "Bash", "tool_input": {"command": "nope"}, "error": "Exit code 127\ncommand not found"}
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE", "CODEX", "EVOLVING", "HINDSIGHT"))}
+        env.update({"HOME": str(self.home), "CLAUDE_CODE_ENTRYPOINT": "claude-desktop", "FAKE_CAPTURE": str(self.capture)})
+        p = subprocess.run([sys.executable, str(BRIDGE), "posttoolfail"], input=json.dumps(payload), text=True,
+                           capture_output=True, timeout=60, env=env)
+        got = [json.loads(l) for l in self.capture.read_text().splitlines()][-1]
+        self.assertEqual(got["payload"]["tool_response"]["is_error"], True)
+        self.assertIn("127", got["payload"]["tool_response"]["error"])
+        out = json.loads(p.stdout)["hookSpecificOutput"]
+        self.assertEqual(out["hookEventName"], "PostToolUseFailure")
+        self.assertIn("换个路径", out["additionalContext"])
+
     def test_model_change_mid_session_is_followed(self):
         self.fire("session", model="claude-opus-5-5")
         self.fire("posttool", model="claude-sonnet-5-5", tool_name="Bash")

@@ -11,7 +11,7 @@ protocol gaps found in the field:
     ~/.evolving-profile/claude-code/desktop-hook.log so "did the hook fire?" is answerable.
 
 Contract: NEVER blocks Claude. Always exit 0. PreToolUse never emits a deny/ask decision.
-Usage: hook_bridge_desktop.py <session|recall|pretool|posttool|precompact|retain>
+Usage: hook_bridge_desktop.py <session|recall|pretool|posttool|posttoolfail|precompact|retain>
 """
 import hashlib, json, os, re, subprocess, sys, tempfile, time
 from pathlib import Path
@@ -273,7 +273,10 @@ EVENTS = {  # event -> (adapter script, timeout seconds, claude hookEventName, m
     'session':    ('session_start.py',  8,  'SessionStart',     True),
     'recall':     ('recall.py',         60, 'UserPromptSubmit', True),
     'pretool':    ('pre_tool_use.py',   4,  'PreToolUse',       True),
-    'posttool':   ('post_tool_use.py',  15, 'PostToolUse',      False),
+    'posttool':   ('post_tool_use.py',  15, 'PostToolUse',      True),   # first-seen tool errors get past-fix memories (12-22)
+    # Claude fires PostToolUseFailure, not PostToolUse, when a tool fails (a non-zero Bash exit included),
+    # so error recall only ever runs through this entry; the failure is turned into a tool_response below.
+    'posttoolfail': ('post_tool_use.py', 15, 'PostToolUseFailure', True),
     'precompact': ('pre_compact.py',    6,  'PreCompact',       False),
     'retain':     ('retain.py',         40, 'Stop',             False),
 }
@@ -476,6 +479,10 @@ def main():
     if event in ('session', 'recall', 'retain', 'precompact'):
         path, nrec, tstate = normalize_transcript(incoming.get('transcript_path') or '', session_id)
         payload['transcript_path'] = path
+    if event == 'posttoolfail' and not isinstance(payload.get('tool_response'), dict):
+        # post_tool_use.py reads a tool_response; this event carries the failure as top-level fields.
+        payload['tool_response'] = {'is_error': True, 'error': str(incoming.get('error') or '')[:4000],
+                                    'is_interrupt': bool(incoming.get('is_interrupt'))}
     if 'prompt' in payload and 'user_prompt' not in payload:
         payload['user_prompt'] = payload['prompt']
 
