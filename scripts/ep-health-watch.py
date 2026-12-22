@@ -15,6 +15,12 @@ Checks (each yields ok/warn/critical plus details):
                    address that is a web page (warn only; detail in the check's alerts)
   storage_budget   per top-level area (Postgres via pg_database_size, backups, audit, ...) vs the max_bytes budget in
                    config/retention-registry.json, plus 7-day growth from control-plane/storage-history.jsonl
+                   (growth is shown in the console only, it never triggers a notification)
+  v6_jobs          state/v6-scheduler.sqlite3: jobs failing or partial 3+ times in a row, jobs that stopped running
+  memory_pressure  macOS memory pressure critical, or swap nearly full, for 3 runs in a row
+  rerank           share of head-rerank attempts skipped in the last hour (from the API log), 2 runs in a row
+  host_capture     host transcripts newer than the event ledger for 2+ h, and findings of v6/host_capture_check.py
+  event_loop       "EVENT LOOP BLOCKED" lines of the API and the worker in the last hour
 
 Output: control-plane/health-alerts.json, one JSON line appended to logs/health-watch.log, and a
 macOS notification when the alert set changes or (while still failing) once per 6 h.
@@ -32,8 +38,10 @@ import json
 import os
 import re
 import shutil
+import sqlite3
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.parse
 from pathlib import Path
@@ -83,6 +91,21 @@ def result(status="ok", alerts=None, **details):
 
 def alert(aid, level, message):
     return {"id": aid, "level": level, "message": message}
+
+
+def write_atomic(path: Path, text: str, mode: int = 0o600) -> None:
+    """Replace `path` in one step. The temporary name is unique: two runs at once used to share one
+    and the slower run crashed when its file had already been renamed away."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=path.name + ".", suffix=".tmp", dir=path.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        os.chmod(tmp, mode)
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
 
 
 def worst(alerts, default="ok"):
@@ -310,7 +333,7 @@ def check_retention_queue():
     held = int(data.get("held_items") or 0)
     queue_items = int(data.get("queue_items") or 0)
     if quarantined >= 50:
-        alerts.append(alert("retention:quarantined_items", "error",
+        alerts.append(alert("retention:quarantined_items", "critical",
                             f"{quarantined} retain items quarantined in retention-queue.json (held={held}, queue={queue_items})"))
     elif quarantined > 0:
         alerts.append(alert("retention:quarantined_items", "warn",
@@ -458,10 +481,7 @@ def check_storage_budget(env):
     ref_rows = [r for r in history if now - r["ts"] <= window_days * 86400 + 3600]
     ref = min(ref_rows, key=lambda r: r["ts"]) if ref_rows else None
     history.append({"ts": round(now, 1), "at": now_utc().isoformat(timespec="seconds"), "sizes": sizes})
-    tmp = STORAGE_HISTORY.with_name(STORAGE_HISTORY.name + ".tmp")
-    tmp.write_text("".join(json.dumps(r, separators=(",", ":")) + "\n" for r in history))
-    os.chmod(tmp, 0o600)
-    tmp.replace(STORAGE_HISTORY)
+    write_atomic(STORAGE_HISTORY, "".join(json.dumps(r, separators=(",", ":")) + "\n" for r in history))
     alerts, rows = [], {}
     for b in budgets:
         area, cap = b["area"], b["max_bytes"]
@@ -639,11 +659,8 @@ def check_protected_paths(plist_dir=None, manifest=None, home=None):
         elif path in known:
             paths[path] = {**known[path], "referenced_by": sorted(owners)}
             missing.append((path, sorted(owners)))
-    manifest.parent.mkdir(parents=True, exist_ok=True)
-    tmp = manifest.with_suffix(".tmp")
-    tmp.write_text(json.dumps({"updated": now, "note": "Paths the Evolving Profile services depend on. Do not delete.",
-                               "paths": paths}, ensure_ascii=False, indent=2, sort_keys=True), encoding="utf-8")
-    os.replace(tmp, manifest)
+    write_atomic(manifest, json.dumps({"updated": now, "note": "Paths the Evolving Profile services depend on. Do not delete.",
+                                       "paths": paths}, ensure_ascii=False, indent=2, sort_keys=True), mode=0o644)
     alerts = []
     for path, owners in missing[:10]:
         alerts.append(alert("protected_paths:missing", "critical",
@@ -726,6 +743,219 @@ def check_sealed_eval(ledger_path=None):
     return result(worst(alerts), alerts, present=True, batch=batch, used=used, limit=cap, remaining=max(0, cap - used))
 
 
+# ---------------------------------------------------------------- background jobs, memory, latency, capture
+V6_STATE_DB = EP / "state" / "v6-scheduler.sqlite3"
+HOST_CAPTURE_REPORT = EP / "state" / "host-capture-check.json"
+API_LOG, WORKER_LOG = EP / "logs" / "api-shadow.log", EP / "logs" / "worker.log"
+JOB_FAILURES = JOB_PARTIALS = 3
+JOB_OVERDUE_PERIODS, JOB_OVERDUE_MIN_S = 3, 2 * 3600
+SWAP_PCT, SWAP_CLEAR_PCT = 90, 80   # once raised, the alert stays until swap is clearly lower, so it does not flap
+SWAP_MIN_BYTES, MEMORY_RUNS = 4 * 1024 ** 3, 3   # macOS grows swap on demand: a small full swap is normal
+RERANK_MIN_ATTEMPTS, RERANK_SKIP_RATE, RERANK_RUNS = 20, 0.5, 2
+LOOP_BLOCKED_PER_HOUR = 20
+CAPTURE_GAP_S = 2 * 3600
+CAPTURE_WINDOW_DAYS = 7
+MIN_RUN_SPACING_S = 300            # a manual run right after a scheduled one is not another "run in a row"
+# Newest native transcript per ledger host; same files as events/replay.py reads.
+_DOUBAO = "Library/Application Support/{}/agent_mode/workspace/.sessions/*/agents/*/system/trajectory.jsonl"
+CAPTURE_SOURCES = {
+    "codex": (".codex/sessions/**/*.jsonl", ".codex/sessions/**/*.jsonl.zst"),
+    "claude-code": (".claude/projects/*/*.jsonl",),
+    "trae": (".evolving-profile/trae/raw/*.jsonl",),
+    "antigravity": (".gemini/antigravity/brain/*/.system_generated/logs/transcript_full.jsonl",
+                    ".gemini/antigravity/brain/*/.system_generated/logs/transcript.jsonl"),
+    "workbuddy": (".workbuddy/projects/**/*.jsonl",),
+    "doubao": (_DOUBAO.format("Doubao/Default/.doubao"), _DOUBAO.format("DoubaoWork/Default/.doubaowork")),
+}
+
+
+def runs_in_a_row(previous, check, bad, now=None):
+    """How many health runs in a row found `bad`, counting this one (kept in the check's own details)."""
+    if not bad:
+        return 0
+    before = int((((previous.get("checks") or {}).get(check) or {}).get("details") or {}).get("runs_in_a_row") or 0)
+    at = parse_ts(previous.get("generated_at"))
+    if before and at and ((now or now_utc()) - at).total_seconds() < MIN_RUN_SPACING_S:
+        return before
+    return before + 1
+
+
+def _read_job_state(path):
+    """job_state rows. With no other connection open there is no WAL file, a read-only open then fails or
+    leaves side files behind; the database is complete on its own and `immutable` reads it as it is."""
+    in_use = path.with_name(path.name + "-wal").exists()
+    conn = sqlite3.connect(f"{path.as_uri()}?{'mode=ro' if in_use else 'immutable=1'}", uri=True, timeout=5)
+    try:
+        conn.row_factory = sqlite3.Row
+        return [dict(r) for r in conn.execute("select * from job_state order by name")]
+    finally:
+        conn.close()
+
+
+def check_v6_jobs(path=None, now=None):
+    path, now = Path(path or V6_STATE_DB), now or time.time()
+    if not path.exists():
+        return result("ok", [], present=False)
+    alerts, overdue, running = [], [], 0
+    for row in _read_job_state(path):
+        name = row["name"]
+        # interval_seconds: written by the daemon at start-up, 0 for a job it no longer runs. Older
+        # state files have no such column; there the last scheduled gap stands in for it.
+        interval = row.get("interval_seconds")
+        if interval is None:
+            interval = max(0.0, row["next_due_at"] - row["last_run_at"]) if row["last_run_at"] else 0.0
+        elif not interval:
+            continue
+        running += 1
+        failures, partials = row["consecutive_failures"], row.get("consecutive_partials") or 0
+        try:
+            summary = json.loads(row["last_summary_json"] or "{}")
+        except ValueError:
+            summary = {}
+        if failures >= JOB_FAILURES:
+            alerts.append(alert(f"v6_jobs:failing:{name}", "warn", f"background job {name} failed {failures} times in a row "
+                                f"({summary.get('error')}: {str(summary.get('detail') or '')[:100]})"))
+        elif partials >= JOB_PARTIALS:
+            alerts.append(alert(f"v6_jobs:partial:{name}", "warn", f"background job {name} only partly succeeded {partials} times "
+                                f"in a row ({str(summary.get('errors') or summary.get('output') or '')[:120]})"))
+        limit = max(JOB_OVERDUE_PERIODS * interval, JOB_OVERDUE_MIN_S)
+        if row["last_run_at"] and now - row["last_run_at"] > limit:
+            overdue.append((name, round((now - row["last_run_at"]) / 3600, 1)))
+    if running and len(overdue) > running / 2:
+        alerts.append(alert("v6_jobs:scheduler_stopped", "critical", f"{len(overdue)} of {running} background jobs stopped running "
+                            f"(last seen {min(h for _, h in overdue)} h ago); the v6 daemon is probably down"))
+    else:
+        for name, hours in overdue:
+            alerts.append(alert(f"v6_jobs:overdue:{name}", "warn", f"background job {name} last ran {hours} h ago"))
+    return result(worst(alerts), alerts, jobs=running, overdue=overdue)
+
+
+def _sysctl(name):
+    p = subprocess.run(["/usr/sbin/sysctl", "-n", name], capture_output=True, text=True, timeout=10)
+    return p.stdout.strip() if p.returncode == 0 else ""
+
+
+def check_memory_pressure(previous, read=_sysctl):
+    if sys.platform != "darwin" and read is _sysctl:
+        return result("ok", [], present=False)
+    level = read("kern.memorystatus_vm_pressure_level")          # 1 normal, 2 warning, 4 critical
+    units = {"K": 1024, "M": 1024 ** 2, "G": 1024 ** 3}
+    swap = {k: float(v) * units[u] for k, v, u in re.findall(r"(total|used) = ([\d.]+)([KMG])", read("vm.swapusage"))}
+    total, used = swap.get("total", 0), swap.get("used", 0)
+    pct = round(100 * used / total, 1) if total else 0.0
+    details = ((previous.get("checks") or {}).get("memory_pressure") or {}).get("details") or {}
+    limit = SWAP_CLEAR_PCT if (details.get("runs_in_a_row") or 0) >= MEMORY_RUNS else SWAP_PCT
+    critical, swap_full = level == "4", total >= SWAP_MIN_BYTES and pct > limit
+    runs = runs_in_a_row(previous, "memory_pressure", critical or swap_full)
+    alerts = []
+    if runs >= MEMORY_RUNS:
+        alerts.append(alert("memory:pressure", "critical" if critical else "warn",
+                            f"memory is short for {runs} checks in a row: swap {fmt_bytes(used)} of {fmt_bytes(total)} ({pct:.0f}%), "
+                            f"pressure level {'critical' if critical else level or '?'}; recall and hooks get slow"))
+    return result(worst(alerts), alerts, pressure_level=level, swap_used_bytes=int(used), swap_total_bytes=int(total),
+                  swap_used_pct=pct, runs_in_a_row=runs)
+
+
+_LOG_TIME = re.compile(rb"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d),\d{3} ", re.M)
+
+
+def recent_log_lines(path, needle, hours=1, now=None, max_bytes=64 * 1024 * 1024):
+    """Lines of a service log (local time stamps) from the last `hours` that contain `needle`."""
+    path = Path(path)
+    if not path.exists():
+        return []
+    since = dt.datetime.fromtimestamp((now or time.time()) - hours * 3600).strftime("%Y-%m-%d %H:%M:%S").encode()
+    size, span = path.stat().st_size, 2 * 1024 * 1024
+    with path.open("rb") as fh:
+        while True:
+            fh.seek(max(0, size - span))
+            data = fh.read(span)
+            first = _LOG_TIME.search(data)
+            if span >= min(size, max_bytes) or (first and first.group(1) < since):
+                break
+            span *= 2
+    out = []
+    for line in data.split(b"\n"):
+        if needle in line:
+            stamp = _LOG_TIME.match(line)
+            if stamp and stamp.group(1) >= since:
+                out.append(line.decode("utf-8", "replace"))
+    return out
+
+
+def check_rerank(previous, log=None, now=None):
+    """Skipped head reranks do not fail a recall, they only make its order worse, so nobody notices."""
+    skipped, attempts = {}, 0
+    for line in recent_log_lines(log or API_LOG, b"head rerank outcome=", now=now):
+        attempts += 1
+        m = re.search(r"outcome=skipped reason=(\w+)", line)
+        if m:
+            skipped[m.group(1)] = skipped.get(m.group(1), 0) + 1
+    rate = sum(skipped.values()) / attempts if attempts else 0.0
+    runs = runs_in_a_row(previous, "rerank", attempts >= RERANK_MIN_ATTEMPTS and rate > RERANK_SKIP_RATE)
+    alerts = []
+    if runs >= RERANK_RUNS:
+        alerts.append(alert("rerank:skip_rate", "warn", f"{rate:.0%} of {attempts} reranks were skipped in the last hour "
+                            f"({', '.join(f'{k} {v}' for k, v in sorted(skipped.items()))}); recall order is worse"))
+    return result(worst(alerts), alerts, attempts_1h=attempts, skipped_1h=skipped, skip_rate=round(rate, 3), runs_in_a_row=runs)
+
+
+def check_event_loop(logs=None, now=None):
+    counts = {name: len(recent_log_lines(path, b"EVENT LOOP BLOCKED", now=now))
+              for name, path in (logs or {"api": API_LOG, "worker": WORKER_LOG}).items()}
+    alerts = [alert(f"event_loop:blocked:{name}", "warn", f"the {name} event loop was blocked {n} times in the last hour; "
+                    "requests stall meanwhile")
+              for name, n in counts.items() if n >= LOOP_BLOCKED_PER_HOUR]
+    return result(worst(alerts), alerts, blocked_1h=counts)
+
+
+def newest_transcript(home, patterns):
+    newest = 0.0
+    for pattern in patterns:
+        for path in Path(home).glob(pattern):
+            try:
+                newest = max(newest, path.stat().st_mtime)
+            except OSError:
+                continue
+    return newest
+
+
+def check_host_capture(env, previous, home=None, report=None, latest=None, now=None):
+    """Conversations that exist on disk but never reach the event ledger.
+
+    A transcript is always a little newer than the ledger (hourly sync), and after a pause it is newer
+    by the whole pause. So a gap only counts once it has been seen for CAPTURE_GAP_S."""
+    now = now or time.time()
+    alerts, hosts = [], {}
+    report = Path(report or HOST_CAPTURE_REPORT)
+    if report.exists():
+        for row in json.loads(report.read_text(encoding="utf-8")).get("hosts") or []:
+            if row.get("status") == "attention":
+                found = ", ".join(sorted(row.get("findings") or {})) or "see state/host-capture-check.json"
+                alerts.append(alert(f"host_capture:attention:{row.get('host')}", "warn", f"{row.get('host')} is no longer fully "
+                                    f"connected to EP: {found}"))
+    if latest is None:
+        if env is None:
+            raise RuntimeError("database unavailable")
+        latest = {r["host"]: parse_ts(r["at"]).timestamp() for r in sql_json(
+            env, "select host, max(ingested_at) as at from ep_events.events "
+                 f"where occurred_at > now()-interval '{CAPTURE_WINDOW_DAYS} days' group by 1")}
+    before = ((previous.get("checks") or {}).get("host_capture") or {}).get("details", {}).get("hosts") or {}
+    for host, patterns in CAPTURE_SOURCES.items():
+        newest = newest_transcript(home or HOME, patterns)
+        if now - newest > CAPTURE_WINDOW_DAYS * 86400:
+            continue
+        ledger = latest.get(host) or now - CAPTURE_WINDOW_DAYS * 86400
+        row = {"newest_transcript": int(newest), "ledger_latest": int(ledger)}
+        if newest - ledger > CAPTURE_GAP_S:
+            row["behind_since"] = (before.get(host) or {}).get("behind_since") or int(now)
+            if now - row["behind_since"] >= CAPTURE_GAP_S:
+                alerts.append(alert(f"host_capture:behind:{host}", "warn", f"{host} conversations are not reaching the event ledger: "
+                                    f"newest file is {(newest - ledger) / 3600:.0f} h newer than the last captured event"))
+        hosts[host] = row
+    return result(worst(alerts), alerts, hosts=hosts)
+
+
 # ---------------------------------------------------------------- orchestration
 def run_check(name, fn, *args):
     try:
@@ -784,8 +1014,41 @@ def check_backup():
                                 f"knowledge repos not bundled into the last backup: {', '.join(map(str, kb['failed']))[:160]}"))
     except Exception:
         pass
+    try:
+        import ep7_state_paths
+        missing = ep7_state_paths.uncovered(EP)
+    except Exception:
+        missing = []
+    if missing:
+        alerts.append(alert("backup:uncovered", "warn",
+                            f"{len(missing)} state files are in no backup list: {', '.join(missing)[:160]}"))
+    if cloud_copy_unproven():
+        alerts.append(alert("backup:offsite_unproven", "warn",
+                            "the cloud mirror is a folder on this disk; nothing shows it was ever uploaded"))
     return result(worst(alerts), alerts, last_status=last.get("status"), last_at=last.get("at"),
                   last_success_age_hours=age_h and round(age_h, 1))
+
+
+def cloud_copy_unproven() -> bool:
+    """The newest cloud receipt verifies a local folder; True when it says itself that no upload was observed."""
+    try:
+        row = json.loads((EP / "runtime" / "wps-cloud-upload-receipt.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False  # no cloud mirror configured
+    return row.get("automaticUploadProven") is False
+
+
+def check_preference_delivery(registry=None):
+    """Selection only accepts audited preferences, so an active one without an audit is never delivered."""
+    path = Path(registry) if registry else EP / "guidance-v1" / "guidance.sqlite3"
+    if not path.exists():
+        return result("ok", [], present=False)
+    with sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=5) as db:
+        count = db.execute("SELECT count(*) FROM unit_revisions u LEFT JOIN unit_audits a "
+                           "ON a.unit_id=u.unit_id AND a.revision=u.revision "
+                           "WHERE u.active=1 AND a.unit_id IS NULL").fetchone()[0]
+    alerts = [alert("preferences:unaudited", "warn", f"{count} active preferences have no audit and are never delivered")] if count else []
+    return result(worst(alerts), alerts, unaudited=count)
 
 
 def check_ops_config():
@@ -804,11 +1067,27 @@ def check_ops_config():
     return result(worst(alerts), alerts, findings=len(report["findings"]))
 
 
+def notification_view(alerts):
+    """(alerts that may notify, their worst level, fingerprint of that set).
+
+    Growth trends hover around their limit and enter and leave the set all day: they caused most of
+    the 136 notifications of 12-15..12-21. They stay in health-alerts.json for the console."""
+    notifiable = [a for a in alerts if not a["id"].endswith(":fast_growth")]
+    key = "|".join(sorted({f"{a['id']}:{a['level']}" for a in notifiable}))
+    return notifiable, worst(notifiable), hashlib.sha1(key.encode()).hexdigest()[:12]
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--no-notify", action="store_true")
     ap.add_argument("--print", action="store_true")
     args = ap.parse_args()
+
+    previous = {}
+    try:
+        previous = json.loads(OUT.read_text())
+    except Exception:
+        pass
 
     checks = {"mcp_tools": run_check("mcp_tools", check_mcp_tools)}
     env = None
@@ -825,48 +1104,46 @@ def main() -> int:
     checks["transcript_fidelity"] = run_check("transcript_fidelity", check_transcript_fidelity)
     checks["audit_disk"] = run_check("audit_disk", check_audit_disk)
     checks["backup"] = run_check("backup", check_backup)
+    checks["preference_delivery"] = run_check("preference_delivery", check_preference_delivery)
     checks["storage_budget"] = run_check("storage_budget", check_storage_budget, env)
     checks["console_assets"] = run_check("console_assets", check_console_assets)
     checks["protected_paths"] = run_check("protected_paths", check_protected_paths)
     checks["injection_probe"] = run_check("injection_probe", check_injection_probe)
     checks["ops_config"] = run_check("ops_config", check_ops_config)
     checks["sealed_eval"] = run_check("sealed_eval", check_sealed_eval)
+    checks["v6_jobs"] = run_check("v6_jobs", check_v6_jobs)
+    checks["memory_pressure"] = run_check("memory_pressure", check_memory_pressure, previous)
+    checks["rerank"] = run_check("rerank", check_rerank, previous)
+    checks["host_capture"] = run_check("host_capture", check_host_capture, env, previous)
+    checks["event_loop"] = run_check("event_loop", check_event_loop)
 
     alerts = [a for c in checks.values() for a in c["alerts"]]
     status = worst(alerts)
     for c in checks.values():
         c["status"] = worst(c["alerts"])
-    fingerprint = hashlib.sha1("|".join(sorted(f"{a['id']}:{a['level']}" for a in alerts)).encode()).hexdigest()[:12]
+    notifiable, notify_status, fingerprint = notification_view(alerts)
 
-    prev = {}
-    try:
-        prev = json.loads(OUT.read_text()).get("notification", {})
-    except Exception:
-        pass
+    prev = previous.get("notification") or {}
     now = time.time()
     changed = prev.get("fingerprint") != fingerprint
-    due = status != "ok" and now - prev.get("last_notified_ts", 0) >= RENOTIFY_SECONDS
+    due = notify_status != "ok" and now - prev.get("last_notified_ts", 0) >= RENOTIFY_SECONDS
     notified = False
-    if (changed and (status != "ok" or prev.get("status", "ok") != "ok")) or due:
+    if (changed and (notify_status != "ok" or prev.get("status", "ok") != "ok")) or due:
         if not args.no_notify:
-            if status == "ok":
+            if notify_status == "ok":
                 notify("EP health: recovered", "All EP health checks are ok again.")
             else:
-                top = sorted(alerts, key=lambda a: -LEVEL[a["level"]])[:3]
-                notify(f"EP health: {status} ({len(alerts)} alerts)", " | ".join(a["message"] for a in top))
+                top = sorted(notifiable, key=lambda a: -LEVEL[a["level"]])[:3]
+                notify(f"EP health: {notify_status} ({len(notifiable)} alerts)", " | ".join(a["message"] for a in top))
             notified = True
-    notification = {"status": status, "fingerprint": fingerprint,
+    notification = {"status": notify_status, "fingerprint": fingerprint,
                     "last_notified_ts": now if notified else prev.get("last_notified_ts", 0),
                     "last_notified_at": dt.datetime.fromtimestamp(now if notified else prev.get("last_notified_ts", 0), dt.timezone.utc).isoformat() if (notified or prev.get("last_notified_ts")) else None,
                     "notified_this_run": notified, "renotify_after_hours": RENOTIFY_SECONDS // 3600}
 
     doc = {"schema": "ep.health-alerts.v1", "generated_at": now_utc().isoformat(timespec="seconds"), "status": status,
            "alert_count": len(alerts), "alerts": alerts, "checks": checks, "notification": notification}
-    OUT.parent.mkdir(parents=True, exist_ok=True)
-    tmp = OUT.with_name(OUT.name + ".tmp")
-    tmp.write_text(json.dumps(doc, ensure_ascii=False, indent=2) + "\n")
-    os.chmod(tmp, 0o600)
-    tmp.replace(OUT)
+    write_atomic(OUT, json.dumps(doc, ensure_ascii=False, indent=2) + "\n")
     LOG.parent.mkdir(parents=True, exist_ok=True)
     with LOG.open("a", encoding="utf-8") as fh:
         fh.write(json.dumps({"at": doc["generated_at"], "status": status, "alerts": [a["id"] for a in alerts],

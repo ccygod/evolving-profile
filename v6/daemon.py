@@ -8,12 +8,18 @@ import threading
 import time
 from contextlib import contextmanager
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Callable
 
 
 MAIN_LANE = "main"
+WEEK = 7 * 86400.0
+
+
+def _utc_now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
 @dataclass
@@ -67,10 +73,17 @@ class SchedulerDaemon:
                     next_due_at REAL NOT NULL DEFAULT 0,
                     last_status TEXT NOT NULL DEFAULT 'never',
                     consecutive_failures INTEGER NOT NULL DEFAULT 0,
-                    last_summary_json TEXT NOT NULL DEFAULT '{}'
+                    last_summary_json TEXT NOT NULL DEFAULT '{}',
+                    consecutive_partials INTEGER NOT NULL DEFAULT 0,
+                    interval_seconds REAL NOT NULL DEFAULT 0
                 )
                 """
             )
+            # State files from before 12-21 lack the last two columns. Older code ignores them.
+            present = {row[1] for row in conn.execute("PRAGMA table_info(job_state)")}
+            for column, kind in (("consecutive_partials", "INTEGER"), ("interval_seconds", "REAL")):
+                if column not in present:
+                    conn.execute(f"ALTER TABLE job_state ADD COLUMN {column} {kind} NOT NULL DEFAULT 0")
             conn.commit()
 
     def register(self, job: ScheduledJob) -> None:
@@ -81,6 +94,15 @@ class SchedulerDaemon:
                 "INSERT OR IGNORE INTO job_state (name, next_due_at) VALUES (?, 0)",
                 (job.name,),
             )
+            conn.execute("UPDATE job_state SET interval_seconds=? WHERE name=?", (job.interval_seconds, job.name))
+            conn.commit()
+
+    def retire_unregistered(self) -> None:
+        """Mark rows of jobs this daemon no longer runs (interval 0), so that the health watch
+        does not report them as overdue. Call once every job is registered."""
+        marks = ",".join("?" * len(self._jobs))
+        with self._connect() as conn:
+            conn.execute(f"UPDATE job_state SET interval_seconds=0 WHERE name NOT IN ({marks})", tuple(self._jobs))
             conn.commit()
 
     def run_job(self, name: str, *, force: bool = False) -> dict[str, Any]:
@@ -102,17 +124,21 @@ class SchedulerDaemon:
             try:
                 summary = job.handler() or {}
                 status = str(summary.get("status") or "ok")
+                # A partial run is not a failure (no backoff), but one that never gets better has to
+                # show up somewhere: count it on its own. A budget pause says nothing either way.
+                partials = {"partial": "consecutive_partials+1", "paused_budget": "consecutive_partials"}.get(status, "0")
                 with self._connect() as conn:
                     conn.execute(
-                        """
+                        f"""
                         UPDATE job_state
-                        SET last_run_at=?, next_due_at=?, last_status=?, consecutive_failures=0, last_summary_json=?
+                        SET last_run_at=?, next_due_at=?, last_status=?, consecutive_failures=0,
+                            consecutive_partials={partials}, last_summary_json=?
                         WHERE name=?
                         """,
                         (now, now + job.interval_seconds, status, json.dumps(summary, ensure_ascii=False), name),
                     )
                     conn.commit()
-                return {"job": name, "status": status, "lane": job.lane,
+                return {"at": _utc_now(), "job": name, "status": status, "lane": job.lane,
                         "elapsed_seconds": round(time.monotonic() - started, 1), "summary": summary}
             except Exception as exc:
                 failures += 1
@@ -128,7 +154,7 @@ class SchedulerDaemon:
                         (now, now + backoff, failures, json.dumps(err, ensure_ascii=False), name),
                     )
                     conn.commit()
-                return {"job": name, "status": "error", "lane": job.lane, "backoff_seconds": backoff,
+                return {"at": _utc_now(), "job": name, "status": "error", "lane": job.lane, "backoff_seconds": backoff,
                         "elapsed_seconds": round(time.monotonic() - started, 1), **err}
         finally:
             lock.release()
@@ -189,7 +215,7 @@ class SchedulerDaemon:
     def status_snapshot(self) -> dict[str, Any]:
         with self._connect() as conn:
             rows = conn.execute(
-                "SELECT name, last_run_at, next_due_at, last_status, consecutive_failures, last_summary_json FROM job_state ORDER BY name"
+                "SELECT name, last_run_at, next_due_at, last_status, consecutive_failures, last_summary_json, consecutive_partials FROM job_state ORDER BY name"
             ).fetchall()
         return {
             "jobs": [
@@ -199,6 +225,7 @@ class SchedulerDaemon:
                     "next_due_at": r[2],
                     "last_status": r[3],
                     "consecutive_failures": r[4],
+                    "consecutive_partials": r[6],
                     "last_summary": json.loads(r[5]),
                     "lane": self._jobs[r[0]].lane if r[0] in self._jobs else None,
                     "running": self._locks[r[0]].locked() if r[0] in self._locks else False,
@@ -284,7 +311,8 @@ def _child_env(env: dict[str, str] | None) -> dict[str, str] | None:
     return {**base, **env} if env else base
 
 
-def _run_cmd(cmd: list[str], *, cwd: Path | None = None, env: dict[str, str] | None = None, timeout: int = 1800) -> dict[str, Any]:
+def _run_cmd(cmd: list[str], *, cwd: Path | None = None, env: dict[str, str] | None = None, timeout: int = 1800,
+             whole_json: bool = False) -> dict[str, Any]:
     import subprocess
 
     full_env = _child_env(env)
@@ -305,7 +333,7 @@ def _run_cmd(cmd: list[str], *, cwd: Path | None = None, env: dict[str, str] | N
     out = (proc.stdout or "").strip()
     last_line = out.splitlines()[-1] if out else ""
     try:
-        parsed = json.loads(last_line)
+        parsed = json.loads(out if whole_json else last_line)  # whole_json: a report printed over many lines
         if isinstance(parsed, dict):
             return {"status": str(parsed.get("status") or "ok"), "output": parsed}
     except Exception:
@@ -347,7 +375,7 @@ def _code_dir(root: Path, name: str, legacy: Path) -> Path:
 def _run_events_sync_py(py: str, root: Path) -> dict[str, Any]:
     """Cross-platform pure-Python events sync (no zsh / BSD date dependency)."""
     import os
-    from datetime import datetime, timedelta, timezone
+    from datetime import timedelta
 
     ev_dir = _code_dir(root, "events", root / "events")
     if not (ev_dir / "replay.py").exists():
@@ -449,6 +477,7 @@ def build_production_jobs(data_root: str | Path, *, bank_id: str | None = None) 
     if resolved_bank:
         topic_semantics_cmd.extend(["--bank-id", resolved_bank])
 
+    process_store = os.environ.get("EVOLVING_PROFILE_PROCESS_MEMORY_PATH") or str(root / "process-memory" / "records.json")
     storage_env = {**os.environ, "EVOLVING_PROFILE_STATE_ROOT": str(root)}
     # Lanes: only the 30 s retention dispatcher stays on the main loop. Long or bursty
     # jobs each sit in a lane of their own kind, so topic-semantics (~5 min), a context
@@ -535,6 +564,19 @@ def build_production_jobs(data_root: str | Path, *, bank_id: str | None = None) 
         ScheduledJob("judge-checkup", 21600.0, lambda: _run_cmd(
             [py, str(host_adapter / "judge-checkup.py"), "--state-root", str(root), "tick"],
             cwd=host_adapter, env={"EVOLVING_PROFILE_STATE_ROOT": str(root)}, timeout=1800), lane="judge"),
+        # Process memory appends to records.journal.jsonl and folds it into records.json only once the
+        # journal is large; every reader replays the journal until then. Once a day is enough.
+        ScheduledJob("process-journal-compact", 86400.0, lambda: _run_cmd(
+            [py, str(host_adapter / "process-journal.py"), "compact", "--store", process_store],
+            cwd=host_adapter, timeout=300), lane=MAINTENANCE),
+        # Two read-only reports that only ever ran by hand. Weekly; the result is the job's last_summary.
+        ScheduledJob("scenario-hub-audit", WEEK, lambda: _run_cmd(
+            [py, str(host_adapter / "scenario-hub-audit.py"), "--state-root", str(root), "--json"],
+            cwd=host_adapter, timeout=900, whole_json=True), lane=MAINTENANCE),
+        ScheduledJob("process-memory-audit", WEEK, lambda: _run_cmd(
+            [py, str(host_adapter / "process-memory-audit.py"), "--store", process_store,
+             "--signals", str(root / "eval" / "outcome-signals" / "signals.sqlite"), "--json"],
+            cwd=host_adapter, timeout=900, whole_json=True), lane=MAINTENANCE),
         # Hosts without a native retain hook (Antigravity) reach the Bank through the ledger.
         ScheduledJob("ledger-bank-bridge", 900.0, lambda: _run_cmd([py, "-m", "v6.ledger_bank_bridge"], timeout=600), lane="bank-write"),
         ScheduledJob("incremental-sync", 3600.0, lambda: _run_cmd([py, "-m", "v6.incremental_sync"], timeout=300), lane=MAINTENANCE),
@@ -590,6 +632,7 @@ def main() -> int:
     daemon = SchedulerDaemon(root / "state" / "v6-scheduler.sqlite3")
     for job in build_production_jobs(root, bank_id=args.bank_id):
         daemon.register(job)
+    daemon.retire_unregistered()
 
     watch_dirs = [
         Path.home() / ".codex" / "sessions",
@@ -610,7 +653,7 @@ def main() -> int:
     signal.signal(signal.SIGTERM, _handle_signal)
     signal.signal(signal.SIGINT, _handle_signal)
 
-    print(json.dumps({"status": "started", "host": args.host, "port": args.port, "jobs": sorted(daemon._jobs),
+    print(json.dumps({"at": _utc_now(), "status": "started", "host": args.host, "port": args.port, "jobs": sorted(daemon._jobs),
                       "switch_file": switches}, ensure_ascii=False), flush=True)
     last_states: dict[str, str] = {}
     try:
@@ -627,7 +670,7 @@ def main() -> int:
                 name, st = res.get("job", ""), res.get("status", "")
                 # Quiet idle: log only on error or state transition.
                 if st == "error" or st != "idle" or last_states.get(name) != st:
-                    print(json.dumps(res, ensure_ascii=False), flush=True)
+                    print(json.dumps({"at": _utc_now(), **res}, ensure_ascii=False), flush=True)
                 last_states[name] = st
             daemon._stop_event.wait(args.tick_seconds)
     finally:

@@ -1,18 +1,47 @@
 import json
 import os
 import subprocess
+import sys
+import tempfile
 import unittest
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from lib.context_summary import write_context_index  # noqa: E402
 
 
 class McpToolCatalogTest(unittest.TestCase):
     def test_runtime_recovery_tool_is_listed_and_callable(self):
         root = Path(__file__).resolve().parents[1]
-        env = dict(os.environ)
+        # The adapter runs on an empty state directory under a throwaway HOME, and its services point at a
+        # port nobody listens on: this test used to write its calls into the owner's live audit log.
+        sandbox = tempfile.TemporaryDirectory()
+        self.addCleanup(sandbox.cleanup)
+        home, state = Path(sandbox.name) / "home", Path(sandbox.name) / "state"
+        home.mkdir()
+        state.mkdir()
+        config = state / "guidance-v1/guidance-v1.json"
+        config.parent.mkdir()
+        config.write_text(json.dumps({"schema": 1, "bank_id": "bank-test", "registry": str(config.with_name("guidance.sqlite3")),
+                                      "read_mode": "canary", "write_mode": "shadow", "active_release": None}), encoding="utf-8")
+        index = state / "context/context-index.json"
+        write_context_index(index, [{"session_id": "s-1", "title": "商务智能与数据分析 课程", "status": "active",
+                                     "summary": {"compact": "某市财经大学 商务智能与数据分析 备课"}}], [])
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("EVOLVING_PROFILE_", "HINDSIGHT_", "EP_"))}
         env.update({
+            "HOME": str(home),
+            "EVOLVING_PROFILE_STATE_ROOT": str(state),
+            "EVOLVING_PROFILE_BANK_ID": "bank-test",
+            "EVOLVING_PROFILE_CONTEXT_INDEX": str(index),
+            "EVOLVING_PROFILE_GUIDANCE_CONFIG": str(config),
+            "EVOLVING_PROFILE_TOPIC_CATALOG": str(state / "catalog/topics.sqlite3"),
+            "EP_SYNTHETIC_TYPE": "hook_probe",
+            "EP_MCP_LIVE_RELOAD": "0",
+            "EVOLVING_PROFILE_CONTROLLER_URL": "http://127.0.0.1:9",
+            "EVOLVING_PROFILE_STATUS_API_URL": "http://127.0.0.1:9",
+            "EVOLVING_PROFILE_SOURCE_API_URL": "http://127.0.0.1:9",
             "PYTHONPATH": ":".join(str(root / part) for part in ("host-adapter", "guidance", "controller", "ham-os")),
             "EVOLVING_PROFILE_GUIDANCE_SRC": str(root / "guidance"),
-            "EVOLVING_PROFILE_GUIDANCE_CONFIG": str(Path.home() / ".evolving-profile/guidance-v1/guidance-v1.json"),
         })
         requests = [
             {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
@@ -33,7 +62,7 @@ class McpToolCatalogTest(unittest.TestCase):
             }}},
         ]
         completed = subprocess.run(
-            [str(Path.home() / ".evolving-profile/runtime/python-3.11/bin/python"), str(root / "host-adapter/evolving_profile_controller_mcp.py")],
+            [sys.executable, str(root / "host-adapter/evolving_profile_controller_mcp.py")],
             input="\n".join(json.dumps(item) for item in requests) + "\n",
             text=True,
             capture_output=True,
@@ -41,6 +70,8 @@ class McpToolCatalogTest(unittest.TestCase):
             timeout=20,
             check=True,
         )
+        self.assertEqual([p for p in home.rglob("*") if p.is_file()], [])
+        self.assertIn("catalog-check-1", (state / "audit/mcp-tool-activity.jsonl").read_text(encoding="utf-8"))
         rows = [json.loads(line) for line in completed.stdout.splitlines() if line.strip()]
         tools = {item["name"] for item in next(row for row in rows if row.get("id") == 2)["result"]["tools"]}
         self.assertIn("refresh_runtime_guidance", tools)
@@ -68,6 +99,7 @@ class McpToolCatalogTest(unittest.TestCase):
         scenario = json.loads(next(row for row in rows if row.get("id") == 5)["result"]["content"][0]["text"])
         self.assertEqual(scenario["schema"], "evolving-profile.search-scenario-summary.v1")
         self.assertTrue(scenario["coverage"]["navigation_only"])
+        self.assertEqual([item["session_id"] for item in scenario["items"]], ["s-1"])
         self.assertTrue(all("summary" not in item for item in scenario["items"]))
         scenario_catalog = json.loads(next(row for row in rows if row.get("id") == 6)["result"]["content"][0]["text"])
         self.assertEqual(scenario_catalog["schema"], "evolving-profile.scenario-context-search.v1")
