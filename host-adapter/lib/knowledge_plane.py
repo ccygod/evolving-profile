@@ -51,6 +51,7 @@ import shutil
 import sqlite3
 import stat
 import subprocess
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -532,6 +533,35 @@ def _embedding_model_path(cfg: dict) -> str:
 
 
 _MODEL_CACHE: dict[str, Any] = {}
+# 每个宿主会话各有一个 MCP 进程；查一次知识库就把约 330 MB 的向量模型留在进程里，直到会话结束。
+# 闲置一段时间后释放，下次再查重新加载（权重已在系统文件缓存里，通常不到 1 秒）。0 = 不释放。
+_MODEL_LOCK = threading.RLock()
+_MODEL_IDLE_SECONDS = float(os.environ.get("EVOLVING_PROFILE_KB_MODEL_IDLE_SECONDS") or 60)
+_MODEL_TIMER: threading.Timer | None = None
+
+
+def _release_models() -> None:
+    with _MODEL_LOCK:  # 编码期间持锁，所以不会释放正在用的模型
+        while _MODEL_CACHE:
+            _, model = _MODEL_CACHE.popitem()
+            close = getattr(model, "close", None)
+            if callable(close):
+                close()
+            del model
+    import gc
+    gc.collect()
+
+
+def _arm_model_release() -> None:
+    global _MODEL_TIMER
+    if _MODEL_IDLE_SECONDS <= 0:
+        return
+    with _MODEL_LOCK:
+        if _MODEL_TIMER is not None:
+            _MODEL_TIMER.cancel()
+        _MODEL_TIMER = threading.Timer(_MODEL_IDLE_SECONDS, _release_models)
+        _MODEL_TIMER.daemon = True
+        _MODEL_TIMER.start()
 
 
 def _encode_gguf(texts: list[str], path: str, kind: str) -> Any:
@@ -554,6 +584,14 @@ def _encode_gguf(texts: list[str], path: str, kind: str) -> Any:
 
 
 def _encode(texts: list[str], cfg: dict, kind: str) -> Any:
+    with _MODEL_LOCK:
+        try:
+            return _encode_loaded(texts, cfg, kind)
+        finally:
+            _arm_model_release()
+
+
+def _encode_loaded(texts: list[str], cfg: dict, kind: str) -> Any:
     name = _embedding_model_path(cfg)
     if not name:
         raise RuntimeError("embedding_not_configured")

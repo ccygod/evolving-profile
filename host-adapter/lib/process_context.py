@@ -161,8 +161,10 @@ def capture_native_process(transcript_path, store, *, session_id, bank_id, proje
             completed.append(call)
     # Invocation without an output remains observed, never assumed successful.
     added = 0; candidates = 0
+    if not calls:
+        return {'traces': 0, 'candidates': 0, 'reason': 'native_evidence_only'}
     with store.locked():
-        known = {row.get('process_memory_id') for row in store.all()}
+        known = store.known_ids()
         for call in calls.values():
             if call['id'] in known: continue
             model = call['metadata']

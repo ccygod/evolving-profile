@@ -27,6 +27,7 @@ from typing import Any
 from lib.recall_relevance import apply_relevance_policy, resolve_min_relevance
 from .memory_envelope import normalize_memory_envelope
 from .process_relevance_memo import memoized_classification
+import sqlite3 as _sqlite3
 from . import process_search_view as _psv
 from . import process_prerank as _prerank
 from . import process_journal as _journal
@@ -485,6 +486,22 @@ class ProcessMemoryStore:
                 projected.append(project_task_outcome(row))
         return projected
 
+    def known_ids(self) -> set[str]:
+        """Every record id, without parsing the whole store (parsing takes many times the file's size).
+        The search view keeps all ids, noise rows included; any doubt falls back to the full read."""
+        try:
+            if _psv.view_enabled():
+                view = _psv.SearchView(_psv.view_path_for(self.path), self.path)
+                if view.is_current():
+                    conn = _sqlite3.connect(f"file:{view.path}?mode=ro", uri=True, timeout=30)
+                    try:
+                        return {row[0] for row in conn.execute("SELECT id FROM records") if not row[0].startswith("__noid__:")}
+                    finally:
+                        conn.close()
+        except Exception:  # noqa: BLE001 - derived view; the store itself stays authoritative
+            pass
+        return self._source_id_index(self.all())
+
     @staticmethod
     def _source_id_index(records: list[dict[str, Any]]) -> set[str]:
         return {item["process_memory_id"] for item in records if isinstance(item, dict) and isinstance(item.get("process_memory_id"), str) and item["process_memory_id"].strip()}
@@ -492,7 +509,7 @@ class ProcessMemoryStore:
     def audit_source_integrity(self, record: dict[str, Any], *, known_ids: set[str] | None = None) -> dict[str, Any]:
         """Return a read-only link audit without altering maturity or evidence."""
         if known_ids is None:
-            known_ids = self._source_id_index(self.all())
+            known_ids = self.known_ids()
         raw_sources = record.get("source_trace_ids")
         references = raw_sources if isinstance(raw_sources, list) else []
         sources = [source for source in references if isinstance(source, str) and source.strip()]

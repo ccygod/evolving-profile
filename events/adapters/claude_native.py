@@ -83,17 +83,29 @@ def _block_text(content):
     return "" if content is None else json.dumps(content, ensure_ascii=False)
 
 
+def _stream_lines(path, size):
+    """codex._split without loading the file: b'\\n' separated, numbered from 1, no trailing empty line."""
+    done = 0
+    with open(path, "rb") as fh:
+        for n, raw in enumerate(fh, 1):
+            raw = raw[:size - done]
+            if not raw:
+                return
+            done += len(raw)
+            yield n, raw.rstrip(b"\n").decode("utf-8", errors="replace")
+
+
 def parse(path, strict=False, stats=None):
     stats = new_stats(stats)
     seq = 0
     last_prompt = None
-    with open(path, "rb") as fh:
-        data = fh.read()
+    # Two streamed passes instead of the whole file (100-200 MB for a long session) held three times over.
+    # Both stop at the size seen first, so a transcript still being written gives both the same lines.
+    size = os.path.getsize(path)
+    delivered = _build_delivered(_stream_lines(path, size))
     if True:
-        all_lines = list(codex._split(data))
-        delivered = _build_delivered(all_lines)
         boundary_pending = False
-        for lineno, line in all_lines:
+        for lineno, line in _stream_lines(path, size):
             d = load_line(line, path, lineno, stats)
             if d is None:
                 continue

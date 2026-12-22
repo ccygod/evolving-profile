@@ -202,6 +202,44 @@ def _merge_stats(total, part):
         total[k] = total.get(k, 0) + v
 
 
+_DROPPED_BLOCKS = ('tool_use', 'tool_result', 'thinking', 'redacted_thinking', 'image')
+_ENTRY_KEYS = ('type', 'subtype', 'role', 'isSidechain', 'isMeta', 'isCompactSummary', 'timestamp', 'uuid')
+
+
+def _slim_content(value):
+    """Drop the blocks _text() ignores, at the top level of a content list."""
+    if isinstance(value, list):
+        return [b for b in value if not (isinstance(b, dict) and b.get('type') in _DROPPED_BLOCKS)]
+    return value
+
+
+def _slim(e):
+    """The part of a transcript entry read_messages and _build_delivered look at; None when they skip it."""
+    if not isinstance(e, dict):
+        return None
+    boundary = _is_compact_boundary(e)
+    kind = e.get('type')
+    msg = e.get('message') if isinstance(e.get('message'), dict) else None
+    if not boundary:
+        if kind == 'api-request-blob':
+            return None
+        if kind == 'attachment':
+            if not isinstance(e.get('attachment'), dict):
+                return None
+        elif kind != 'user' and (e.get('role') or (msg or {}).get('role') or kind) not in ('user', 'assistant'):
+            return None
+    out = {k: e[k] for k in _ENTRY_KEYS if k in e}
+    if isinstance(e.get('compactMetadata'), dict):
+        out['compactMetadata'] = {}
+    if isinstance(e.get('attachment'), dict):
+        out['attachment'] = {k: e['attachment'][k] for k in ('type', 'prompt') if k in e['attachment']}
+    if msg is not None:
+        out['message'] = {'role': msg.get('role'), 'content': _slim_content(msg.get('content'))}
+    if 'content' in e:
+        out['content'] = _slim_content(e['content'])
+    return out
+
+
 def read_messages(transcript_path):
     """Return [(role, text, iso_ts)] in order from a Claude Code / Cowork JSONL transcript."""
     out = []
@@ -212,12 +250,16 @@ def read_messages(transcript_path):
     p = Path(transcript_path)
     now = _iso(p.stat().st_mtime, '1970-01-01T00:00:00.000Z')   # deterministic fallback: unchanged transcript -> identical rollout bytes
     entries = []
-    for raw in p.read_text(encoding='utf-8', errors='replace').splitlines():
-        try:
-            entries.append(json.loads(raw))
-        except Exception:
-            continue
-    entries = [e for e in entries if isinstance(e, dict)]
+    # Stream the file and keep only the fields read below. A long session is 100-200 MB of mostly tool
+    # results and API replays that are dropped anyway; holding all of it cost several hundred MB per hook.
+    with p.open(encoding='utf-8', errors='replace', newline='\n') as handle:
+        for raw in handle:
+            try:
+                e = _slim(json.loads(raw))
+            except Exception:
+                continue
+            if e is not None:
+                entries.append(e)
     delivered = _build_delivered(entries)
     totals, strip_messages, strip_unavailable = {}, 0, False
     boundary_pending = False

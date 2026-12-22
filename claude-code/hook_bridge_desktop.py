@@ -339,7 +339,8 @@ def normalize_transcript(source, session_id):
     if not source:
         return str(target), 0, 'no_transcript_path'
     try:
-        lines = Path(source).read_text(encoding='utf-8').splitlines()
+        with open(source, encoding='utf-8'):
+            pass
     except OSError as e:
         return str(target), 0, f'unreadable:{type(e).__name__}'
     records, seen = [], set()
@@ -366,7 +367,9 @@ def normalize_transcript(source, session_id):
                 continue
             seen.add(key)
             records.append({'role': role, 'content': content})
-        lines = []
+        lines = ()
+    else:
+        lines = Path(source).read_text(encoding='utf-8').splitlines()   # only the degraded path needs the raw text
     fallback_summaries, fallback_prefix_kept = 0, 0
     boundary_pending = False
     for raw in lines:

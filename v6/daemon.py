@@ -47,6 +47,10 @@ class SchedulerDaemon:
         self._lane_threads: dict[str, threading.Thread] = {}
         self._lane_results: "queue.Queue[dict[str, Any]]" = queue.Queue()
         self._init_db()
+        # Held open, never used: closing the last connection to a WAL database checkpoints it and deletes
+        # the -wal/-shm files, so ~35 due-time checks per 5 s tick wrote about 14 MB a minute while idle.
+        self._keep_open = sqlite3.connect(str(self.state_db), check_same_thread=False)
+        self._keep_open.execute("SELECT count(*) FROM job_state").fetchone()
 
     @contextmanager
     def _connect(self):
@@ -185,18 +189,25 @@ class SchedulerDaemon:
     def lane_status(self) -> dict[str, bool]:
         return {lane: thread.is_alive() for lane, thread in self._lane_threads.items()}
 
+    def _due_names(self) -> set[str]:
+        """Names due now, read once per tick instead of one connection per job."""
+        with self._connect() as conn:
+            rows = conn.execute("SELECT name FROM job_state WHERE next_due_at<=?", (self._clock(),)).fetchall()
+        return {row[0] for row in rows}
+
     def tick(self) -> list[dict[str, Any]]:
+        due = self._due_names()
         lanes = sorted({job.lane for job in self._jobs.values()} - {MAIN_LANE})
         for lane in lanes:
             thread = self._lane_threads.get(lane)
             if thread is not None and thread.is_alive():
                 continue
-            if any(self._is_due(n) for n, j in self._jobs.items() if j.lane == lane):
+            if any(j.lane == lane and n in due for n, j in self._jobs.items()):
                 thread = threading.Thread(target=self._run_lane, args=(lane,), name=f"lane-{lane}", daemon=True)
                 self._lane_threads[lane] = thread
                 thread.start()
         results = []
-        for name in sorted(n for n, j in self._jobs.items() if j.lane == MAIN_LANE):
+        for name in sorted(n for n, j in self._jobs.items() if j.lane == MAIN_LANE and n in due):
             res = self.run_job(name, force=False)
             if res.get("status") != "not_due":
                 results.append(res)
