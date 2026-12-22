@@ -190,7 +190,10 @@ def fetch_records(cfg, bank_id):
     from psycopg2.extras import RealDictCursor
     with psycopg2.connect(cfg['EVOLVING_PROFILE_API_DATABASE_URL'],connect_timeout=3,options='-c statement_timeout=60000') as db:
         db.set_session(readonly=True,isolation_level='REPEATABLE READ')
-        with db.cursor(cursor_factory=RealDictCursor) as cur:
+        # Streamed: all vectors as text take several times their size as float32, and turning
+        # them into rows after one big fetch outlived the idle-in-transaction timeout.
+        with db.cursor('bank_hierarchy_records',cursor_factory=RealDictCursor) as cur:
+            cur.itersize=2000
             # Warm-tier units (memory_tiering) keep their vector in memory_unit_warm so they
             # stay out of vector search; navigation still places them by that vector.
             cur.execute('''SELECT u.id::text,u.document_id,u.fact_type,left(u.text,600) AS text,
@@ -200,12 +203,15 @@ def fetch_records(cfg, bank_id):
                 (u.embedding IS NULL AND w.embedding IS NOT NULL) AS warm
                 FROM memory_units u LEFT JOIN memory_unit_warm w ON w.unit_id=u.id
                 WHERE u.bank_id=%s ORDER BY u.id''',(bank_id,))
-            records=[dict(row) for row in cur.fetchall()]
-    dimensions=next((len(json.loads(r['vector'])) for r in records if r['vector']),384)
+            records,parsed=[],[]
+            for row in cur:
+                row=dict(row);vector=row.pop('vector');records.append(row)
+                parsed.append(np.fromstring(vector[1:-1],sep=',',dtype='float32') if vector else None)
+    dimensions=next((len(v) for v in parsed if v is not None),384)
     vectors=np.zeros((len(records),dimensions),dtype='float32')
-    for i,row in enumerate(records):
-        vector=row.pop('vector')
-        if vector:vectors[i]=np.fromstring(vector[1:-1],sep=',',dtype='float32')
+    for i,vector in enumerate(parsed):
+        if vector is not None:vectors[i]=vector
+    del parsed
     norms=np.linalg.norm(vectors,axis=1,keepdims=True)
     vectors/=np.maximum(norms,1e-12)
     return records,vectors
