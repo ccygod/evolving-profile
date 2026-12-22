@@ -468,6 +468,12 @@ def build_production_jobs(data_root: str | Path, *, bank_id: str | None = None) 
         # fills (host-adapter/lib/ledger_rollout.py); read-only on the ledger.
         ScheduledJob("ledger-rollout", 600.0, lambda: _run_cmd(
             [py, str(host_adapter / "ledger-rollout-sync.py")], env=catalog_env, timeout=300), lane="context"),
+        # Error -> fix pairs from every host's own transcript (Claude, Antigravity, WorkBuddy, Doubao,
+        # Codex): hooks of most hosts carry no usable tool result, so learning runs here and is
+        # idempotent; the failure hook only reads the ledger (host-adapter/lib/error_fix.py).
+        ScheduledJob("error-fix-backfill", 1800.0, lambda: _run_cmd(
+            [py, str(host_adapter / "backfill_error_fixes.py"), "--since-days", "2", "--samples", "0"],
+            timeout=600), lane=MAINTENANCE),
         ScheduledJob("guidance-worker", 300.0, lambda: _run_cmd([py, str(guidance_dir / "guidance_worker.py")], cwd=guidance_dir, env=guidance_env, timeout=600), lane="catalog"),
         ScheduledJob("topic-catalog", 300.0, lambda: _run_cmd(topic_catalog_cmd, env=catalog_env, timeout=600), lane="catalog"),
         ScheduledJob("topic-semantics", 600.0, lambda: _run_cmd(topic_semantics_cmd, env=catalog_env, timeout=900), lane="semantics"),

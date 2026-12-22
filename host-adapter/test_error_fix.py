@@ -146,3 +146,24 @@ def test_unseen_shows_each_pair_once_per_session(env):
 
 def test_command_head_handles_quoted_assignment():
     assert error_fix.command_head('B="/x/EP Memory/b" && mkdir -p "$B" && cp a b') == "mkdir"
+
+
+@pytest.mark.parametrize("tool,tool_input,response", [
+    ("exec_command", {"cmd": "ls a/[x]"}, {"output": "Chunk ID: 1\nProcess exited with code 1\nOutput:\nzsh:1: no matches found: a/[x]"}),
+    ("run_command", {"CommandLine": '"ls a/[x]"'}, "Command exited with code 1.\n\nCommand output:\nzsh:1: no matches found: a/[x]"),
+    ("Bash", {"command": "ls a/[x]"}, {"type": "text", "text": "Stdout: zsh:1: no matches found: a/[x]\nExit Code: 1\nSignal: (none)"}),
+    ("Bash", {"command": "ls a/[x]"}, [{"type": "text", "text": "Command 'ls a/[x]' exited with code 1. stderr: zsh:1: no matches found: a/[x]"}]),
+])
+def test_other_hosts_failures_are_recognised(env, tool, tool_input, response):
+    hook = {"session_id": "h", "tool_name": tool, "tool_input": tool_input, "tool_response": response}
+    assert error_fix.observe(hook, now=1, store_factory=env["factory"])["pending"]
+    ok = {"session_id": "h", "tool_name": tool, "tool_input": {"command": "ls 'a/[x]'"}, "tool_response": {"output": "Process exited with code 0"}}
+    assert error_fix.observe(ok, now=2, store_factory=env["factory"])["paired"]["fix"] == "改用：ls 'a/[x]'"
+
+
+def test_persist_does_not_leak_the_journal_switch(env, monkeypatch):
+    import os
+    monkeypatch.delenv("EVOLVING_PROFILE_PROCESS_JOURNAL", raising=False)
+    error_fix.persist({"id": "ef_leak", "retry_only": False, "fix": "f", "head": "ls", "error_line": "x failed"},
+                      store_factory=env["factory"])
+    assert "EVOLVING_PROFILE_PROCESS_JOURNAL" not in os.environ

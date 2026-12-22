@@ -33,7 +33,8 @@ PAIR_WINDOW_SECONDS = 15 * 60
 MAX_PENDING = 6
 MAX_EDITS = 12
 MATCH_THRESHOLD = 0.45  # calibrated 12-22: same class >= 0.58, unrelated <= 0.39
-SHELL_TOOLS = {"bash", "shell", "execcommand", "exec_command", "localshell", "runcommand", "terminal"}
+SHELL_TOOLS = {"bash", "shell", "execcommand", "exec_command", "localshell", "runcommand", "run_command",
+               "terminal", "shellcommand", "runterminalcommand"}
 
 _WORD = re.compile(r"[a-z][a-z0-9_.+-]{1,}|[\u4e00-\u9fff]{1,}", re.I)
 _NOISE = re.compile(r"^(?:exit|code|error|the|and|for|with|from|line|eval|users|apple|tmp|private|var)$", re.I)
@@ -63,7 +64,16 @@ def is_shell(tool: str) -> bool:
 
 def _command(hook_input: dict) -> str:
     tool_input = midtask._tool_input(hook_input)
-    return str(midtask._first_value(tool_input, ("command", "cmd", "script")) or "")
+    value = midtask._first_value(tool_input, ("command", "cmd", "script", "CommandLine", "commandLine"))
+    if isinstance(value, list):
+        value = " ".join(map(str, value))
+    value = str(value or "")
+    if value[:1] == '"' and value[-1:] == '"':  # Antigravity passes argument values JSON-encoded
+        try:
+            value = str(json.loads(value))
+        except ValueError:
+            pass
+    return value
 
 
 def command_head(command: str) -> str:
@@ -137,8 +147,10 @@ def _error_class(line: str) -> str:
 
 def _error_text(hook_input: dict) -> str:
     response = midtask._tool_response(hook_input)
+    if isinstance(response, list):
+        return "\n".join(str(item.get("text") or "") for item in response if isinstance(item, dict))
     if isinstance(response, dict):
-        parts = [response.get("error"), response.get("stderr"), response.get("output")]
+        parts = [response.get("error"), response.get("stderr"), response.get("output"), response.get("content")]
         text = "\n".join(str(p) for p in parts if p)
         return text or json.dumps(response, ensure_ascii=False)[:1500]
     return str(response or "")
@@ -280,33 +292,42 @@ def persist(pair: dict, *, store_factory=None) -> None:
     try:
         # Append to the journal like the MCP server does (every reader merges it); a full
         # rewrite of the 68 MB store took ~1.2 s inside the agent's tool call (12-22).
-        os.environ.setdefault("EVOLVING_PROFILE_PROCESS_JOURNAL", "1")
         if store_factory is None:
             from .process_memory import ProcessMemoryStore
 
             def store_factory():
                 return ProcessMemoryStore(_ep_root() / "records.json")
         store = store_factory()
-        store.record_trajectory({
-            "process_memory_id": f"pm_trace_{pair['id']}",
-            "phase": "recover",
-            "outcome": "recovered",
-            "task_archetype": ["bugfix"],
-            "process_dimensions": ["tool_error_recovery"],
-            "failure_signature": [error_signature(pair.get("head"), pair.get("error_line", ""))],
-            "repair_actions": [pair["fix"]],
-            "text": (f"工具报错后修好：{pair.get('tool')} 命令 `{pair.get('failed_command')}` 报错「{pair.get('error_line')}」；"
-                     f"{pair['fix']}。"),
-            "primary_context": {"session_id": pair.get("session_id")},
-            # Narrow, honest claim: the same failing step later exited 0. It proves the error
-            # cleared, not that the surrounding task was right.
-            "verification_evidence": [{"verifier_kind": "deterministic_tool", "status": "passed",
-                                       "scope": "error_cleared_by_later_success", "command": pair.get("fix_command"),
-                                       "at": pair.get("at")}],
-            "source_type": "tool_observation",
-        })
+        previous = os.environ.get("EVOLVING_PROFILE_PROCESS_JOURNAL")
+        os.environ["EVOLVING_PROFILE_PROCESS_JOURNAL"] = previous or "1"  # scoped: restored below
+        try:
+            _record(store, pair)
+        finally:
+            if previous is None:
+                os.environ.pop("EVOLVING_PROFILE_PROCESS_JOURNAL", None)
     except Exception:  # noqa: BLE001
         pass
+
+
+def _record(store, pair: dict) -> None:
+    store.record_trajectory({
+        "process_memory_id": f"pm_trace_{pair['id']}",
+        "phase": "recover",
+        "outcome": "recovered",
+        "task_archetype": ["bugfix"],
+        "process_dimensions": ["tool_error_recovery"],
+        "failure_signature": [error_signature(pair.get("head"), pair.get("error_line", ""))],
+        "repair_actions": [pair["fix"]],
+        "text": (f"工具报错后修好：{pair.get('tool')} 命令 `{pair.get('failed_command')}` 报错「{pair.get('error_line')}」；"
+                 f"{pair['fix']}。"),
+        "primary_context": {"session_id": pair.get("session_id")},
+        # Narrow, honest claim: the same failing step later exited 0. It proves the error
+        # cleared, not that the surrounding task was right.
+        "verification_evidence": [{"verifier_kind": "deterministic_tool", "status": "passed",
+                                   "scope": "error_cleared_by_later_success", "command": pair.get("fix_command"),
+                                   "at": pair.get("at")}],
+        "source_type": "tool_observation",
+    })
 
 
 def lookup(error_text: str, tool: str, command: str = "", *, limit: int = 3, path: Path | None = None) -> list[dict]:

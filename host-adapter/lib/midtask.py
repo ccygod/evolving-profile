@@ -278,7 +278,27 @@ def _tool_response(hook_input: dict):
     return hook_input.get("tool_response", hook_input.get("tool_result", hook_input.get("result", {})))
 
 
+# Hosts that report a shell result only as text (12-22): Codex exec_command, Antigravity
+# run_command, WorkBuddy Bash, Doubao Bash. Only these explicit phrases count.
+_TEXT_EXIT = re.compile(
+    r"(?:Process|Command) exited with code (-?\d+)|^Exit Code: (-?\d+)\s*$|' exited with code (-?\d+)\.",
+    re.M,
+)
+
+
+def _text_exit_code(text) -> int | None:
+    match = _TEXT_EXIT.search(str(text or "")[:20000])
+    if not match:
+        return None
+    return int(next(group for group in match.groups() if group is not None))
+
+
 def _exit_code(response):
+    if isinstance(response, str):
+        return _text_exit_code(response) or 0
+    if isinstance(response, list):
+        texts = [item.get("text") for item in response if isinstance(item, dict)]
+        return _text_exit_code("\n".join(str(t) for t in texts if t)) or 0
     if isinstance(response, dict):
         value = _first_value(response, ("exit_code", "exitCode", "code", "status_code"))
         if isinstance(value, int):
@@ -292,6 +312,11 @@ def _exit_code(response):
             or str(response.get("status", "")).lower() in {"error", "failed", "failure"}
         ):
             return 1
+        text_code = _text_exit_code(
+            "\n".join(str(response.get(key) or "") for key in ("output", "stdout", "content", "text", "result"))
+        )
+        if text_code:
+            return text_code
     return 0
 
 

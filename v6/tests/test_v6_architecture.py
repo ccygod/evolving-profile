@@ -199,7 +199,7 @@ def test_load_router_from_data_root_and_production_jobs(tmp_path):
 
     jobs = build_production_jobs(tmp_path, bank_id="test-bank")
     assert {j.name for j in jobs} == {
-        "retention-worker", "context-worker", "antigravity-rollout", "ledger-rollout", "guidance-worker",
+        "retention-worker", "context-worker", "antigravity-rollout", "ledger-rollout", "error-fix-backfill", "guidance-worker",
         "topic-catalog", "topic-semantics", "context-links", "events-sync", "incremental-sync", "entity-graph",
         "entity-state", "artifact-index", "ontology-hygiene", "sqlite-hygiene", "pg-analyze", "ledger-bank-bridge",
         "events-retention", "memory-tiering", "transcript-fidelity", "host-capture-check", "outcome-signals", "injection-probe", "random-audit", "preference-promote",

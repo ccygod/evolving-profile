@@ -4232,6 +4232,115 @@
       },
       "class": "crutch",
       "class_basis": "default"
+    },
+    {
+      "id": "error_fix_pairs",
+      "name": "报错后提示以前的修法（报错→修法配对）",
+      "category": "注入路径",
+      "kind": "data_contract",
+      "judgement": "给信息",
+      "compensates": "智能体在不同会话、不同宿主里反复踩同一个坑（zsh 方括号路径、pytest 默认参数、缺模块），每次都从头排查；EP 只记了零散的事件，没把“错在哪→怎么修好”成对存下来",
+      "does": "同一会话里命令失败后，15 分钟内同类命令成功（或改文件后原命令重跑成功）就记成一对，写入 process-memory/error-fixes.jsonl 并作为带验证的 recover 轨迹进 Agent 过程记忆；工具失败时按错误类别匹配，每对每会话最多提示一次。各宿主原始会话由 v6 定时任务 error-fix-backfill 每 30 分钟增量回放",
+      "locations": [
+        {
+          "file": "host-adapter/lib/error_fix.py",
+          "symbol": "observe"
+        },
+        {
+          "file": "host-adapter/lib/error_fix.py",
+          "symbol": "lookup"
+        },
+        {
+          "file": "host-adapter/post_tool_use.py",
+          "symbol": "main"
+        },
+        {
+          "file": "host-adapter/backfill_error_fixes.py",
+          "symbol": "main"
+        }
+      ],
+      "switch": {
+        "type": "env",
+        "key": "EP_ERROR_FIX_ROOT",
+        "off": "指向一个空目录：账本为空，不再提示；配对写到该目录"
+      },
+      "default_on_tiers": [],
+      "tier_note": "给信息，不约束行为；模型更强时仍可按需保留",
+      "origin": "调度者线上观测（2026-12-22 放开报错注入后实测提示内容无关）",
+      "last_verified": "2026-12-22",
+      "verified_basis": "本会话真实失败→修好→再犯同类错误，钩子注入刚学到的修法；Antigravity 转接层端到端模拟；单元测试",
+      "wiring": {
+        "status": "wired",
+        "effect_of_flipping": "指向空目录后报错时不再出现 evolving_profile_past_fixes 块",
+        "note": "钩子侧只读账本；学习在 v6 定时任务里离线完成，不依赖各宿主钩子是否带工具结果"
+      },
+      "note": "Trae 钩子不留工具输出，无法回放；Codex 代码模式内层退出码常不打印，只收录能看出失败的调用",
+      "class": "crutch",
+      "class_basis": "default"
+    },
+    {
+      "id": "head_rerank_fp16",
+      "name": "头部重排模型在 GPU 上用半精度",
+      "category": "检索",
+      "kind": "data_contract",
+      "judgement": "给信息",
+      "compensates": "bge-reranker-v2-m3 全精度在本机 MPS 上占内存、偏慢，交换区一度用满拖慢检索",
+      "does": "在非 CPU 设备上以 float16 加载 CrossEncoder；CPU 上始终全精度",
+      "locations": [
+        {
+          "file": "api/evolving_profile_api/engine/search/head_rerank.py",
+          "symbol": "half_precision"
+        }
+      ],
+      "switch": {
+        "type": "env",
+        "key": "EVOLVING_PROFILE_API_RECALL_HEAD_RERANK_FP16",
+        "off": "false：恢复全精度"
+      },
+      "default_on_tiers": [],
+      "tier_note": "性能设置，不随宿主模型档",
+      "origin": "调度者线上观测（2026-12-21 检索慢排查）",
+      "last_verified": "2026-12-22",
+      "verified_basis": "同一批查询 fp16 与全精度排序一致、快约 20%；单元测试",
+      "wiring": {
+        "status": "wired",
+        "effect_of_flipping": "设 false 后日志不再带 (fp16)",
+        "note": "只在头部重排开启（EVOLVING_PROFILE_API_RECALL_HEAD_RERANK）时生效"
+      },
+      "class": "crutch",
+      "class_basis": "default"
+    },
+    {
+      "id": "head_rerank_mode",
+      "name": "头部重排结果并入方式（融合或替换）",
+      "category": "检索",
+      "kind": "data_contract",
+      "judgement": "替模型判断",
+      "compensates": "融合后的前 30 条里，相关度高的旧事实常排在近期噪音后面；交叉编码器重排能纠正，但完全替换会丢掉向量与时间信号",
+      "does": "fuse（默认）：重排名次与原融合名次做 RRF 合并；replace：直接按重排分数排序。总开关 EVOLVING_PROFILE_API_RECALL_HEAD_RERANK 默认关，API 侧开启，worker 侧关闭",
+      "locations": [
+        {
+          "file": "api/evolving_profile_api/engine/search/head_rerank.py",
+          "symbol": "enabled"
+        }
+      ],
+      "switch": {
+        "type": "env",
+        "key": "EVOLVING_PROFILE_API_RECALL_HEAD_RERANK_MODE",
+        "off": "总开关设 false 关闭重排；本键只在 fuse 与 replace 之间切换"
+      },
+      "default_on_tiers": [],
+      "tier_note": "检索排序设置，不随宿主模型档",
+      "origin": "调度者线上观测（2026-12-21 检索质量排查）",
+      "last_verified": "2026-12-22",
+      "verified_basis": "离线重放前 10 条；单元测试",
+      "wiring": {
+        "status": "wired",
+        "effect_of_flipping": "replace 时最终顺序完全由重排分数决定",
+        "note": "超过 1.5 秒时放弃重排、保留原顺序"
+      },
+      "class": "crutch",
+      "class_basis": "default"
     }
   ]
 }

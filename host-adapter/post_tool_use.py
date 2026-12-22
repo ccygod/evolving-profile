@@ -90,6 +90,21 @@ def main():
         print('[Evolving Profile] tool execution audit unavailable: '+type(error).__name__,file=sys.stderr)
     result = record_tool_event(hook_input)
     try:
+        # Field names only (no content), capped: lets the real tool-result shape of each host be
+        # checked, since only Claude's is documented (12-22).
+        host = resolve_host_id('post_tool_use', hook_input)
+        if not str(host).startswith('claude'):
+            shape_log = Path.home() / '.evolving-profile/state/posttool-shapes.jsonl'
+            if not shape_log.exists() or shape_log.stat().st_size < 200_000:
+                response = hook_input.get('tool_response', hook_input.get('tool_result'))
+                line = {'host': host, 'tool': hook_input.get('tool_name'), 'keys': sorted(hook_input.keys()),
+                        'input_keys': sorted((hook_input.get('tool_input') or {}).keys()) if isinstance(hook_input.get('tool_input'), dict) else type(hook_input.get('tool_input')).__name__,
+                        'response': sorted(response.keys()) if isinstance(response, dict) else type(response).__name__}
+                with open(shape_log, 'a', encoding='utf-8') as handle:
+                    handle.write(json.dumps(line, ensure_ascii=False) + '\n')
+    except Exception:
+        pass
+    try:
         # Pair a failed shell call with the later call that fixed it (12-22): the ledger
         # is what turns "what went wrong" into "what worked last time".
         from lib import error_fix
