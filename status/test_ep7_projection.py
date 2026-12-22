@@ -814,6 +814,32 @@ class FreshnessRouteTest(unittest.TestCase):
         self.assertFalse(ep7.freshness_projection()["available"])
 
 
+
+def test_overview_serves_last_result_while_recomputing():
+    import threading, time
+    ep7.clear_cache()
+    seen, gate = [], threading.Event()
+
+    def build():
+        seen.append(1)
+        if len(seen) > 1:
+            gate.wait(5)
+        return ep7.ok(n=len(seen))
+    assert ep7.cached_or_last("swr", build, ttl=0.01)["n"] == 1   # 第一次没有旧结果：原地等
+    time.sleep(0.03)
+    for _ in range(3):
+        value = ep7.cached_or_last("swr", build, ttl=0.01)
+        assert value["n"] == 1 and value["refreshing"] is True    # 重算卡住也不等
+        time.sleep(0.02)
+    gate.set()
+    for _ in range(100):
+        with ep7._LOCK:
+            if ep7._CACHE["swr"][1]["n"] >= 2:
+                break
+        time.sleep(0.02)
+    assert ep7._CACHE["swr"][1]["n"] == 2 and "refreshing" not in ep7._CACHE["swr"][1]
+    ep7.clear_cache()
+
 if __name__ == "__main__":
     unittest.main()
 

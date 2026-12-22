@@ -23,5 +23,17 @@ export function useEp7<T = Json>(resource: Ep7Resource): Ep7State<T> {
     }
   }, [resource]);
   useEffect(() => { void reload(); }, [reload]);
+  // 状态服务先给了上次的结果、正在后台重算：稍后静默再取一次
+  const refreshing = (data as Json | null)?.refreshing === true;
+  useEffect(() => {
+    if (!refreshing) return;
+    const id = window.setTimeout(async () => {
+      try {
+        const response = await fetch(`/api/evolving-profile/ep7/${resource}`, { cache: "no-store" });
+        if (response.ok) setData(await response.json());
+      } catch { /* 保留已显示的结果 */ }
+    }, 4000);
+    return () => window.clearTimeout(id);
+  }, [data, refreshing, resource]);
   return { data, error, loading, reload };
 }

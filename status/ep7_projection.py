@@ -22,6 +22,7 @@ import re
 import sqlite3
 import sys
 import threading
+from concurrent.futures import ThreadPoolExecutor
 import time
 from collections import Counter
 from pathlib import Path
@@ -143,21 +144,45 @@ def cap(payload: dict, limit: int | None = None) -> dict:
 
 _CACHE: dict[str, tuple[float, dict]] = {}
 _LOCK = threading.Lock()
+_BUILDING: dict[str, threading.Lock] = {}
 
 
 def cached(key: str, builder, ttl: float = CACHE_TTL, limit: int | None = None) -> dict:
-    now = time.monotonic()
+    def fresh():
+        with _LOCK:
+            hit = _CACHE.get(key)
+            return hit[1] if hit and time.monotonic() - hit[0] < ttl else None
+
+    value = fresh()
+    if value is not None:
+        return value
+    with _LOCK:
+        building = _BUILDING.setdefault(key, threading.Lock())
+    with building:  # 同一项同时只算一次，后到的等结果
+        value = fresh()
+        if value is not None:
+            return value
+        started = time.monotonic()
+        try:
+            value = cap(builder(), limit)
+        except Exception as error:  # 投影永远不让状态服务返回 500
+            value = unavailable(f"{type(error).__name__}: {str(error)[:200]}")
+        with _LOCK:
+            _CACHE[key] = (started, value)
+        return value
+
+
+def cached_or_last(key: str, builder, ttl: float = CACHE_TTL, keep: float = 86400.0) -> dict:
+    """过期时先给上次的结果（带 refreshing），后台重算；页面看到标记会再取一次。没有上次结果才原地等。"""
     with _LOCK:
         hit = _CACHE.get(key)
-        if hit and now - hit[0] < ttl:
-            return hit[1]
-    try:
-        value = cap(builder(), limit)
-    except Exception as error:  # 投影永远不让状态服务返回 500
-        value = unavailable(f"{type(error).__name__}: {str(error)[:200]}")
-    with _LOCK:
-        _CACHE[key] = (now, value)
-    return value
+        building = _BUILDING.get(key)
+    age = time.monotonic() - hit[0] if hit else None
+    if age is None or age < ttl or age > keep or not hit[1].get("available"):
+        return cached(key, builder, ttl)
+    if not (building and building.locked()):
+        threading.Thread(target=cached, args=(key, builder, ttl), daemon=True).start()
+    return {**hit[1], "refreshing": True}
 
 
 def clear_cache() -> None:
@@ -2188,6 +2213,13 @@ def checkup_projection(root: Path | None = None) -> dict:
 
 def overview_projection() -> dict:
     """全链路图各节点的角标：只摘各投影的一两个数。"""
+    # 十几项逐个算要四五秒，先并行填好缓存，下面只是取数
+    parts = [("eval", eval_projection), ("trace", trace_projection), ("outcome", outcome_projection), ("supersession", supersession_projection),
+             ("preference", preference_projection), ("kb", kb_projection), ("budget", budget_projection), ("utility", utility_projection),
+             ("evolution", evolution_projection, 60, EVOLUTION_MAX_BYTES), ("usage_alert", usage_alert), ("freshness", freshness_projection, 60),
+             ("gates", gates_projection, 300), ("host_capture", host_capture_projection, 60)]
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        list(pool.map(lambda part: cached(*part), parts))
     e, t, o, s = (cached(key, fn) for key, fn in (("eval", eval_projection), ("trace", trace_projection),
                                                   ("outcome", outcome_projection), ("supersession", supersession_projection)))
     p, k, b, u = (cached(key, fn) for key, fn in (("preference", preference_projection), ("kb", kb_projection),
@@ -2217,7 +2249,7 @@ def overview_projection() -> dict:
 
 
 ROUTES = {
-    "/api/ep7/overview": lambda: cached("overview", overview_projection),
+    "/api/ep7/overview": lambda: cached_or_last("overview", overview_projection),
     "/api/ep7/eval": lambda: cached("eval", eval_projection),
     "/api/ep7/turn-traces": lambda: cached("trace", trace_projection),
     "/api/ep7/outcome-signals": lambda: cached("outcome", outcome_projection),

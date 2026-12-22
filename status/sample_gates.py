@@ -320,8 +320,9 @@ def m_f10(ctx: Ctx) -> dict:
     c = ctx.credits()
     if c["error"]:
         return {"current": None, "unknown_reason": c["error"]}
-    return {"current": c["pairs"], "threshold": _preference_min_n(),
-            "detail": "按 K1 的对照轮总数计（还没有按单条偏好拆分；每条偏好各需够数才出结论）",
+    return {"current": 0, "threshold": _preference_min_n(),
+            "detail": f"单条偏好“有它/没它”的对照轮为 0；K1 的 {c['pairs']} 轮只增删记忆条目，不增删偏好，不能算作偏好样本",
+            "hard_block": "配对重放还没有增删偏好的对照臂，这个数不会自己增长",
             "threshold_source": "guidance/preference_effectiveness.py DEFAULT_MIN_N（每条偏好的最少轮数）"}
 
 
