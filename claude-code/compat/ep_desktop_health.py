@@ -125,8 +125,17 @@ def check_rollouts():
         return
     newest = min(age_s(f) for f in files) / 60
     stuck = [p for p in pend if age_s(p) > 3 * 1200]
-    add("WARN" if stuck else "OK", "desktop rollouts", f"{len(files)} file(s), newest written {newest:.0f} min ago; pending markers {len(pend)}" +
-        (f", {len(stuck)} older than 60 min (flush happens on the next session/prompt/stop; transcript is intact)" if stuck else ""))
+    failed = []
+    for p in pend:
+        try:
+            error = json.loads(Path(p).read_text(encoding="utf-8")).get("last_error")
+        except (OSError, ValueError, AttributeError):
+            continue
+        if error:
+            failed.append(error)
+    add("WARN" if stuck or failed else "OK", "desktop rollouts", f"{len(files)} file(s), newest written {newest:.0f} min ago; pending markers {len(pend)}" +
+        (f", {len(stuck)} older than 60 min (flush happens on the next session/prompt/stop; transcript is intact)" if stuck else "") +
+        (f", {len(failed)} could not be written, e.g. {failed[-1]}" if failed else ""))
 
 
 def check_queue():

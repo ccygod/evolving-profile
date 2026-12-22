@@ -25,8 +25,17 @@ class QuoteRepairTest(unittest.TestCase):
         self.assertNotIn("source_quote_repair", md); self.assertNotIn("source_quote_resolution", md)
         self.assertEqual(md["source_message_index"], "0")
 
-    def test_role_lie_still_fails_closed(self):
-        with self.assertRaisesRegex(ValueError, "source_role_mismatch|source_quote"):
+    def test_role_lie_is_corrected_to_the_real_speaker(self):
+        # An exact quote proves who spoke: the claimed "user" becomes assistant and gains no user authority.
+        canonical, fact_type, md = verify(ASSIST, role="user", index=1)
+        self.assertTrue(canonical.startswith("Assistant statement (not user-confirmed): "))
+        self.assertEqual(fact_type, "experience")
+        self.assertEqual(md["source_role"], "assistant")
+        self.assertEqual(md["independent_user_evidence"], "false")
+
+    def test_role_lie_fails_closed_when_repair_is_off(self):
+        os.environ["EVOLVING_PROFILE_API_QUOTE_REPAIR"] = "0"
+        with self.assertRaisesRegex(ValueError, "source_role_mismatch"):
             verify(ASSIST, role="user", index=1)
 
     def test_nonexistent_quote_still_fails(self):

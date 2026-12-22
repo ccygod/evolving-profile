@@ -29,6 +29,7 @@ ROOT = BASE / 'rollouts'
 PENDING = BASE / 'rollouts-pending'      # outside ROOT: the pipeline never sees markers
 OFF = BASE / 'desktop-rollout.off'
 SETTLE = 1200                            # seconds an existing rollout must stay quiet before it is rewritten
+RETRY_FAILED = 600                        # seconds before a marker whose write failed is tried again
 MAX_TEXT = 400_000          # chars per message; well under the 8 MiB line ceiling
 SKIP_PREFIX = ('<system-reminder>', '<command-', '<local-command', '<ep_', '<evolving_profile',
                '<scheduled-task', '[SCHEDULED TASK - AUTOMATED FIRING')
@@ -442,19 +443,41 @@ def write_rollout(session_id, transcript_path, cwd, force=False, host=None):
         return {'rollout': f'error:{type(exc).__name__}:{str(exc)[:80]}'}
 
 
+def _record_flush_failure(marker, data, error):
+    """Keep the marker, with the reason in it. Its mtime stays, so its age still says how long the update has waited."""
+    try:
+        stat = marker.stat()
+        tmp = marker.with_name(marker.name + '.tmp')
+        tmp.write_text(json.dumps({**data, 'attempts': int(data.get('attempts') or 0) + 1, 'last_error': error,
+                                   'last_error_at': time.time()}), encoding='utf-8')
+        os.replace(tmp, marker)
+        os.utime(marker, (stat.st_atime, stat.st_mtime))
+    except (OSError, TypeError, ValueError):
+        pass
+
+
 def flush_pending(max_n=5):
-    """Write deferred updates whose rollout has been quiet for SETTLE seconds. Returns how many were flushed."""
+    """Write deferred updates whose rollout has been quiet for SETTLE seconds. Returns how many were flushed.
+
+    A marker that failed goes behind all others and is tried again after RETRY_FAILED seconds, so failing
+    ones never keep the rest waiting; compat/ep_desktop_health.py reports them.
+    """
     try:
         if OFF.exists() or not PENDING.is_dir():
             return 0
-        done = 0
-        for m in sorted(PENDING.glob('*.json'))[:max_n * 4]:
+        markers = []
+        for m in sorted(PENDING.glob('*.json')):
             try:
                 d = json.loads(m.read_text(encoding='utf-8'))
                 sid = str(uuid.UUID(str(d['session_id'])))
+                failed_at = float(d.get('last_error_at') or 0)
             except Exception:
                 m.unlink(missing_ok=True)       # unreadable marker: drop it, the next Stop recreates it if still needed
                 continue
+            if time.time() - failed_at >= RETRY_FAILED:
+                markers.append((failed_at, m.name, m, d, sid))
+        done = 0
+        for _, _, m, d, sid in sorted(markers, key=lambda x: x[:2])[:max_n * 4]:
             existing = list(ROOT.rglob(f'rollout-*-{sid}.jsonl')) if ROOT.is_dir() else []
             if existing and time.time() - existing[0].stat().st_mtime < SETTLE:
                 continue                         # still settling
@@ -463,6 +486,8 @@ def flush_pending(max_n=5):
                 done += 1
             if st.get('rollout') in ('written', 'unchanged') or str(st.get('rollout', '')).startswith('skipped'):
                 m.unlink(missing_ok=True)
+            elif str(st.get('rollout', '')).startswith('error'):
+                _record_flush_failure(m, d, st['rollout'])
             if done >= max_n:
                 break
         return done

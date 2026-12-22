@@ -78,6 +78,38 @@ class SettleTest(unittest.TestCase):
         dr.PENDING.mkdir(parents=True); (dr.PENDING / "junk.json").write_text("{not json")
         self.assertEqual(dr.flush_pending(), 0); self.assertEqual(self.pending(), [])
 
+    def test_failing_markers_do_not_block_the_others_and_stay_visible(self):
+        from unittest import mock
+        with mock.patch.object(sys, "path", list(sys.path)):                    # the module prepends the installed copy's folder
+            from compat import ep_desktop_health as health
+        bad = [f"00000000-0000-4000-8000-{i:012d}" for i in range(25)]         # sort before the good one
+        good = "ffffffff-0000-4000-8000-000000000000"
+        for sid in bad + [good]:
+            dr._mark_pending(sid, str(self.tp), "/private/var/empty")
+        waiting_since = time.time() - 7200
+        os.utime(dr._marker(bad[0]), (waiting_since, waiting_since))
+        real, tried = dr.write_rollout, []
+
+        def write(sid, *args, **kw):
+            tried.append(sid)
+            return {"rollout": "error:OSError:disk"} if sid in bad else real(sid, *args, **kw)
+
+        with mock.patch.object(dr, "write_rollout", write):
+            self.assertEqual(dr.flush_pending(), 0); self.assertEqual(len(tried), 20)
+            self.assertEqual(dr.flush_pending(), 1)                             # the good one was behind 25 failing ones
+            self.assertEqual(len(self.pending()), 25)
+            tried.clear(); self.assertEqual(dr.flush_pending(), 0); self.assertEqual(tried, [])   # not retried on every hook
+            d = json.loads(dr._marker(bad[0]).read_text())
+            self.assertEqual((d["attempts"], d["last_error"]), (1, "error:OSError:disk"))
+            self.assertLess(abs(dr._marker(bad[0]).stat().st_mtime - waiting_since), 2)   # still shows how long it waited
+            with mock.patch.object(health, "CC", dr.BASE), mock.patch.object(health, "add") as add:
+                health.check_rollouts()
+            self.assertEqual(add.call_args.args[0], "WARN"); self.assertIn("25 could not be written", add.call_args.args[2])
+            with mock.patch.object(dr, "RETRY_FAILED", 0):
+                dr.flush_pending(); self.assertEqual(json.loads(dr._marker(tried[0]).read_text())["attempts"], 2)
+        with mock.patch.object(dr, "RETRY_FAILED", 0):
+            self.assertEqual(dr.flush_pending(max_n=30), 25); self.assertEqual(self.pending(), [])   # cause gone: all written
+
     def test_marker_for_vanished_transcript_is_dropped(self):
         self.w(); self.turn(); self.w(); self.age(dr.SETTLE + 60); self.tp.unlink()
         self.assertEqual(dr.flush_pending(), 0); self.assertEqual(self.pending(), [])

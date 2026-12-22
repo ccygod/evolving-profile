@@ -258,8 +258,10 @@ def run_once(config,root):
     _host_slug=re.sub(r'[^A-Za-z0-9._-]+','-',_origin).strip('-') if (',' not in _origin) else 'multi-host'
     item={'content':batch['content'],'document_id':f"{_host_slug}-batch-{batch['batch_id']}",
           'context':_host_slug,
-          'metadata':{'source':f"{_host_slug}-hook-token-batch",'origin_agent':_origin,'project':batch['project'],'session_ids':vars['session_id'],'retained_at':vars['timestamp'],'estimated_tokens':str(batch.get('estimated_tokens',0)),
-                      **{k:expand(v) for k,v in config.get('retainMetadata',{}).items()}, **submission_metadata(batch)},
+          # The configured metadata comes first: a fixed 'source' there must not relabel another host's memories.
+          'metadata':{**{k:expand(v) for k,v in config.get('retainMetadata',{}).items()},
+                      'source':f"{_host_slug}-hook-token-batch",'origin_agent':_origin,'project':batch['project'],'session_ids':vars['session_id'],'retained_at':vars['timestamp'],'estimated_tokens':str(batch.get('estimated_tokens',0)),
+                      **submission_metadata(batch)},
           'tags':retain_tags([expand(t) for t in config.get('retainTags',[])],_origin),
           'observation_scopes':config.get('retainObservationScopes','shared')}
     if config.get('retainStrategy'):item['strategy']=config['retainStrategy']
