@@ -493,7 +493,9 @@ def test_markitdown_converter_does_not_enable_ocr_by_default(monkeypatch):
 
     monkeypatch.setattr(markitdown, "MarkItDown", FakeMarkItDown)
 
-    MarkitdownParser()
+    parser = MarkitdownParser()
+    assert calls == []  # made for the first file, not at start-up
+    assert isinstance(parser._markitdown, FakeMarkItDown)
 
     assert calls == [{}]
 
@@ -542,12 +544,13 @@ def test_markitdown_converter_can_enable_ocr(monkeypatch):
     monkeypatch.setattr(markitdown, "MarkItDown", FakeMarkItDown)
     monkeypatch.setattr(openai, "OpenAI", FakeOpenAI)
 
-    MarkitdownParser(
+    parser = MarkitdownParser(
         ocr_enabled=True,
         ocr_api_key="parser-key",
         ocr_base_url="https://vision.example/v1",
         ocr_model="vision-model",
     )
+    assert isinstance(parser._markitdown, FakeMarkItDown)
 
     assert openai_calls == [
         {

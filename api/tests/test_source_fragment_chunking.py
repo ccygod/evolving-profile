@@ -104,12 +104,14 @@ def test_17546_character_native_message_has_valid_bounded_idempotent_envelopes()
     assert len(set(groups)) == 1
 
 
-def test_source_wrapper_counts_toward_the_default_chunk_budget():
-    row = source("user", "x", "border-source")
-    overhead = len(json.dumps(row, ensure_ascii=False)) - 1
-    row["content"] = "x" * (2999 - overhead)
+def test_chunk_budget_counts_the_message_text_not_its_provenance():
+    row = source("user", "x" * 3000, "border-source")
+    whole = json.dumps([row], ensure_ascii=False)
+    assert len(whole) > 3000
+    assert chunk_text(whole, 3000) == [whole]
+    row["content"] += "x"
     chunks = chunk_text(json.dumps([row], ensure_ascii=False), 3000)
-    assert all(len(chunk) <= 3000 for chunk in chunks)
+    assert len(chunks) == 2 and all(len(chunk) <= 3000 for chunk in chunks)
 
 
 @pytest.mark.asyncio
