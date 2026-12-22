@@ -30,3 +30,32 @@ def test_home_and_project_prefix_is_dropped_but_relative_path_kept():
         "Bash", 1, "")
     assert home not in q and "ep-v6" not in q
     assert "console/[locale]/page.tsx" in q
+
+
+def test_bare_exit_code_is_not_worth_a_search():
+    def hook(error):
+        return {"tool_response": {"error": error}}
+    assert not midtask.error_text_is_searchable(hook("Exit code 1"))
+    assert not midtask.error_text_is_searchable(hook("Exit code 1\n12\n/tmp/a/b.py"))
+    assert midtask.error_text_is_searchable(hook("Exit code 1\n(eval):22: no matches found: /tmp/*.x"))
+    assert midtask.error_text_is_searchable(hook("Exit code 1\n数据库连接失败，请检查端口"))
+
+
+def test_only_one_error_search_at_a_time_and_with_a_gap(tmp_path, monkeypatch):
+    monkeypatch.setattr(midtask.Path, "home", classmethod(lambda cls: tmp_path))
+    clock = [1000.0]
+    monkeypatch.setattr(midtask.time, "time", lambda: clock[0])
+    with midtask.error_recall_slot() as first:
+        assert first
+        clock[0] += 60
+        with midtask.error_recall_slot() as second:
+            assert not second  # still held by the first
+    clock[0] = 1010.0
+    with midtask.error_recall_slot() as soon:
+        assert not soon
+    clock[0] = 1021.0
+    with midtask.error_recall_slot() as later:
+        assert later
+    (tmp_path / ".evolving-profile/state/error-recall.slot").write_text("broken", encoding="utf-8")
+    with midtask.error_recall_slot() as repaired:
+        assert repaired

@@ -1115,6 +1115,7 @@ async def retrieve_all_fact_types_parallel(
                 "bm25": 0.0,
                 "graph": 0.0,
                 "temporal": 0.0,
+                **(getattr(arms, "timings", None) or {}),
                 "temporal_extraction": temporal_extraction_time,
             },
             temporal_constraint=temporal_constraint,

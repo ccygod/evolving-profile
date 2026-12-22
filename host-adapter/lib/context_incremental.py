@@ -1141,7 +1141,7 @@ class ContextIncremental:
                         'status': 'raw_available_summary_pending', 'summary_kind': 'not_yet_generated',
                         'evidence_role': 'context_navigation_only', 'discovered_at': _utc(now),
                         'updated_at': _utc(max(Path(p).stat().st_mtime for p in item['paths'])),
-                        **({'previous_reviewed_summary': old} if old.get('status') in {'model_reviewed','episode_directory_ready'} else {})}
+                        **({'previous_reviewed_summary': {k: v for k, v in old.items() if k != 'previous_reviewed_summary'}} if old.get('status') in {'model_reviewed','episode_directory_ready'} else {})}
                     if self.bank_id and not old.get('bank_id'): rows[sid]['bank_id'] = self.bank_id
                     if pkey:
                         project = projects.get(pkey, {'context_id': 'project:' + pkey, 'context_type': 'project',

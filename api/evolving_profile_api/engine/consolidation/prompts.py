@@ -64,7 +64,8 @@ _OBSERVATION_FIELDS = """- `id`: unique identifier — copy this exact value int
 - `occurred_start` / `occurred_end`: the span of the events behind the observation — earliest start and latest end across its source facts
 - `mentioned_at`: the latest of the `mentioned_at` values of its source facts — the most recent point at which this observation was stated
 - `source_memories`: the supporting facts behind this observation. May be partial or absent for large observations — the count above remains the true total. Each entry carries the same `text` and temporal fields as a new fact, plus:
-  - `context`: optional surrounding context for that fact"""
+  - `context`: optional surrounding context for that fact, or a key into the shared context list that follows the observations
+- `occurred_end` is left out when it is unknown or equal to `occurred_start`"""
 
 # Stable description of the input shape. For the cached split path this lives in
 # the system prefix (build_consolidation_system_prompt) so it is not re-sent on

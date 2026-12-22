@@ -6973,6 +6973,9 @@ class MemoryEngine(MemoryEngineInterface):
                 f"graph={len(graph_results)}({aggregated_timings['graph']:.3f}s)",
                 f"temporal_extraction={aggregated_timings['temporal_extraction']:.3f}s",
             ]
+            for _arm in ("semantic_v2", "semantic_v3", "value"):
+                if _arm in aggregated_timings:
+                    timing_parts.append(f"{_arm}={aggregated_timings[_arm]:.3f}s")
             temporal_info = ""
             if detected_temporal_constraint:
                 start_dt, end_dt = detected_temporal_constraint

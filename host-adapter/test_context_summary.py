@@ -543,3 +543,30 @@ class ContextSummaryTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_index_keeps_one_previous_summary_however_deep_the_input(tmp_path):
+    import json
+    from lib.context_summary import write_context_index
+    row = {"session_id": "s", "summary": "v0"}
+    for n in range(1, 6):
+        row = {"session_id": "s", "summary": f"v{n}", "previous_reviewed_summary": row}
+    write_context_index(tmp_path / "i.json", [row, {"session_id": "t"}], [])
+    saved = json.loads((tmp_path / "i.json").read_text(encoding="utf-8"))["sessions"]
+    assert saved[0]["previous_reviewed_summary"] == {"session_id": "s", "summary": "v4"}
+    assert saved[1] == {"session_id": "t"}
+    assert "previous_reviewed_summary" in row["previous_reviewed_summary"]  # caller's data is untouched
+
+
+def test_index_write_clears_only_stale_half_written_siblings(tmp_path):
+    import os
+    import time
+    from lib.context_summary import write_context_index
+    target = tmp_path / "i.json"
+    stale, fresh, backup = (tmp_path / name for name in ("i.json.ab12cd3_", "i.json.zz12cd34", "i.json.bak-20261214"))
+    for path in (stale, fresh, backup):
+        path.write_text("{", encoding="utf-8")
+    old = time.time() - 7200
+    os.utime(stale, (old, old)); os.utime(backup, (old, old))
+    write_context_index(target, [], [])
+    assert not stale.exists() and fresh.exists() and backup.exists()

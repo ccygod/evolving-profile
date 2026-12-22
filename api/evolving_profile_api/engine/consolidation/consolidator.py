@@ -18,6 +18,7 @@ NOTE: Observations are distinct from mental models (pinned reflections).
 import asyncio
 import json
 import logging
+import re
 import time
 import uuid
 from collections import defaultdict
@@ -3343,6 +3344,48 @@ async def _find_related_observations(
     return recall_result
 
 
+_SUBSECOND = re.compile(r"(T\d\d:\d\d:\d\d)\.\d+")
+
+
+def _compact_observations_json(obs_list: list[dict[str, Any]]) -> str:
+    """Serialize the observations for the prompt without repeating what says nothing new.
+
+    A batch showed dozens of observations whose source facts mostly share the same few
+    ``context`` strings, each timestamp carried microseconds, and an instant event stated its
+    end again. Shared contexts are listed once and referenced; nothing else is dropped.
+    """
+    counts: dict[str, int] = {}
+    for obs in obs_list:
+        for source in obs.get("source_memories", ()):
+            if source.get("context"):
+                counts[source["context"]] = counts.get(source["context"], 0) + 1
+    shared = {text: f"ctx{i}" for i, text in enumerate((t for t, n in counts.items() if n > 1 and len(t) > 24), 1)}
+
+    def _slim(item: dict[str, Any]) -> dict[str, Any]:
+        slim = {
+            key: _SUBSECOND.sub(r"\1", value) if key in ("occurred_start", "occurred_end", "mentioned_at") else value
+            for key, value in item.items()
+        }
+        if slim.get("occurred_end") is not None and slim.get("occurred_end") == slim.get("occurred_start"):
+            del slim["occurred_end"]
+        if slim.get("context") in shared:
+            slim["context"] = shared[slim["context"]]
+        return slim
+
+    lines = []
+    for obs in obs_list:
+        slim = _slim(obs)
+        if "source_memories" in slim:
+            slim["source_memories"] = [_slim(source) for source in slim["source_memories"]]
+        lines.append(json.dumps(slim, ensure_ascii=False))
+    text = "[\n" + ",\n".join(lines) + "\n]"
+    if shared:
+        text += "\n\nShared `context` values, referenced above by key:\n" + json.dumps(
+            {key: value for value, key in shared.items()}, ensure_ascii=False
+        )
+    return text
+
+
 def _build_observations_for_llm(
     observations: "list[MemoryFact]",
     source_facts: "dict[str, MemoryFact]",
@@ -3585,7 +3628,7 @@ async def _consolidate_batch_with_llm(
             for obs in obs_list:
                 obs["eligible_source_fact_ids"] = sorted(observation_source_ids.get(str(obs["id"]), set()))
                 obs["update_eligible"] = bool(obs["eligible_source_fact_ids"])
-        observations_text = json.dumps(obs_list, indent=2, ensure_ascii=False)
+        observations_text = _compact_observations_json(obs_list)
     else:
         observations_text = "[]"
 

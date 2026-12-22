@@ -492,6 +492,8 @@ class RecallArms:
     semantic_v2: list = field(default_factory=list)
     # Third dense arm (Qwen3-Embedding, switch ``EVOLVING_PROFILE_API_RECALL_DENSE_V3``).
     semantic_v3: list = field(default_factory=list)
+    # Seconds each arm took, by arm name. Empty when the store does not measure them.
+    timings: dict = field(default_factory=dict)
 
 
 class MemoriesExtension(Extension, ABC):

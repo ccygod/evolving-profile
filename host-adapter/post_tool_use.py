@@ -31,7 +31,7 @@ from lib.host_identity import resolve_host_id
 from lib.client import HindsightClient
 from lib.config import debug_log, load_config
 from lib.daemon import get_api_url
-from lib.midtask import bound_additional_context, record_tool_event
+from lib.midtask import bound_additional_context, error_recall_slot, error_text_is_searchable, record_tool_event
 from source_driven_hook import enabled as source_driven_enabled
 
 
@@ -139,13 +139,21 @@ def main():
             json.dump({'hookSpecificOutput':{'hookEventName':'PostToolUse','additionalContext':context}},sys.stdout,ensure_ascii=False)
         return
     context = '\n'.join(v for v in (preflight, fixes) if v)
+    # A known fix already answers the question, and an empty error has nothing to search for.
+    if fixes or not error_text_is_searchable(hook_input):
+        if context:
+            json.dump({'hookSpecificOutput':{'hookEventName':'PostToolUse','additionalContext':context}},sys.stdout,ensure_ascii=False)
+        return
     try:
-        api_url = get_api_url(config, debug_fn=lambda *args: debug_log(config, *args), allow_daemon_start=False)
-        client = HindsightClient(api_url, config.get("evolvingProfileApiToken"))
-        response = client.recall(
-            bank_id=derive_bank_id(hook_input, config), query=result["recall_query"],
-            max_tokens=512, budget="low", timeout=6,  # blocks the agent after a failed tool; keep it short
-        )
+        with error_recall_slot() as allowed:
+            if not allowed:
+                raise RuntimeError("another failure searched moments ago")
+            api_url = get_api_url(config, debug_fn=lambda *args: debug_log(config, *args), allow_daemon_start=False)
+            client = HindsightClient(api_url, config.get("evolvingProfileApiToken"))
+            response = client.recall(
+                bank_id=derive_bank_id(hook_input, config), query=result["recall_query"],
+                max_tokens=512, budget="low", timeout=6,  # blocks the agent after a failed tool; keep it short
+            )
         memories = _memory_text(response)
         if memories:
             # Room for ~5 capped memories; the 512 default cut most past fixes off after one item.

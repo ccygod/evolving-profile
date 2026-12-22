@@ -424,6 +424,48 @@ def _error_recall_query(hook_input: dict, tool: str, exit_code: int, detail: str
     return _short(query, 1800)
 
 
+ERROR_RECALL_MIN_GAP_SECONDS = 20
+_ERROR_NOISE = re.compile(r"exit code \d+|exit \d+|\(eval\):\d+:|[^\s:]*/[^\s:]*|[\W\d_]+", re.I)
+
+
+def error_text_is_searchable(hook_input: dict) -> bool:
+    """False when the failure says nothing beyond its exit code: such a query can only match by accident."""
+    response = _tool_response(hook_input)
+    text = str(response.get("error") or response.get("stderr") or response.get("output") or "") if isinstance(response, dict) else str(response or "")
+    return len(_ERROR_NOISE.sub("", text)) >= 8
+
+
+@contextmanager
+def error_recall_slot():
+    """Yield True when this failure may search memory now. One search at a time machine-wide, with a gap between them:
+    several agents failing together sent over 300 searches in a day (12-21), and a third were abandoned at the timeout."""
+    handle = None
+    allowed = False
+    try:
+        path = Path.home() / ".evolving-profile" / "state" / "error-recall.slot"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        handle = open(path, "a+", encoding="utf-8")
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        handle.seek(0)
+        try:
+            last = float(handle.read(40).strip() or 0)
+        except ValueError:
+            last = 0.0  # a damaged slot file must not switch the search off for good
+        if not 0 <= time.time() - last < ERROR_RECALL_MIN_GAP_SECONDS:
+            handle.seek(0)
+            handle.truncate()
+            handle.write(str(time.time()))
+            handle.flush()
+            allowed = True
+    except OSError:
+        allowed = False
+    try:
+        yield allowed
+    finally:
+        if handle:
+            handle.close()
+
+
 def _error_signature(tool: str, detail: str, exit_code: int) -> str:
     normalized = re.sub(r"\b\d+\b", "#", _redact(detail).lower())
     normalized = re.sub(r"/[^\s:]+", "<path>", normalized)

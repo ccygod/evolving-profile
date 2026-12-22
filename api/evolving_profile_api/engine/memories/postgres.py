@@ -112,9 +112,19 @@ class PostgresMemories(MemoriesExtension):
         arms separately; fusion/rerank still happen downstream.
         """
         import asyncio
+        import time
 
         from ..db_utils import acquire_with_retry
         from ..search.retrieval import get_default_graph_retriever
+
+        timings: dict[str, float] = {}
+
+        async def _timed(name: str, awaitable):
+            started = time.perf_counter()
+            try:
+                return await awaitable
+            finally:
+                timings[name] = max(timings.get(name, 0.0), time.perf_counter() - started)
 
         # `conn` is the connection pool: this store owns the per-arm orchestration and acquires its
         # own connections from it (and runs the graph arm on it).
@@ -136,6 +146,7 @@ class PostgresMemories(MemoriesExtension):
         # UNION runs first, then the temporal query on the same connection, which is then released
         # before the graph arm opens its own connections.
         async with acquire_with_retry(pool) as db_conn:
+            started = time.perf_counter()
             semantic_bm25 = await self.search(
                 conn=db_conn,
                 bank_id=bank_id,
@@ -152,10 +163,13 @@ class PostgresMemories(MemoriesExtension):
                 min_keyword=min_keyword,
                 graph_seed_min_similarity=graph_seed_min_similarity,
             )
+            # One UNION query answers both arms, so both report its time.
+            timings["semantic"] = timings["bm25"] = time.perf_counter() - started
 
             temporal_by_ft: dict[str, list] = {}
             if temporal_window is not None:
                 start_date, end_date = temporal_window
+                started = time.perf_counter()
                 temporal_by_ft = await self.temporal_search(
                     conn=db_conn,
                     bank_id=bank_id,
@@ -171,6 +185,7 @@ class PostgresMemories(MemoriesExtension):
                     created_after=created_after,
                     created_before=created_before,
                 )
+                timings["temporal"] = time.perf_counter() - started
 
         # Typed-value arm (D4, off by default): its own connection, run concurrently with the
         # graph arm below. A failure only drops this arm — recall must not fail because of it.
@@ -202,7 +217,7 @@ class PostgresMemories(MemoriesExtension):
                     logging.getLogger(__name__).warning("value channel failed; arm skipped", exc_info=True)
                     return {}
 
-            value_task = asyncio.ensure_future(_run_value())
+            value_task = asyncio.ensure_future(_timed("value", _run_value()))
 
         # Extra dense arms (dense_v2: EmbeddingGemma, dense_v3: Qwen3; off by default): each on its own
         # connection, concurrent with the graph arm. A failure (model file missing, side table absent)
@@ -240,7 +255,7 @@ class PostgresMemories(MemoriesExtension):
                     logging.getLogger(__name__).warning("%s arm failed; arm skipped", spec.arm, exc_info=True)
                     return {}
 
-            dense_tasks[_spec.arm] = asyncio.ensure_future(_run_dense())
+            dense_tasks[_spec.arm] = asyncio.ensure_future(_timed(_spec.arm, _run_dense()))
 
         # Graph per fact_type in parallel, on the pool, after the dense connection is released —
         # seeded by the dense results (preselected_semantic_seeds), matching the prior path.
@@ -266,7 +281,7 @@ class PostgresMemories(MemoriesExtension):
                 return results
 
             # gather preserves input order, so zip back onto fact_types positionally.
-            graph_lists = await asyncio.gather(*[_run_graph(ft) for ft in fact_types])
+            graph_lists = await asyncio.gather(*[_timed("graph", _run_graph(ft)) for ft in fact_types])
             graph_by_ft = dict(zip(fact_types, graph_lists))
 
         value_by_ft: dict[str, list] = await value_task if value_task is not None else {}
@@ -281,6 +296,7 @@ class PostgresMemories(MemoriesExtension):
                 value=value_by_ft.get(ft, []),
                 semantic_v2=dense_by_arm.get("semantic_v2", {}).get(ft, []),
                 semantic_v3=dense_by_arm.get("semantic_v3", {}).get(ft, []),
+                timings=timings,
             )
             for ft in fact_types
         }

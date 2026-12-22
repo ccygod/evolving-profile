@@ -11,6 +11,7 @@ import json
 import math
 import os
 import tempfile
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterable
@@ -221,6 +222,15 @@ def build_project_context(project_key: str, sessions: Iterable[dict], updated_at
     }
 
 
+def _one_previous_summary(row):
+    """Keep the last reviewed summary only, not the one inside it, and so on. Each re-summary used to wrap the whole
+    old row, so the index grew without bound (12-21: 113 levels in one session, 220 MB, rewritten every minute)."""
+    previous = row.get("previous_reviewed_summary") if isinstance(row, dict) else None
+    if not isinstance(previous, dict) or "previous_reviewed_summary" not in previous:
+        return row
+    return {**row, "previous_reviewed_summary": {k: v for k, v in previous.items() if k != "previous_reviewed_summary"}}
+
+
 @_serialize_index_write
 def write_context_index(path: str | os.PathLike, sessions: Iterable[dict], projects: Iterable[dict], *, _preserved_metadata=None) -> dict:
     """Atomically write the derived index; raw source files are untouched."""
@@ -230,15 +240,22 @@ def write_context_index(path: str | os.PathLike, sessions: Iterable[dict], proje
         **(_preserved_metadata or {}),
         "schema": SCHEMA,
         "updated_at": datetime.now(timezone.utc).isoformat(),
-        "sessions": list(sessions),
+        "sessions": [_one_previous_summary(row) for row in sessions],
         "projects": list(projects),
         "source_of_truth": "codex_rollout_or_ep_session_index",
         "evidence_role": "context_navigation_only",
     }
+    # Writes are serialized, so an hour-old mkstemp sibling belongs to a writer that was killed midway.
+    for leftover in target.parent.glob(target.name + ".*"):
+        try:
+            if re.fullmatch(r"[a-z0-9_]{8}", leftover.name[len(target.name) + 1:]) and time.time() - leftover.stat().st_mtime > 3600:
+                leftover.unlink()
+        except OSError:
+            pass
     fd, temporary = tempfile.mkstemp(prefix=target.name + ".", dir=str(target.parent))
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            json.dump(payload, handle, ensure_ascii=False, indent=2)
+            handle.write(json.dumps(payload, ensure_ascii=False))
             handle.write("\n")
             handle.flush()
             os.fsync(handle.fileno())
