@@ -148,9 +148,66 @@ class RetentionQueue:
         return f"{bank_id}::{project}"
 
     def session_cursor(self, session_id: str, bank_id: str, project: str) -> int:
-        key = f"{self._project_id(bank_id, project)}::{session_id}"
         with self._locked():
-            return int(self._read()["sessions"].get(key, 0))
+            return self._session_count(self._read(), bank_id, session_id)
+
+    @staticmethod
+    def _session_keys(state, bank_id: str, session_id: str) -> list[str]:
+        return [key for key in state["sessions"]
+                if key.startswith(f"{bank_id}::") and key.endswith(f"::{session_id}")]
+
+    def _session_count(self, state, bank_id: str, session_id: str) -> int:
+        """Messages of this session already captured, whatever directory it was in at the time.
+
+        The transcript belongs to the session, not to its working directory. A cursor per directory
+        started again from zero whenever the session changed directory and submitted the whole
+        conversation a second time, dated as of that day."""
+        return max((int(state["sessions"][key]) for key in self._session_keys(state, bank_id, session_id)), default=0)
+
+    @staticmethod
+    def _message_mark(message) -> str:
+        return hashlib.sha256(json.dumps([message.get("role"), message.get("content")], ensure_ascii=False,
+                                         sort_keys=True, default=str).encode("utf-8")).hexdigest()[:24]
+
+    def resolve_cursor(self, session_id: str, bank_id: str, messages: list, latest_turn_start: int = 0) -> int:
+        """The cursor as a position in ``messages``, re-found by content when the transcript was renumbered.
+
+        A transcript converter that starts filtering one more kind of host text shortens the message
+        list. The stored count then points past the end, and ``capture`` refused every new turn until the
+        list had grown past the old count. The marks of the last captured messages locate the true place."""
+        with self._locked():
+            state = self._read()
+            count = self._session_count(state, bank_id, session_id)
+            marks = (state.get("anchors") or {}).get(f"{bank_id}::{session_id}") or []
+            if not count or (count <= len(messages) and (not marks or self._message_mark(messages[count - 1]) == marks[-1])):
+                return count
+            found = 0
+            if marks:
+                place = {self._message_mark(m): i + 1 for i, m in enumerate(messages)}
+                found = next((place[mark] for mark in reversed(marks) if mark in place), 0)
+            if not found:
+                if count <= len(messages):
+                    return count
+                found = min(len(messages), max(0, int(latest_turn_start)))
+            for key in self._session_keys(state, bank_id, session_id):
+                state["sessions"][key] = found
+            self._write(state)
+            return found
+
+    def remember_position(self, session_id: str, bank_id: str, messages: list) -> None:
+        """Keep the marks of the last captured messages for ``resolve_cursor``."""
+        with self._locked():
+            state = self._read()
+            count = min(self._session_count(state, bank_id, session_id), len(messages))
+            marks = [self._message_mark(m) for m in messages[max(0, count - 8):count]]
+            anchors = state.setdefault("anchors", {})
+            key = f"{bank_id}::{session_id}"
+            if marks and anchors.get(key) != marks:
+                anchors.pop(key, None)
+                anchors[key] = marks
+                while len(anchors) > 1000:
+                    anchors.pop(next(iter(anchors)))
+                self._write(state)
 
     def discard_project(self, project: str) -> int:
         """Remove queued probe content for one exact project path.
@@ -193,7 +250,7 @@ class RetentionQueue:
         content = str(content or "").strip()
         with self._locked():
             state = self._read()
-            previous_count = int(state["sessions"].get(session_key, 0))
+            previous_count = self._session_count(state, bank_id, session_id)
             if int(message_count) <= previous_count:
                 return False
             state["sessions"][session_key] = int(message_count)

@@ -225,11 +225,11 @@ class RolloutSelfPollution(unittest.TestCase):
 
     def test_bridge_bank_capture_shares_the_same_parser(self):
         p = self.home / "t.jsonl"
-        p.write_text(json.dumps({"type": "user", "message": {"role": "user", "content": NEW_BLOCKS + "继续"}}, ensure_ascii=False) + "\n")
+        p.write_text(json.dumps({"type": "user", "timestamp": "2026-12-01T10:00:00.000Z", "message": {"role": "user", "content": NEW_BLOCKS + "继续"}}, ensure_ascii=False) + "\n")
         hb.TRANSCRIPTS = self.home / "transcripts"
         target, n, state = hb.normalize_transcript(str(p), "sid-1")
         lines = [json.loads(l) for l in Path(target).read_text().splitlines()]
-        self.assertEqual(lines, [{"role": "user", "content": "继续"}])
+        self.assertEqual(lines, [{"role": "user", "content": "继续", "timestamp": "2026-12-01T10:00:00.000Z"}])
 
 
 if __name__ == "__main__":

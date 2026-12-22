@@ -339,8 +339,22 @@ def check_retention_queue():
     elif quarantined > 0:
         alerts.append(alert("retention:quarantined_items", "warn",
                             f"{quarantined} retain item(s) quarantined in retention-queue.json (held={held}, queue={queue_items})"))
+    # The dispatcher submits one batch at a time: a batch that never finishes stops every host's memories.
+    waiting_minutes = 0
+    queue_path = EP / "codex" / "state" / "retention-queue.json"
+    try:
+        rows = json.loads(queue_path.read_text())["items"]
+        captured = [dt.datetime.fromisoformat(str(r["captured_at"]).replace("Z", "+00:00")).timestamp() for r in rows
+                    if r.get("captured_at") and not r.get("retention_origin_hold") and not r.get("retention_quarantine")]
+        waiting_minutes = int((time.time() - min(captured)) / 60) if captured else 0
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    if waiting_minutes >= 60:
+        alerts.append(alert("retention:not_moving", "critical" if waiting_minutes >= 360 else "warn",
+                            f"oldest captured turn has waited {waiting_minutes} min to be stored "
+                            f"(worker={data.get('status')}, queue={queue_items}, held={held})"))
     return result(worst(alerts), alerts, quarantined_items=quarantined, held_items=held,
-                  queue_items=queue_items, worker_status=data.get("status"), updated_at=data.get("at"))
+                  oldest_waiting_minutes=waiting_minutes, queue_items=queue_items, worker_status=data.get("status"), updated_at=data.get("at"))
 
 
 def check_transcript_fidelity():

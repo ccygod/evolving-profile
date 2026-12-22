@@ -358,7 +358,7 @@ def normalize_transcript(source, session_id):
         # never any transcript text).
         log('desktop_converter_fallback', error=type(exc).__name__, session=str(session_id)[:8])
     if shared is not None:
-        for role, content, _ in shared:
+        for role, content, said_at in shared:
             # Task results and Monitor events stay out of the Bank, as before.
             if role == 'assistant' and content.startswith('<task-notification>'):
                 continue
@@ -366,7 +366,8 @@ def normalize_transcript(source, session_id):
             if key in seen:
                 continue
             seen.add(key)
-            records.append({'role': role, 'content': content})
+            # The time the message was said: without it every fact is dated by its submission.
+            records.append({'role': role, 'content': content, **({'timestamp': str(said_at)} if said_at else {})})
         lines = ()
     else:
         lines = Path(source).read_text(encoding='utf-8').splitlines()   # only the degraded path needs the raw text

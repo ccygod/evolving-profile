@@ -403,9 +403,8 @@ def main():
         else RetentionQueue(threshold_tokens=threshold)
     )
 
-    cursor = queue.session_cursor(session_id, bank_id, project)
-    if cursor > len(all_messages):
-        cursor = 0
+    cursor = queue.resolve_cursor(session_id, bank_id, all_messages,
+                                  latest_turn_start=source_turns[-1]['start'] if source_turns else 0)
     new_messages = all_messages[cursor:]
     max_asst_chars = config.get("retainMaxAssistantChars")
     transcript, message_count = prepare_retention_transcript(
@@ -444,6 +443,8 @@ def main():
                       'origin_agent':resolve_host_id('retain', hook_input)[:40], 'origin_model':resolve_model_id('retain', hook_input)[:80],
                       'project':project, 'priority_tail':str(_priority_short_task(turn_transcript, config)).lower()},
         ) or captured
+    if all_messages:
+        queue.remember_position(session_id, bank_id, all_messages)
     if captured:
         debug_log(config, f"Persisted {message_count} new messages to the local token queue")
         if journal_audit.get('durable'):

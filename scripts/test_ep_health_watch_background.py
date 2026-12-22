@@ -237,6 +237,22 @@ def test_many_quarantined_items_use_a_known_level(tmp_path, monkeypatch):
     assert hw.worst(out["alerts"] + [hw.alert("x", "warn", "")]) == "critical"
 
 
+def test_a_queue_that_stopped_moving_is_reported(tmp_path, monkeypatch):
+    """A batch that never finishes holds every host's memories, while the worker keeps saying "processing"."""
+    (tmp_path / "retention").mkdir()
+    (tmp_path / "retention" / "worker-state.json").write_text(json.dumps({"status": "processing"}))
+    queue = tmp_path / "codex" / "state" / "retention-queue.json"
+    queue.parent.mkdir(parents=True)
+    monkeypatch.setattr(hw, "EP", tmp_path)
+    at = lambda minutes: (hw.dt.datetime.now(hw.dt.timezone.utc) - hw.dt.timedelta(minutes=minutes)).isoformat()
+    held = {"captured_at": at(90000), "retention_origin_hold": "legacy_raw_audit_parent"}
+    queue.write_text(json.dumps({"items": [held, {"captured_at": at(20)}]}))
+    assert hw.check_retention_queue()["alerts"] == []
+    queue.write_text(json.dumps({"items": [held, {"captured_at": at(200), "operation_id": "gone"}]}))
+    assert [a["id"] if "id" in a else a for a in hw.check_retention_queue()["alerts"]]
+    assert hw.check_retention_queue()["status"] == "warn"
+
+
 # ------------------------------------------------------------------ backup coverage and preference delivery
 def test_backup_warns_about_uncovered_state_and_an_unproven_offsite_copy(tmp_path, monkeypatch):
     import ep7_state_paths

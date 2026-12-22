@@ -76,6 +76,23 @@ _OUTAGE_ERROR = re.compile(
 )
 
 
+def batch_said_at(rows):
+    """When the batch's first message was said, for the API to date facts and resolve "today"/"tomorrow".
+
+    Without it the API dates every fact by the moment of submission, which is hours or days late after a
+    stall, an outage or a backfill. The host's own message time wins; the capture time is the fallback."""
+    times=[]
+    for row in rows:
+        said=[(m.get('source_record') or {}).get('recorded_at') for m in row.get('source_messages') or []]
+        for value in [v for v in said if v] or [row.get('captured_at')]:
+            try:
+                at=datetime.fromisoformat(str(value).replace('Z','+00:00'))
+            except ValueError:
+                continue
+            times.append(at if at.tzinfo else at.replace(tzinfo=timezone.utc))
+    return min(times).astimezone().isoformat() if times else None
+
+
 def provider_outage(error_message):
     """Whether a remote operation's stored error says the provider, not the batch, failed."""
     return bool(error_message) and bool(_OUTAGE_ERROR.search(str(error_message)))
@@ -192,6 +209,12 @@ def run_once(config,root):
                 base['retry_counts'][op]=attempts+1
                 return finish('retry_requested',operation_id=op,bank_id=bank,next_retry_at_epoch=time.time()+60)
             except Exception as e:return finish('retry_unavailable',operation_id=op,error=type(e).__name__,next_retry_at_epoch=time.time()+60)
+    # The API answers an unknown operation with HTTP 200 and status 'not_found', not with a 404. An
+    # acknowledged operation that no longer exists will never finish: release its rows, or the queue
+    # waits on it forever (2026-12-22: an API restart during a submit held every host's batches for hours).
+    # With a matching intent the rows stay bound; the recovery below resends the exact same snapshot.
+    vanished=[op for op,s in statuses.items() if s=='not_found' and op!=intent_hint.get('operation_id')]
+    if vanished: q.reconcile({op:'not_found' for op in vanished})
     completed=sum(s=='completed' for s in statuses.values())
     if completed:
         q.reconcile(statuses);base['completed_total']+=completed
@@ -203,12 +226,14 @@ def run_once(config,root):
     # caller-supplied UUID makes a resend idempotent on the actual API.
     intent=previous.get('intent')
     if intent:
+        remote=None
         try:
             remote=client.operation_status(intent['bank_id'],intent['operation_id'],timeout=10)
         except RuntimeError as e:
             if 'HTTP 404 ' not in str(e): return finish('status_unavailable',intent=intent,error=type(e).__name__,next_retry_at_epoch=time.time()+30)
         except Exception as e: return finish('status_unavailable',intent=intent,error=type(e).__name__,next_retry_at_epoch=time.time()+30)
-        else:
+        # 'not_found' means the submit never reached the API: fall through and resend the same intent.
+        if remote is not None and remote.get('status')!='not_found':
             if not q.mark_submitted(intent['batch_id'],intent['operation_id'],item_ids=intent['item_ids']): return finish('acknowledgement_conflict',intent=intent)
             base['submitted_total']+=1
             return finish('recovered_acknowledgement',operation_id=intent['operation_id'])
@@ -265,6 +290,8 @@ def run_once(config,root):
           'tags':retain_tags([expand(t) for t in config.get('retainTags',[])],_origin),
           'observation_scopes':config.get('retainObservationScopes','shared')}
     if config.get('retainStrategy'):item['strategy']=config['retainStrategy']
+    said_at=batch_said_at(_rows)
+    if said_at:item['timestamp']=said_at
     try:
         response=client._request('POST',f"/v1/default/banks/{urllib.parse.quote(batch['bank_id'],safe='')}/memories",{'async':True,'operation_id':op,'items':[item]},timeout=config.get('retainSubmitTimeout',30))
         accepted=response.get('operation_id')
