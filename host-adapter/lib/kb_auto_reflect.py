@@ -45,6 +45,11 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import urlparse
 
+try:
+    from .quiet_failures import note as _note_quiet
+except ImportError:  # some command-line tools import this directory's modules without the package
+    from quiet_failures import note as _note_quiet  # type: ignore
+
 DEFAULTS: dict[str, Any] = {
     "enabled": True,                # 用户明确要求默认开；关掉后完全不跑（不检查、不起进程、不调模型）
     "window_days": 30,              # 看近多少天的信号（与控制台、kb_reflect 一致）
@@ -300,8 +305,8 @@ def default_llm(spec: dict, prompt: str, *, caller: str, max_tokens: int, timeou
         from llm_entry import BACKGROUND, call_model, chat_completions_url  # type: ignore
     try:
         from . import http_identity  # noqa: F401  默认 User-Agent（部分网关拒绝 Python-urllib）
-    except Exception:  # noqa: BLE001
-        pass
+    except Exception as quiet_exc:  # noqa: BLE001
+        _note_quiet("kb_auto_reflect.default_llm", quiet_exc)
     body = {"model": spec["model"], "messages": [{"role": "user", "content": prompt}], "temperature": 0, "max_tokens": int(max_tokens)}
     req = urllib.request.Request(chat_completions_url(spec["base_url"]), data=json.dumps(body, ensure_ascii=False).encode(), method="POST",
                                  headers={"Authorization": "Bearer " + spec["api_key"], "Content-Type": "application/json"})
@@ -439,8 +444,8 @@ def maybe_trigger(kp, trigger: str = "auto", spawn: Callable[[Any, str], None] |
             try:
                 from . import judge_checkup as jc
                 jc.request_retest(kp.STATE_ROOT, cfg, now=now, spawn=retest_spawn)
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as quiet_exc:  # noqa: BLE001
+                _note_quiet("kb_auto_reflect.maybe_trigger", quiet_exc)
         return {"triggered": False, "state": d["state"]}
     (spawn or _spawn_default)(kp, trigger)
     kp.audit("write", "auto_reflect_spawn", host=trigger, fingerprint=d.get("fingerprint"))
@@ -525,7 +530,8 @@ def content_targets(kp, cfg: dict, a: dict, notes: list[dict], rule_docs: dict) 
             continue  # 点名了条目（g-xx 指向元认知文档，kb_id 已在上面收下）的不再检索
         try:
             hits = kp.search(str(n.get("text") or "")[:300], mode="lexical", limit=int(a["search_per_note"]) * 3, host=HOST, record=False)
-        except Exception:  # noqa: BLE001
+        except Exception as quiet_exc:  # noqa: BLE001
+            _note_quiet("kb_auto_reflect.add", quiet_exc)
             hits = {"items": []}
         got = 0
         for it in hits.get("items") or []:
@@ -601,7 +607,8 @@ def _watch_defer(kp, cfg: dict, *doc_maps: dict) -> list[str]:
         return []
     try:
         busy = rw.busy_targets(kp, cfg)
-    except Exception:  # noqa: BLE001
+    except Exception as quiet_exc:  # noqa: BLE001
+        _note_quiet("kb_auto_reflect._watch_defer", quiet_exc)
         return []
     if not busy:
         return []
@@ -623,7 +630,8 @@ def _suppressed(kp, cfg: dict, patch: dict, content_body: str | None) -> dict | 
     try:
         fp = rw.proposal_fingerprint(kp, cfg, patch["target_kb_id"], ops=patch.get("ops"), content_body=content_body)
         return rw.suppressed(kp, fp)
-    except Exception:  # noqa: BLE001
+    except Exception as quiet_exc:  # noqa: BLE001
+        _note_quiet("kb_auto_reflect._suppressed", quiet_exc)
         return None
 
 
@@ -1136,11 +1144,13 @@ def apply_patch(kp, a: dict, cfg: dict, run: dict, patch: dict, batch: dict, con
             undo = kp.review_undo(batch["commit"], host=HOST)
             batch["golden"]["declined"] = True
             if undo.get("ok"):
+                left = ""
                 try:
                     kp.review_reject(res["path"], "自动复盘：生效后黄金题集下降，已自动撤销", host=HOST)
-                except Exception:  # noqa: BLE001
-                    pass
-                batch.update(status="golden_reverted", reason="生效后黄金题集下降（前3命中或 MRR 变差），已自动撤销")
+                except Exception as quiet_exc:  # noqa: BLE001
+                    _note_quiet("kb_auto_reflect.apply_patch", quiet_exc)
+                    left = f"；提案没能归档，仍在 inbox：{str(quiet_exc)[:120]}"
+                batch.update(status="golden_reverted", reason="生效后黄金题集下降（前3命中或 MRR 变差），已自动撤销" + left)
                 kp.audit("write", "auto_reflect_golden_revert", host=HOST, commit=batch["commit"], run=run["id"])
             else:
                 batch.update(status="applied", reason="黄金题集下降，但自动撤销失败：" + str(undo.get("log") or "")[-200:])

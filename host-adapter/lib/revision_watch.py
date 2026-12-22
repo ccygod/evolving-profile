@@ -33,6 +33,11 @@ from pathlib import Path
 from typing import Any, Callable
 
 try:
+    from .quiet_failures import note as _note_quiet
+except ImportError:  # some command-line tools import this directory's modules without the package
+    from quiet_failures import note as _note_quiet  # type: ignore
+
+try:
     from . import revision_lineage as rl
 except ImportError:  # 直接以脚本目录导入
     import revision_lineage as rl  # type: ignore
@@ -183,7 +188,8 @@ class DefaultProvider:
             cfg = self.kp.load_config()
             root = Path(self.kp._primary(cfg)["path"]).expanduser()
             notes = self.kp._meta_signals(root, rl.iso(since)).get("notes") or []
-        except Exception:  # noqa: BLE001
+        except Exception as quiet_exc:  # noqa: BLE001
+            _note_quiet("revision_watch.related_turns", quiet_exc)
             notes = []
         for n in notes:
             at = rl.parse(n.get("at"))
@@ -220,7 +226,8 @@ def breaker_scope(kp, rev: dict, cfg: dict, since: _dt.datetime, now: _dt.dateti
     _, rel = _rel(rev)
     try:
         files = kp._git(m["path"], "show", "--no-renames", "--name-only", "--format=", commit).stdout.split()
-    except Exception:  # noqa: BLE001
+    except Exception as quiet_exc:  # noqa: BLE001
+        _note_quiet("revision_watch.breaker_scope", quiet_exc)
         return None
     inbox = ((cfg.get("write") or {}).get("inbox_dir") or "inbox/").rstrip("/") + "/"
     extra = [f for f in files if f != rel and not f.startswith(inbox) and not f.startswith("meta/提案档案/")]
@@ -441,8 +448,8 @@ def restore(kp, rev_id: str, host: str = "console") -> dict:
     _log(kp, {"at": rl.iso(now), "event": "restore", "rev": rev_id, "new_rev": new["rev"], "host": host, "commit": head})
     try:
         kp.index_build(m["id"], vectors=True)
-    except Exception:  # noqa: BLE001
-        pass
+    except Exception as quiet_exc:  # noqa: BLE001
+        _note_quiet("revision_watch.restore", quiet_exc)
     kp.audit("write", "revision_watch_restore", rev=rev_id, host=host, commit=head)
     return {"ok": True, "rev": rev_id, "new_rev": new["rev"], "commit": head}
 

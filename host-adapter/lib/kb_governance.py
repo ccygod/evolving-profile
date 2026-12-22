@@ -21,6 +21,11 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
+try:
+    from .quiet_failures import note as _note_quiet
+except ImportError:  # some command-line tools import this directory's modules without the package
+    from quiet_failures import note as _note_quiet  # type: ignore
+
 GOV_DEFAULTS: dict[str, Any] = {
     "route_enabled": False,          # I2 四分支路由 + 合并账本（会改提案写入）
     "dedupe_enabled": False,         # I1 提案自查：纯重复自动驳回（会拒绝提案）
@@ -149,7 +154,8 @@ def git_times(kp, cfg: dict | None = None) -> dict:
             continue
         try:
             res = kp._git(str(root), "log", "--no-renames", "--format=%x00%ct", "--name-only", timeout=120)
-        except Exception:
+        except Exception as quiet_exc:
+            _note_quiet("kb_governance.git_times", quiet_exc)
             res = None
         if res is not None and res.returncode == 0:
             ts = 0.0
@@ -756,7 +762,8 @@ def doc_signals(kp, days: int = 90, rows: list[dict] | None = None, notes: list[
     if notes is None:
         try:
             notes = kp._meta_signals(Path(kp._primary(cfg)["path"]).expanduser(), since.isoformat())["notes"]
-        except Exception:
+        except Exception as quiet_exc:
+            _note_quiet("kb_governance.doc_signals", quiet_exc)
             notes = []
     undone = {r.get("commit") for r in allrows if r.get("action") == "undo" and r.get("ok")}
     docs: dict[str, dict] = {}
@@ -937,7 +944,8 @@ def method_quality(kp, days: int = 90) -> dict:
     out: dict[str, Any] = {"window_days": days, "at": kp._now()}
     try:
         paired = kp.paired_summary(days=days)
-    except Exception:
+    except Exception as quiet_exc:
+        _note_quiet("kb_governance.method_quality", quiet_exc)
         paired = {}
     counts = paired.get("counts") or {}
     total = sum(v for k, v in counts.items() if k != "inconclusive")
@@ -962,7 +970,8 @@ def method_quality(kp, days: int = 90) -> dict:
     try:
         ledger = kp.rule_ledger(days=days)
         live = ledger["items"]
-    except Exception:
+    except Exception as quiet_exc:
+        _note_quiet("kb_governance.method_quality", quiet_exc)
         ledger, live = {"budget": {}}, []
     budget = int(((cfg.get("write") or {}).get("rule_budget")) or 0)
     per_doc = (ledger.get("budget") or {}).get("live") or {}

@@ -36,6 +36,11 @@ from pathlib import Path
 from typing import Any, Callable
 
 try:
+    from .quiet_failures import note as _note_quiet
+except ImportError:  # some command-line tools import this directory's modules without the package
+    from quiet_failures import note as _note_quiet  # type: ignore
+
+try:
     from . import flywheel_discover as fdisc
     from .flywheel_common import fcfg
 except ImportError:  # 直接把 lib 目录放进 sys.path 时
@@ -383,7 +388,8 @@ def preferred_judge_index(root) -> int | None:
             return None
         idx = load_state(root).get("judge_index")
         return int(idx) if idx else None
-    except Exception:  # noqa: BLE001
+    except Exception as quiet_exc:  # noqa: BLE001
+        _note_quiet("judge_checkup.preferred_judge_index", quiet_exc)
         return None
 
 
@@ -520,7 +526,8 @@ def gate(root=None, cfg: dict | None = None, *, now: _dt.datetime | None = None,
         try:
             _, j, _ = pick_judge(root, environ)
             current_judge = judge_id(j)
-        except Exception:  # noqa: BLE001  选不出裁判：按上次体检的裁判判断
+        except Exception as quiet_exc:  # noqa: BLE001  选不出裁判：按上次体检的裁判判断
+            _note_quiet("judge_checkup.gate", quiet_exc)
             current_judge = None
     st = status(root, cfg, current_judge=current_judge, now=now)
     if st["valid"]:

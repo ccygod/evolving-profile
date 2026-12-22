@@ -68,3 +68,20 @@ def test_the_counter_module_finds_its_neighbours_when_loaded_by_path():
     spec.loader.exec_module(module)
     context = {"model": "claude-opus-5-6"}
     assert module._tier_of(context) and module._tier_of(context) == packaged._tier_of(context)
+
+
+def test_a_failing_git_read_is_not_taken_for_an_empty_history(monkeypatch, tmp_path):
+    import subprocess
+
+    from lib import knowledge_plane as kp
+
+    seen = []
+    monkeypatch.setattr(kp, "_note_quiet", lambda where, exc, **_: seen.append((where, str(exc))))
+    kp._git(str(tmp_path), "log", "-1")  # not a repository: a normal answer for a plain folder
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    kp._git(str(tmp_path), "log", "-1")  # no commit yet
+    kp._git(str(tmp_path), "show", "HEAD:missing.md")
+    kp._git(str(tmp_path), "cat-file", "-e", "HEAD:missing.md")
+    assert seen == []
+    kp._git(str(tmp_path), "log", "nosuchref")
+    assert [w for w, _ in seen] == ["knowledge_plane.git_log"] and "exit 128" in seen[0][1]

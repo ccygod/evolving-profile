@@ -33,6 +33,11 @@ import tempfile
 from pathlib import Path
 from typing import Any, Callable
 
+try:
+    from .quiet_failures import note as _note_quiet
+except ImportError:  # some command-line tools import this directory's modules without the package
+    from quiet_failures import note as _note_quiet  # type: ignore
+
 SCHEMA = "ep.human_check.item.v1"
 SWITCH_ENV = "EP_HUMAN_CHECKUP"
 _LIB = Path(__file__).resolve().parent
@@ -78,7 +83,8 @@ def enabled(environ=None) -> bool:
             try:
                 seed = {k: os.environ[k] for k in ("EVOLVING_PROFILE_STATE_ROOT", ep_switch_file.OVERRIDE_ENV) if k in os.environ}
                 value = ep_switch_file.overlay(seed).get(SWITCH_ENV)
-            except Exception:  # noqa: BLE001 — 开关文件坏了按缺省处理
+            except Exception as quiet_exc:  # noqa: BLE001 — 开关文件坏了按缺省处理
+                _note_quiet("human_checkup.enabled", quiet_exc)
                 value = None
     return str(value if value is not None else "on").strip().lower() not in OFF_VALUES
 
@@ -360,7 +366,8 @@ def current_model_fingerprint(root: Path | None = None) -> dict | None:
             import utility_config as C  # type: ignore
             import utility_endpoints as E  # type: ignore
         res = E.resolve(C.load_config(), Path(root or state_root()))
-    except Exception:  # noqa: BLE001
+    except Exception as quiet_exc:  # noqa: BLE001
+        _note_quiet("human_checkup.current_model_fingerprint", quiet_exc)
         return None
     executor, judge = res.get("executor"), res.get("judge")
     if not executor:
@@ -1293,7 +1300,8 @@ class _ConflictChecker:
             import preference_conflicts as pc  # type: ignore
             self._pc, self._conf = pc, pc.load_config()
             self._views = [pc.view(o, self._conf) for o in self.others]
-        except Exception:  # noqa: BLE001
+        except Exception as quiet_exc:  # noqa: BLE001
+            _note_quiet("human_checkup._ready", quiet_exc)
             self._pc = None
         return bool(self._pc)
 
@@ -1303,7 +1311,8 @@ class _ConflictChecker:
         try:
             mine = self._pc.view(payload, self._conf)
             return any(self._pc.prefilter(mine, ov, self._conf) for ov in self._views if ov.get("id") != mine.get("id"))
-        except Exception:  # noqa: BLE001
+        except Exception as quiet_exc:  # noqa: BLE001
+            _note_quiet("human_checkup.__call__", quiet_exc)
             return False
 
 
@@ -1896,7 +1905,8 @@ def _recent_confident(root: Path, since: dt.datetime, cfg: dict, rng: random.Ran
             for ev in reader():
                 if not triage(ev, cfg) and (ev.get("source") != "preference" or (ev.get("text") and ev.get("quotes"))):
                     out.append((ev, builder))
-        except Exception:  # noqa: BLE001
+        except Exception as quiet_exc:  # noqa: BLE001
+            _note_quiet("human_checkup._recent_confident", quiet_exc)
             continue
     return out
 

@@ -16,6 +16,11 @@ MCP tools share one code path and one audit log.
 from __future__ import annotations
 
 import datetime as _dt
+
+try:
+    from .quiet_failures import note as _note_quiet
+except ImportError:  # some command-line tools import this directory's modules without the package
+    from quiet_failures import note as _note_quiet  # type: ignore
 try:
     from . import ep_time as _ep_time
 except ImportError:  # 被当作顶层模块直接加载时
@@ -56,6 +61,7 @@ import contextlib
 import fnmatch
 import functools
 import hashlib
+import http.client
 import tempfile
 import json
 import sys
@@ -265,7 +271,7 @@ def _read_jsonl(path: Path, limit: int = 20000) -> list[dict]:
             value = json.loads(line)
             if isinstance(value, dict):
                 rows.append(value)
-        except Exception:
+        except ValueError:
             continue
     return rows
 
@@ -425,7 +431,23 @@ def _clear_dead_git_lock(text: str) -> bool:
     return True
 
 
-def _git(mount_path: str, *args: str, timeout: int = 30, env_extra: dict | None = None) -> subprocess.CompletedProcess:
+# 这些命令正常不会失败，调用方大多只看输出：失败时输出是空的，看起来就像“没有历史”“没有未提交的改动”。
+# rev-parse、cat-file、ls-files、config 和 show <提交>:<路径> 用失败来回答“不存在”；commit、revert 的调用方自己处理。
+_GIT_MUST_WORK = {"log", "status", "add", "reset", "rev-list", "ls-tree", "show"}
+_GIT_NORMAL_REFUSAL = ("does not have any commits yet", "not a git repository", "bad default revision 'HEAD'")
+
+
+def _note_git_failure(args: tuple, res: subprocess.CompletedProcess) -> None:
+    if res.returncode == 0 or not args or args[0] not in _GIT_MUST_WORK:
+        return
+    if args[0] == "show" and any(":" in a for a in args[1:] if not a.startswith("-")):
+        return
+    if any(text in (res.stderr or "") for text in _GIT_NORMAL_REFUSAL):
+        return
+    _note_quiet(f"knowledge_plane.git_{args[0]}", RuntimeError(f"exit {res.returncode}: {(res.stderr or '').strip()[:140]}"))
+
+
+def _git_run(mount_path: str, *args: str, timeout: int = 30, env_extra: dict | None = None) -> subprocess.CompletedProcess:
     env = {**os.environ, "LC_ALL": "C", **(env_extra or {})}
     for wait in (*GIT_BUSY_WAITS, None):
         res = subprocess.run(["git", "-c", "core.quotePath=false", "-C", mount_path, *args],
@@ -438,6 +460,12 @@ def _git(mount_path: str, *args: str, timeout: int = 30, env_extra: dict | None 
     if _clear_dead_git_lock(res.stderr):
         res = subprocess.run(["git", "-c", "core.quotePath=false", "-C", mount_path, *args],
                              capture_output=True, text=True, timeout=timeout, env=env)
+    return res
+
+
+def _git(mount_path: str, *args: str, timeout: int = 30, env_extra: dict | None = None) -> subprocess.CompletedProcess:
+    res = _git_run(mount_path, *args, timeout=timeout, env_extra=env_extra)
+    _note_git_failure(args, res)
     return res
 
 
@@ -599,7 +627,7 @@ def _est_tokens(text: str) -> int:
 def _flags_immutable(path: Path) -> bool:
     try:
         return bool(os.stat(path).st_flags & stat.UF_IMMUTABLE)
-    except Exception:
+    except (OSError, AttributeError):
         return False
 
 
@@ -670,8 +698,8 @@ def _fire(mechanism_id: str) -> None:
     try:
         from lib.mechanism_fires import fire
         fire(mechanism_id)
-    except Exception:  # noqa: BLE001
-        pass
+    except Exception as quiet_exc:  # noqa: BLE001
+        _note_quiet("knowledge_plane._fire", quiet_exc)
 
 
 def is_change_note(title: str) -> bool:
@@ -704,7 +732,8 @@ def _embedding_model_path(cfg: dict) -> str:
         settings = json.loads((STATE_ROOT / "config/runtime-settings.json").read_text(encoding="utf-8"))
         model = (settings.get("retrieval_models") or {}).get("embedding") or {}
         return str(model.get("local_path") or model.get("model") or "")
-    except Exception:
+    except Exception as quiet_exc:
+        _note_quiet("knowledge_plane._embedding_model_path", quiet_exc, expected=(FileNotFoundError,))
         return ""
 
 
@@ -756,7 +785,8 @@ def _encode_by_api(texts: list[str], path: str, kind: str) -> list[list[float]] 
             req = urllib.request.Request(base + "/internal/encode", data=body, headers={"Content-Type": "application/json"})
             with opener.open(req, timeout=5 if kind == "query" else 60) as res:
                 out.extend(json.loads(res.read())["vectors"])
-    except Exception:
+    except Exception as quiet_exc:
+        _note_quiet("knowledge_plane._encode_by_api", quiet_exc)
         return None
     return out if len(out) == len(texts) else None
 
@@ -974,7 +1004,8 @@ def _head_commit(mount_path: str, rel: str) -> str:
     try:
         res = _git(mount_path, "log", "-1", "--format=%h", "--", rel, timeout=10)
         return res.stdout.strip()
-    except Exception:
+    except Exception as quiet_exc:
+        _note_quiet("knowledge_plane._head_commit", quiet_exc)
         return ""
 
 
@@ -1021,8 +1052,8 @@ def _auto_refresh(cfg: dict) -> dict | None:
     conn.close()
     try:  # inbox 里新到的提案（包括宿主直接写入的文件）顺手自动生效
         inbox_autoapply(host="auto")
-    except Exception:
-        pass
+    except Exception as quiet_exc:
+        _note_quiet("knowledge_plane._auto_refresh", quiet_exc)
     try:
         report = index_build(quiet_if_unchanged=True, embed_budget_s=AUTO_REFRESH_EMBED_S)
     except Exception as error:  # 刷新失败不能挡住检索，用旧索引继续
@@ -1405,7 +1436,7 @@ def _http_get(url: str, timeout: int = 20) -> tuple[int, str]:
             return r.status, r.read(2_000_000).decode("utf-8", "replace")
     except urllib.error.HTTPError as e:
         return e.code, ""
-    except Exception:
+    except (OSError, ValueError, http.client.HTTPException):
         return 0, ""
 
 
@@ -1933,7 +1964,7 @@ def overview() -> dict:
     for ms in (cfg.get("integrity") or {}).get("milestones") or []:
         try:
             days = (_dt.date.fromisoformat(ms["date"]) - today).days
-        except Exception:
+        except (ValueError, TypeError, KeyError):
             days = None
         milestones.append({**ms, "days_left": days})
     return {
@@ -2241,8 +2272,8 @@ def _merged_text(target_text: str, proposal_text: str) -> str:
 def review_list() -> dict:
     try:
         inbox_autoapply(host="auto")
-    except Exception:
-        pass
+    except Exception as quiet_exc:
+        _note_quiet("knowledge_plane.review_list", quiet_exc)
     cfg = load_config()
     m = _primary(cfg)
     root = Path(m["path"]).expanduser()
@@ -2316,7 +2347,7 @@ def review_list() -> dict:
         if msg.startswith(prefix):
             try:
                 age_h = (_dt.datetime.now(_dt.timezone.utc) - _dt.datetime.fromisoformat(at)).total_seconds() / 3600
-            except Exception:
+            except (ValueError, TypeError):
                 age_h = 1e9
             pname = re.search(r"(?:accept|merge|apply-config) (\S+\.md)", msg)
             note = _read_note(root, pname.group(1)) if pname else {}
@@ -2596,16 +2627,16 @@ def _undo_window(cfg: dict, commit: str, commits: set | None = None) -> float:
     if ar:
         try:
             hours = ar.undo_window_hours(sys.modules[__name__], cfg, commit, commits)
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as quiet_exc:  # noqa: BLE001
+            _note_quiet("knowledge_plane._undo_window", quiet_exc)
     if hours is None:
         hours = float((cfg.get("write") or {}).get("undo_window_hours") or 24)
     rv = _rev()
     if rv and rv.recording_enabled(cfg):  # 观察中的修订：撤销窗口至少覆盖观察期，自动回滚与手动撤销都不会因窗口过期失败
         try:
             hours = max(hours, rv.undo_window_floor(sys.modules[__name__], cfg, commit))
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as quiet_exc:  # noqa: BLE001
+            _note_quiet("knowledge_plane._undo_window", quiet_exc)
     return hours
 
 
@@ -2875,7 +2906,8 @@ def _read_note(root: Path, name: str) -> dict:
         if f.exists():
             try:
                 return json.loads(f.read_text(encoding="utf-8"))
-            except Exception:
+            except Exception as quiet_exc:
+                _note_quiet("knowledge_plane._read_note", quiet_exc, expected=(FileNotFoundError,))
                 return {}
     return {}
 
@@ -3360,7 +3392,8 @@ def _meta_signals(root: Path, since_iso: str) -> dict:
         for f in sorted(adir.glob("*.json")):
             try:
                 d = json.loads(f.read_text(encoding="utf-8"))
-            except Exception:
+            except Exception as quiet_exc:
+                _note_quiet("knowledge_plane._meta_signals", quiet_exc, expected=(FileNotFoundError,))
                 continue
             if str(d.get("decided_at") or "") >= since_iso:
                 arch.append({"name": f.stem, **{k: d.get(k) for k in ("title", "host", "outcome", "reason", "target", "decided_at")},
@@ -3371,7 +3404,7 @@ def _meta_signals(root: Path, since_iso: str) -> dict:
         for line in nf.read_text(encoding="utf-8").splitlines():
             try:
                 n = json.loads(line)
-            except Exception:
+            except ValueError:
                 continue
             if str(n.get("at") or "") >= since_iso:
                 notes.append(n)
@@ -3423,7 +3456,8 @@ def _deferral_index(root: Path) -> dict[str, dict]:
     for f in sorted(adir.glob(AUTO_DISPOSITION_PREFIX + "*.json")):
         try:
             d = json.loads(f.read_text(encoding="utf-8"))
-        except Exception:
+        except Exception as quiet_exc:
+            _note_quiet("knowledge_plane._deferral_index", quiet_exc, expected=(FileNotFoundError,))
             continue
         for item in d.get("deferred") or []:
             nid = str((item or {}).get("id") or "")
@@ -3521,8 +3555,8 @@ def review_pending() -> dict:
     """轻量：现在有哪些提案要用户决定（先跑一次自动生效，剩下的就是要人决定的；延后中的不算）。供控制台轮询角标。"""
     try:
         inbox_autoapply(host="auto")
-    except Exception:
-        pass
+    except Exception as quiet_exc:
+        _note_quiet("knowledge_plane.review_pending", quiet_exc)
     cfg = load_config()
     if not cfg.get("mounts"):
         return {"count": 0, "items": []}
@@ -3534,7 +3568,8 @@ def review_pending() -> dict:
         try:
             nxt = ar.due(sys.modules[__name__], friction=fr)
             nxt = {"state": nxt["state"], "text": nxt["text"], "enabled": nxt["state"] != "disabled"}
-        except Exception:  # noqa: BLE001
+        except Exception as quiet_exc:  # noqa: BLE001
+            _note_quiet("knowledge_plane.review_pending", quiet_exc)
             nxt = None
     return {"count": len(items), "items": items, "friction": fr, "auto_reflect": nxt}
 
@@ -4065,7 +4100,8 @@ def _governance_status(cfg: dict) -> dict:
     if cache.exists():
         try:
             last = json.loads(cache.read_text(encoding="utf-8"))
-        except Exception:
+        except Exception as quiet_exc:
+            _note_quiet("knowledge_plane._governance_status", quiet_exc, expected=(FileNotFoundError,))
             last = None
     return {"available": True, "switches": {k: g[k] for k in ("route_enabled", "dedupe_enabled", "signals_enabled", "reports_enabled",
                                                               "cadence_enabled", "contradiction_enabled")},
@@ -4148,7 +4184,7 @@ def _parse_at(value: Any) -> "_dt.datetime | None":
     import datetime as _dt
     try:
         d = _dt.datetime.fromisoformat(str(value).replace("Z", "+00:00"))
-    except Exception:
+    except (ValueError, OverflowError):
         return None
     return d if d.tzinfo else d.astimezone()
 
@@ -4384,7 +4420,8 @@ def _capture_correction_candidate(text: str, host: str, check_id: str | None, tr
             fh.write(json.dumps({"at": _now(), "host": host, "check_id": check_id or None,
                                  "text": text.strip()[:240] if keep_text else None,
                                  "match": _correction_in(text).group(0)}, ensure_ascii=False) + "\n")
-    except Exception:  # noqa: BLE001  钩子里任何异常都不能影响用户这一轮
+    except Exception as quiet_exc:  # noqa: BLE001  钩子里任何异常都不能影响用户这一轮
+        _note_quiet("knowledge_plane._capture_correction_candidate", quiet_exc)
         return
 
 
@@ -4475,8 +4512,8 @@ def hook_probe(prompt: str, check_id: str | None = None, host: str = "hook", bud
                 if seen:
                     note += "可先读：" + "、".join(seen[:3]) + "。"
                     starts.append({"mount": m["id"], "paths": seen[:3]})
-            except Exception:
-                pass
+            except Exception as quiet_exc:
+                _note_quiet("knowledge_plane.hook_probe", quiet_exc)
         lines.append(note)
     if sediment:
         if triggered:
@@ -4538,8 +4575,8 @@ def coverage(days: int = 30) -> dict:
     try:
         for it in usage(days, limit=2000).get("items", []):
             heat[(it["mount"], it["path"])] = float(it.get("score") or 0)
-    except Exception:
-        pass
+    except Exception as quiet_exc:
+        _note_quiet("knowledge_plane.coverage", quiet_exc)
     chunks = {(m, r): n for m, r, n in conn.execute(
         "SELECT d.mount, d.rel, COUNT(c.id) FROM docs d LEFT JOIN chunks c ON c.doc_id=d.id GROUP BY d.id")}
     out = []
@@ -4589,7 +4626,8 @@ def coverage(days: int = 30) -> dict:
 def _git_log(root: str, rel: str, n: int = 20) -> list[dict]:
     try:
         res = _git(root, "log", f"-{n}", "--date=iso-strict", "--format=%h%x1f%ad%x1f%s", "--", rel, timeout=15)
-    except Exception:
+    except Exception as quiet_exc:
+        _note_quiet("knowledge_plane._git_log", quiet_exc)
         return []
     rows = []
     for line in res.stdout.splitlines():
@@ -4635,8 +4673,8 @@ def flywheel(days: int = 30) -> dict:
         for a in _sig["archive"][-40:]:
             events.append({"at": a["decided_at"], "kind": "proposal", "title": ("采纳" if a["outcome"] == "accepted" else "拒绝") + f"提案：{a.get('title') or a['name']}",
                            "detail": a.get("reason") or a.get("target") or "", "ref": a["name"]})
-    except Exception:
-        pass
+    except Exception as quiet_exc:
+        _note_quiet("knowledge_plane.flywheel", quiet_exc)
     prev = None
     for g in golden:
         same_set = prev is not None and prev.get("cases") == g.get("cases")
@@ -4659,7 +4697,8 @@ def flywheel(days: int = 30) -> dict:
     latest = golden[-1] if golden else {}
     try:
         used_docs = len(usage(days, limit=2000).get("items") or [])
-    except Exception:
+    except Exception as quiet_exc:
+        _note_quiet("knowledge_plane.flywheel", quiet_exc)
         used_docs = None
     stages = [
         {"key": "use", "name": "① 使用", "what": "Agent 按说明书查询、读取、沉淀",
@@ -4685,7 +4724,8 @@ def flywheel(days: int = 30) -> dict:
     ]
     try:
         lag = lag_metrics(max(int(days), 90))
-    except Exception:
+    except Exception as quiet_exc:
+        _note_quiet("knowledge_plane.flywheel", quiet_exc)
         lag = None
     fr = friction_summary()
     return {"plane": PLANE, "window_days": days, "phase": phase, "stages": stages, "meta_docs": docs, "roles": rl, "missing_roles": rl.get("missing") or [], "suggestions": mr.get("suggestions") or [],
@@ -5249,7 +5289,8 @@ def meta_review(days: int = 30) -> dict:
                 continue
             promo.append({"kb_id": drafts[x["path"]], "path": x["path"], "reads": x.get("reads"), "hits": x.get("hits"),
                           "hosts": sorted(x.get("hosts") or {}), "first_at": x.get("first_at"), "last_at": x.get("last_at")})
-    except Exception:  # noqa: BLE001  候选清单算不出来不影响复盘
+    except Exception as quiet_exc:  # noqa: BLE001  候选清单算不出来不影响复盘
+        _note_quiet("knowledge_plane.meta_review", quiet_exc)
         promo = []
     if promo:
         suggestions.append(f"{len(promo)} 篇草稿已被真实任务反复读到（见 promotion_candidates）：被用到只说明它有用，不等于内容已核实。"
@@ -5332,7 +5373,8 @@ def meta_review(days: int = 30) -> dict:
                            "原来的失败消失且没有新弄坏别的才算通过——这比黄金题集更能说明元认知判断有没有变好（黄金题只测检索）。")
     try:
         ledger = rule_ledger(max(int(days), 90))
-    except Exception:
+    except Exception as quiet_exc:
+        _note_quiet("knowledge_plane.meta_review", quiet_exc)
         ledger = {"items": [], "counts": {}, "workarounds": []}
     for k in ("retire_candidates", "budget"):
         ledger.setdefault(k, [] if k == "retire_candidates" else {"limit": None, "live": {}, "full": []})
@@ -5344,7 +5386,8 @@ def meta_review(days: int = 30) -> dict:
                            "再新增必须同批合并或停用一条；先看长期没有信号、已由工具层承担、或回放不再复现的条目。")
     try:
         paired = paired_summary(max(int(days), PAIRED_WINDOW_DAYS))
-    except Exception:  # noqa: BLE001  汇总算不出来不影响复盘
+    except Exception as quiet_exc:  # noqa: BLE001  汇总算不出来不影响复盘
+        _note_quiet("knowledge_plane.meta_review", quiet_exc)
         paired = {"window_days": PAIRED_WINDOW_DAYS, "cases": 0, "counts": {}, "items": [], "negative_flips": [], "suspect_docs": []}
     if paired["negative_flips"]:
         shaky = [f["case"] for f in paired["negative_flips"] if not f["stable"]]
@@ -5356,7 +5399,8 @@ def meta_review(days: int = 30) -> dict:
                            + "逐篇看是过期、互相矛盾，还是高度相关但不含答案，确诊后再按条修订或用融合提案改。")
     try:
         stale = stale_refs()["stale"]
-    except Exception:
+    except Exception as quiet_exc:
+        _note_quiet("knowledge_plane.meta_review", quiet_exc)
         stale = []
     if stale:
         suggestions.append(f"规则文件里有 {len(stale)} 处指路已经失效（{'、'.join(x['ref'] for x in stale[:4])}）：过时的指路比没有更糟，会被照着做。用 NARROW 改掉或删掉。")
