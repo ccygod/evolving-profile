@@ -130,6 +130,13 @@ def attribution_schema(prompt, response_schema, metadata):
         "Never insert ellipses, join nonadjacent spans, or rewrite a source_quote. "
         "When a retry provides SOURCE_QUOTE_CATALOG, select its source_quote_ref and set source_quote to empty "
         "instead of retyping; its source_role and source_message_index must still match.\n"
+        "USER TURNS: what the user decided, corrected, limited, prioritised or chose matters most in a conversation. "
+        "Keep each such statement as its own fact, also when it is short, sits next to a question, or longer "
+        "assistant reports surround it. A short reply that answers the assistant message right before it "
+        "(an option letter, a number, 'adopt all of them') is a decision, not filler: quote the reply and say in "
+        "'what' which option or value it settles. A bare go-ahead that settles nothing is still omitted.\n"
+        "NAMES: write names of products, models, tools, files and commands exactly as the source does; the output "
+        "language rule never translates them.\n"
     )
     return prompt + instruction, schema
 

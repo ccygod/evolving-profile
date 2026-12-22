@@ -315,7 +315,9 @@ def extract_query_values(query_text: str, *, max_values: int = 8) -> list[QueryV
         if overlaps(m.start(), m.group(0)):
             continue
         code = m.group(0)
-        digits = max(re.findall(r"\d+", code), key=len)
+        digits = max(re.findall(r"\d+", code), key=len, default="")
+        if not digits:  # a name such as "A-B" is not a value; raising here used to drop the whole channel
+            continue
         add("code", code.lower(), code, rf"(?<![\w]){re.escape(code)}(?![\w])", m.start(), ((digits,),))
     return found
 

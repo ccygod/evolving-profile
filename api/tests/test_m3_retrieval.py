@@ -519,3 +519,9 @@ async def test_recall_end_to_end_switches_off_vs_on(memory, request_context, m3c
     assert cov["returned"] == len(on.results)
     async with pool.acquire() as conn:
         await _clean(conn, bank)
+
+
+def test_a_code_that_loses_its_digits_does_not_break_the_value_channel():
+    # The pattern sees the 3, then backs off to "ab-cd" because a Chinese character follows it.
+    values = extract_query_values("ab-cd-3个文件，合同金额45万")
+    assert [value.kind for value in values] == ["money"]
