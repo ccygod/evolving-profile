@@ -51,7 +51,7 @@
     "mode": "annotate",
     "modes": {
       "legacy": "相关度闸门拒绝低相关候选，主动检索默认 6 条（M1 及以前的行为，逐字节不变）",
-      "annotate": "标注不拒绝：低相关候选保留并排在后面，逐条带置信度、来源等级、时间、降级原因与取代/冲突说明"
+      "annotate": "标注不拒绝：低相关候选保留，按检索名次排列，逐条带置信度、来源等级、时间、降级原因与取代/冲突说明"
     },
     "annotate": {
       "max_results": 60,
@@ -60,7 +60,8 @@
       "preview_chars": 1200,
       "min_item_chars": 240,
       "compact_rows": true,
-      "low_confidence_preview_chars": 120
+      "low_confidence_preview_chars": 120,
+      "low_confidence_top_rank": 6
     },
     "model_tiers": [],
     "model_tiers_note": "按 lib/host_identity.resolve_model_id() 的模型标识覆盖档位：[{\"match\": 正则, \"mode\": \"legacy\"|\"annotate\"}]，先匹配先用；默认空，全部走 mode。",

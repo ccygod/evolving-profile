@@ -63,7 +63,8 @@ def test_legacy_mcp_defaults_are_unchanged(monkeypatch):
 
 # ---------------------------------------------------------------- annotate 档
 
-def test_annotate_keeps_low_candidates_after_confident_ones(tmp_path):
+def test_annotate_keeps_low_candidates_after_confident_ones(tmp_path, monkeypatch):
+    monkeypatch.setenv("EP_RECALL_ORDER", "confidence")
     value, _ = _run(tmp_path, delivery_mode="annotate", page_size=20)
     ids = [row["id"] for row in value["memories"]]
     # 权限硬拒绝的不交付；逐字重复只留一条
@@ -288,3 +289,12 @@ def test_low_confidence_top_rank_gets_normal_preview_and_is_off_by_default(monke
     assert rd.low_conf_top_rank({}) == 0 and rd.low_conf_top_rank({"low_confidence_top_rank": 20}) == 20
     monkeypatch.setenv(rd.ENV_LOW_TOP_RANK, "7")
     assert rd.low_conf_top_rank({}) == 7
+
+
+def test_annotate_page_follows_the_retrieval_order(tmp_path):
+    """The word-overlap label must not push the retriever's best hit off the page."""
+    value, _ = _run(tmp_path, delivery_mode="annotate", page_size=20)
+    ids = [row["id"] for row in value["memories"]]
+    found = [mid for mid in json.loads((tmp_path / f"{value['research_id']}.json").read_text())["raw_memory_ids"] if mid in ids]
+    assert ids == found
+    assert "low" in [row["confidence"] for row in value["memories"]][:-1]

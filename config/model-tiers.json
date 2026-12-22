@@ -31,7 +31,7 @@
     "note": "每档的 delivery 覆盖。annotate 段的键与 recall-policy.json delivery.annotate 完全同名，recall_delivery.annotate_settings 可直接用；injection 段是 J15 新增的投递参数，由调度者在注入路径接线（见报告「接线说明」）。weak 档默认仍走 annotate（宁多勿漏），要回到旧的拒绝式过滤把 weak.mode 改成 legacy 即可。中档 annotate 与 recall-policy.json 线上 delivery.annotate 逐项相等（含第二轮的 low_confidence_preview_chars=120、compact_rows=true，有测试守着）；强档低置信预览 300（多给原料）。弱档的检索侧与中档相同：dev 上弱档原参数（30 条/1.2 万字/预览 800）比中档少 18 题，再把低置信预览收成 40 字又少 8 题，按宁多勿漏改为与中档一致，弱档只在注入侧不同（分步说明、偏好展开 3 条、路由必需）。接线：recall_delivery.tier_delivery()，开关 EVOLVING_PROFILE_MODEL_TIER_DELIVERY（默认 off）；评测可用 EVOLVING_PROFILE_MODEL_TIER_FORCE=strong|medium|weak 强制某档。",
     "strong": {
       "mode": "annotate",
-      "annotate": {"max_results": 80, "api_max_tokens": 6000, "char_budget": 36000, "preview_chars": 1800, "min_item_chars": 240, "compact_rows": true, "low_confidence_preview_chars": 300},
+      "annotate": {"max_results": 80, "api_max_tokens": 6000, "char_budget": 36000, "preview_chars": 1800, "min_item_chars": 240, "compact_rows": true, "low_confidence_preview_chars": 300, "low_confidence_top_rank": 6},
       "injection": {
         "usage_note": "brief",
         "expand_low_confidence": true,
@@ -42,7 +42,7 @@
     },
     "medium": {
       "mode": "annotate",
-      "annotate": {"max_results": 60, "api_max_tokens": 6000, "char_budget": 24000, "preview_chars": 1200, "min_item_chars": 240, "compact_rows": true, "low_confidence_preview_chars": 120},
+      "annotate": {"max_results": 60, "api_max_tokens": 6000, "char_budget": 24000, "preview_chars": 1200, "min_item_chars": 240, "compact_rows": true, "low_confidence_preview_chars": 120, "low_confidence_top_rank": 6},
       "injection": {
         "usage_note": "standard",
         "expand_low_confidence": true,
@@ -53,7 +53,7 @@
     },
     "weak": {
       "mode": "annotate",
-      "annotate": {"max_results": 60, "api_max_tokens": 6000, "char_budget": 24000, "preview_chars": 1200, "min_item_chars": 240, "compact_rows": true, "low_confidence_preview_chars": 120},
+      "annotate": {"max_results": 60, "api_max_tokens": 6000, "char_budget": 24000, "preview_chars": 1200, "min_item_chars": 240, "compact_rows": true, "low_confidence_preview_chars": 120, "low_confidence_top_rank": 6},
       "injection": {
         "usage_note": "stepwise",
         "expand_low_confidence": true,

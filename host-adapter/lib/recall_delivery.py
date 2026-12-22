@@ -492,7 +492,9 @@ def confidence_header(rows: list[dict], discovered: int) -> dict:
     elif not counts["high"] and not counts["medium"]:
         note = "以下均为低置信候选：与问题的用词重合不高，可能是换了说法，也可能确实没有记录。已按检索名次排列，先核对前几条。"
     elif counts["low"]:
-        note = f"前 {counts['high'] + counts['medium']} 条为高/中置信；其后 {counts['low']} 条为低置信候选，已标明降级原因，按需取用。"
+        note = (f"按检索名次排列，先核对前几条；其中 {counts['high'] + counts['medium']} 条为高/中置信，{counts['low']} 条为低置信。"
+                "置信度只反映用词重合，低置信也可能是换了说法的正确答案。") if not confidence_order() else (
+            f"前 {counts['high'] + counts['medium']} 条为高/中置信；其后 {counts['low']} 条为低置信候选，已标明降级原因，按需取用。")
     else:
         note = "以下均为高/中置信候选。"
     return {"counts": counts, "all_low_confidence": bool(rows) and not counts["high"] and not counts["medium"], "note": note,
@@ -510,6 +512,14 @@ def lean_row(row: dict) -> dict:
         if day and str(row.get(key) or "")[:10] == day:
             row.pop(key)
     return row
+
+
+def confidence_order(env=None) -> bool:
+    """EP_RECALL_ORDER=confidence 恢复旧顺序（高/中置信在前）。默认按检索名次。
+
+    置信档只看用词重合，会把换了说法的正确答案排到几十名之后。2026-12-22 同一批候选只换顺序（73 题）：
+    目标进前 6 名从 53 题升到 61 题，平均倒数名次 0.537 → 0.618。置信档照常标在每条上。"""
+    return str((os.environ if env is None else env).get("EP_RECALL_ORDER", "")).strip().casefold() == "confidence"
 
 
 def order_by_confidence(rows: list[dict]) -> list[dict]:

@@ -399,12 +399,13 @@ def test_artifact_index_extracts_cross_platform_paths_and_rare_terms():
 def test_artifact_lane_ignores_units_common_words_and_markup():
     from v6.artifact_index import artifact_match_patterns
 
-    names = ["GB2761-2017.pdf", "高校_竖版全生图.pdf", "searxng_notes.md"] + [f"report{i}.html" for i in range(80)]
+    names = ["GB2761-2017.pdf", "大模型是什么.md", "高校_竖版全生图.pdf", "searxng_notes.md"] + [f"report{i}.html" for i in range(80)]
     count = lambda pattern: sum(bool(re.search(pattern, n, re.I)) for n in names)
     assert artifact_match_patterns("降到 1GB 并重启", count) == []
     assert artifact_match_patterns('<pasted_content id="f509">改下 html</pasted_content>', count) == []
     assert any("竖版全生图" in p for p in artifact_match_patterns("培训大纲竖版全生图 pdf", count))
     assert any("searxng" in p for p in artifact_match_patterns("删掉 searxng", count))
+    assert artifact_match_patterns("用户现在对子智能体的要求是什么", count) == []
     assert "html" in artifact_match_patterns("那个 html 放哪了", count)
 
 

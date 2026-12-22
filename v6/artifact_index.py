@@ -242,6 +242,7 @@ def extract_rare_search_terms(query: str) -> list[str]:
 # 用户明确在找文件时，常见词（pdf、html）也要照查，保持原来的宽匹配。
 _FILE_SEEKING = re.compile(r"文件|文档|路径|目录|放哪|放在哪|存哪|在哪|哪里|找一?下|找找|找出|发我|打开|产物|导出|成品|\bfile|\bpath|\bwhere", re.I)
 _LATIN_TERM = re.compile(r"[A-Za-z0-9_.-]+\Z")
+_QUESTION_WORDS = re.compile(r"什么|怎么|如何|多少|哪些|哪个|是否|为何|[吗呢]")  # 问句的尾巴，不是稀有词：“是什么”命中过《大模型是什么.md》
 RARE_ARTIFACT_MAX = 60  # 命中产物数超过它就不算稀有词（12-22：4590 个产物里 ai 命中 1208、html 526、logo 37）
 
 
@@ -258,6 +259,8 @@ def artifact_match_patterns(query: str, count_matches) -> list[str]:
         return [re.escape(t) for t in terms]
     patterns = []
     for term in terms:
+        if _QUESTION_WORDS.search(term):
+            continue
         pattern = re.escape(term)
         if _LATIN_TERM.match(term):
             if len(term) <= 3 and re.search(r"\d" + pattern, query):

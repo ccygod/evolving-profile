@@ -146,9 +146,10 @@
         "key": "delivery.mode",
         "off": "annotate",
         "aliases": [
-          "EVOLVING_PROFILE_RECALL_DELIVERY_MODE"
+          "EVOLVING_PROFILE_RECALL_DELIVERY_MODE",
+          "EP_RECALL_ORDER"
         ],
-        "note": "legacy 时生效为拒绝；annotate 时只产出 confidence 与 downgrade_reason"
+        "note": "legacy 时生效为拒绝；annotate 时只产出 confidence 与 downgrade_reason，不改检索名次（EP_RECALL_ORDER=confidence 恢复按置信档排序）"
       },
       "default_on_tiers": [],
       "tier_note": "annotate 档本身已是'标注不拒绝'；仅当某档配 mode=legacy 时才成为拒绝式闸门（weak 档可选）",

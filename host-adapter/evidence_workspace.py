@@ -221,7 +221,7 @@ def discover(bank,query,api,root=None,page_size=8,relevance_policy=None):
 
 
 def annotate_extend(ids,rows,audit):
-    """annotate 档：把闸门没放行、但不属于硬过滤的候选按检索原顺序接在放行的之后。
+    """annotate 档：闸门没放行、但不属于硬过滤的候选也交付；整体保持检索名次（rows 的顺序）。
 
     硬过滤只有三类：权限/作用域硬拒绝（这里）、已撤回或已取代（读取时按当前状态排除）、逐字重复（交付时去掉）。
     返回 (新的 id 顺序, {降级的 id: 判定})。"""
@@ -235,6 +235,9 @@ def annotate_extend(ids,rows,audit):
         downgrade[mid]={'level':decision.get('level'),'reasons':list(decision.get('reasons') or []),
                         'exclusion_reason':decision.get('exclusion_reason')}
         out.append(mid)
+    if not recall_delivery.confidence_order():
+        rank={str(row.get('id')):i for i,row in enumerate(rows)}
+        out.sort(key=lambda mid:rank.get(mid,len(rank)))
     return out,downgrade
 
 
@@ -423,15 +426,16 @@ def search(bank,query,api,root=None,facets=None,budget='high',max_tokens=4096,pa
 
 
 def _annotate_page(state,memories,page_size):
-    """annotate 档的一页：逐条标注、逐字去重、按置信度排序、按预算取关键句。"""
+    """annotate 档的一页：逐条标注、逐字去重、按预算取关键句；顺序是检索名次。"""
     settings=state.get('delivery_settings') or recall_delivery.annotate_settings()
     lifecycle=state.get('lifecycle') or {}
     for row in memories:
         recall_delivery.annotate_row(row,level=row.get('relevance_level'),admitted=bool(row.pop('_admitted',True)),
                                      reasons=row.get('relevance_reasons'),lifecycle_meta=lifecycle.get(row['id']))
-    for _rank,row in enumerate(memories):row['_rank']=_rank  # 检索名次（置信排序之前）
+    ranks={mid:i for i,mid in enumerate(state.get('raw_memory_ids') or state.get('memory_ids') or [])}
+    for position,row in enumerate(memories):row['_rank']=ranks.get(row['id'],position)  # 全部候选里的检索名次，翻页也不重数
     memories,dropped=recall_delivery.dedupe_verbatim(memories)
-    memories=recall_delivery.order_by_confidence(memories)
+    if recall_delivery.confidence_order():memories=recall_delivery.order_by_confidence(memories)
     near_dup_folded=[]
     if pack_dedupe.switch_enabled(settings.get('pack_near_dup_fold'),pack_dedupe.ENV_NEAR_DUP_FOLD):
         # WP-805：排好序之后、分配预算之前，把文字近似重复折叠到保留条上（编号保留，可回读）
