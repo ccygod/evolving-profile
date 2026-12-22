@@ -17,8 +17,10 @@ if __name__ == "__main__":  # EP 自有开关文件：宿主没设的开关从 <
         sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
         from lib.ep_switch_file import apply_once as _ep_switch_apply
         _ep_switch_apply()
-    except Exception:
-        pass
+    except Exception as quiet_exc:
+        from lib.quiet_failures import note
+        note("session_start.switch_file", quiet_exc)
+from lib.quiet_failures import note as _note_quiet
 from lib.ep_paths import state_root as _ep_state_root
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -32,7 +34,8 @@ if HAM_SOURCE_ROOT not in sys.path:
     sys.path.insert(0, HAM_SOURCE_ROOT)
 try:
     from ham.adapter import emit as ham_emit
-except Exception:
+except Exception as quiet_exc:
+    _note_quiet("session_start.ham_adapter", quiet_exc, expected=(ModuleNotFoundError,))
     def ham_emit(*_args, **_kwargs):
         return {"attempted": False, "reason": "adapter_unavailable"}
 
@@ -75,7 +78,8 @@ def _record_instruction(hook_input,stage):
     host=resolve_host_id('session_start', hook_input)
     try:record_instruction(_ep_state_root()/'guidance-v1/instruction-receipts',stage,host,
         {k:hook_input.get(k) for k in ('session_id','turn_id','source')})
-    except Exception:pass
+    except Exception as quiet_exc:
+        _note_quiet("session_start._record_instruction", quiet_exc)
 
 
 def _fit_session(context, hook_input):
@@ -85,7 +89,8 @@ def _fit_session(context, hook_input):
         from lib.instruction_entry import brief_block
         host = limit_host(resolve_host_id('session_start', hook_input))
         return fit_injection(context, resolve_limit(host), unit=limit_unit(host), brief=brief_block)[0]
-    except Exception:
+    except Exception as quiet_exc:
+        _note_quiet("session_start._fit_session", quiet_exc)
         return context
 
 
@@ -106,8 +111,8 @@ def _mark_instruction_delivered(context, hook_input):
                 ledger.mark(name, layout.block_digest(name, instruction_block('session')), variant='trimmed' if '+brief' in head else '')
                 ledger.save()
                 return
-    except Exception:
-        pass
+    except Exception as quiet_exc:
+        _note_quiet("session_start._mark_instruction_delivered", quiet_exc)
 
 
 def _session_budget(hook_input):
@@ -120,8 +125,8 @@ def _count_mechanism(mechanism_id, changed, hook_input):
         from lib.mechanism_fires import fire, set_context
         set_context(host=resolve_host_id('session_start', hook_input), model=hook_input.get('model'))
         fire(mechanism_id, changed)
-    except Exception:
-        pass
+    except Exception as quiet_exc:
+        _note_quiet("session_start._count_mechanism", quiet_exc)
 
 
 def _memory_text(response):
@@ -150,8 +155,8 @@ def main():
     try:
         from guidance_entry import reset_session_delivery
         reset_session_delivery(session_id)
-    except Exception:
-        pass
+    except Exception as quiet_exc:
+        _note_quiet("session_start.main", quiet_exc)
 
     def _dbg(*a):
         debug_log(config, *a)
@@ -203,8 +208,8 @@ def main():
                 _count_mechanism("post_compact_handoff", bool(card), hook_input)
                 if card:
                     context = card + ("\n" + context if context else "")
-            except Exception:
-                pass
+            except Exception as quiet_exc:
+                _note_quiet("session_start._dbg", quiet_exc)
         if memories:
             recall_prefix = "<evolving_profile_resume_recall>\n"
             recall_suffix = "\n</evolving_profile_resume_recall>"

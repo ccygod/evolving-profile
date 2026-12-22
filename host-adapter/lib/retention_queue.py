@@ -15,6 +15,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from . import platform_lock as fcntl
+from .quiet_failures import note as _note_quiet
 
 
 DEFAULT_STATE_PATH = Path.home() / ".evolving-profile/codex/state/retention-queue.json"
@@ -49,8 +50,8 @@ def non_testimony_ranges(role, text: str) -> list[list[int]]:
         try:
             from .supplied_material import supplied_material_ranges
             ranges += supplied_material_ranges(text)
-        except Exception:
-            pass  # provenance refinement must never block capture
+        except Exception as quiet_exc:
+            _note_quiet("retention_queue.non_testimony_ranges", quiet_exc)  # provenance refinement must never block capture
     merged: list[list[int]] = []
     for start, end in sorted(r for r in ranges if r[1] > r[0]):
         if merged and start <= merged[-1][1]:

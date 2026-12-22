@@ -87,3 +87,23 @@ def test_running_backup_keeps_its_lock(tmp_path):
     finally:
         holder.kill()
         holder.wait()
+
+
+def _receipt(tmp_path, *lines):
+    """The script's own receipt function, run after the given shell lines."""
+    text = SCRIPT.read_text()
+    body = text[text.index("backup_receipt() {"):text.index("trap backup_receipt EXIT")]
+    (tmp_path / "logs").mkdir(exist_ok=True)
+    shell = "\n".join(["set -euo pipefail", f"STATE_ROOT={tmp_path}", "DRY_RUN=0; SKIPPED=0; skipped_parts=()", "cleanup() { :; }", body,
+                       "trap backup_receipt EXIT", *lines])
+    subprocess.run(["zsh", "-c", shell], capture_output=True, text=True, timeout=30)
+    return json.loads((tmp_path / "logs/backup-run-receipts.jsonl").read_text().splitlines()[-1])
+
+
+def test_receipt_names_the_steps_that_were_skipped(tmp_path):
+    clean = _receipt(tmp_path, "true")
+    assert clean["code"] == "backup_ok" and "skipped" not in clean
+    partial = _receipt(tmp_path, "false || { skipped_parts+=(kb_bundles); }", "skipped_parts+=(cloud_copy)")
+    assert (partial["status"], partial["code"]) == ("completed", "backup_ok_with_skips")
+    assert partial["skipped"] == ["kb_bundles", "cloud_copy"]
+    assert _receipt(tmp_path, "skipped_parts+=(cas_gc)", "exit 3")["code"] == "backup_exit_3"

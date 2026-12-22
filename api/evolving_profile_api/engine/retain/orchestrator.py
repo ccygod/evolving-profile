@@ -1655,7 +1655,8 @@ async def retain_batch(
                     if recovered:
                         effective_doc_id = recovered[0]
         except Exception:
-            pass
+            # The retry then writes under a new id, beside what the first attempt already stored.
+            logger.warning("[streaming] could not read the document id of operation %s; using a new one", operation_id, exc_info=True)
     if not effective_doc_id:
         effective_doc_id = str(uuid.uuid4())
 
@@ -2265,7 +2266,7 @@ async def _streaming_retain_batch(
                         f"will skip matching and preserve existing data"
                     )
     except Exception:
-        pass  # If we can't load, just process all chunks
+        logger.warning("[streaming] could not load stored chunks of %s; processing all of them again", effective_doc_id, exc_info=True)
 
     # ---------------------------------------------------------------------------
     # Document tracking is DEFERRED to the first consumer batch TXN.

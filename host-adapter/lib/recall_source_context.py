@@ -8,6 +8,7 @@ import re
 import urllib.parse
 
 from .recall_relevance import classify_candidate, _scope_terms, _literal_targets, _identifier_roots, _semantic_text, _terms, _content, subject_contract, subject_witness
+from .quiet_failures import note as _note_quiet
 
 
 def _structural_text(text):
@@ -130,7 +131,9 @@ def enrich_source_context(query, records, api, bank):
             try:
                 chunk = api('/v1/default/chunks/' + urllib.parse.quote(str(cid), safe=''), timeout=8)
                 cache[key] = chunk if isinstance(chunk, dict) and chunk.get('bank_id') == bank and chunk.get('chunk_id') == cid and chunk.get('document_id') == did and isinstance(chunk.get('chunk_text'), str) else None
-            except Exception: cache[key] = None
+            except Exception as quiet_exc:
+                _note_quiet("recall_source_context.enrich_source_context", quiet_exc)
+                cache[key] = None
         chunk = cache[key]
         if chunk:
             text = chunk['chunk_text']

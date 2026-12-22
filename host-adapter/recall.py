@@ -48,8 +48,10 @@ if __name__ == "__main__":  # EP 自有开关文件：宿主没设的开关从 <
         sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
         from lib.ep_switch_file import apply_once as _ep_switch_apply
         _ep_switch_apply()
-    except Exception:
-        pass
+    except Exception as quiet_exc:
+        from lib.quiet_failures import note
+        note("recall.switch_file", quiet_exc)
+from lib.quiet_failures import note as _note_quiet
 from guidance_entry import prepare_agent_owned_entry, run_entry_check, simple_self_contained
 from lib import ep_paths as _ep_paths
 from lib.memory_policy import classify_memory_policy
@@ -68,7 +70,8 @@ if HAM_SOURCE_ROOT not in sys.path:
     sys.path.insert(0, HAM_SOURCE_ROOT)
 try:
     from ham.adapter import emit as ham_emit
-except Exception:
+except Exception as quiet_exc:
+    _note_quiet("recall.ham_adapter", quiet_exc, expected=(ModuleNotFoundError,))
     def ham_emit(*_args, **_kwargs):
         return {"attempted": False, "reason": "adapter_unavailable"}
 
@@ -367,7 +370,8 @@ def _fit(text: str, limit, *, ledger=None, unit: str = "chars"):
         from lib.injection_layout import slim_enabled
         if slim_enabled():
             from lib.instruction_entry import brief_block as brief
-    except Exception:  # noqa: BLE001
+    except Exception as quiet_exc:  # noqa: BLE001
+        _note_quiet("recall._fit", quiet_exc)
         brief = None
     fitted, report = fit_injection(text, limit, delivered=delivered, markers=marks, unit=unit, brief=brief)
     if ledger is not None and report.get("markered"):
@@ -380,8 +384,8 @@ def _observe(stage: str, *args, **kwargs) -> None:
     try:
         from lib import mechanism_observe
         getattr(mechanism_observe, stage)(*args, **kwargs)
-    except Exception:  # noqa: BLE001
-        pass
+    except Exception as quiet_exc:  # noqa: BLE001
+        _note_quiet("recall._observe", quiet_exc)
 
 
 _ARRANGED: dict = {}
@@ -397,11 +401,13 @@ def _arranged_entry(combined: str, binding: str, *, record: bool, end: str = "")
         try:
             from guidance_entry import task_state_root
             TASK_STATE_ROOT = task_state_root()
-        except Exception:  # noqa: BLE001
+        except Exception as quiet_exc:  # noqa: BLE001
+            _note_quiet("recall._arranged_entry", quiet_exc)
             TASK_STATE_ROOT = None
         try:
             _dedupe_instruction = injection_layout.instruction_dedupe_enabled(resolve_host_id("recall", CURRENT_HOOK_INPUT or {}))
-        except Exception:  # noqa: BLE001
+        except Exception as quiet_exc:  # noqa: BLE001
+            _note_quiet("recall._arranged_entry", quiet_exc)
             _dedupe_instruction = False
         ledger = injection_layout.InjectionLedger(TASK_STATE_ROOT, session_id, instruction_dedupe=_dedupe_instruction)
         head, tail, stats = injection_layout.arrange(combined, ledger=ledger)
@@ -422,10 +428,11 @@ def _arranged_entry(combined: str, binding: str, *, record: bool, end: str = "")
             if fit and fit.get("steps"):
                 try:
                     ledger.reconcile_after_fit(body, fitted_body)
-                except Exception:  # noqa: BLE001
-                    pass
+                except Exception as quiet_exc:  # noqa: BLE001
+                    _note_quiet("recall._arranged_entry", quiet_exc)
             body = fitted_body
-        except Exception:
+        except Exception as quiet_exc:
+            _note_quiet("recall._arranged_entry", quiet_exc)
             fit = None
         _ARRANGED[key] = (body, stats, ledger, fit)
     body, stats, ledger, fit = _ARRANGED[key]
@@ -436,8 +443,8 @@ def _arranged_entry(combined: str, binding: str, *, record: bool, end: str = "")
             try:
                 from guidance_entry import withdraw_delivery
                 withdraw_delivery(str((CURRENT_HOOK_INPUT or {}).get("session_id") or ""), fit["collapsed_ids"])
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as quiet_exc:  # noqa: BLE001
+                _note_quiet("recall._arranged_entry", quiet_exc)
         if fit and (fit["steps"] or not fit["fits"]):
             _record_host_fit(fit)
     return (binding + "\n" if binding else "") + body + ("\n" + end if end else "")
@@ -459,8 +466,8 @@ def _with_entry_guidance(context: str = "", *, record: bool = False) -> str:
                           '下一轮提问换新的；返回候选、回读原文、核实结论要分开说。</ep_prompt_binding>\n')
             return _arranged_entry(combined, prefix.strip(), record=record,
                                    end=end_marker(match.group(1)) if match else "")
-    except Exception:
-        pass  # 排布失败时退回原排布，注入本身不能因此丢失
+    except Exception as quiet_exc:
+        _note_quiet("recall._with_entry_guidance", quiet_exc)  # 排布失败时退回原排布，注入本身不能因此丢失
     # A host that keeps only a preview of a long context loses the candidates and
     # route hint behind the navigation map, so arrive inside the limit instead.
     try:
@@ -472,8 +479,8 @@ def _with_entry_guidance(context: str = "", *, record: bool = False) -> str:
         # Receipts re-derive the delivered text; only the real emission is logged.
         if record and (fit["steps"] or not fit["fits"]):
             _record_host_fit(fit)
-    except Exception:
-        pass  # fitting is best effort; the unfitted context is still correct
+    except Exception as quiet_exc:
+        _note_quiet("recall._with_entry_guidance", quiet_exc)  # fitting is best effort; the unfitted context is still correct
     return prefix + combined
 
 
@@ -501,8 +508,8 @@ def recall_status_notice(state: str) -> str:
     try:
         from lib.instruction_entry import surface_mode, route_tool_names
         text = route_tool_names(text, surface_mode(hook_input=CURRENT_HOOK_INPUT))
-    except Exception:  # noqa: BLE001
-        pass
+    except Exception as quiet_exc:  # noqa: BLE001
+        _note_quiet("recall.recall_status_notice", quiet_exc)
     return f'<ep_recall_status state="{state}">{text}</ep_recall_status>'
 
 
@@ -665,8 +672,8 @@ def emit_bounded_system_probe(hook_input, prompt, config, invocation_id):
                                 'execution_mode':'shadow_replay' if is_shadow_replay() else 'production'},
                                hook_input=hook_input,config=config,context_sha256=receipt['context_sha256'])
         if state:receipt['retrieval_state']=state
-    except Exception:
-        pass
+    except Exception as quiet_exc:
+        _note_quiet("recall.emit_bounded_system_probe", quiet_exc)
     from evidence_workspace import _save
     lane='diagnostic' if is_shadow_replay() or hook_input.get('memory_prompt_origin')=='test_probe' else 'production'
     _save(state_root/'audit/hook-output-receipts'/lane/(hashlib.sha256((str(identity['session_id'])+':'+invocation_id).encode()).hexdigest()+'.json'),receipt)
@@ -727,8 +734,8 @@ def publish_injection(context: str, payload: dict, config: dict) -> bool:
             state=record_injection({**payload,"execution_mode":receipt["execution_mode"]},hook_input=CURRENT_HOOK_INPUT,
                                    config=config,context_sha256=receipt["context_sha256"])
             if state:receipt["retrieval_state"]=state
-        except Exception:
-            pass
+        except Exception as quiet_exc:
+            _note_quiet("recall.publish_injection", quiet_exc)
         name=hashlib.sha256((str(payload['session_id'])+":"+str(payload['hook_invocation_id'])).encode()).hexdigest()
         target=root/(name+'.json');temporary=root/(name+'.tmp')
         temporary.write_text(json.dumps(receipt,ensure_ascii=False),encoding='utf-8');temporary.chmod(0o600);temporary.replace(target)
@@ -921,8 +928,8 @@ def persist_hook_state(name: str, value: dict) -> None:
                 from lib import trace_slim
                 from lib.state import _state_dir
                 value = trace_slim.prepare_recall_state(name, value, _state_dir())
-            except Exception:
-                pass
+            except Exception as quiet_exc:
+                _note_quiet("recall.persist_hook_state", quiet_exc)
         write_state(name, value)
         return
     try:
@@ -976,7 +983,8 @@ def ham_shadow_canary(hook_input: dict, query: str, v1_results: int) -> None:
         record = {"at": datetime.now(timezone.utc).isoformat(), "schema": "ham.canary.shadow.v1", "bucket": bucket, "percent": percent, "v1_result_count": v1_results, "v2_evidence_count": value.get("progress", {}).get("available_evidence_count"), "v2_execution_status": value.get("execution_status"), "v2_coverage_status": value.get("coverage_status"), "trace_id": value.get("trace_id")}
         target = _ep_paths.audit_root() / "ham-canary-shadow.jsonl"; target.parent.mkdir(parents=True, exist_ok=True)
         with target.open("a", encoding="utf-8") as out: out.write(json.dumps(record, ensure_ascii=False, sort_keys=True) + "\n")
-    except Exception:
+    except Exception as quiet_exc:
+        _note_quiet("recall.ham_shadow_canary", quiet_exc)
         return
 
 def start_ham_shadow_canary(hook_input: dict, query: str, v1_results: int) -> None:
@@ -998,8 +1006,8 @@ def bounded_packet_full_prompt(text: str, limit: int = PACKET_FULL_PROMPT_MAX) -
             return f"[转述内容：{'、'.join(dict.fromkeys(kinds))}，共 {len(flat)} 字符，正文已在上下文中，此处不重复]"
         if kinds:
             flat = own
-    except Exception:  # noqa: BLE001
-        pass
+    except Exception as quiet_exc:  # noqa: BLE001
+        _note_quiet("recall.bounded_packet_full_prompt", quiet_exc)
     return flat if len(flat) <= limit else flat[:limit].rstrip() + "…"
 
 
@@ -1053,7 +1061,8 @@ def annotate_hook_relevance(query: str, results: list, evidence_results: list) -
                 return 1 if ((item.get("metadata") or {}).get("_ccy_relevance") or {}).get("demoted") else 0
             results = sorted(results, key=rank)
             evidence_results = sorted(evidence_results, key=rank)
-    except Exception:  # noqa: BLE001  相关度标注失败不能影响注入本身
+    except Exception as quiet_exc:  # noqa: BLE001  相关度标注失败不能影响注入本身
+        _note_quiet("recall.annotate_hook_relevance", quiet_exc)
         summary["error"] = True
     return results, evidence_results, summary
 
@@ -1816,9 +1825,9 @@ def record_prompt_ingress(config: dict, prompt: str, session_id: str, cwd: str, 
                 },
             }], session_id=str(session_id or ''), turn_id=str(turn_id or ''),
                 host_id=str(row['host_id'] or ''), transcript_path=str(transcript_path or ''))
-        except Exception:
+        except Exception as quiet_exc:
+            _note_quiet("recall.record_prompt_ingress", quiet_exc)
             # Personal indexing must never block prompt ingress.
-            pass
         return True
     except OSError:
         # A receipt must never make the prompt hook fail.
@@ -1840,7 +1849,8 @@ def record_memory_route_probe(hook_input: dict, prompt: str, config: dict, invoc
             own,quoted_kinds=split_quoted(normalized)
             if quoted_kinds and len(own)>=4:
                 route_query=own
-        except Exception:
+        except Exception as quiet_exc:
+            _note_quiet("recall.record_memory_route_probe", quiet_exc)
             quoted_kinds=[]
         if guidance_task.get('continuation') and str(guidance_task.get('context_summary') or '').strip():
             route_query += '\n必要前文：' + str(guidance_task.get('context_summary'))[:2000]
@@ -1893,8 +1903,8 @@ def _run_entry_probes(parts: list[str], hook_input: dict, prompt: str, config: d
             _due_text, _ = _forward.due_block(str(session_id or ''), prompt, project=str(hook_input.get('project_key') or ''), host=str(resolve_host_id('recall', hook_input) or ''))
             if _due_text:
                 parts.append(_due_text)
-    except Exception:
-        pass
+    except Exception as quiet_exc:
+        _note_quiet("recall._run_entry_probes", quiet_exc)
     # 用户以“元认知：……”开头：原话记为最高权重的飞轮信号（显式标记，零误报）。测试流量不记。
     if prompt_origin == 'user_direct':
         try:
@@ -1933,7 +1943,8 @@ def _coverage_instruction(contract) -> str:
     try:
         from lib.coverage_intent import instruction
         return instruction(contract)
-    except Exception:
+    except Exception as quiet_exc:
+        _note_quiet("recall._coverage_instruction", quiet_exc)
         return "这是时间段/盘点类问题：先调用 ep_exhaustive_search 获取全量分组与总数，再用 recall/research 补细节。"
 
 
@@ -1944,7 +1955,8 @@ def _own_text(value: dict) -> str:
         from lib.coverage_intent import split_quoted
         own,kinds=split_quoted(text)
         return own if kinds and len(own)>=4 else text
-    except Exception:
+    except Exception as quiet_exc:
+        _note_quiet("recall._own_text", quiet_exc)
         return text
 
 
@@ -1967,7 +1979,8 @@ def format_memory_route_context(value: dict) -> str:
     try:
         from lib.coverage_intent import detect as _coverage_detect
         coverage=_coverage_detect(str(value.get('raw_prompt') or value.get('query') or ''))
-    except Exception:
+    except Exception as quiet_exc:
+        _note_quiet("recall.format_memory_route_context", quiet_exc)
         coverage=None
     weak_coverage=None
     if coverage and coverage.get('strength')=='weak':
@@ -2012,8 +2025,8 @@ def format_memory_route_context(value: dict) -> str:
         try:
             from lib.coverage_intent import weak_hint
             route_instruction += weak_hint(weak_coverage)
-        except Exception:
-            pass
+        except Exception as quiet_exc:
+            _note_quiet("recall.format_memory_route_context", quiet_exc)
     quoted_only = False
     try:
         from lib.coverage_intent import split_quoted
@@ -2021,7 +2034,8 @@ def format_memory_route_context(value: dict) -> str:
         quoted_only = bool(_kinds) and len(_own) < 4
         if quoted_only:
             value = dict(value, prompt_quoted=_kinds)
-    except Exception:
+    except Exception as quiet_exc:
+        _note_quiet("recall.format_memory_route_context", quiet_exc)
         quoted_only = False
     if quoted_only and _route_enforcement() != 'advisory':
         # 整条提问都是被转述内容：路由只作提示，不用"必须"级措辞
@@ -2034,8 +2048,8 @@ def format_memory_route_context(value: dict) -> str:
         if mode != 'legacy':
             payload['tool_surface'] = mode
             route_instruction, tail_rule = route_tool_names(route_instruction, mode), route_tool_names(tail_rule, mode)
-    except Exception:
-        pass
+    except Exception as quiet_exc:
+        _note_quiet("recall.format_memory_route_context", quiet_exc)
     slim = _slim_route(route, payload, coverage, no_history_signal=no_history_signal)
     if slim:
         payload, line = slim
@@ -2043,13 +2057,13 @@ def format_memory_route_context(value: dict) -> str:
             try:
                 from lib.coverage_intent import weak_hint
                 line += weak_hint(weak_coverage)
-            except Exception:
-                pass
+            except Exception as quiet_exc:
+                _note_quiet("recall.format_memory_route_context", quiet_exc)
         try:
             from lib.instruction_entry import route_tool_names
             line = route_tool_names(line, payload.get('tool_surface') or 'legacy')
-        except Exception:
-            pass
+        except Exception as quiet_exc:
+            _note_quiet("recall.format_memory_route_context", quiet_exc)
         route_instruction, tail_rule = line, ''
     _observe("route", route, probe_route=str(payload.get('probe_route') or value.get('recommended_route') or 'unknown'),
              aligned=bool(_route_aligned), coverage=coverage, weak=bool(weak_coverage),
@@ -2081,7 +2095,8 @@ def _slim_route(route: str, payload: dict, coverage, no_history_signal: bool = F
         from lib.injection_layout import slim_enabled
         if not slim_enabled():
             return None
-    except Exception:  # noqa: BLE001
+    except Exception as quiet_exc:  # noqa: BLE001
+        _note_quiet("recall._slim_route", quiet_exc)
         return None
     keep = {k: payload[k] for k in ('check_id', 'recommended_route', 'coverage_contract', 'coverage_hint', 'route_enforcement',
                                     'prompt_quoted', 'tool_surface') if payload.get(k) is not None}
@@ -2117,7 +2132,8 @@ def _aligned_route(query: str):
             return 'get_preference'
         if 'process' in kinds and ((signals.get('process') or {}).get('required') or tool_router._PROCESS.search(query)):
             return 'agent_process'
-    except Exception:  # noqa: BLE001
+    except Exception as quiet_exc:  # noqa: BLE001
+        _note_quiet("recall._aligned_route", quiet_exc)
         return None
     return None
 
@@ -2132,7 +2148,8 @@ def _tier_route_enforcement() -> str:
     try:
         from lib.recall_delivery import tier_delivery
         tier = tier_delivery(hook_input=CURRENT_HOOK_INPUT, entry='recall')
-    except Exception:  # noqa: BLE001
+    except Exception as quiet_exc:  # noqa: BLE001
+        _note_quiet("recall._tier_route_enforcement", quiet_exc)
         tier = None
     return str(((tier or {}).get('injection') or {}).get('route_enforcement') or '')
 
@@ -3300,7 +3317,8 @@ def main():
             try:
                 from lib.handoff_entry import card_block
                 _relay_card, _ = card_block(str(hook_input.get("session_id") or "unknown"))
-            except Exception:  # noqa: BLE001
+            except Exception as quiet_exc:  # noqa: BLE001
+                _note_quiet("recall.main", quiet_exc)
                 _relay_card = ""
             if _relay_card:
                 emit_hook_output(_relay_card)
@@ -3324,8 +3342,8 @@ def main():
             from lib.mechanism_fires import record as _fire
             _fire("memory_policy_classifier", host=resolve_host_id("recall", hook_input), changed_output=True,
                   detail={"mode": memory_policy.get("mode"), "denied_tools": len(memory_policy.get("denied_tools") or [])})
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as quiet_exc:  # noqa: BLE001
+            _note_quiet("recall.main", quiet_exc)
 
     # Native ingress must exist before the shared selector binds this exact
     # occurrence. A caller's task/session assertion is never the substitute.
@@ -3350,7 +3368,8 @@ def main():
         if post_compact_signal(hook_input, source=""):
             handoff_context, _handoff_receipt = on_post_compact(session_id, hook_input)
             _observe("fire", "post_compact_handoff", bool(handoff_context))
-    except Exception:
+    except Exception as quiet_exc:
+        _note_quiet("recall.main", quiet_exc)
         handoff_context = ""
     try:
         entry = (prepare_agent_owned_entry if config.get('agentOwnedGuidance',True) else run_entry_check)(
@@ -4811,8 +4830,8 @@ def main():
             _fire("hook_relevance_annotate", host=resolve_host_id("recall", hook_input), changed_output=True,
                   detail={"mode": hook_relevance_summary.get("mode"), "demoted": hook_relevance_summary.get("demoted"),
                           "candidates": hook_relevance_summary.get("candidates")})
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as quiet_exc:  # noqa: BLE001
+            _note_quiet("recall.recall_evidence", quiet_exc)
     try:
         from lib.recall_delivery import fold_same_text_for_hook as fold_same_text, fold_same_text_enabled
         if fold_same_text_enabled():
@@ -4820,8 +4839,8 @@ def main():
             results, _folded_a = fold_same_text(results)
             evidence_results, _folded_b = fold_same_text(evidence_results)
             hook_relevance_summary["same_text_folded"] = len(_folded_a) + len(_folded_b)
-    except Exception:  # noqa: BLE001
-        pass
+    except Exception as quiet_exc:  # noqa: BLE001
+        _note_quiet("recall.main", quiet_exc)
     results = [canonical_pipeline_item(item) for item in results]
     evidence_results = [canonical_pipeline_item(item) for item in evidence_results]
     mental_section_items = [canonical_pipeline_item(item) for item in mental_section_items]
@@ -4850,7 +4869,8 @@ def main():
     try:
         from lib.hedged_format import hedged_format_enabled
         hedged_format = hedged_format_enabled(resolve_host_id("recall", CURRENT_HOOK_INPUT or {}), config)
-    except Exception:  # noqa: BLE001  开关读不出按关处理
+    except Exception as quiet_exc:  # noqa: BLE001  开关读不出按关处理
+        _note_quiet("recall.main", quiet_exc)
         hedged_format = False
     hedged_args = {"hedged_format": True} if hedged_format else {}
     memory_packet = build_memory_packet(
@@ -5144,8 +5164,8 @@ if __name__ == "__main__":
         if ENTRY_GUIDANCE_CONTEXT and not _EMITTED:
             try:
                 emit_hook_output(recall_status_notice(failure_state(e)))
-            except Exception:
-                pass
+            except Exception as quiet_exc:
+                _note_quiet("recall.recall_evidence", quiet_exc)
         try:
             from lib.config import load_config
 

@@ -21,6 +21,7 @@ import json
 import os
 import sys
 from pathlib import Path
+from .quiet_failures import note as _note_quiet
 
 ENV_SWITCH = "EVOLVING_PROFILE_POST_COMPACT_HANDOFF"
 ENV_SIGNAL = "EVOLVING_PROFILE_POST_COMPACT"
@@ -139,7 +140,8 @@ def write_receipt(session_id: str, receipt: dict, card: dict | None, text: str, 
         if "body" in row:
             fire("handoff_receipt_body", False)
         return True
-    except Exception:  # noqa: BLE001
+    except Exception as quiet_exc:  # noqa: BLE001
+        _note_quiet("handoff_entry.write_receipt", quiet_exc)
         return False
 
 
@@ -188,6 +190,6 @@ def on_post_compact(session_id: str, hook_input: dict | None = None, *, env=None
         if reset is None:
             from guidance_entry import reset_session_delivery as reset
         reset(session_id)
-    except Exception:  # noqa: BLE001
-        pass
+    except Exception as quiet_exc:  # noqa: BLE001
+        _note_quiet("handoff_entry.on_post_compact", quiet_exc)
     return card_block(session_id, env=env, loader=loader)

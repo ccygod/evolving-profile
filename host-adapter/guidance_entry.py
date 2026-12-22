@@ -20,6 +20,7 @@ from lib.instruction_entry import VERSION, instruction_block, instruction_receip
 from lib.content import extract_task_user_request
 from task_state import TaskStateStore
 from lib import ep_paths as _ep_paths
+from lib.quiet_failures import note as _note_quiet
 from lib.memory_policy import classify_memory_policy
 from entry_navigation import build_navigation_map
 
@@ -136,8 +137,8 @@ def reset_session_delivery(session_id: str, root: Path | None = None) -> None:
     try:
         from lib.injection_layout import reset as reset_injection_ledger
         reset_injection_ledger(Path(root or task_state_root()), session_id)
-    except Exception:
-        pass
+    except Exception as quiet_exc:
+        _note_quiet("guidance_entry.reset_session_delivery", quiet_exc)
 
 
 def _continuation_only(text: str) -> bool:
@@ -269,7 +270,8 @@ def _production_semantic_mode() -> str:
     try:
         from mcp_runtime import preference_semantic_mode
         return preference_semantic_mode()
-    except Exception:
+    except Exception as quiet_exc:
+        _note_quiet("guidance_entry._production_semantic_mode", quiet_exc)
         return "local"
 
 
@@ -340,15 +342,16 @@ def _preference_relevance(prompt: str, row: dict, *, context: str = '', task: di
                 return 'hidden'
             if verdict['level'] not in ('none', 'unknown'):
                 return verdict['level']
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as quiet_exc:  # noqa: BLE001
+            _note_quiet("guidance_entry._preference_relevance", quiet_exc)
     text = ' '.join(str(row.get(key) or '') for key in ('text', 'content', 'applies_when', 'exceptions'))
     try:
         level = classify_candidate(prompt, {'text': text})['level']
         if level in ('none', 'unknown') and preference_scope_signal(row, prompt, context=context, task=task)['matched']:
             return 'weak'
         return level
-    except Exception:  # noqa: BLE001 — 判定失败按相关处理，宁多勿漏
+    except Exception as quiet_exc:  # noqa: BLE001 — 判定失败按相关处理，宁多勿漏
+        _note_quiet("guidance_entry._preference_relevance", quiet_exc)
         return 'weak'
 
 
@@ -373,8 +376,8 @@ def _hard_predicate_lines(result: dict, host: str | None) -> list[tuple[str, str
         try:
             if not governance_relevance(gov, '', host=host)['visible']:
                 continue
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as quiet_exc:  # noqa: BLE001
+            _note_quiet("guidance_entry._hard_predicate_lines", quiet_exc)
         tier = row.get('prohibition_tier') if isinstance(row.get('prohibition_tier'), dict) else {}
         kind = '硬约束（动作边界）' if tier.get('tier') == 'action_bound' else '硬约束'
         identity = str(row.get('id') or '')
@@ -508,7 +511,8 @@ def _entry_host(hook_input=None):
     try:
         from lib.host_identity import resolve_host_id
         return resolve_host_id('recall', hook_input if isinstance(hook_input, dict) else None)
-    except Exception:  # noqa: BLE001
+    except Exception as quiet_exc:  # noqa: BLE001
+        _note_quiet("guidance_entry._entry_host", quiet_exc)
         return None
 
 
@@ -517,7 +521,8 @@ def _tier_injection(hook_input=None) -> dict:
     try:
         from lib.recall_delivery import tier_delivery
         tier = tier_delivery(hook_input=hook_input if isinstance(hook_input, dict) else None, entry='recall')
-    except Exception:  # noqa: BLE001
+    except Exception as quiet_exc:  # noqa: BLE001
+        _note_quiet("guidance_entry._tier_injection", quiet_exc)
         tier = None
     return dict((tier or {}).get('injection') or {})
 
@@ -526,7 +531,8 @@ def _injection_annotate() -> bool:
     try:
         from lib.injection_layout import injection_mode
         return injection_mode() == 'annotate'
-    except Exception:  # noqa: BLE001
+    except Exception as quiet_exc:  # noqa: BLE001
+        _note_quiet("guidance_entry._injection_annotate", quiet_exc)
         return False
 
 
@@ -541,7 +547,8 @@ def _slim_enabled() -> bool:
     try:
         from lib.injection_layout import slim_enabled
         return slim_enabled()
-    except Exception:  # noqa: BLE001
+    except Exception as quiet_exc:  # noqa: BLE001
+        _note_quiet("guidance_entry._slim_enabled", quiet_exc)
         return False
 
 
@@ -658,7 +665,8 @@ def prepare_agent_owned_entry(hook_input: dict, prompt: str, *, memory_policy: s
                 context += '\n' + guidance_context
             if ledger is not None:
                 ledger.save()
-        except Exception:
+        except Exception as quiet_exc:
+            _note_quiet("guidance_entry.prepare_agent_owned_entry", quiet_exc)
             guidance_result={'coverage':'unavailable','included':[],'deferred':[]}
             guidance_rendered['coverage']='unavailable'
     if task_state:

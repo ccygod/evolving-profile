@@ -123,7 +123,7 @@ def _build_delivered(all_lines):
     for _lineno, raw in all_lines:
         try:
             d = json.loads(raw)
-        except Exception:
+        except (ValueError, TypeError):
             continue
         if isinstance(d, dict) and d.get("type") == "message" and d.get("role") == "user":
             delivered.observe_leading(_raw_text(d.get("content")))
@@ -148,7 +148,7 @@ def _has_real_user_message(lines):
     for _lineno, raw in lines:
         try:
             d = json.loads(raw)
-        except Exception:
+        except (ValueError, TypeError):
             continue
         if isinstance(d, dict) and d.get("type") == "message" and d.get("role") == "user":
             kind, text = classify_user_text(_extract_text(d.get("content"), strip_reminders=True))
@@ -179,7 +179,7 @@ def parse(path, stats=None):
     for _lineno, raw in all_lines:
         try:
             d = json.loads(raw)
-        except Exception:
+        except (ValueError, TypeError):
             continue
         if not isinstance(d, dict):
             continue
@@ -258,7 +258,7 @@ def parse(path, stats=None):
             if isinstance(args, str):
                 try:
                     args = json.loads(args)
-                except Exception:
+                except (ValueError, TypeError):
                     pass
             yield make(
                 "tool_call",

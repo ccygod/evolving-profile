@@ -18,6 +18,7 @@ Checks (each yields ok/warn/critical plus details):
                    config/retention-registry.json, plus 7-day growth from control-plane/storage-history.jsonl
                    (growth is shown in the console only, it never triggers a notification)
   recall_yield     hook recalls that found candidates and returned none of them, share over 24 h; optional lanes that failed
+  quiet_failures   steps of recall, injection and capture that failed and were skipped, 5+ times in 24 h at one place
   database_writes  temporary files and WAL written per day (a query that spills or a table rewritten on every recall)
   knowledge_base   golden questions that lost first place or were not re-run, reported tool defects nobody fixed,
                    the automatic review not running
@@ -994,6 +995,23 @@ def check_database_writes(env, previous, counters=None, now=None):
     return result(worst(alerts), alerts, gb_per_day=per_day, samples=samples)
 
 
+QUIET_PER_DAY = 5
+
+
+def check_quiet_failures(path=None, now=None):
+    """Steps of recall, injection and capture that failed and were survived (host-adapter/lib/quiet_failures.py)."""
+    path = Path(path or AUDIT / "quiet-failures.jsonl")
+    since = dt.datetime.fromtimestamp((now or time.time()) - 24 * 3600, dt.timezone.utc)
+    places = {}
+    for r in tail_rows_since(path, since, max_bytes=2 * 1024 * 1024):
+        if not r.get("synthetic"):
+            p = places.setdefault(str(r.get("where")), {"count": 0, "last": f"{r.get('error')} at {r.get('raised_at')}"})
+            p["count"] += 1
+    alerts = [alert(f"quiet_failures:{where}", "warn", f"{where} failed {p['count']} times in 24 h and was skipped each time ({p['last']})")
+              for where, p in sorted(places.items()) if p["count"] >= QUIET_PER_DAY]
+    return result(worst(alerts), alerts, places=places)
+
+
 KB_FIRST_PLACES_LOST = 3
 KB_STALE_DAYS = 3
 KB_DEFECT_DAYS = 7
@@ -1230,13 +1248,19 @@ def check_backup():
         if kb.get("failed"):
             alerts.append(alert("backup:kb_bundles_failed", "warn",
                                 f"knowledge repos not bundled into the last backup: {', '.join(map(str, kb['failed']))[:160]}"))
-    except Exception:
-        pass
+    except FileNotFoundError:
+        pass  # no knowledge repositories mounted
+    except (OSError, ValueError) as exc:
+        alerts.append(alert("backup:kb_bundles_unknown", "warn", f"bundle status unreadable ({type(exc).__name__})"))
+    if last.get("skipped"):
+        alerts.append(alert("backup:parts_skipped", "warn", f"the backup at {last.get('at')} finished without: "
+                            f"{', '.join(map(str, last['skipped']))[:160]} (see logs/backup.error.log)"))
+    missing = []
     try:
         import ep7_state_paths
         missing = ep7_state_paths.uncovered(EP)
-    except Exception:
-        missing = []
+    except Exception as exc:
+        alerts.append(alert("backup:coverage_unknown", "warn", f"cannot tell which state files the backup misses ({type(exc).__name__})"))
     if missing:
         alerts.append(alert("backup:uncovered", "warn",
                             f"{len(missing)} state files are in no backup list: {', '.join(missing)[:160]}"))
@@ -1346,6 +1370,7 @@ def main() -> int:
     checks["services"] = run_check("services", check_services, previous)
     checks["api_log"] = run_check("api_log", check_api_log)
     checks["recall_yield"] = run_check("recall_yield", check_recall_yield)
+    checks["quiet_failures"] = run_check("quiet_failures", check_quiet_failures)
     checks["knowledge_base"] = run_check("knowledge_base", check_knowledge_base)
 
     alerts = [a for c in checks.values() for a in c["alerts"]]

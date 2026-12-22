@@ -22,6 +22,7 @@ from pathlib import Path
 from lib.client import HindsightClient
 from lib.config import load_config
 from lib.retention_policy import allowed_retention_batches, item_write_exclusion, retention_exclusion, submission_metadata, batch_content
+from lib.quiet_failures import note as _note_quiet
 from lib.retention_queue import RetentionQueue
 
 
@@ -140,7 +141,8 @@ def _requeue_outage_quarantines(client, q, config, now):
             continue
         try:
             held_at = datetime.fromisoformat(str(group.get('at')).replace('Z', '+00:00')).timestamp()
-        except Exception:
+        except Exception as quiet_exc:
+            _note_quiet("retention_worker._requeue_outage_quarantines", quiet_exc)
             held_at = 0.0
         if now - held_at < wait:
             continue
@@ -149,13 +151,15 @@ def _requeue_outage_quarantines(client, q, config, now):
             continue
         try:
             remote = client.operation_status(group['bank_id'], op, timeout=10)
-        except Exception:
+        except Exception as quiet_exc:
+            _note_quiet("retention_worker._requeue_outage_quarantines", quiet_exc)
             return None
         if remote.get('status') not in ('failed', 'cancelled') or not provider_outage(remote.get('error_message')):
             continue
         try:
             client._request('POST', f"/v1/default/banks/{urllib.parse.quote(group['bank_id'],safe='')}/operations/{op}/retry", timeout=10)
-        except Exception:
+        except Exception as quiet_exc:
+            _note_quiet("retention_worker._requeue_outage_quarantines", quiet_exc)
             return None
         count = q.requeue_quarantined_operation(op, 'provider_outage_requeue')
         return {'operation_id': op, 'bank_id': group['bank_id'], 'requeued_items': count}
@@ -170,7 +174,8 @@ def run_once(config,root):
         budget = client._request('GET', '/v1/default/daily-token-budget', timeout=3)
         if isinstance(budget, dict) and budget.get('effective_tier') == 'downgrade':
             threshold_tokens = threshold_tokens * 2
-    except Exception:
+    except Exception as quiet_exc:
+        _note_quiet("retention_worker.run_once", quiet_exc)
         budget = None
     q=RetentionQueue(config.get('retainQueuePath') or root/'codex/state/retention-queue.json',threshold_tokens=threshold_tokens)
     state_path=root/'retention/worker-state.json'
@@ -303,8 +308,8 @@ def run_once(config,root):
                     hard_cap_tokens=budget.get('hard_cap_tokens'),
                     next_retry_at_epoch=time.time() + 300,
                 )
-        except Exception:
-            pass
+        except Exception as quiet_exc:
+            _note_quiet("retention_worker.finish", quiet_exc)
         batch = batches[0]
     else: return finish('idle')
     op=intent['operation_id'] if intent else str(uuid.uuid5(uuid.NAMESPACE_URL,f"ep-retain:{batch['bank_id']}:{batch['batch_id']}"))

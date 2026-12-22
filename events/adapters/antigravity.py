@@ -22,7 +22,7 @@ def _tool_args(tc):
     if isinstance(args, str):
         try:
             args = json.loads(args)
-        except Exception:
+        except (ValueError, TypeError):
             return args
     if not isinstance(args, dict):
         return args
@@ -31,7 +31,7 @@ def _tool_args(tc):
         if isinstance(v, str) and v[:1] in ('"', '{', '['):
             try:
                 v = json.loads(v)
-            except Exception:
+            except (ValueError, TypeError):
                 pass
         out[k] = v
     return out
@@ -78,7 +78,7 @@ def _infer_project_path(lines):
     for _lineno, raw in lines:
         try:
             d = json.loads(raw)
-        except Exception:
+        except (ValueError, TypeError):
             continue
         if not isinstance(d, dict) or d.get("type") != "PLANNER_RESPONSE":
             continue
@@ -113,7 +113,7 @@ def _has_real_user_input(lines):
     for _lineno, raw in lines:
         try:
             d = json.loads(raw)
-        except Exception:
+        except (ValueError, TypeError):
             continue
         if isinstance(d, dict) and d.get("type") == "USER_INPUT":
             content = d.get("content")

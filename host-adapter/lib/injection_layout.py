@@ -19,6 +19,7 @@ import json
 import os
 import re
 from pathlib import Path
+from .quiet_failures import note as _note_quiet
 
 MODES = ("legacy", "annotate")
 ENV_MODE = "EVOLVING_PROFILE_INJECTION_MODE"
@@ -77,7 +78,8 @@ def injection_mode(env=None, manifest: dict | None = None) -> str:
         try:
             from .recall_relevance import policy_manifest
             manifest = policy_manifest()
-        except Exception:  # noqa: BLE001
+        except Exception as quiet_exc:  # noqa: BLE001
+            _note_quiet("injection_layout.injection_mode", quiet_exc)
             manifest = {}
     value = (((manifest or {}).get("delivery") or {}).get("injection") or {}).get("mode")
     return value if value in MODES else "legacy"

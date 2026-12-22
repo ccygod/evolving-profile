@@ -29,6 +29,7 @@ from .context_retry import summary_failure_class, SOURCE_WAIT_ERRORS, SOURCE_NOT
 from .session_paths import session_roots
 from .context_reassessment_journal import (pending_reassessment, prepare_reassessment,
     recover_reassessment, sync_reassessment_index, validate_reassessment_paths)
+from .quiet_failures import note as _note_quiet
 
 MAX_HEADER_BYTES = 1024 * 1024
 MAX_NAVIGATION_BYTES = 1024 * 1024
@@ -230,7 +231,8 @@ def diagnostic_source_reason(source, config=None):
         try:
             from .config import load_config
             config = load_config()
-        except Exception:
+        except Exception as quiet_exc:
+            _note_quiet("context_incremental.diagnostic_source_reason", quiet_exc)
             config = {}
     if str(source.get('thread_id') or '') in {str(v) for v in config.get('diagnosticSessionIds') or []}:
         return 'configured_diagnostic_session'
@@ -1297,8 +1299,8 @@ class ContextIncremental:
             fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
             with os.fdopen(fd, 'a', encoding='utf-8') as handle:
                 handle.write(json.dumps(row, ensure_ascii=False) + '\n')
-        except Exception:
-            pass   # diagnostics must never change the job's outcome
+        except Exception as quiet_exc:
+            _note_quiet("context_incremental._keep_review_issues", quiet_exc)  # diagnostics must never change the job's outcome
 
     def pause(self, job, made, *, now=None, due=None):
         """Give the lane back after a slice of stored progress, refunding this claim's attempt."""
@@ -1631,8 +1633,8 @@ class ContextIncremental:
                 from .scenario_review_catalog import dump_binding_diagnostic
                 dump_binding_diagnostic('unexpected', {'exception': type(error).__name__,
                     'message': str(error)[:300], 'traceback': _tb.format_exc()[-3000:]}, {'job': job['session_id']})
-            except Exception:
-                pass
+            except Exception as quiet_exc:
+                _note_quiet("context_incremental.run_once", quiet_exc)
             return {'status': self.fail(job, 'scenario_provider_unavailable', now=now, failure_detail=detail)}
 
     @_serialized

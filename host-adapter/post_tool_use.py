@@ -13,8 +13,10 @@ if __name__ == "__main__":  # EP 自有开关文件：宿主没设的开关从 <
         sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
         from lib.ep_switch_file import apply_once as _ep_switch_apply
         _ep_switch_apply()
-    except Exception:
-        pass
+    except Exception as quiet_exc:
+        from lib.quiet_failures import note
+        note("post_tool_use.switch_file", quiet_exc)
+from lib.quiet_failures import note as _note_quiet
 from lib.runtime_paths import ham_source_root
 
 HAM_SOURCE_ROOT = ham_source_root(__file__)
@@ -22,7 +24,8 @@ if HAM_SOURCE_ROOT not in sys.path:
     sys.path.insert(0, HAM_SOURCE_ROOT)
 try:
     from ham.adapter import emit as ham_emit
-except Exception:
+except Exception as quiet_exc:
+    _note_quiet("post_tool_use.ham_adapter", quiet_exc, expected=(ModuleNotFoundError,))
     def ham_emit(*_args, **_kwargs):
         return {"attempted": False, "reason": "adapter_unavailable"}
 
@@ -102,8 +105,8 @@ def main():
                         'response': sorted(response.keys()) if isinstance(response, dict) else type(response).__name__}
                 with open(shape_log, 'a', encoding='utf-8') as handle:
                     handle.write(json.dumps(line, ensure_ascii=False) + '\n')
-    except Exception:
-        pass
+    except Exception as quiet_exc:
+        _note_quiet("post_tool_use.main", quiet_exc)
     try:
         # Pair a failed shell call with the later call that fixed it (12-22): the ledger
         # is what turns "what went wrong" into "what worked last time".

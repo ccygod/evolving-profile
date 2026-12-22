@@ -12,6 +12,7 @@ from hashlib import sha256
 from pathlib import Path
 import os
 import sys
+from .quiet_failures import note as _note_quiet
 
 GUIDANCE_ROOT = Path(os.environ.get('EVOLVING_PROFILE_GUIDANCE_SRC') or Path(__file__).resolve().parents[2] / 'guidance')
 sys.path.insert(0, str(GUIDANCE_ROOT))
@@ -65,7 +66,8 @@ def usage_note(hook_input=None) -> str | None:
     try:
         from lib.recall_delivery import tier_delivery
         tier = tier_delivery(hook_input=hook_input, entry='recall')
-    except Exception:  # noqa: BLE001
+    except Exception as quiet_exc:  # noqa: BLE001
+        _note_quiet("instruction_entry.usage_note", quiet_exc)
         tier = None
     return ((tier or {}).get('injection') or {}).get('usage_note') if tier else None
 
@@ -97,7 +99,8 @@ def surface_mode(env=None, hook_input=None) -> str:
                 env['EVOLVING_PROFILE_HOST_ID'] = host
         from lib.tool_facade_surface import resolve_surface
         return resolve_surface(env)['mode']
-    except Exception:  # noqa: BLE001
+    except Exception as quiet_exc:  # noqa: BLE001
+        _note_quiet("instruction_entry.surface_mode", quiet_exc)
         return 'legacy'
 
 
@@ -121,8 +124,8 @@ def instruction_block(host: str, *, hook_input=None, env=None) -> str:
     if surface_mode(env, hook_input) in ('both', 'facade'):
         try:
             return contract_block(host)
-        except Exception:  # noqa: BLE001 — 契约文件读不到时退回原说明
-            pass
+        except Exception as quiet_exc:  # noqa: BLE001 — 契约文件读不到时退回原说明
+            _note_quiet("instruction_entry.instruction_block", quiet_exc)
     note = usage_note(hook_input)
     if note == 'brief':
         return _block(host, VERSION + '+brief', BRIEF_TEXT)

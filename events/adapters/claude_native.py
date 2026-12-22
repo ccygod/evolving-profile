@@ -67,7 +67,7 @@ def _build_delivered(lines):
     for _lineno, line in lines:
         try:
             d = json.loads(line)
-        except Exception:  # noqa: BLE001
+        except (ValueError, TypeError):  # noqa: BLE001
             continue
         if isinstance(d, dict) and d.get("type") == "user" and not d.get("isMeta"):
             delivered.observe_leading(_user_text_of(d))

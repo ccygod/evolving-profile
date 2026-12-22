@@ -11,6 +11,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import Optional
+from .quiet_failures import note as _note_quiet
 
 DEFAULT_TIMEOUT = 15  # seconds
 HEALTH_CHECK_RETRIES = 3
@@ -53,15 +54,15 @@ def attribution_request_headers(entry: str = "api_client", hook_input: dict | No
         headers.update(attribution_headers(entry, hook_input, env))
         from lib.mechanism_fires import fire
         fire("mcp_attribution_headers", False)  # 只标来源，不改请求结果
-    except Exception:  # noqa: BLE001
-        pass
+    except Exception as quiet_exc:  # noqa: BLE001
+        _note_quiet("client.attribution_request_headers", quiet_exc)
     try:
         from lib.synthetic_traffic import declared_type
         synthetic = declared_type(env)
         if synthetic:
             headers[HEADER_SYNTHETIC] = re.sub(r"[^A-Za-z0-9._:-]", "", synthetic)[:40] or "other"
-    except Exception:  # noqa: BLE001
-        pass
+    except Exception as quiet_exc:  # noqa: BLE001
+        _note_quiet("client.attribution_request_headers", quiet_exc)
     return headers
 
 

@@ -1,0 +1,55 @@
+import json
+
+from lib import quiet_failures as qf
+
+
+def _fail(message="boom"):
+    try:
+        raise RuntimeError(message)
+    except RuntimeError as exc:
+        return exc
+
+
+def _rows(path):
+    return [json.loads(line) for line in path.read_text().splitlines()]
+
+
+def _use(monkeypatch, path):
+    monkeypatch.setattr(qf, "log_path", lambda: str(path))
+    qf._SEEN.clear()
+
+
+def test_a_survived_failure_leaves_place_type_and_line(monkeypatch, tmp_path):
+    path = tmp_path / "audit" / "q.jsonl"
+    _use(monkeypatch, path)
+    qf.note("recall.main", _fail("x" * 500))
+    row, = _rows(path)
+    assert (row["where"], row["error"]) == ("recall.main", "RuntimeError")
+    assert row["raised_at"].startswith("test_quiet_failures.py:") and len(row["message"]) == 160
+    assert path.stat().st_mode & 0o077 == 0
+
+
+def test_expected_types_are_not_recorded_and_repeats_are_capped(monkeypatch, tmp_path):
+    path = tmp_path / "q.jsonl"
+    _use(monkeypatch, path)
+    qf.note("a", _fail(), expected=(RuntimeError,))
+    assert not path.exists()
+    for _ in range(qf.MAX_PER_PROCESS + 5):
+        qf.note("a", _fail())
+    assert len(_rows(path)) == qf.MAX_PER_PROCESS
+
+
+def test_it_never_raises_and_rolls_over(monkeypatch, tmp_path):
+    blocked = tmp_path / "file"
+    blocked.write_text("")
+    _use(monkeypatch, blocked / "q.jsonl")
+    qf.note("a", _fail())
+    path = tmp_path / "q.jsonl"
+    _use(monkeypatch, path)
+    path.write_text("x" * (qf.MAX_BYTES + 1))
+    qf.note("a", _fail())
+    assert len(_rows(path)) == 1 and (tmp_path / "q.jsonl.1").exists()
+
+
+def test_tests_do_not_write_to_the_real_record():
+    assert qf.log_path() is None

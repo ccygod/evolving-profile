@@ -70,6 +70,7 @@ from lib.governance import (  # noqa: E402
     requires_historical_bank_recall,
 )
 from lib import semantic_rescue  # noqa: E402
+from lib.quiet_failures import note as _note_quiet  # noqa: E402
 from lib.admission_contract import CONTEXT_FIELDS, decision_key, make_decision  # noqa: E402
 from recall import filter_question_echo_evidence  # noqa: E402
 from fast_bank import FastMemoryBank  # noqa: E402
@@ -815,7 +816,8 @@ def matched_direct_policy_anchors(query: str) -> list[str]:
             if specific or len(set(matched)) >= 2:
                 hits.extend(matched)
         return sorted(set(hits))
-    except Exception:
+    except Exception as quiet_exc:
+        _note_quiet("controller.matched_direct_policy_anchors", quiet_exc)
         return []
 
 
@@ -1931,7 +1933,8 @@ class HindsightSemanticPlanner:
             parsed = json.loads(content)
             parsed["source"] = "qwen3.7-plus"
             return normalize_semantic_plan(parsed)
-        except Exception:
+        except Exception as quiet_exc:
+            _note_quiet("controller.plan", quiet_exc)
             return None
         finally:
             self.lock.release()
@@ -6711,7 +6714,8 @@ class ProjectStateStore:
         self.lock = threading.Lock()
         try:
             state = load_json(path) if path.exists() else {}
-        except Exception:
+        except Exception as quiet_exc:
+            _note_quiet("controller.__init__", quiet_exc)
             state = {}
         self.state = state if isinstance(state, dict) else {}
         self.state.setdefault("schema", 1)
@@ -7988,7 +7992,8 @@ class MemoryQueryController:
         try:
             from v6.artifact_index import artifact_match_patterns, extract_rare_search_terms
             rare_terms = extract_rare_search_terms(query_text)
-        except Exception:
+        except Exception as quiet_exc:
+            _note_quiet("controller._v6_artifact_rows", quiet_exc)
             rare_terms = []
         if not rare_terms:
             return []

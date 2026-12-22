@@ -14,6 +14,7 @@ import datetime as dt
 import os
 import re
 from typing import Any
+from .quiet_failures import note as _note_quiet
 
 TZ = dt.timezone(dt.timedelta(hours=8), "Asia/Shanghai")
 
@@ -341,8 +342,8 @@ def _fire(mechanism_id, changed=None, **kw):
     try:
         from lib.mechanism_fires import fire
         fire(mechanism_id, changed, **kw)
-    except Exception:  # noqa: BLE001
-        pass
+    except Exception as quiet_exc:  # noqa: BLE001
+        _note_quiet("coverage_intent._fire", quiet_exc)
 
 
 def _detect(t: str, now: dt.datetime | None) -> dict[str, Any] | None:

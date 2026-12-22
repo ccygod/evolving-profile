@@ -19,6 +19,7 @@ import os
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from .quiet_failures import note as _note_quiet
 
 ENV_FORWARD = "EP_FORWARD_INTENTS"
 ENV_PROACTIVE = "EP_PROACTIVE_MODE"
@@ -130,8 +131,8 @@ def due_block(session_id: str, prompt: str, *, project: str = "", host: str = ""
         if text and intents is not None and callable(getattr(intents, "mark_surfaced", None)):
             try:
                 intents.mark_surfaced([r.get("intent_id") for r in shown if r.get("intent_id")], now)
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as quiet_exc:  # noqa: BLE001
+                _note_quiet("forward_entry.due_block", quiet_exc)
         return text, receipt
     except Exception as error:  # noqa: BLE001 — 静默跳过，不影响注入
         receipt["error"] = type(error).__name__

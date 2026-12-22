@@ -25,8 +25,10 @@ if __name__ == "__main__":  # EP 自有开关文件：宿主没设的开关从 <
         sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
         from lib.ep_switch_file import apply_once as _ep_switch_apply
         _ep_switch_apply()
-    except Exception:
-        pass
+    except Exception as quiet_exc:
+        from lib.quiet_failures import note
+        note("retain.switch_file", quiet_exc)
+from lib.quiet_failures import note as _note_quiet
 from lib.runtime_paths import ham_source_root
 
 HAM_SOURCE_ROOT = ham_source_root(__file__)
@@ -34,7 +36,8 @@ if HAM_SOURCE_ROOT not in sys.path:
     sys.path.insert(0, HAM_SOURCE_ROOT)
 try:
     from ham.adapter import emit as ham_emit
-except Exception:
+except Exception as quiet_exc:
+    _note_quiet("retain.ham_adapter", quiet_exc, expected=(ModuleNotFoundError,))
     def ham_emit(*_args, **_kwargs):
         return {"attempted": False, "reason": "adapter_unavailable"}
 
@@ -81,8 +84,8 @@ def _enqueue_failed_retain(bank_id, item, error, operation_id=None, source='unkn
     except Exception as exc:  # noqa: BLE001 - the queue must never disturb the retain path
         try:
             print(f"[Evolving Profile] failed-retain queue skipped: {type(exc).__name__}", file=sys.stderr)
-        except Exception:
-            pass
+        except Exception as quiet_exc:
+            _note_quiet("retain._enqueue_failed_retain", quiet_exc)
         return None
 
 
@@ -308,8 +311,8 @@ def main():
                 try:  # J10 触发日志：完成前检查这一轮确实拦了一次收尾（只记录）
                     from lib.mechanism_fires import record as _fire
                     _fire('completion_gate', host=resolve_host_id('retain', hook_input), changed_output=True, detail={'decision': decision.get('decision')})
-                except Exception:
-                    pass
+                except Exception as quiet_exc:
+                    _note_quiet("retain.main", quiet_exc)
                 json.dump(decision,sys.stdout,ensure_ascii=False);sys.stdout.flush()
                 return  # Do not retain a provisional answer as a completed turn.
             from lib.mechanism_fires import fire as _count, set_context as _context

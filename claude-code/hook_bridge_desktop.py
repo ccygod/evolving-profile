@@ -16,6 +16,13 @@ Usage: hook_bridge_desktop.py <session|recall|pretool|posttool|posttoolfail|prec
 import hashlib, json, os, re, subprocess, sys, tempfile, time
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+try:
+    from quiet import note as _note_quiet
+except ImportError:  # an installation from before quiet.py
+    def _note_quiet(*_args, **_kwargs):
+        return None
+
 HOME = Path.home()
 ADAPTERS = HOME / '.evolving-profile' / 'runtime' / 'host-adapter'
 BASE = HOME / '.evolving-profile' / 'claude-code'
@@ -58,8 +65,8 @@ def _read_marker(m):
         value = json.loads(m.read_text())
         if isinstance(value, dict):
             return {'sha': str(value.get('sha') or ''), 'at': value.get('at'), 'prompts': int(value.get('prompts') or 0)}
-    except Exception:
-        pass
+    except Exception as quiet_exc:
+        _note_quiet("hook_bridge_desktop._read_marker", quiet_exc, expected=(FileNotFoundError, ValueError))  # new session, or the old plain-text marker
     return {'sha': None, 'at': None, 'prompts': 0}
 
 
@@ -107,7 +114,8 @@ def dedupe_instruction(event, session_id, context):
             return f'<evolving_profile_memory_use_instruction {attrs} deduped="full text delivered at SessionStart of this session"/>'
         new = INSTR_RE.sub(stub, context)
         return new, len(context) - len(new)
-    except Exception:
+    except Exception as quiet_exc:
+        _note_quiet("hook_bridge_desktop.dedupe_instruction", quiet_exc)
         return context, 0
 
 
@@ -148,7 +156,8 @@ def _host_identity():
             try:
                 from lib import host_identity
                 return host_identity
-            except Exception:
+            except Exception as quiet_exc:
+                _note_quiet("hook_bridge_desktop._host_identity", quiet_exc)
                 return None
     return None
 
@@ -178,7 +187,8 @@ def model_from_desktop_session(session_id, root=None):
                 if path.stat().st_size > 2_000_000:
                     continue
                 record = json.loads(path.read_text(encoding='utf-8'))
-            except Exception:
+            except Exception as quiet_exc:
+                _note_quiet("hook_bridge_desktop.model_from_desktop_session", quiet_exc, expected=(FileNotFoundError,))
                 continue
             if not isinstance(record, dict) or str(record.get('cliSessionId') or '') != str(session_id):
                 continue
@@ -191,7 +201,8 @@ def model_from_desktop_session(session_id, root=None):
             best = hid.resolve_model_id('bridge', {'model': best}, {})
             best = '' if hid.is_unidentified(best) else best
         return best
-    except Exception:
+    except Exception as quiet_exc:
+        _note_quiet("hook_bridge_desktop.model_from_desktop_session", quiet_exc)
         return ''
 
 
@@ -238,7 +249,8 @@ def prompt_author(prompt):
         if is_relayed_agent_message(prompt):
             return 'relayed' if skip_relayed_agent_messages() else 'user'
         return 'user' if not str(prompt or '').strip() or extract_user_request(str(prompt)).strip() else 'host_event'
-    except Exception:
+    except Exception as quiet_exc:
+        _note_quiet("hook_bridge_desktop.prompt_author", quiet_exc)
         return 'user'
 
 
@@ -427,7 +439,7 @@ def normalize_transcript(source, session_id):
     for raw in lines:
         try:
             entry = json.loads(raw)
-        except Exception:
+        except ValueError:
             continue
         if not isinstance(entry, dict):
             continue
@@ -524,7 +536,8 @@ def main():
         incoming = json.load(sys.stdin)
         if not isinstance(incoming, dict):
             incoming = {}
-    except Exception:
+    except Exception as quiet_exc:
+        _note_quiet("hook_bridge_desktop.main", quiet_exc)
         incoming = {}
     session_id = str(incoming.get('session_id') or 'unknown')
     payload = dict(incoming)
@@ -583,7 +596,8 @@ def main():
             hso = obj.get('hookSpecificOutput') or {}
             context = hso.get('additionalContext') or obj.get('additionalContext') or ''
             decision_seen = bool(hso.get('permissionDecision') or obj.get('decision'))
-        except Exception:
+        except Exception as quiet_exc:
+            _note_quiet("hook_bridge_desktop.main", quiet_exc, expected=(ValueError,))
             context = out if may_inject else ''  # plain stdout is accepted as context by Claude hooks
     saved = 0
     if may_inject and context:

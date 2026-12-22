@@ -32,6 +32,7 @@ from datetime import datetime, timezone
 from pathlib import PureWindowsPath
 
 from . import host_block_strip as _host_block_strip
+from .quiet_failures import note as _note_quiet
 
 # Maximum length for tool output content in JSON format.
 _MAX_TOOL_OUTPUT_CHARS = 2000
@@ -79,7 +80,8 @@ def delivered_from_messages(messages) -> "_host_block_strip.Delivered":
             if isinstance(body, list):
                 body = "\n".join(str(b.get("text", "")) for b in body if isinstance(b, dict) and b.get("type") in (None, "text", "input_text"))
             record.observe_leading(str(body or ""))
-        except Exception:
+        except Exception as quiet_exc:
+            _note_quiet("content.delivered_from_messages", quiet_exc)
             continue
     return record
 
@@ -412,8 +414,8 @@ def is_synthetic_codex_user_message(content: str) -> bool:
         try:
             from memory_turn_check import is_recorded_completion_prompt
             if is_recorded_completion_prompt(stripped):return True
-        except Exception:
-            pass  # Unknown origin is not silently discarded.
+        except Exception as quiet_exc:
+            _note_quiet("content.is_synthetic_codex_user_message", quiet_exc)  # Unknown origin is not silently discarded.
     remainder = strip_codex_agents_md(stripped)
     # Only host text (ambient blocks) may follow; anything the user wrote after the block keeps the turn.
     return remainder != stripped and not strip_ambient_context(remainder).strip()

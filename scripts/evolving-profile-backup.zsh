@@ -71,6 +71,7 @@ if ! mkdir "$lock_dir" 2>/dev/null; then
 fi
 print -r -- $$ > "$lock_dir/pid"
 key_file=""
+skipped_parts=()  # steps that failed without failing the backup; they go into its receipt
 cleanup() {
   [[ -z "$key_file" ]] || rm -f "$key_file"
   for scratch in "${db_partial:-}" "${capture_partial:-}" "${capture_compressed:-}" "${capture_restore:-}" "${capture_check:-}" "${config_archive:-}" "${restored:-}"; do
@@ -83,9 +84,10 @@ backup_receipt() {
   local code=$?
   if (( ! DRY_RUN && ! SKIPPED )); then
     local state="completed" reason="backup_ok" detail="本地备份完成"
+    if (( ${#skipped_parts} )); then reason="backup_ok_with_skips"; detail="本地备份完成，但跳过了：${(j:、:)skipped_parts}"; fi
     if (( code != 0 )); then state="failed"; reason="backup_exit_$code"; detail="备份流程退出码 $code，详情请核对备份任务日志"; fi
-    jq -cn --arg at "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" --arg status "$state" --arg code "$reason" --arg detail "$detail" \
-      '{at:$at,status:$status,code:$code,detail:$detail}' >> "$STATE_ROOT/logs/backup-run-receipts.jsonl" 2>/dev/null || true
+    jq -cn --arg at "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" --arg status "$state" --arg code "$reason" --arg detail "$detail" --arg skipped "${(j:,:)skipped_parts}" \
+      '{at:$at,status:$status,code:$code,detail:$detail} + (if $skipped == "" then {} else {skipped:($skipped|split(","))} end)' >> "$STATE_ROOT/logs/backup-run-receipts.jsonl" 2>/dev/null || true
   fi
   cleanup
 }
@@ -148,7 +150,7 @@ capture_encrypted="$target/evolving-profile-capture-${timestamp}.sqlite.gz.enc"
 core_stage=""
 if (( INCLUDE_CONFIG )); then
   # Knowledge repos -> git bundles under knowledge-plane/bundles (collected by the sidecar step); never fails the backup.
-  "$PY" "$STATE_ROOT/bin/backup-kb-bundles.py" --state-root "$STATE_ROOT" >/dev/null 2>&1 || print -u2 "kb bundles skipped"
+  "$PY" "$STATE_ROOT/bin/backup-kb-bundles.py" --state-root "$STATE_ROOT" >/dev/null || { print -u2 "kb bundles skipped"; skipped_parts+=(kb_bundles); }
   # Queue/cursor state must precede the PostgreSQL snapshot. Later capture
   # delivery markers are reconciled against this baseline during restore.
   core_stage=$(mktemp -d "$target/.data-core-${timestamp}.XXXXXX")
@@ -235,7 +237,7 @@ kit_encrypted="$target/evolving-profile-config-${timestamp}.rebuild-kit.enc"
 if [[ -r "$STATE_ROOT/bin/ep-rebuild-kit.py" ]]; then
   if ! "$PY" "$STATE_ROOT/bin/ep-rebuild-kit.py" --output - \
       | openssl enc -aes-256-cbc -salt -pbkdf2 -iter 600000 -md sha256 -out "$kit_encrypted" -pass "file:$key_file"; then
-    rm -f "$kit_encrypted"; print -u2 "rebuild kit skipped"
+    rm -f "$kit_encrypted"; print -u2 "rebuild kit skipped"; skipped_parts+=(rebuild_kit)
   fi
 fi
 backup_outputs=()
@@ -259,7 +261,7 @@ if (( AUTO_CLEANUP )); then
   if [[ "$SIDECAR_FORMAT" == "cas" ]]; then
     # Drop chunks no retained set references. Refuses (deletes nothing) if any retained set cannot be read.
     "$PY" "$STATE_ROOT/bin/ep_cas.py" gc \
-      --cas-root "$BACKUP_ROOT/cas" --key-file "$key_file" --sets-dir "$target" >> "$STATE_ROOT/logs/backup-cas-gc.jsonl" || print -u2 "cas gc skipped (nothing deleted)"
+      --cas-root "$BACKUP_ROOT/cas" --key-file "$key_file" --sets-dir "$target" >> "$STATE_ROOT/logs/backup-cas-gc.jsonl" || { print -u2 "cas gc skipped (nothing deleted)"; skipped_parts+=(cas_gc); }
   fi
 fi
 if [[ -r "$SETTINGS_PATH" ]] && [[ "$(jq -r '.cloud.enabled // false' "$SETTINGS_PATH")" == "true" ]]; then
@@ -271,6 +273,7 @@ if [[ -r "$SETTINGS_PATH" ]] && [[ "$(jq -r '.cloud.enabled // false' "$SETTINGS
     mv "$cloud_tmp" "$cloud_receipt"
   else
     rm -f "$cloud_tmp"
+    skipped_parts+=(cloud_copy)
     jq -n --arg at "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" '{status:"preparation_failed",at:$at,cloud_readback:"pending"}' > "$cloud_receipt"
   fi
 fi

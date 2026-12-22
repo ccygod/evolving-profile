@@ -27,6 +27,7 @@ import hashlib
 import json
 import os
 import re
+import sys
 import urllib.error
 import urllib.request
 import uuid
@@ -240,7 +241,8 @@ def _get_status(api_base: str, bank: str, operation_id: str, timeout: int = 10) 
     try:
         with urllib.request.urlopen(url, timeout=timeout) as r:
             status = json.loads(r.read() or b"{}").get("status")
-    except Exception:
+    except Exception as exc:
+        print(f"status of {operation_id} unknown: {type(exc).__name__}: {str(exc)[:120]}", file=sys.stderr)
         return None
     return status if status in ("pending", "processing", "completed", "failed", "cancelled", "not_found") else None
 
@@ -250,7 +252,8 @@ def _retry(api_base: str, bank: str, operation_id: str, timeout: int = 10) -> bo
     try:
         with urllib.request.urlopen(urllib.request.Request(url, data=b"", method="POST"), timeout=timeout):
             return True
-    except Exception:
+    except Exception as exc:
+        print(f"retry of {operation_id} refused: {type(exc).__name__}: {str(exc)[:120]}", file=sys.stderr)
         return False
 
 

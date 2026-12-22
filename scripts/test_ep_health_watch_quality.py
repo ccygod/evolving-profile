@@ -70,3 +70,20 @@ def test_knowledge_base_slide_stale_run_and_unfixed_defects(tmp_path):
     out = hw.check_knowledge_base(tmp_path, NOW)
     assert ids(out) == ["knowledge_base:golden_fell", "knowledge_base:golden_stale", "knowledge_base:tool_defects", "knowledge_base:review_stopped"]
     assert "n-1" in out["alerts"][2]["message"] and "n-2" not in out["alerts"][2]["message"]
+
+
+def test_a_step_that_keeps_failing_quietly_is_reported(tmp_path):
+    log = tmp_path / "quiet-failures.jsonl"
+
+    def row(hours, where, **more):
+        at = dt.datetime.fromtimestamp(NOW - hours * HOUR, dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        return json.dumps({"at": at, "where": where, "error": "KeyError", "raised_at": "x.py:7", **more}) + "\n"
+
+    assert ids(hw.check_quiet_failures(log, NOW)) == []  # nothing recorded yet
+    log.write_text("".join([row(30, "recall.main")] * 9 + [row(5, "recall.main")] * 4 + [row(4, "probe", synthetic="hook_probe")] * 9))
+    out = hw.check_quiet_failures(log, NOW)
+    assert ids(out) == [] and out["details"]["places"]["recall.main"]["count"] == 4
+    with log.open("a") as handle:
+        handle.write(row(1, "recall.main"))
+    out = hw.check_quiet_failures(log, NOW)
+    assert ids(out) == ["quiet_failures:recall.main"] and "KeyError at x.py:7" in out["alerts"][0]["message"]

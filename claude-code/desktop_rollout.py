@@ -20,9 +20,16 @@ once the file has been quiet for SETTLE seconds. Nothing is lost: the Claude tra
 Kill switch: create ~/.evolving-profile/claude-code/desktop-rollout.off  (no file is written while it exists).
 Never raises into the hook; returns a small status dict for the diagnostic log.
 """
-import json, os, re, time, uuid
+import json, os, re, sys, time, uuid
 from datetime import datetime, timezone
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+try:
+    from quiet import note as _note_quiet
+except ImportError:  # an installation from before quiet.py
+    def _note_quiet(*_args, **_kwargs):
+        return None
 
 BASE = Path.home() / '.evolving-profile' / 'claude-code'
 ROOT = BASE / 'rollouts'
@@ -83,7 +90,8 @@ def _load_shared_strip():
                 spec.loader.exec_module(module)
                 if callable(getattr(module, 'strip_host_blocks', None)) and hasattr(module, 'Delivered'):
                     return module
-            except Exception:
+            except Exception as quiet_exc:
+                _note_quiet("desktop_rollout._load_shared_strip", quiet_exc)
                 continue
     return None
 
@@ -97,8 +105,8 @@ def _strip_leading_host_blocks(t):
         try:
             leading = _SHARED_STRIP._patterns(True, ())[0]
             return _SHARED_STRIP._strip_leading(str(t or ''), leading).strip()
-        except Exception:
-            pass
+        except Exception as quiet_exc:
+            _note_quiet("desktop_rollout._strip_leading_host_blocks", quiet_exc)
     return str(t or '').strip()
 
 
@@ -107,8 +115,8 @@ def _strip_host_blocks_anywhere(t, delivered=None, stats=None):
     if _SHARED_STRIP is not None:
         try:
             return _SHARED_STRIP.strip_host_blocks(t, delivered=delivered, stats=stats)
-        except Exception:
-            pass
+        except Exception as quiet_exc:
+            _note_quiet("desktop_rollout._strip_host_blocks_anywhere", quiet_exc)
     return str(t or '').strip()
 
 
@@ -117,7 +125,8 @@ def _has_unclosed_leading_block(t):
         return False
     try:
         return bool(_SHARED_STRIP.has_unclosed_leading_block(t))
-    except Exception:
+    except Exception as quiet_exc:
+        _note_quiet("desktop_rollout._has_unclosed_leading_block", quiet_exc)
         return False
 
 
@@ -137,7 +146,8 @@ def _build_delivered(entries):
                 continue
             if text:
                 delivered.observe_leading(text)
-        except Exception:
+        except Exception as quiet_exc:
+            _note_quiet("desktop_rollout._build_delivered", quiet_exc)
             continue
     return delivered
 
@@ -175,7 +185,7 @@ def _iso(ts, fallback):
             return datetime.fromtimestamp(ts / (1000 if ts > 1e12 else 1), tz=timezone.utc).strftime('%Y-%m-%dT%H:%M:%S.%f')[:-3] + 'Z'
         if isinstance(ts, str) and ts:
             return datetime.fromisoformat(ts.replace('Z', '+00:00')).astimezone(timezone.utc).strftime('%Y-%m-%dT%H:%M:%S.%f')[:-3] + 'Z'
-    except Exception:
+    except (ValueError, TypeError, OverflowError, OSError):
         pass
     return fallback
 
@@ -256,7 +266,7 @@ def read_messages(transcript_path):
         for raw in handle:
             try:
                 e = _slim(json.loads(raw))
-            except Exception:
+            except ValueError:
                 continue
             if e is not None:
                 entries.append(e)
@@ -439,7 +449,8 @@ def _write_lineage(session_id, transcript_path, cwd, host, source_revision):
         lineage = write_lineage(BASE, value)
         write_pending_capture(BASE, value)
         return str(lineage)
-    except Exception:
+    except Exception as quiet_exc:
+        _note_quiet("desktop_rollout._write_lineage", quiet_exc)
         return None
 
 
@@ -533,5 +544,6 @@ def flush_pending(max_n=5):
             if done >= max_n:
                 break
         return done
-    except Exception:
+    except Exception as quiet_exc:
+        _note_quiet("desktop_rollout.flush_pending", quiet_exc)
         return 0

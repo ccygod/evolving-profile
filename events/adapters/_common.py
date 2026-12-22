@@ -117,7 +117,8 @@ def clean_user_text(text, host, stats, tags=(), prefixes=()):
         part = {}
         try:
             stripped = module.strip_host_blocks(text, delivered=None, stats=part).strip()
-        except Exception:  # noqa: BLE001
+        except Exception:  # noqa: BLE001  the text is kept as it is; the count shows that nothing was stripped
+            count(stats["ignored"], "%s/WARN_strip_failed" % host)
             stripped = text
         for key, value in part.items():
             if value:

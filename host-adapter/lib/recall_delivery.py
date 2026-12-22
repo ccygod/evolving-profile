@@ -17,6 +17,7 @@ import copy
 import os
 import re
 from typing import Any, Iterable
+from .quiet_failures import note as _note_quiet
 
 try:
     from . import pack_dedupe
@@ -86,7 +87,8 @@ def delivery_config(manifest: dict | None = None) -> dict:
         try:
             from .recall_relevance import policy_manifest
             manifest = policy_manifest()
-        except Exception:  # noqa: BLE001 — 配置坏了不能拖垮读路径
+        except Exception as quiet_exc:  # noqa: BLE001 — 配置坏了不能拖垮读路径
+            _note_quiet("recall_delivery.delivery_config", quiet_exc)
             manifest = {}
     raw = (manifest or {}).get("delivery") or {}
     mode = raw.get("mode") if raw.get("mode") in MODES else "legacy"
@@ -113,7 +115,8 @@ def current_model_id(hook_input: dict | None = None, entry: str = "mcp") -> str 
     try:
         from .host_identity import resolve_model_id
         return resolve_model_id(entry, hook_input)
-    except Exception:  # noqa: BLE001
+    except Exception as quiet_exc:  # noqa: BLE001
+        _note_quiet("recall_delivery.current_model_id", quiet_exc)
         return None
 
 
@@ -137,7 +140,8 @@ def tier_delivery(model_id: str | None = None, *, env=None, hook_input: dict | N
         body = mt.delivery_for_tier(verdict["tier"], cfg)
         return {"tier": verdict["tier"], "layer": verdict.get("layer"), "basis": verdict.get("basis"),
                 "decided_at": verdict.get("decided_at"), "model_id": str(model_id or ""), "normalized": normalized, **body}
-    except Exception:  # noqa: BLE001 — 分档失败退回全局配置（等于中档）
+    except Exception as quiet_exc:  # noqa: BLE001 — 分档失败退回全局配置（等于中档）
+        _note_quiet("recall_delivery.tier_delivery", quiet_exc)
         return None
 
 
@@ -388,8 +392,8 @@ def _fire(mechanism_id, changed=None, **kw):
     try:
         from lib.mechanism_fires import fire
         fire(mechanism_id, changed, **kw)
-    except Exception:  # noqa: BLE001
-        pass
+    except Exception as quiet_exc:  # noqa: BLE001
+        _note_quiet("recall_delivery._fire", quiet_exc)
 
 
 def key_sentence_excerpt(text: str, query: str, limit: int, *, lead: bool = True) -> tuple[str, bool]:
@@ -547,7 +551,8 @@ def utility_lookup(env=None):
         from lib.utility_config import load_config, resolve_path
         cfg = load_config()
         path = resolve_path(cfg, "credits_db")
-    except Exception:  # noqa: BLE001
+    except Exception as quiet_exc:  # noqa: BLE001
+        _note_quiet("recall_delivery.utility_lookup", quiet_exc)
         return None
     if not path.exists():
         return None
@@ -556,7 +561,8 @@ def utility_lookup(env=None):
         try:
             from lib.utility_credits import UtilityLookup
             _UTILITY_LOOKUP[key] = UtilityLookup(path, cfg)
-        except Exception:  # noqa: BLE001
+        except Exception as quiet_exc:  # noqa: BLE001
+            _note_quiet("recall_delivery.utility_lookup", quiet_exc)
             return None
     return _UTILITY_LOOKUP[key]
 
@@ -570,14 +576,16 @@ def annotate_utility(rows: list, *, host: str | None = None, env=None, lookup=No
     try:
         from lib.utility_config import family_of_host
         family = family_of_host(lookup.cfg, host) if host else None
-    except Exception:  # noqa: BLE001
+    except Exception as quiet_exc:  # noqa: BLE001
+        _note_quiet("recall_delivery.annotate_utility", quiet_exc)
         family = None
     for row in rows:
         if not isinstance(row, dict) or not row.get("id"):
             continue
         try:
             hint = lookup.annotation(str(row["id"]), family) or (lookup.annotation(str(row["id"])) if family else None)
-        except Exception:  # noqa: BLE001
+        except Exception as quiet_exc:  # noqa: BLE001
+            _note_quiet("recall_delivery.annotate_utility", quiet_exc)
             hint = None
         if hint:
             row["utility_hint"] = f"{hint['label_zh']}（n={hint['n']}，仅供参考）"

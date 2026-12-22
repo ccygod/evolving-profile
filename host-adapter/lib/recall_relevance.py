@@ -13,6 +13,7 @@ import re
 from pathlib import Path
 from typing import Any
 from urllib.parse import unquote
+from .quiet_failures import note as _note_quiet
 
 
 # host-adapter/lib -> host-adapter -> repository
@@ -107,8 +108,8 @@ def _fire(mechanism_id, changed=None, **kw):
     try:
         from lib.mechanism_fires import fire
         fire(mechanism_id, changed, **kw)
-    except Exception:  # noqa: BLE001
-        pass
+    except Exception as quiet_exc:  # noqa: BLE001
+        _note_quiet("recall_relevance._fire", quiet_exc)
 
 
 def adaptive_recall_hint(policy: dict[str, Any], arguments: dict[str, Any], *, provider_status: str = "ok") -> dict[str, Any]:
@@ -782,7 +783,8 @@ def _governance_module():
             _sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "guidance"))
             import preference_governance as pg
             return pg
-        except Exception:  # noqa: BLE001
+        except Exception as quiet_exc:  # noqa: BLE001
+            _note_quiet("recall_relevance._governance_module", quiet_exc)
             return None
 
 
@@ -801,13 +803,13 @@ def task_profile(prompt: str, *, context: str = "", task: dict[str, Any] | None 
         # 词表偏宽（“页面”“修复”这类词随处可见）：本轮领域要命中至少 TASK_DOMAIN_MIN_HITS 个不同关键词才算
         out["domains"] = {k for k, hits in pg.classify_domains(unit).items() if len(set(hits)) >= TASK_DOMAIN_MIN_HITS}
         out["media"] = set(pg.classify_media(unit))
-    except Exception:  # noqa: BLE001
-        pass
+    except Exception as quiet_exc:  # noqa: BLE001
+        _note_quiet("recall_relevance.task_profile", quiet_exc)
     for path in _as_list((task or {}).get("project_paths")) + _as_list((task or {}).get("cwd")):
         try:
             out["project_ids"].add(pg.project_key(path))
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as quiet_exc:  # noqa: BLE001
+            _note_quiet("recall_relevance.task_profile", quiet_exc)
     for key in _as_list((task or {}).get("project_ids")):
         out["project_ids"].add(str(key))
     return out
@@ -826,7 +828,8 @@ def governance_relevance(governance: dict[str, Any], prompt: str, *, context: st
     if pg is not None:
         try:
             visible = pg.visible_to_host(gov, host)
-        except Exception:  # noqa: BLE001
+        except Exception as quiet_exc:  # noqa: BLE001
+            _note_quiet("recall_relevance.governance_relevance", quiet_exc)
             visible = True
     if gov.get("kind") == "assistant_compensation" and not host:
         visible = False
