@@ -38,6 +38,9 @@ def leverage_signals(signals: list[dict], cfg: dict) -> list[dict]:
     return out
 
 
+MACHINE_PROMPT_TAGS = ("<agent-message", "<task-notification", "<teammate-message")
+
+
 def eligibility(turn: dict, cfg: dict) -> str | None:
     """返回不可重放的原因；可重放返回 None。"""
     if turn.get("prompt_origin") not in set(cfg["data"]["prompt_origins"]):
@@ -46,6 +49,12 @@ def eligibility(turn: dict, cfg: dict) -> str | None:
         return "nothing_injected"  # 没送达的记忆直接判零
     if not (turn.get("prompt_preview") or turn.get("prompt")):
         return "no_prompt_text"
+    injected = turn.get("injected")
+    if injected and not any(m.get("text") for m in injected):
+        return "no_memory_text"  # 送达的正文一条都没留下：两臂提示逐字相同，评出来必然是平，不能当证据入账
+    head = str(turn.get("prompt") or turn.get("prompt_preview") or "").lstrip()[:200]
+    if any(tag in head for tag in MACHINE_PROMPT_TAGS):
+        return "machine_prompt"  # 智能体之间的消息、后台任务通知被记成用户提问
     return None
 
 

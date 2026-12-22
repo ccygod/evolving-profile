@@ -434,6 +434,12 @@ def _arranged_entry(combined: str, binding: str, *, record: bool, end: str = "")
     if record:
         ledger.save()
         _observe("arranged", body, stats, fit)
+        if fit and fit.get("collapsed_ids"):
+            try:
+                from guidance_entry import withdraw_delivery
+                withdraw_delivery(str((CURRENT_HOOK_INPUT or {}).get("session_id") or ""), fit["collapsed_ids"])
+            except Exception:  # noqa: BLE001
+                pass
         if fit and (fit["steps"] or not fit["fits"]):
             _record_host_fit(fit)
     return (binding + "\n" if binding else "") + body + ("\n" + end if end else "")

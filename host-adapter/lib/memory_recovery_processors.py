@@ -295,6 +295,8 @@ class ProcessorAdapter:
             if item.get('completed'): continue
             status=self.request('GET',prefix+'/operations/'+urllib.parse.quote(opid,safe='')).get('status')
             if status=='completed': item['completed']=True; continue
+            # not_found: gone without a result. Neither running nor done: stop here where it can be seen.
+            if status=='not_found': raise ProcessorBlocked('waiting_provider','remote_retain_missing')
             if status in {'failed','cancelled'}:
                 if item.get('retried'): raise ProcessorBlocked('waiting_provider','remote_retain_failed')
                 self.request('POST',prefix+'/operations/'+urllib.parse.quote(opid,safe='')+'/retry'); item['retried']=True
@@ -307,6 +309,8 @@ class ProcessorAdapter:
             except Exception as error:
                 if 'HTTP 404 ' in str(error): remote={'status':'not_found'}
                 else: raise ProcessorBlocked('waiting_provider','provider_unavailable') from error
+            if remote.get('status') not in {'pending','processing','completed','failed','cancelled','not_found'}:
+                raise ProcessorBlocked('waiting_provider','provider_unavailable')
             if remote.get('status')!='not_found' and any(i in by_id and not by_id[i].get('operation_id') for i in batch['item_ids']):
                 if not self.e.queue.mark_submitted(batch['batch_id'],op,item_ids=batch['item_ids']): raise ProcessorBlocked('review_pending','retain_acknowledgement_conflict')
             if remote.get('status')=='completed':
@@ -364,7 +368,7 @@ class ProcessorAdapter:
                 if work.get('retried'): raise ProcessorBlocked('waiting_provider','remote_consolidation_failed')
                 self.request('POST',prefix+'/operations/'+work['operation_id']+'/retry'); work['retried']=True
                 return self.result(job,dims,'running',0,None)
-            if status!='completed': return self.result(job,dims,'running',0,None)
+            if status not in {'completed','not_found'}: return self.result(job,dims,'running',0,None)
             work.pop('operation_id'); work.pop('retried',None); work['rounds']=work.get('rounds',0)+1
         stats=self.request('GET',prefix+'/stats')
         pending,failed=stats.get('pending_consolidation'),stats.get('failed_consolidation')

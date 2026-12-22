@@ -113,6 +113,20 @@ class SessionDeliveryLedger:
             pass
 
 
+def withdraw_delivery(session_id: str, identities, root: Path | None = None) -> int:
+    """限长降级把正文换成摘要或编号的偏好，本轮没有把全文送达：撤掉送达记录，下一轮照常再送。
+    送达记录在限长之前就写了，不撤的话之后每轮只说“此前已送达且未变化”，模型却从没见过正文。"""
+    ids = {str(value) for value in identities or ()}
+    if not session_id or not ids:
+        return 0
+    ledger = SessionDeliveryLedger(Path(root or task_state_root()), session_id)
+    ledger.prompt_count = max(0, ledger.prompt_count - 1)  # 读入时加了一，这里不是新的一轮
+    hit = [key for key in ids if ledger.items.pop(key, None) is not None]
+    if hit:
+        ledger.save()
+    return len(hit)
+
+
 def reset_session_delivery(session_id: str, root: Path | None = None) -> None:
     """Forget what was delivered: the host dropped or rewrote the conversation."""
     try:

@@ -7,6 +7,7 @@ import json
 import math
 import os
 import re
+import shutil
 import time
 from bisect import bisect_left
 from contextlib import contextmanager
@@ -125,6 +126,8 @@ class RetentionQueue:
             data = json.loads(self.path.read_text(encoding="utf-8"))
         except FileNotFoundError:
             data = self._empty()
+        except ValueError:
+            data = self._read_previous()
         if not isinstance(data, dict):
             raise ValueError('retention_queue_object_required')
         data.setdefault("version", 1)
@@ -137,10 +140,39 @@ class RetentionQueue:
             data['recent_content_hashes'] = {}
         return data
 
+    @property
+    def _previous_path(self):
+        return self.path.with_suffix(self.path.suffix + ".prev")
+
+    def _set_aside(self):
+        return self.path.with_name(f"{self.path.name}.corrupt-{self.path.stat().st_mtime_ns}")
+
+    def _read_previous(self):
+        """The queue file is damaged: go on from the version before it, and keep the damaged one.
+
+        Every host's capture and the dispatcher read this one file, so without a fallback a single
+        torn write stops all of them. No usable previous version: raise, never start empty."""
+        data = json.loads(self._previous_path.read_text(encoding="utf-8")) if self._previous_path.exists() else None
+        if not isinstance(data, dict):
+            raise ValueError("retention_queue_unreadable")
+        aside = self._set_aside()
+        if not aside.exists():
+            shutil.copy2(self.path, aside)
+        return data
+
     def _write(self, data):
         temporary = self.path.with_suffix(self.path.suffix + ".tmp")
-        temporary.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        with temporary.open("w", encoding="utf-8") as handle:
+            handle.write(json.dumps(data, ensure_ascii=False, indent=2) + "\n")
+            handle.flush()
+            os.fsync(handle.fileno())
         os.chmod(temporary, 0o600)
+        if self.path.exists() and not self._set_aside().exists():
+            # A second name for the current version; the main name is never missing in between.
+            link = self._previous_path.with_suffix(".prev-tmp")
+            link.unlink(missing_ok=True)
+            os.link(self.path, link)
+            os.replace(link, self._previous_path)
         os.replace(temporary, self.path)
 
     @staticmethod
@@ -449,16 +481,39 @@ class RetentionQueue:
                 remaining = remaining[len(selected):]
         return batches
 
+    def _isolate_malformed(self, state) -> bool:
+        """Repair or hold rows the batcher cannot read, so one bad row never stops the others."""
+        changed = False
+        for item in state["items"]:
+            if item.get("retention_quarantine") or item.get("operation_id"):
+                continue
+            missing = [k for k in ("id", "bank_id", "project", "session_id", "content") if not isinstance(item.get(k), str)]
+            if missing:
+                item["retention_quarantine"] = {"reason": "malformed_item:" + ",".join(missing), "at": _utcnow().isoformat()}
+                item["retention_origin_hold"] = "malformed_item"
+                changed = True
+                continue
+            if not item.get("project_id"):
+                item["project_id"] = self._project_id(item["bank_id"], item["project"])
+                changed = True
+            try:
+                _as_utc(item.get("captured_at"))
+            except ValueError:
+                item["captured_at"] = _utcnow().isoformat().replace("+00:00", "Z")
+                changed = True
+        return changed
+
     def ready_batches(self, force_tail=False, min_age_seconds=0, config=None):
         if config is None:
             from .config import load_config
             config=load_config()
         from .retention_policy import retention_exclusion, transcript_messages, retention_turns, item_write_exclusion
         with self._locked():
-            state=self._read();changed=False
+            state=self._read()
             # Legacy items can span several turns. Keep their original bytes as
             # held audit, and derive only eligible turn items with stable lineage.
             derived = []
+            changed = self._isolate_malformed(state)
             for item in state['items']:
                 if item.get('operation_id') or item.get('write_policy') or item.get('retention_quarantine'):
                     continue

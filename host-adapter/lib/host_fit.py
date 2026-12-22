@@ -140,7 +140,7 @@ def fit_to_limit(text: str, limit: int | None, unit: str = CHARS) -> tuple[str, 
 #   2. 任务状态里过长的字段缩短（全文仍在任务状态文件里）；
 #   2b. 说明书整段换成短版（给了 brief 时；短版点名全文用什么工具读）；
 #   3. 低置信候选的预览缩短到 LOW_CONF_PREVIEW 字符，重激活与完整提问的复述同样缩短；
-#   4. 候选偏好从相关度最低的一组起降为只列编号（融合心智模型 → 稳定协作骨架 → 候选偏好，组内从后往前）；
+#   4. 先删每条偏好里不带信息的套话行；仍超限时从相关度最低的一组起降为编号加一行摘要，再放不下才只剩编号（融合心智模型 → 稳定协作骨架 → 候选偏好，组内从后往前）；
 #   5. 候选记忆条数从置信最低、排位最后的开始减；
 #   6. 兜底：仍超限时按块截断中段正文（保留起止标签）。
 # 首部绑定（ep_prompt_binding）与尾部路由护栏（evolving_profile_memory_route）任何一步都不删；
@@ -158,6 +158,7 @@ UNKNOWN_HOST_LIMIT = None
 LOW_CONF_PREVIEW = 120
 QUOTE_PREVIEW = 200
 MODEL_PREVIEW = 48
+PREF_PREVIEW = 60  # 降级时每条偏好留的正文开头；近一周按编号补读为 0 次，只剩编号等于没给
 TASK_STATE_VALUE = 160
 NOTE_TAG = 'ep_host_fit_note'
 NOTE_RESERVE = 160
@@ -172,6 +173,9 @@ _CAPS_PATH = _Path(__file__).resolve().parents[2] / 'config' / 'host-capabilitie
 _ITEM = re.compile(r'^- \[[^\n]*\n?(?:(?:  |\t)[^\n]*\n?)*', re.M)
 _PREF_ITEM = re.compile(r'^- (候选偏好|稳定协作骨架|融合心智模型) ([^：\n]+)：[^\n]*\n?(?:  [^\n]*\n?)*', re.M)
 _PREF_ORDER = ('融合心智模型', '稳定协作骨架', '候选偏好')
+# 每条偏好都附、不带信息的两行：六个字段全空的作用范围，和发布流程的默认行动影响
+_PREF_EMPTY_SCOPE = re.compile(r'(?m)^  作用范围：(\{[^\n]*\})\n?')
+_PREF_DEFAULT_EFFECT = re.compile(r'(?m)^  行动影响："在适用范围内作为多维度偏好参考，不扩张执行授权。"\n?')
 _LOW_MARKERS = ('未独立核验', '待判断', '低置信', 'confidence=low', '置信=低')
 _REACT = re.compile(r'(<live_task_context_reactivation>)([\s\S]*?)(</live_task_context_reactivation>)')
 _HANDOFF = re.compile(r'(<evolving_profile_task_handoff[^>]*>)([\s\S]*?)(</evolving_profile_task_handoff>)')
@@ -379,6 +383,7 @@ class _Fitter:
         self.note_reserve = NOTE_RESERVE_BYTES if unit == UTF8_BYTES else NOTE_RESERVE
         self.delivered, self.markers = set(delivered or ()), markers or {}
         self.collapsed, self.dropped, self.steps, self.markered = [], [], [], []
+        self.previews = []
 
     def size(self, text) -> int:
         return size(text, self.unit)
@@ -409,7 +414,27 @@ class _Fitter:
                 self.markered.append(name)
         return text
 
-    # 4：一次降一条，直到放得下
+    # 4a：先删每条都一样、不带信息的行（正文、条件、例外都不动）
+    def strip_preference_boilerplate(self, text):
+        def scope(m):
+            try:
+                value = json.loads(m.group(1).replace('&lt;', '<'))
+            except ValueError:
+                return m.group(0)
+            return m.group(0) if any(v for k, v in value.items() if k != 'user_id') else ''
+
+        def strip(block):
+            return _PREF_ITEM.sub(lambda m: _PREF_DEFAULT_EFFECT.sub('', _PREF_EMPTY_SCOPE.sub(scope, m.group(0))), block)
+        return _sub_block(text, 'evolving_profile_guidance_entry', strip)
+
+    # 4c：带摘要仍放不下，从先降的（价值低的）起去掉摘要；心智模型没有按编号读取的工具，摘要留着
+    def drop_previews(self):
+        for identity, preview in self.previews:
+            if not self.over(self.note_reserve):
+                return
+            self.text = self.text.replace(identity + preview, identity, 1)
+
+    # 4b：一次降一条，直到放得下
     def collapse_preferences(self):
         while self.over(self.note_reserve):
             spans = []
@@ -426,8 +451,12 @@ class _Fitter:
             if item.group(1) == '融合心智模型':
                 # 心智模型没有按编号读取的工具，只列编号等于给了读不到的线索：留一行摘要
                 identity += '（' + _cut(item.group(0).split('：', 1)[-1].split('\n', 1)[0], MODEL_PREVIEW) + '）'
+            else:
+                preview = '（' + _cut(item.group(0).split('：', 1)[-1].split('\n', 1)[0], PREF_PREVIEW) + '）'
+                self.previews.append((identity, preview))
+                identity += preview
             block = block[:item.start()] + block[item.end():]
-            line = '因宿主上限只列编号（read_preference_unit 按编号读）：'
+            line = '因宿主上限只留摘要（全文用 read_preference_unit 按编号读）：'
             if line in block:
                 block = re.sub(re.escape(line) + r'([^\n]*)', lambda m: line + m.group(1) + '；' + identity, block, count=1)
             else:
@@ -528,7 +557,7 @@ class _Fitter:
         if not n and 'hard_cap' not in self.steps:
             return
         detail = f'本轮有 {n} 条候选因宿主上限未展开' if n else '本轮部分候选正文因宿主上限被截短'
-        line = (f'<{NOTE_TAG}>{detail}（偏好只列编号 {len(self.collapsed)} 条、记忆省略 {len(self.dropped)} 条），'
+        line = (f'<{NOTE_TAG}>{detail}（偏好只留摘要或编号 {len(self.collapsed)} 条、记忆省略 {len(self.dropped)} 条），'
                 '可用工具读取：ep_find / user_recall 重新检索，read_preference_unit 按编号读偏好。</' + NOTE_TAG + '>')
         if self.size(line) > self.note_reserve:
             line = f'<{NOTE_TAG}>本轮有 {n} 条候选因宿主上限未展开，可用工具读取。</{NOTE_TAG}>'
@@ -565,7 +594,10 @@ def fit_injection(text: str, limit: int | None, *, delivered=(), markers: dict |
     if fitter.over():  # 到期意图（优先级低于交接卡、高于低置信候选）：先缩成一条一行，最后才整块去掉
         fitter.apply('due_intents_short', lambda t: _sub_block(t, DUE_TAG, _due_short))
     if fitter.over():
+        fitter.apply('preference_boilerplate', fitter.strip_preference_boilerplate)
+    if fitter.over():
         fitter.collapse_preferences()
+        fitter.drop_previews()
     if fitter.over():
         fitter.drop_candidates()
     if fitter.over():
@@ -575,6 +607,6 @@ def fit_injection(text: str, limit: int | None, *, delivered=(), markers: dict |
     report['steps'] = report['steps'] + fitter.steps
     after = size(fitter.text, unit)
     report.update(after=after, fits=after <= limit, degraded=True,
-                  collapsed_preferences=len(fitter.collapsed), dropped_candidates=len(fitter.dropped),
+                  collapsed_preferences=len(fitter.collapsed), collapsed_ids=list(fitter.collapsed), dropped_candidates=len(fitter.dropped),
                   markered=fitter.markered)
     return fitter.text, report

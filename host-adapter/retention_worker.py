@@ -27,8 +27,30 @@ from lib.retention_queue import RetentionQueue
 
 def atomic(path,value):
     path.parent.mkdir(parents=True,exist_ok=True)
-    temp=path.with_suffix('.tmp');temp.write_text(json.dumps(value,ensure_ascii=False,indent=2)+'\n')
+    temp=path.with_suffix('.tmp')
+    with temp.open('w',encoding='utf-8') as handle:
+        handle.write(json.dumps(value,ensure_ascii=False,indent=2)+'\n');handle.flush();os.fsync(handle.fileno())
     os.chmod(temp,0o600);os.replace(temp,path)
+
+
+def read_state(path):
+    """The worker's own state; a damaged file is set aside and costs counters, never the queue."""
+    try:value=json.loads(path.read_text(encoding='utf-8'))
+    except FileNotFoundError:return {}
+    except ValueError:
+        os.replace(path,path.with_suffix('.corrupt'));return {}
+    return value if isinstance(value,dict) else {}
+
+
+# Every status the API can answer with. Anything else (an empty body, a proxy page, a status added
+# later) says nothing about the operation: wait and ask again, never treat it as accepted.
+KNOWN_STATUSES=frozenset({'pending','processing','completed','failed','cancelled','not_found'})
+
+
+def known_status(remote):
+    status=remote.get('status') if isinstance(remote,dict) else None
+    if status not in KNOWN_STATUSES: raise ValueError('operation_status_unknown')
+    return status
 
 
 def _enqueue_failed_retain(bank_id, item, error, operation_id=None, source='unknown', state_root=None):
@@ -152,10 +174,12 @@ def run_once(config,root):
         budget = None
     q=RetentionQueue(config.get('retainQueuePath') or root/'codex/state/retention-queue.json',threshold_tokens=threshold_tokens)
     state_path=root/'retention/worker-state.json'
-    previous=json.loads(state_path.read_text()) if state_path.exists() else {}
+    previous=read_state(state_path)
     base={k:previous.get(k,0) for k in ('submitted_total','completed_total')}
     base['retry_counts']=previous.get('retry_counts',{})
     base['outage_retry_counts']=previous.get('outage_retry_counts',{})
+    # An unconfirmed submission survives every early return until it is settled below.
+    if previous.get('intent'): base['intent']=previous['intent']
     def finish(status,**extra):
         rows=q._read()['items']
         report={**base,'status':status,'at':datetime.now(timezone.utc).isoformat(),'queue_items':len(rows),
@@ -172,7 +196,7 @@ def run_once(config,root):
     for bank,op in sorted({(r['bank_id'],r['operation_id']) for r in rows if r.get('operation_id')}):
         try:
             remote=client.operation_status(bank,op,timeout=10)
-            statuses[op]=remote.get('status');errors[op]=remote.get('error_message')
+            statuses[op]=known_status(remote);errors[op]=remote.get('error_message')
         except RuntimeError as e:
             # A submitted UUID that vanished before its acknowledgement is the
             # lost-ack path below. Do not leave the queue permanently inflight.
@@ -185,6 +209,7 @@ def run_once(config,root):
             operation_rows=[r for r in rows if r.get('operation_id')==op]
             if any(item_write_exclusion(r) or retention_exclusion(r.get('project'),[r.get('session_id')],config) for r in operation_rows):
                 q.quarantine_operation(op, 'knowledge_write_policy_requires_scoped_recovery')
+                if intent_hint.get('operation_id')==op: base.pop('intent',None)
                 return finish('retry_policy_held',operation_id=op,bank_id=bank,
                               reason='knowledge_write_policy_requires_scoped_recovery')
             if provider_outage(errors.get(op)) and config.get('retainOutageAwareRetry',True):
@@ -203,6 +228,7 @@ def run_once(config,root):
                     f"retention_retry_exhausted:{statuses[op]}",
                 )
                 base['retry_counts'].pop(op,None);base['outage_retry_counts'].pop(op,None)
+                if intent_hint.get('operation_id')==op: base.pop('intent',None)
                 return finish('retry_quarantined',operation_id=op,bank_id=bank,quarantined_items=quarantined)
             try:
                 client._request('POST',f"/v1/default/banks/{urllib.parse.quote(bank,safe='')}/operations/{op}/retry",timeout=10)
@@ -226,16 +252,22 @@ def run_once(config,root):
     # caller-supplied UUID makes a resend idempotent on the actual API.
     intent=previous.get('intent')
     if intent:
+        # Rows this submission still owns. The rest were settled already: finished and removed, held,
+        # or bound to another operation. Nothing left to confirm means the intent is done.
+        owned=[r['id'] for r in q._read()['items'] if r['id'] in intent['item_ids']
+               and r.get('operation_id') in (None,intent['operation_id']) and not r.get('retention_quarantine')]
+        if not owned: base.pop('intent',None);intent=None
+    if intent:
         remote=None
         try:
-            remote=client.operation_status(intent['bank_id'],intent['operation_id'],timeout=10)
+            remote=client.operation_status(intent['bank_id'],intent['operation_id'],timeout=10);known_status(remote)
         except RuntimeError as e:
             if 'HTTP 404 ' not in str(e): return finish('status_unavailable',intent=intent,error=type(e).__name__,next_retry_at_epoch=time.time()+30)
         except Exception as e: return finish('status_unavailable',intent=intent,error=type(e).__name__,next_retry_at_epoch=time.time()+30)
         # 'not_found' means the submit never reached the API: fall through and resend the same intent.
         if remote is not None and remote.get('status')!='not_found':
-            if not q.mark_submitted(intent['batch_id'],intent['operation_id'],item_ids=intent['item_ids']): return finish('acknowledgement_conflict',intent=intent)
-            base['submitted_total']+=1
+            if not q.mark_submitted(intent['batch_id'],intent['operation_id'],item_ids=owned): return finish('acknowledgement_conflict',next_retry_at_epoch=time.time()+30)
+            base.pop('intent',None);base['submitted_total']+=1
             return finish('recovered_acknowledgement',operation_id=intent['operation_id'])
     if q.pending_operations() and not intent: return finish('processing',operations=q.pending_operations())
     batches=allowed_retention_batches(q.ready_batches(config=config),config)
@@ -249,10 +281,16 @@ def run_once(config,root):
     if intent:
         # Keep exactly the submitted item snapshot after concurrent captures.
         chosen=[r for r in q._read()['items'] if r['id'] in intent['item_ids']]
-        if len(chosen)!=len(intent['item_ids']): return finish('intent_conflict',intent=intent)
+        if len(chosen)!=len(intent['item_ids']) or len(owned)!=len(chosen):
+            # The snapshot can no longer be resent as it was and the API never got it: let the rows that
+            # are left form a new batch instead of holding every later one.
+            q.reconcile({intent['operation_id']:'not_found'});base.pop('intent',None)
+            return finish('intent_released',operation_id=intent['operation_id'],released_items=len(owned))
         chosen.sort(key=lambda r:intent['item_ids'].index(r['id']))
         if any(item_write_exclusion(r) or retention_exclusion(r.get('project'),[r.get('session_id')],config) for r in chosen):
-            return finish('intent_policy_held',intent=intent,reason='knowledge_write_prohibited')
+            # The rows stay held by their own write policy; the intent must not hold everyone else's.
+            q.reconcile({intent['operation_id']:'not_found'});base.pop('intent',None)
+            return finish('intent_policy_held',operation_id=intent['operation_id'],reason='knowledge_write_prohibited')
         batch={**intent,'content':batch_content(chosen),
                'project':chosen[0]['project'],'session_ids':sorted({r['session_id'] for r in chosen}),'estimated_tokens':sum(r.get('estimated_tokens',0) for r in chosen)}
     elif batches:
@@ -297,7 +335,7 @@ def run_once(config,root):
         accepted=response.get('operation_id')
         if not response.get('success') or not accepted: raise RuntimeError('async_acceptance_missing')
         if not q.mark_submitted(batch['batch_id'],accepted,item_ids=batch['item_ids']): return finish('acknowledgement_conflict',intent=intent)
-        base['submitted_total']+=1
+        base.pop('intent',None);base['submitted_total']+=1
         return finish('submitted',operation_id=accepted,document_id=item['document_id'],item_count=len(batch['item_ids']),eligible_batches=len(batches))
     except Exception as e:
         _enqueue_failed_retain(batch['bank_id'],item,e,operation_id=op,source='retention_worker',state_root=root)
@@ -314,7 +352,10 @@ def main():
         except BlockingIOError:print(json.dumps({'status':'already_running'}));return
         try:report=run_once(c,root)
         except Exception as e:
-            report={'status':'worker_error','error':type(e).__name__,'at':datetime.now(timezone.utc).isoformat()};atomic(root/'retention/worker-state.json',report)
+            state_path=root/'retention/worker-state.json'
+            # Keep the unconfirmed submission, the counters and the retry budgets across the failure.
+            report={**read_state(state_path),'status':'worker_error','error':type(e).__name__,'detail':str(e)[:200],'at':datetime.now(timezone.utc).isoformat()}
+            report.pop('next_retry_at_epoch',None);atomic(state_path,report)
         print(json.dumps(report,ensure_ascii=False),flush=True)
 
 if __name__=='__main__':main()
