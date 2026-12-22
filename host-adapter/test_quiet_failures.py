@@ -53,3 +53,18 @@ def test_it_never_raises_and_rolls_over(monkeypatch, tmp_path):
 
 def test_tests_do_not_write_to_the_real_record():
     assert qf.log_path() is None
+
+
+def test_the_counter_module_finds_its_neighbours_when_loaded_by_path():
+    # guidance/ and events/ load it this way; the model tier used to be lost there without a trace.
+    import importlib.util
+    from pathlib import Path
+
+    from lib import mechanism_fires as packaged
+
+    path = Path(__file__).parent / "lib" / "mechanism_fires.py"
+    spec = importlib.util.spec_from_file_location("mechanism_fires_by_path", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    context = {"model": "claude-opus-5-6"}
+    assert module._tier_of(context) and module._tier_of(context) == packaged._tier_of(context)

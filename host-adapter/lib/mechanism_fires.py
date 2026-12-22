@@ -21,6 +21,8 @@ import atexit
 import datetime as _dt
 import json
 import os
+import importlib
+import importlib.util
 import sys
 import threading
 import time
@@ -28,14 +30,20 @@ import types
 from pathlib import Path
 from typing import Any
 
-try:
-    from .quiet_failures import note as _note_quiet
-except ImportError:  # guidance/ and events/ load this file by path, outside the package
-    import importlib.util as _ilu
-    _spec = _ilu.spec_from_file_location("ep_quiet_failures", Path(__file__).with_name("quiet_failures.py"))
-    _quiet = _ilu.module_from_spec(_spec)
-    _spec.loader.exec_module(_quiet)
-    _note_quiet = _quiet.note
+
+
+def _sibling(name: str):
+    """A module beside this file. guidance/ and events/ load this file by path, outside the package, where
+    neither a relative nor a plain import finds its neighbours."""
+    if __package__:
+        return importlib.import_module("." + name, __package__)
+    spec = importlib.util.spec_from_file_location("ep_" + name, Path(__file__).with_name(name + ".py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+_note_quiet = _sibling("quiet_failures").note
 
 SWITCH_ENV = "EVOLVING_PROFILE_MECHANISM_FIRE_LOG"
 ROOT_ENV = "EVOLVING_PROFILE_MECHANISM_FIRE_ROOT"
@@ -112,12 +120,8 @@ def _tier_of(context: dict) -> str | None:
     if not context.get("model"):
         return None
     try:
-        try:
-            from . import model_tiers
-        except ImportError:
-            import model_tiers  # type: ignore
         model = context["model"]
-        return model_tiers.tier_for(model() if callable(model) else model)["tier"]
+        return _sibling("model_tiers").tier_for(model() if callable(model) else model)["tier"]
     except Exception as quiet_exc:  # noqa: BLE001
         _note_quiet("mechanism_fires._tier_of", quiet_exc)
         return None
