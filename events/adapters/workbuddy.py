@@ -63,7 +63,7 @@ _USER_QUERY_TAG_RE = re.compile(r"</?user_query>", re.I)
 # A test runner drives WorkBuddy with one fixed sentence per run: read the folder, do what its 任务.txt says.
 # Nobody typed it, and the answer is test output. Deliberately narrow: ordinary requests that name a folder
 # or a file must never match.
-_RUNNER_PROMPT_RE = re.compile(r"^请读取文件夹\s*[^\n]{1,400}里的\s*[\"“]?任务\.txt[\"”]?\s*[，,]\s*严格按里面的要求")
+_RUNNER_PROMPT_RE = re.compile(r"^请读取文件夹\s*[^\n]{1,400}里的\s*[\"“]?任务\.txt[\"”]?\s*[，,]\s*(?:严格)?按里面的要求")
 
 
 def is_runner_prompt(text):

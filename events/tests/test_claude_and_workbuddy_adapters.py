@@ -114,6 +114,11 @@ def test_workbuddy_runner_turns_are_automated_until_a_person_writes(tmp_path):
     assert [e["is_automated"] for e in workbuddy.parse(str(p), stats={})] == [True, True, False, False]
 
 
+def test_runner_prompt_wordings_seen_in_practice():
+    for tail in ("严格按里面的要求在这个文件夹里做完。", "按里面的要求回答，不联网。", "按里面的要求在这个文件夹里做完。"):
+        assert workbuddy.is_runner_prompt('请读取文件夹 /x/run/e0 里的"任务.txt"，' + tail)
+
+
 def test_ordinary_requests_about_folders_and_files_are_not_runner_prompts():
     for text in ("读这个文件夹里的《意见_原文.txt》，整理一份要点表", "请读取文件夹 /x 里的合同，严格按里面的要求核对",
                  "帮我看看 任务.txt 里写了什么", "请读取文件夹 /x 里的任务.txt，告诉我写得好不好"):
