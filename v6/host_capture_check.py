@@ -67,7 +67,7 @@ def _rollout_cwd(rollout: Path) -> str | None:
         with rollout.open("r", encoding="utf-8", errors="replace") as handle:
             first = json.loads(handle.readline() or "{}")
         return (first.get("payload") or {}).get("cwd")
-    except Exception:
+    except (OSError, ValueError, AttributeError):
         return None
 
 
@@ -77,7 +77,7 @@ def _captured_session_ids(queue_path: Path) -> set[str] | None:
         data = json.loads(queue_path.read_text(encoding="utf-8"))
     except FileNotFoundError:
         return set()
-    except Exception:
+    except (OSError, ValueError):
         return None
     ids = {key.rsplit("::", 1)[-1] for key in (data.get("sessions") or {})}
     ids |= {str(item.get("session_id")) for item in data.get("items") or [] if item.get("session_id")}
@@ -110,7 +110,7 @@ def save_records(state_root: Path, records: dict[str, dict[str, Any]]) -> None:
 def _codex_config(state_root: Path) -> dict[str, Any]:
     try:
         return json.loads((state_root / "codex.json").read_text(encoding="utf-8"))
-    except Exception:
+    except FileNotFoundError:  # a damaged file raises: without its exclusions every excluded session would look missed
         return {}
 
 

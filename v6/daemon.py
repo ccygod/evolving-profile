@@ -616,6 +616,9 @@ def build_production_jobs(data_root: str | Path, *, bank_id: str | None = None) 
         # step fails. Half-hourly keeps its receipts small.
         ScheduledJob("injection-probe", 1800.0, lambda: _run_cmd(
             [py, str(root / "bin" / "ep-injection-probe.py"), "--interval-seconds", "1800"], timeout=180), lane=MAINTENANCE),
+        # The health watch checks this daemon; this looks back, so that neither can stop unnoticed.
+        ScheduledJob("health-watch-alive", 1800.0, lambda: _run_cmd(
+            [py, "-m", "v6.health_watch_alive", "--state-root", str(root)], timeout=60), lane=MAINTENANCE),
         # Draws 5% of high-confidence recall candidates into the spot-check queue, so that what gets
         # reviewed is not only what was already accepted. Deterministic, append-only, no model.
         ScheduledJob("random-audit", 86400.0, lambda: _run_cmd(

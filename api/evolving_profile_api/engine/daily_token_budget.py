@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import time
 from contextvars import ContextVar
@@ -15,6 +16,8 @@ from .ep_time import tz as _ep_tz
 
 from .db_utils import acquire_with_retry
 from .memory_engine import fq_table
+
+logger = logging.getLogger(__name__)
 
 DEFAULT_WARN_TOKENS = 8_000_000
 DEFAULT_DOWNGRADE_TOKENS = 15_000_000
@@ -100,24 +103,29 @@ def _runtime_settings_path() -> Path:
     return Path.home() / ".evolving-profile/config/runtime-settings.json"
 
 
+# The limits read last, kept for the time the settings file cannot be read.
+_last_settings: dict[str, Any] = {}
+_DEFAULT_SETTINGS: dict[str, Any] = {
+    "enabled": True,
+    "warn_tokens": DEFAULT_WARN_TOKENS,
+    "downgrade_tokens": DEFAULT_DOWNGRADE_TOKENS,
+    "hard_cap_tokens": DEFAULT_HARD_CAP_TOKENS,
+    "downgrade_mode": "eco_same_model",
+    "bypass_date": "",
+}
+
+
 def load_daily_budget_settings(path: Path | None = None) -> tuple[dict[str, Any], float | None]:
     target = path or _runtime_settings_path()
     try:
         st = target.stat()
         mtime = st.st_mtime
         raw = json.loads(target.read_text(encoding="utf-8"))
-    except Exception:
-        return (
-            {
-                "enabled": True,
-                "warn_tokens": DEFAULT_WARN_TOKENS,
-                "downgrade_tokens": DEFAULT_DOWNGRADE_TOKENS,
-                "hard_cap_tokens": DEFAULT_HARD_CAP_TOKENS,
-                "downgrade_mode": "eco_same_model",
-                "bypass_date": "",
-            },
-            None,
-        )
+    except Exception as exc:
+        if not isinstance(exc, FileNotFoundError):  # a missing file means defaults; an unreadable one must not reset the limits
+            logger.error("daily token limits unreadable (%s: %s); keeping the last ones read", type(exc).__name__, exc)
+            return {**(_last_settings or _DEFAULT_SETTINGS), "unreadable": True}, None
+        return dict(_DEFAULT_SETTINGS), None
     cfg = raw.get("daily_token_budget") if isinstance(raw, dict) else None
     if not isinstance(cfg, dict):
         cfg = {}
@@ -127,17 +135,17 @@ def load_daily_budget_settings(path: Path | None = None) -> tuple[dict[str, Any]
     mode = str(cfg.get("downgrade_mode") or "eco_same_model").strip()
     if mode not in VALID_DOWNGRADE_MODES:
         mode = "eco_same_model"
-    return (
-        {
-            "enabled": bool(cfg.get("enabled", True)),
-            "warn_tokens": warn,
-            "downgrade_tokens": downgrade,
-            "hard_cap_tokens": hard_cap,
-            "downgrade_mode": mode,
-            "bypass_date": str(cfg.get("bypass_date") or "").strip(),
-        },
-        mtime,
-    )
+    settings = {
+        "enabled": bool(cfg.get("enabled", True)),
+        "warn_tokens": warn,
+        "downgrade_tokens": downgrade,
+        "hard_cap_tokens": hard_cap,
+        "downgrade_mode": mode,
+        "bypass_date": str(cfg.get("bypass_date") or "").strip(),
+    }
+    _last_settings.clear()
+    _last_settings.update(settings)
+    return settings, mtime
 
 
 def evaluate_budget_state(
@@ -214,6 +222,9 @@ async def get_daily_token_budget(backend: Any, *, force_refresh: bool = False) -
     today_tokens = 0
     today_calls = 0
     today_error_tokens = 0
+    # What could not be counted. Calls still go through (the guard must not stop work by itself), but the
+    # answer says so and scripts/ep-health-watch.py reports it.
+    incomplete = ["limits"] if settings.get("unreadable") else []
     if backend is not None:
         try:
             table = fq_table("llm_requests")
@@ -233,8 +244,10 @@ async def get_daily_token_budget(backend: Any, *, force_refresh: bool = False) -
                 today_tokens = int(row["total_tokens"] or 0)
                 today_error_tokens = int(row["error_tokens"] or 0)
         except Exception:
+            logger.warning("daily token budget: today's calls could not be counted", exc_info=True)
+            incomplete.append("model calls of the API")
             if _cache["result"] is not None:
-                return _cache["result"]
+                return {**_cache["result"], "incomplete": incomplete}
 
     # Scripts outside this process (guidance rebuilds and the like) report their own usage; they
     # share the same daily budget instead of running beside it unmetered.
@@ -246,7 +259,8 @@ async def get_daily_token_budget(backend: Any, *, force_refresh: bool = False) -
         today_calls += outside["calls"]
         today_error_tokens += outside["error_tokens"]
     except Exception:
-        pass
+        logger.warning("daily token budget: calls made outside the API could not be counted", exc_info=True)
+        incomplete.append("model calls made outside the API")
 
     result = evaluate_budget_state(
         today_tokens,
@@ -255,6 +269,8 @@ async def get_daily_token_budget(backend: Any, *, force_refresh: bool = False) -
         today_calls=today_calls,
         today_error_tokens=today_error_tokens,
     )
+    if incomplete:
+        result["incomplete"] = incomplete
     _cache["ts"] = now_mono
     _cache["mtime"] = mtime
     _cache["result"] = result
@@ -273,4 +289,5 @@ async def current_budget_state() -> dict[str, Any] | None:
     try:
         return await get_daily_token_budget(backend)
     except Exception:
+        logger.warning("daily token budget unknown; the call goes ahead", exc_info=True)
         return None

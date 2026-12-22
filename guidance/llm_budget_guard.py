@@ -72,6 +72,20 @@ class BudgetPaused(RuntimeError):
         self.caller = caller
 
 
+def _note_quiet(where: str, exc: BaseException) -> None:
+    """The shared record of survived failures (host-adapter/lib/quiet_failures.py), found by path like _platform_lock."""
+    try:
+        if "ep_quiet_failures" not in sys.modules:
+            path = Path(__file__).resolve().parents[1] / "host-adapter" / "lib" / "quiet_failures.py"
+            spec = importlib.util.spec_from_file_location("ep_quiet_failures", path)
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            sys.modules["ep_quiet_failures"] = module
+        sys.modules["ep_quiet_failures"].note(where, exc)
+    except Exception:  # ratchet: the recorder is missing or broken; the model call must still go through
+        return
+
+
 def budget_tier(*, force: bool = False, fetch=None) -> str | None:
     """Current effective tier ("ok", "warn", "downgrade", "hard_cap"), or None if unknown."""
     now = time.monotonic()
@@ -85,7 +99,8 @@ def budget_tier(*, force: bool = False, fetch=None) -> str | None:
             with urllib.request.urlopen(BUDGET_URL, timeout=3) as response:
                 body = json.loads(response.read())
         tier = str(body.get("effective_tier") or "") or None if body.get("enabled", True) else None
-    except Exception:
+    except Exception as exc:
+        _note_quiet("llm_budget_guard.budget_tier", exc)
         tier = None
     with _lock:
         _tier_cache.update(at=now, tier=tier)
@@ -165,7 +180,8 @@ def provider_chain(path: Path | None = None) -> list[dict]:
             if isinstance(entry, dict) and entry.get("model") and entry.get("base_url"):
                 chain.append({"slot": slot, "name": str(entry.get("name") or "").strip() or None,
                               "base_url": str(entry["base_url"]), "model": str(entry["model"])})
-    except Exception:
+    except Exception as exc:
+        _note_quiet("llm_budget_guard.provider_chain", exc)
         chain = []
     with _lock:
         _providers_cache.update(path=str(target), mtime=mtime, chain=chain)
@@ -200,7 +216,7 @@ def _request_identity(request) -> tuple[str, str]:
             value = json.loads(body)
             if isinstance(value, dict):
                 model = str(value.get("model") or "")
-        except Exception:
+        except ValueError:
             pass
     return url, model
 
@@ -251,8 +267,8 @@ def record_usage(scope: str, model: str | None, usage: dict | None, *, status: s
                 os.write(fd, line.encode("utf-8"))
             finally:
                 os.close(fd)
-    except OSError:
-        pass
+    except OSError as exc:
+        _note_quiet("llm_budget_guard.record_usage", exc)  # this call is missing from today's total
 
 
 def _trim(path: Path) -> None:
@@ -284,7 +300,7 @@ def _rewrite(path: Path) -> None:
             try:
                 if datetime.fromisoformat(json.loads(raw)["at"]).timestamp() >= cutoff:
                     kept.append(raw)
-            except Exception:
+            except (ValueError, KeyError, TypeError):
                 continue
         tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
         try:
@@ -329,8 +345,8 @@ class _MeteredResponse:
             try:
                 body = json.loads(data)
                 usage, model = body.get("usage"), body.get("model")
-            except Exception:
-                pass
+            except (ValueError, TypeError, AttributeError):
+                pass  # not a JSON object: the size is estimated
             record_usage(self._scope, model, usage, path=self._path, priority=self._priority,
                          prompt_chars=self._prompt_chars, completion_chars=len(data) if isinstance(data, (bytes, str)) else 0,
                          request_url=self._identity[0], requested_model=self._identity[1])

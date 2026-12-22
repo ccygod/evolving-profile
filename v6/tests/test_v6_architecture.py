@@ -203,7 +203,7 @@ def test_load_router_from_data_root_and_production_jobs(tmp_path):
         "retention-worker", "context-worker", "antigravity-rollout", "ledger-rollout", "error-fix-backfill", "guidance-worker",
         "topic-catalog", "topic-semantics", "context-links", "events-sync", "incremental-sync", "entity-graph",
         "entity-state", "artifact-index", "ontology-hygiene", "sqlite-hygiene", "pg-analyze", "ledger-bank-bridge",
-        "events-retention", "memory-tiering", "transcript-fidelity", "host-capture-check", "outcome-signals", "injection-probe", "random-audit", "preference-promote",
+        "events-retention", "memory-tiering", "transcript-fidelity", "host-capture-check", "outcome-signals", "injection-probe", "health-watch-alive", "random-audit", "preference-promote",
         "utility-nightly", "mechanism-review",
         "sample-gates", "judge-checkup", "process-journal-compact", "scenario-hub-audit", "process-memory-audit", "injection-delivery",
     }

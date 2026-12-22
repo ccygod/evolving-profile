@@ -226,3 +226,22 @@ def test_answer_without_model_name_falls_back_to_the_requested_model(tmp_path):
 def test_unreadable_settings_leave_the_row_usable(tmp_path, monkeypatch):
     monkeypatch.setattr(guard, "STATE_ROOT", tmp_path / "nowhere")
     assert guard.identify_member("https://x.example.test/v1", "m")["role"] == "other"
+
+
+def test_unknown_budget_and_lost_usage_are_noted_but_never_stop_the_call(monkeypatch, tmp_path):
+    seen = []
+    monkeypatch.setattr(guard, "_note_quiet", lambda where, exc: seen.append(where))
+
+    def down():
+        raise OSError("refused")
+    assert guard.budget_tier(force=True, fetch=down) is None
+    blocked = tmp_path / "file"
+    blocked.write_text("")
+    guard.record_usage("s", "m", {"total_tokens": 1}, path=blocked / "u.jsonl")
+    assert seen == ["llm_budget_guard.budget_tier", "llm_budget_guard.record_usage"]
+
+
+def test_note_quiet_survives_a_missing_recorder(monkeypatch, tmp_path):
+    monkeypatch.delitem(sys.modules, "ep_quiet_failures", raising=False)
+    monkeypatch.setattr(guard, "__file__", str(tmp_path / "a" / "b" / "guard.py"))
+    guard._note_quiet("x", ValueError("y"))

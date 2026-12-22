@@ -42,5 +42,7 @@ def fire(mechanism_id: str, changed: bool | None = None, *, host: str | None = N
         module = _load()
         if module:
             module.fire(mechanism_id, changed, host=host)
-    except Exception:  # noqa: BLE001
-        pass
+    except Exception as exc:  # noqa: BLE001
+        note = getattr(_MODULE, "_note_quiet", None)
+        if note:
+            note("mechanism_fire_bridge.fire", exc)

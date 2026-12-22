@@ -18,6 +18,8 @@ Checks (each yields ok/warn/critical plus details):
                    config/retention-registry.json, plus 7-day growth from control-plane/storage-history.jsonl
                    (growth is shown in the console only, it never triggers a notification)
   recall_yield     hook recalls that found candidates and returned none of them, share over 24 h; optional lanes that failed
+  token_budget     the daily token guard answers and counts everything (it lets calls through when it cannot)
+  health_watch     what this script itself could not read during the run
   quiet_failures   steps of recall, injection and capture that failed and were skipped, 5+ times in 24 h at one place
   database_writes  temporary files and WAL written per day (a query that spills or a table rewritten on every recall)
   knowledge_base   golden questions that lost first place or were not re-run, reported tool defects nobody fixed,
@@ -41,6 +43,7 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import hashlib
+import http.client
 import json
 import os
 import re
@@ -51,11 +54,13 @@ import sys
 import tempfile
 import time
 import urllib.parse
+import urllib.request
 from pathlib import Path
 
 HOME = Path.home()
 EP = HOME / ".evolving-profile"
 AUDIT = EP / "audit"
+TOKEN_BUDGET_URL = "http://127.0.0.1:12088/v1/default/daily-token-budget"
 OUT = EP / "control-plane" / "health-alerts.json"
 LOG = EP / "logs" / "health-watch.log"
 ENV_FILE = EP / "profiles" / "evolving-profile-api.env"
@@ -88,7 +93,7 @@ def parse_ts(value):
     try:
         t = dt.datetime.fromisoformat(str(value).replace("Z", "+00:00"))
         return t if t.tzinfo else t.replace(tzinfo=dt.timezone.utc)
-    except Exception:
+    except (ValueError, OverflowError):
         return None
 
 
@@ -373,7 +378,7 @@ def check_transcript_fidelity():
     alerts = []
     try:
         age_h = (dt.datetime.now(dt.timezone.utc) - dt.datetime.fromisoformat(data["checked_at"])).total_seconds() / 3600
-    except Exception:
+    except (KeyError, TypeError, ValueError):
         age_h = None
     if age_h is None or age_h > 14:      # scheduled every 6 h
         alerts.append(alert("fidelity:stale", "warn", f"transcript fidelity audit last ran {age_h and round(age_h, 1)} h ago"))
@@ -457,7 +462,7 @@ def _important_free_bytes(path):
         p = subprocess.run([swift, "-e", script, str(path)], capture_output=True, text=True, timeout=30)
         value = int(p.stdout.strip().splitlines()[-1])
         return value if value > 0 else None
-    except Exception:
+    except (OSError, subprocess.SubprocessError, ValueError, IndexError):
         return None
 
 
@@ -495,7 +500,7 @@ def check_storage_budget(env):
                 row = json.loads(line)
                 if now - row["ts"] <= keep_days * 86400:
                     history.append(row)
-            except Exception:
+            except (ValueError, KeyError, TypeError):
                 continue
     except FileNotFoundError:
         pass
@@ -581,7 +586,7 @@ def check_console_assets(base=None, opener=None):
     for path in assets[:60]:
         try:
             code, _ = status(base + path)
-        except Exception:
+        except (OSError, ValueError, http.client.HTTPException):
             code = None
         if code != 200:
             missing.append(path)
@@ -607,7 +612,8 @@ def _referenced_paths(plist_dir, home):
     for plist in sorted(plist_dir.glob("com.evolving-profile.*.plist")):
         try:
             data = plistlib.loads(plist.read_bytes())
-        except Exception:
+        except Exception as exc:
+            blind(f"service definition {plist.name}", exc)
             continue
         refs = [str(a) for a in data.get("ProgramArguments", [])] + [str(data.get("WorkingDirectory") or "")]
         refs += [str(v) for v in (data.get("EnvironmentVariables") or {}).values()]
@@ -633,7 +639,10 @@ def _knowledge_paths(home):
         cfg = json.loads((home / ".evolving-profile" / "knowledge-plane" / "config.json").read_text(encoding="utf-8"))
         return {str(Path(m["path"]).expanduser()): {"knowledge-plane"}
                 for m in cfg.get("mounts", []) if isinstance(m, dict) and m.get("path")}
-    except Exception:
+    except FileNotFoundError:
+        return {}
+    except Exception as exc:
+        blind("knowledge-base folders to protect", exc)
         return {}
 
 
@@ -645,7 +654,8 @@ def _ep7_paths(home):
     try:
         sys.path.insert(0, str(Path(__file__).resolve().parent))
         import ep7_state_paths
-    except Exception:
+    except Exception as exc:
+        blind("EP state files to protect", exc)
         return {}
     base = Path(home) / ".evolving-profile"
     return {str(base / rel): {"ep7-state"} for rel in ep7_state_paths.PROTECTED}
@@ -668,8 +678,8 @@ def check_protected_paths(plist_dir=None, manifest=None, home=None):
         referenced.setdefault(path, set()).update(owners)
     try:
         known = json.loads(manifest.read_text(encoding="utf-8")).get("paths", {})
-    except Exception:
-        known = {}
+    except FileNotFoundError:
+        known = {}  # first run. A damaged list raises: writing a new one would forget every path that is already gone
     now = time.strftime("%Y-%m-%dT%H:%M:%S%z")
     paths, missing = {}, []
     for path, owners in sorted(referenced.items()):
@@ -1147,6 +1157,35 @@ def check_host_capture(env, previous, home=None, report=None, latest=None, now=N
 
 
 # ---------------------------------------------------------------- orchestration
+BLIND = []
+
+
+def blind(what, exc, *, expected=()) -> None:
+    """Something this script needs could not be read and it went on with less. Reported at the end of the same run."""
+    if not isinstance(exc, expected):
+        BLIND.append((what, f"{type(exc).__name__}: {str(exc)[:120]}"))
+
+
+def check_self():
+    seen = dict(BLIND)
+    return result("warn" if seen else "ok", [alert(f"health_watch:blind:{what}", "warn", f"the health check could not read the {what} "
+                  f"and checked less than usual ({why})") for what, why in sorted(seen.items())])
+
+
+def check_token_budget(fetch=None):
+    """The daily token guard lets calls through when it cannot count, so its blindness has to show up here."""
+    try:
+        body = fetch() if fetch else json.loads(urllib.request.urlopen(TOKEN_BUDGET_URL, timeout=15).read())
+    except (OSError, ValueError) as exc:
+        return result("warn", [alert("token_budget:unreadable", "warn", f"the daily token guard does not answer ({type(exc).__name__}), "
+                                     "so nothing limits background model calls")])
+    alerts = []
+    if body.get("incomplete"):
+        alerts.append(alert("token_budget:incomplete", "warn", f"today's token count is missing: {', '.join(map(str, body['incomplete']))}; "
+                            "the daily limit may be passed unnoticed"))
+    return result(worst(alerts), alerts, today_tokens=body.get("today_tokens"), tier=body.get("effective_tier"))
+
+
 def run_check(name, fn, *args):
     try:
         return fn(*args)
@@ -1173,7 +1212,8 @@ def rebuild_kit_missing():
     try:
         root = json.loads((EP / "config" / "backup-settings.json").read_text())["local"]["root"]
         root = Path(str(root).replace("$HOME", str(HOME))).expanduser()
-    except Exception:
+    except Exception as exc:
+        blind("backup folder setting", exc, expected=(FileNotFoundError, KeyError))
         root = EP / "backups" / "managed"
     done = max(root.glob("*/evolving-profile-complete-*"), key=lambda p: p.stat().st_mtime, default=None)
     if done is None or not builder.exists() or done.stat().st_mtime < builder.stat().st_mtime:
@@ -1224,7 +1264,8 @@ def check_backup():
     try:
         interval_days = float(json.loads((EP / "config" / "backup-settings.json").read_text())
                               .get("schedule", {}).get("interval_days") or 1)
-    except Exception:
+    except Exception as exc:
+        blind("backup interval setting", exc, expected=(FileNotFoundError,))
         interval_days = 1.0
     last = rows[-1]
     ok = [r for r in rows if r.get("status") == "completed"]
@@ -1336,8 +1377,8 @@ def main() -> int:
     previous = {}
     try:
         previous = json.loads(OUT.read_text())
-    except Exception:
-        pass
+    except Exception as exc:
+        blind("result of the previous run", exc, expected=(FileNotFoundError,))
 
     checks = {"mcp_tools": run_check("mcp_tools", check_mcp_tools)}
     env = None
@@ -1372,6 +1413,9 @@ def main() -> int:
     checks["recall_yield"] = run_check("recall_yield", check_recall_yield)
     checks["quiet_failures"] = run_check("quiet_failures", check_quiet_failures)
     checks["knowledge_base"] = run_check("knowledge_base", check_knowledge_base)
+
+    checks["token_budget"] = run_check("token_budget", check_token_budget)
+    checks["health_watch"] = run_check("health_watch", check_self)  # last: it reports what the others could not read
 
     alerts = [a for c in checks.values() for a in c["alerts"]]
     status = worst(alerts)

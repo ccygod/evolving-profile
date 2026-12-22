@@ -141,8 +141,8 @@ def run(root: Path, *, today: dt.date | None = None, send=notify, write: bool = 
                 try:
                     send(title, message)
                     sent.append(title)
-                except Exception:  # 通知失败不影响记账
-                    pass
+                except Exception as exc:  # 通知失败不影响记账
+                    print(f"通知没有发出：{type(exc).__name__}: {str(exc)[:120]}", file=sys.stderr)
     if write:
         rows = merge_history(history, sg.history_row(result), today)
         _write_atomic(history_path, "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows))
@@ -183,8 +183,8 @@ def checkup_step(root: Path, *, send=notify, write: bool = True, notify_enabled:
                     send(*message)
                     if sent is not None:
                         sent.append(message[0])
-                except Exception:  # 通知失败不影响记账
-                    pass
+                except Exception as exc:  # 通知失败不影响记账
+                    print(f"通知没有发出：{type(exc).__name__}: {str(exc)[:120]}", file=sys.stderr)
         return {k: report.get(k) for k in ("queued", "merged", "dropped", "expired", "calibration", "considered", "would_queue") if k in report}
     except Exception as exc:  # noqa: BLE001
         return {"error": f"{type(exc).__name__}: {str(exc)[:200]}"}
