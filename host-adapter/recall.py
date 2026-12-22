@@ -3628,15 +3628,28 @@ def main():
         # The local resolver is deliberately a labelled fallback.  It keeps
         # the Hook useful when the provider is unavailable, but never masks a
         # failed Qwen resolution as a native model contract.
-        agent_full_prompt = str(contextual_intent.get("full_prompt") or prompt).strip()
+        # A short follow-up ("备份后删除") names no object: take it from the question it answers.
+        anchor = {}
+        try:
+            from lib import followup_anchor
+            if followup_anchor.enabled() and not is_shadow_replay():
+                anchor = followup_anchor.build_anchor(
+                    prompt, messages or followup_anchor.antigravity_tail(transcript_path))
+        except Exception as error:  # noqa: BLE001 - a search hint must never break the turn
+            debug_log(config, f"Follow-up anchor skipped: {type(error).__name__}")
+        full_prompt_resolution["followup_anchor"] = sorted((anchor.get("parts") or {}))
+        agent_full_prompt = (
+            followup_anchor.anchored_query(prompt, anchor) if anchor
+            else str(contextual_intent.get("full_prompt") or prompt)
+        ).strip()
         if agent_full_prompt:
-            resolved_full_prompt_source = "deterministic_context_hint_only"
+            resolved_full_prompt_source = "transcript_followup_anchor" if anchor else "deterministic_context_hint_only"
             if len(agent_full_prompt.encode("utf-8")) <= 48000:
                 client.request_headers["X-Memory-Full-Prompt"] = urllib.parse.quote(agent_full_prompt, safe="")
             else:
                 client.request_headers.pop("X-Memory-Full-Prompt", None)
             client.request_headers["X-Memory-Full-Prompt-Source"] = resolved_full_prompt_source
-        full_prompt_resolution["fallback"] = "deterministic_context_hint_only"
+        full_prompt_resolution["fallback"] = resolved_full_prompt_source
     # The Controller needs the interpretation, not a raw transcript. Keep the
     # transport receipt deliberately small so an HTTP header can never become a
     # second context channel or exceed local proxy limits.

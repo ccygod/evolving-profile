@@ -303,7 +303,9 @@ def search(bank,query,api,root=None,facets=None,budget='high',max_tokens=4096,pa
             if as_of:body['as_of']=as_of
             # 主动检索（user_recall / user_research / ep_find 都走本函数）选入 API 的低置信查询改写；钩子侧不走这里，不带该字段。
             # EP_RECALL_ALLOW_QUERY_REWRITE=0 关掉（评测成对对比用）；API 全局开关没开时该字段无效果。
-            if os.environ.get('EP_RECALL_ALLOW_QUERY_REWRITE','1')!='0':
+            # 多个分面本身就是调用方写好的改写，再逐个调模型改写只会让总耗时翻几倍；EP_RECALL_FACET_QUERY_REWRITE=1 恢复旧行为。
+            facet_rewrite=len(queries)==1 or os.environ.get('EP_RECALL_FACET_QUERY_REWRITE','0')=='1'
+            if facet_rewrite and os.environ.get('EP_RECALL_ALLOW_QUERY_REWRITE','1')!='0':
                 body['allow_query_rewrite']=True;body['time_budget_seconds']=REWRITE_TIME_BUDGET_SECONDS
             response=api('/v1/default/banks/'+urllib.parse.quote(bank,safe='')+'/memories/recall',body,timeout=40)
             rows=response.get('results')

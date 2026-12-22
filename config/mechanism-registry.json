@@ -4991,6 +4991,111 @@
         "effect_of_flipping": "设成很小的正数时每轮注入都会带 ep_recall_status 超时告知",
         "note": "看门狗只在作为钩子脚本运行时启动，测试和回放直接调用 main 时不启动"
       }
+    },
+    {
+      "id": "followup_anchor",
+      "name": "短句接上文",
+      "category": "读路径",
+      "locations": [
+        {
+          "file": "host-adapter/lib/followup_anchor.py",
+          "symbol": "build_anchor"
+        }
+      ],
+      "does": "24 字以内的短句检索时，把助手上一问、所选选项或最近一条实质请求拼在后面，只影响检索词",
+      "compensates": "短句本身不含对象，按字面检索不到相关记忆",
+      "kind": "model_workaround",
+      "class": "crutch",
+      "class_basis": "rule:model_workaround",
+      "judgement": "限制",
+      "switch": {
+        "type": "env",
+        "key": "EP_FOLLOWUP_ANCHOR",
+        "off": "0"
+      },
+      "default_on_tiers": [
+        "strong",
+        "medium",
+        "weak"
+      ],
+      "tier_note": "与模型无关：缺的是检索词里的对象",
+      "origin": "2026-12-22 底层检查",
+      "last_verified": "2026-12-22",
+      "verified_basis": "离线标注样本",
+      "fire_point": {
+        "wired": false,
+        "why": "回执 full_prompt_resolution.followup_anchor 已逐轮记录"
+      }
+    },
+    {
+      "id": "admission_filler_anchor",
+      "name": "口头语不算主题",
+      "category": "读路径",
+      "locations": [
+        {
+          "file": "host-adapter/lib/relevance.py",
+          "symbol": "topic_bearing"
+        }
+      ],
+      "does": "去掉标点、口头语和虚字后不足两个实字的相同片段，不再当作准入锚点",
+      "compensates": "连续四字相同会把“，对吧？”之类当成同一主题，放进无关记忆",
+      "kind": "model_workaround",
+      "class": "crutch",
+      "class_basis": "rule:model_workaround",
+      "judgement": "限制",
+      "switch": {
+        "type": "env",
+        "key": "EP_ADMISSION_FILLER_ANCHORS",
+        "off": "1"
+      },
+      "default_on_tiers": [
+        "strong",
+        "medium",
+        "weak"
+      ],
+      "tier_note": "与模型无关：字面匹配的精度问题",
+      "origin": "2026-12-22 底层检查",
+      "last_verified": "2026-12-22",
+      "verified_basis": "离线标注样本",
+      "fire_point": {
+        "wired": false,
+        "why": "在字面匹配内层，逐次记录开销大于价值"
+      }
+    },
+    {
+      "id": "facet_no_rewrite",
+      "name": "多分面不再逐个改写",
+      "category": "读路径",
+      "locations": [
+        {
+          "file": "host-adapter/evidence_workspace.py",
+          "symbol": "facet_rewrite"
+        }
+      ],
+      "does": "调用方已给出多个分面时，不再为每个分面各调一次模型改写查询",
+      "compensates": "低置信查询改写在多分面检索里把耗时放大数倍",
+      "kind": "model_workaround",
+      "class": "crutch",
+      "class_basis": "rule:model_workaround",
+      "judgement": "限制",
+      "switch": {
+        "type": "env",
+        "key": "EP_RECALL_FACET_QUERY_REWRITE",
+        "off": "1"
+      },
+      "default_on_tiers": [
+        "strong",
+        "medium",
+        "weak"
+      ],
+      "tier_note": "与模型无关：耗时问题",
+      "origin": "2026-12-22 底层检查",
+      "last_verified": "2026-12-22",
+      "verified_basis": "离线标注样本",
+      "fire_point": {
+        "wired": false,
+        "why": "恒定生效，请求体里有没有 allow_query_rewrite 即可看出"
+      }
     }
   ],
   "fire_point_note": "fire_point：这个 crutch 有没有触发记录点（mechanism_fires）。wired=true 时 file 是记录点所在文件；false 时 why 写明原因，汇总里显示“没有触发记录点”而不是“从未触发”。",

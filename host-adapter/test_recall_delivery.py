@@ -171,6 +171,16 @@ def test_active_search_opts_in_to_query_rewrite_and_env_turns_it_off(tmp_path, m
     assert "allow_query_rewrite" not in bodies[0] and "time_budget_seconds" not in bodies[0]
 
 
+def test_caller_written_facets_are_not_rewritten_again(tmp_path, monkeypatch):
+    monkeypatch.delenv("EP_RECALL_ALLOW_QUERY_REWRITE", raising=False)
+    monkeypatch.delenv("EP_RECALL_FACET_QUERY_REWRITE", raising=False)
+    _, bodies = _run(tmp_path, delivery_mode="annotate", facets=["氧气配额", "火星基地"])
+    assert len(bodies) >= 2 and not any("allow_query_rewrite" in body for body in bodies)
+    monkeypatch.setenv("EP_RECALL_FACET_QUERY_REWRITE", "1")
+    _, bodies = _run(tmp_path, delivery_mode="annotate", facets=["氧气配额", "火星基地"])
+    assert sum(body.get("allow_query_rewrite") is True for body in bodies) == 2
+
+
 def test_hook_client_recall_body_never_carries_rewrite_fields():
     import inspect
 

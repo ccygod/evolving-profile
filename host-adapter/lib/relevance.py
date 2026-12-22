@@ -8,6 +8,7 @@ authority metadata.  It deliberately has no fixed item-count limit.
 from __future__ import annotations
 
 import hashlib
+import os
 import re
 import threading
 from difflib import SequenceMatcher
@@ -1618,6 +1619,30 @@ def source_class(item: dict[str, Any]) -> str:
     return "structured_memory"
 
 
+# 连续四字相同不等于同一个主题：“，对吧？”“你现在就开”“然后这个”谁的话里都有。
+# 去掉标点、口头语和虚字后剩不下两个实字的片段，不算主题锚点（EP_ADMISSION_FILLER_ANCHORS=1 恢复旧行为）。
+_FILLER_PHRASES = tuple(sorted(
+    "现在 就是 然后 这个 那个 哪些 什么 怎么 可以 是不是 对吧 对不对 意思 一下 还有 有没有 没有 你看 看看 觉得 其实 应该 "
+    "或者 以及 因为 所以 如果 的话 这些 那些 我们 你们 他们 自己 直接 已经 需要 能不能 帮我 给我 告诉 继续 开始 一个 比如 "
+    "包括 所有 全部 问题 这样 那样 这里 那里 时候 之前 之后 目前 进行 出来 起来".split(), key=len, reverse=True))
+_FILLER_CHARS = frozenset(
+    "的了吗呢啊吧嘛呀哦我你他她它们在是就都也还很要会能把被让给跟和与及或这那有没不对去来做说看想用开上下里中个条些只再又才先后得着过到从为之其所以而但")
+_TRANSPORT_ANCHOR = re.compile(r"pasted_content|https?:|/users/|\.evolving-profile")
+
+
+def topic_bearing(value: str) -> bool:
+    if os.environ.get("EP_ADMISSION_FILLER_ANCHORS", "0") == "1" or re.fullmatch(r"[a-z0-9_.-]+", value):
+        return True
+    if _TRANSPORT_ANCHOR.search(value):
+        return False
+    for piece in re.split(r"[^\w]+", value):
+        for phrase in _FILLER_PHRASES:
+            piece = piece.replace(phrase, "")
+        if sum(char not in _FILLER_CHARS for char in piece) >= 2:
+            return True
+    return False
+
+
 def _independent_hits(query: str, text: str) -> tuple[list[str], list[str]]:
     q = compact(intent_text(query))
     t = compact(text)
@@ -1678,6 +1703,8 @@ def _independent_hits(query: str, text: str) -> tuple[list[str], list[str]]:
         ):
             continue
         if any(weak in value and len(value) <= len(weak) + 1 for weak in WEAK_TERMS):
+            continue
+        if not topic_bearing(value):
             continue
         candidates.append(value[:24])
 
