@@ -509,6 +509,10 @@ def _bounds(since, until):
     return p(since, datetime(2000, 1, 1, tzinfo=TZ)), p(until, datetime(2100, 1, 1, tzinfo=TZ))
 
 
+# 评测与探针会话在一次性目录里跑，账本没有标成自动会话；写纪要只会花额度、混进历史检索（与 summarize_pending 一致）
+REAL_WORK_SQL = "coalesce(w.project_path,'') !~ '(^|/)ep-recall-(eval|grade)-|probe-workspace' "
+
+
 def dry_run_candidates(level, since, until, key, now):
     """Read-only: what would be generated, with input-size estimates. Never calls the model."""
     t0, t1 = _bounds(since, until)
@@ -521,6 +525,7 @@ def dry_run_candidates(level, since, until, key, now):
                 "least(coalesce(length(w.final_answer),0), %s) + %s) FROM ep_events.work_ledger w "
                 "LEFT JOIN ep_events.sessions ss ON ss.host = w.host AND ss.session_id = w.session_id "
                 "WHERE NOT w.is_automated AND w.started_at >= %s AND w.started_at < %s "
+                "AND " + REAL_WORK_SQL +
                 "AND (%s::text IS NULL OR w.host || ':' || w.session_id = %s OR w.session_id LIKE %s || '%%') "
                 "GROUP BY w.host, w.session_id "
                 "HAVING max(coalesce(ss.last_at, w.ended_at, w.started_at)) < %s ORDER BY min(w.started_at)",
@@ -530,7 +535,7 @@ def dry_run_candidates(level, since, until, key, now):
         cur.execute(
             "SELECT (w.started_at AT TIME ZONE 'Asia/Shanghai')::date, count(*), count(DISTINCT (w.host, w.session_id)), "
             "min(w.project_key) FROM ep_events.work_ledger w WHERE NOT w.is_automated AND w.started_at >= %s "
-            "AND w.started_at < %s GROUP BY 1 ORDER BY 1", (t0, t1))
+            "AND w.started_at < %s AND " + REAL_WORK_SQL + "GROUP BY 1 ORDER BY 1", (t0, t1))
         days = cur.fetchall()
         if level == "day":
             return [{"key": str(d), "turns": n, "chars": None} for d, n, _s, _p in days if not key or key == str(d)]
@@ -543,6 +548,7 @@ def dry_run_candidates(level, since, until, key, now):
             return [{"key": k, "turns": n, "chars": None} for k, n in weeks.items() if not key or key == k]
         cur.execute(
             "SELECT w.project_key, count(*) FROM ep_events.work_ledger w WHERE NOT w.is_automated AND coalesce(w.project_key,'') <> '' "
+            "AND " + REAL_WORK_SQL +
             "AND w.started_at >= %s AND w.started_at < %s AND (%s::text IS NULL OR w.project_key = %s) "
             "GROUP BY 1 ORDER BY 1", (t0, t1, key, key))
         return [{"key": k, "turns": n, "chars": None} for k, n in cur.fetchall()]

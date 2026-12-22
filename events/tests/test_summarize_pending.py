@@ -285,3 +285,20 @@ def test_hourly_summaries_extract_intents_only_when_enabled(monkeypatch):
     monkeypatch.setenv("EP_FORWARD_INTENTS", "1")
     monkeypatch.delenv("EP_FORWARD_INTENTS_STORE", raising=False)
     assert callable(sm.intent_hook())
+
+
+def test_every_candidate_query_leaves_out_eval_and_probe_workspaces(monkeypatch):
+    seen = []
+
+    class Cur:
+        def execute(self, sql, _args): seen.append(sql)
+        def fetchall(self): return []
+
+    class Conn:
+        def cursor(self): return Cur()
+        def rollback(self): pass
+        def close(self): pass
+    monkeypatch.setattr(sm, "_open_readonly", lambda: Conn())
+    for level in ("session", "day", "week", "project"):
+        assert sm.dry_run_candidates(level, "2026-12-10", None, None, NOW) == []
+    assert seen and all(sm.REAL_WORK_SQL in sql for sql in seen)
