@@ -292,11 +292,13 @@ def render_arm_prompt(task: dict, arm: dict) -> str:
 
 
 def expand_single_drops(task: dict, outcome: dict, cfg: dict) -> list[dict]:
-    """整体对照有差异（带了才对 / 带了反而错）才逐条单删；按送达分数取前 max_single_drops 条（有原文的）。"""
+    """整体对照有差异（带了才对 / 带了反而错）才逐条单删，取前 max_single_drops 条（有原文的）。
+
+    先挑窗口内反复送达的，再看送达分数：只送达一次的记忆永远攒不到标注门槛的样本数，测了也用不上。"""
     if outcome.get("outcome") not in ("mem_helps", "mem_hurts"):
         return []
     mems = [m for m in task["memories"] if m.get("text")]
-    mems.sort(key=lambda m: -(m.get("score") or 0))
+    mems.sort(key=lambda m: (-(m.get("deliveries") or 0), -(m.get("score") or 0)))
     limit = int(cfg["replay"]["max_single_drops"])
     if len(mems) <= 1:
         return []  # 只有一条时整体对照就是它自己

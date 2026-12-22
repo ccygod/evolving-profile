@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import datetime as _dt
 import json
+from collections import Counter
 from pathlib import Path
 
 from . import utility_judge as J
@@ -25,6 +26,10 @@ def plan(cfg: dict, turns: dict, signals_by_check: dict, *, replayed: set | None
     select = S.select_turns_split if split else S.select_turns
     sel = select(turns, signals_by_check, cfg, already_replayed=replayed, max_turns=max_turns)
     tasks = [S.build_task(turns[s["check_id"]], s, cfg) for s in sel["selected"]]
+    if split:  # 旧选样的任务包逐字节不变
+        delivered = Counter(m for t in turns.values() for m in set(t.get("injected_ids") or []))
+        for m in (m for task in tasks for m in task["memories"]):
+            m["deliveries"] = delivered[m["id"]]
     est = S.estimate_tokens(tasks, cfg, judge_scale=scale)
     cap = int(max_tokens if max_tokens is not None else cfg["replay"]["nightly_max_tokens"])
     kept, cap_info = S.apply_token_cap(tasks, est, cap)

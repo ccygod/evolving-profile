@@ -147,3 +147,11 @@ def test_cumulative_fraction_does_not_replay_the_whole_pool_nightly():
     done = {f"c{i:03d}" for i in range(17)}  # 已经重放了 17%
     out = S.select_turns(turns, {}, CFG, already_replayed=done)
     assert out["selected"] == []  # 达到累计比例，今晚不再选
+
+
+def test_single_drops_prefer_memories_that_keep_being_delivered():
+    """每晚只测得起几条：挑反复送达的，样本才会落在同一条记忆上。"""
+    task = S.build_task(mk_turn(1), {"kind": "dialog", "stratum": "control", "reason": []}, CFG)
+    last = min(task["memories"], key=lambda m: m.get("score") or 0)
+    last["deliveries"] = 9
+    assert S.expand_single_drops(task, {"outcome": "mem_helps"}, CFG)[0]["memory_id"] == last["id"]
