@@ -1020,6 +1020,35 @@ def append_jsonl(path: Path, value: dict[str, Any]) -> None:
         pass
 
 
+_AUDIT_SHARED_ITEMS = ("rejected_items", "deferred_items")
+
+
+def compact_audit_event(event: dict[str, Any]) -> dict[str, Any]:
+    """Store the rejected/deferred lists once; both views held equal copies (35% of the ledger)."""
+    relevance = event.get("relevance_admission")
+    stage = (event.get("pipeline_stages") or {}).get("controller_admission")
+    if not isinstance(relevance, dict) or not isinstance(stage, dict):
+        return event
+    shared = [name for name in _AUDIT_SHARED_ITEMS if relevance.get(name) and relevance[name] == stage.get(name)]
+    if not shared:
+        return event
+    slim = {key: value for key, value in relevance.items() if key not in shared}
+    slim["items_in_controller_admission"] = shared
+    return {**event, "relevance_admission": slim}
+
+
+def expand_audit_event(event: dict[str, Any]) -> dict[str, Any]:
+    """Undo compact_audit_event, so every reader keeps seeing the full event."""
+    relevance = event.get("relevance_admission")
+    if not isinstance(relevance, dict) or "items_in_controller_admission" not in relevance:
+        return event
+    stage = (event.get("pipeline_stages") or {}).get("controller_admission") or {}
+    full = {key: value for key, value in relevance.items() if key != "items_in_controller_admission"}
+    for name in relevance["items_in_controller_admission"]:
+        full[name] = list(stage.get(name) or [])
+    return {**event, "relevance_admission": full}
+
+
 def recent_jsonl(path: Path, limit: int = 40, max_bytes: int = 1_048_576) -> list[dict[str, Any]]:
     """Read a bounded tail of a JSONL audit without scanning the full history."""
     if not path.exists() or limit <= 0:
@@ -1040,7 +1069,7 @@ def recent_jsonl(path: Path, limit: int = 40, max_bytes: int = 1_048_576) -> lis
         except (UnicodeDecodeError, ValueError):
             continue
         if value.get("event") in {"recall", "recall_failed"}:
-            rows.append(value)
+            rows.append(expand_audit_event(value))
         if len(rows) >= limit:
             break
     return rows
@@ -7104,7 +7133,7 @@ class MemoryQueryController:
 
     def _append_audit_event(self, event: dict[str, Any]) -> None:
         """Append the immutable audit, then refresh its bounded status view."""
-        append_jsonl(self.audit_path, event)
+        append_jsonl(self.audit_path, compact_audit_event(event))
         if str(event.get("event") or "") in {"recall", "recall_failed"}:
             # A few narrow unit tests construct a bare controller via
             # ``__new__``. Keep their temporary audit isolated while retaining

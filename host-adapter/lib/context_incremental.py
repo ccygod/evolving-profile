@@ -1300,7 +1300,7 @@ class ContextIncremental:
         except Exception:
             pass   # diagnostics must never change the job's outcome
 
-    def pause(self, job, made, *, now=None):
+    def pause(self, job, made, *, now=None, due=None):
         """Give the lane back after a slice of stored progress, refunding this claim's attempt."""
         now = time.time() if now is None else now
         with self.db() as db:
@@ -1312,7 +1312,7 @@ class ContextIncremental:
             refund = 0 if current['source_check_pending'] else 1
             db.execute("UPDATE jobs SET status='pending',due=?,lease_until=0,token=NULL,attempts=max(0,attempts-?) "
                        "WHERE session_id=? AND revision=? AND token=?",
-                       (now, refund, job['session_id'], job['revision'], job['token']))
+                       (now if due is None else due, refund, job['session_id'], job['revision'], job['token']))
         self.progress()
         return 'paused'
 
@@ -1580,7 +1580,7 @@ class ContextIncremental:
                 published['review_scope']='semantic_source_coverage_with_explicit_host_context_exclusions; '+str(published.get('review_scope') or 'not_external_fact_verification')
             return {'status': 'complete' if self.finish(job, published, now=now) else 'superseded', 'session_id': job['session_id']}
         except TurnCardSlicePaused as paused:
-            return {'status': self.pause(job, paused.made, now=now), 'session_id': job['session_id'],
+            return {'status': self.pause(job, paused.made, now=now, due=getattr(paused, 'due', None)), 'session_id': job['session_id'],
                     'cards_made': paused.made}
         except (ValueError, KeyError, StopIteration) as error:
             from .scenario_model import safe_validation_error_code

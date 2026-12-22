@@ -26,11 +26,12 @@ import json
 import re
 import os
 import tempfile
+import threading
 import time
 import urllib.request
 from .llm_entry import call_model, chat_completions_url
 from . import http_identity  # noqa: F401  (default User-Agent for urllib; CDN blocks Python-urllib)
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 CARD_SCHEMA = "evolving-profile.turn-card.v1"
@@ -73,6 +74,72 @@ class TurnCardSlicePaused(Exception):
     def __init__(self, made):
         super().__init__("turn_card_slice_paused")
         self.made = made
+
+
+class TurnCardBackfillPaused(TurnCardSlicePaused):
+    """Today's allowance for old Sessions is used up; the job waits until the next local day."""
+
+    def __init__(self, made, due):
+        super().__init__(made)
+        self.due = due
+
+
+BACKFILL_AFTER_DAYS = 3
+BACKFILL_DAILY_CALLS = 200  # about 1.1M tokens at the measured 5.5k tokens per call
+_BACKFILL_LOCK = threading.Lock()
+
+
+class BackfillAllowance:
+    """Daily model-call allowance shared by every Session whose last message is old.
+
+    A converter upgrade rewrote old rollouts in bulk and one batch spent 5.65M tokens in about
+    an hour (2026-12-21). Age comes from the messages, never from file mtime, which such a
+    rewrite refreshes. Live Sessions are not counted. One worker process holds the job table,
+    so a thread lock is enough. Settings: "backfill_daily_calls" (0 turns the limit off)."""
+
+    def __init__(self, card_root, *, clock=time.time):
+        self.path = Path(card_root).expanduser() / "backfill" / "usage.json"
+        self.clock = clock
+        try:
+            limit = json.loads((Path(card_root).expanduser() / SETTINGS_NAME).read_text("utf-8")).get("backfill_daily_calls")
+        except (OSError, ValueError, AttributeError):
+            limit = None
+        self.limit = limit if type(limit) is int and limit >= 0 else BACKFILL_DAILY_CALLS
+
+    def applies_to(self, source):
+        times = []
+        for message in source.get("messages") or []:
+            try:
+                times.append(datetime.fromisoformat(str(message.get("at")).replace("Z", "+00:00")).timestamp())
+            except (ValueError, OverflowError):
+                continue
+        return bool(self.limit and times) and self.clock() - max(times) > BACKFILL_AFTER_DAYS * 86400
+
+    def _today(self):
+        return datetime.fromtimestamp(self.clock()).date().isoformat()
+
+    def _used(self):
+        try:
+            data = json.loads(self.path.read_text("utf-8"))
+            return int(data["calls"]) if data["date"] == self._today() else 0
+        except (OSError, ValueError, KeyError, TypeError):
+            return 0
+
+    def exhausted(self):
+        with _BACKFILL_LOCK:
+            return self._used() >= self.limit
+
+    def count(self):
+        with _BACKFILL_LOCK:
+            value = {"date": self._today(), "calls": self._used() + 1, "limit": self.limit}
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self.path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(value), "utf-8")
+            os.replace(tmp, self.path)
+
+    def next_day(self):
+        tomorrow = datetime.fromtimestamp(self.clock()).date() + timedelta(days=1)
+        return datetime.combine(tomorrow, datetime.min.time()).timestamp()
 
 
 def _sha(value) -> str:
@@ -908,7 +975,7 @@ def card_size_boundaries(turns, cards):
     return starts
 
 
-def build_card_bundle(source, store, params, *, stats=None, deadline=None):
+def build_card_bundle(source, store, params, *, stats=None, deadline=None, backfill=None):
     """Return (bundle, receipts). Model calls only for turns/episodes not already reviewed."""
     from .scenario_episodes import (EPISODE_BUNDLE_SCHEMA, deterministic_size_boundaries, partition_source,
                                     validate_episode_bundle)
@@ -921,12 +988,16 @@ def build_card_bundle(source, store, params, *, stats=None, deadline=None):
     def yield_slice():
         # Only after real progress, so every slice adds at least one stored review.
         made = stats["cards_made"] + stats.get("headers_made", 0)
+        if backfill is not None and backfill.exhausted():
+            raise TurnCardBackfillPaused(made, backfill.next_day())
         if deadline is not None and made and time.monotonic() >= deadline:
             raise TurnCardSlicePaused(made)
 
     def counted(fn):
         def wrapper(*args, **kwargs):
             stats["model_calls"] += 1
+            if backfill is not None:
+                backfill.count()
             return fn(*args, **kwargs)
         return wrapper
 
@@ -1101,9 +1172,13 @@ def process_turn_card_summary(source, row, session_root, config):
               "model": config["EVOLVING_PROFILE_API_LLM_MODEL"]}
     store = CardStore(config["_turn_card_root"], source["thread_id"])
     stats = {}
+    # A run scoped to exact Sessions was asked for by hand, so it is not held back.
+    allowance = None if config.get("_turn_card_explicit_sessions") else BackfillAllowance(config["_turn_card_root"])
+    if allowance is not None and not allowance.applies_to(source):
+        allowance = None
     try:
         bundle, receipt = build_card_bundle(source, store, params, stats=stats,
-                                            deadline=config.get("_turn_card_deadline"))
+                                            deadline=config.get("_turn_card_deadline"), backfill=allowance)
     except TurnCardError as error:
         # Same public code and retry handling as the other coverage failures; the reviewer's
         # own words go only to the local 0600 diagnostics file.

@@ -144,6 +144,7 @@ def main():
                 started = time.monotonic()
                 # Long Sessions yield at the budget and resume from stored reviews next run.
                 if args.time_budget: config = {**config, '_turn_card_deadline': started + args.time_budget}
+                if args.session_id: config = {**config, '_turn_card_explicit_sessions': True}
                 def lane(lane_config):
                     out = []
                     for index in range(args.max_jobs):
