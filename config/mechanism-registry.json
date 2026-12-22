@@ -146,7 +146,9 @@
         "key": "delivery.mode",
         "off": "annotate",
         "aliases": [
-          "EVOLVING_PROFILE_RECALL_DELIVERY_MODE",
+          "EVOLVING_PROFILE_RECALL_DELIVERY_MODE"
+        ],
+        "related": [
           "EP_RECALL_ORDER"
         ],
         "note": "legacy 时生效为拒绝；annotate 时只产出 confidence 与 downgrade_reason，不改检索名次（EP_RECALL_ORDER=confidence 恢复按置信档排序）"

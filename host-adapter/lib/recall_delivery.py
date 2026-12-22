@@ -35,6 +35,8 @@ DEFAULT_ANNOTATE = {
     # 低置信候选（annotate 档新放出来的）用短预览：围绕命中词取关键句，需要时 read_source 回读。
     # None 表示与 preview_chars 相同（不分层）。取值依据见 config/recall-policy.json 的 annotate_basis。
     "low_confidence_preview_chars": None,
+    # 低置信但检索名次在前 N 的，按正常长度预览。0 = 不区分名次。
+    "low_confidence_top_rank": 0,
     # 宿主投影里把逐条重复的字段（置信度、来源等级、类型、降级原因、项目）提到包头说一次、
     # 文档 id 换短别名、时间只留日期。False 时投影与上一版相同。
     "compact_rows": False,
