@@ -18,6 +18,7 @@ Checks (each yields ok/warn/critical plus details):
                    config/retention-registry.json, plus 7-day growth from control-plane/storage-history.jsonl
                    (growth is shown in the console only, it never triggers a notification)
   recall_yield     hook recalls that found candidates and returned none of them, share over 24 h; optional lanes that failed
+  never_succeeds   optional steps and model callers that were tried for days without one success
   token_budget     the daily token guard answers and counts everything (it lets calls through when it cannot)
   health_watch     what this script itself could not read during the run
   quiet_failures   steps of recall, injection and capture that failed and were skipped, 5+ times in 24 h at one place
@@ -1022,6 +1023,40 @@ def check_quiet_failures(path=None, now=None):
     return result(worst(alerts), alerts, places=places)
 
 
+NEVER_MIN, NEVER_DAYS, NEVER_SPAN_H = 15, 3, 24
+
+
+def check_never_succeeds(path=None, usage=None, now=None):
+    """Something that was tried again and again for days and did not work once. Each single failure falls back quietly
+    and returns normally, so only the count over days shows it. Two sources: optional steps that report their outcome
+    (host-adapter/lib/feature_outcomes.py) and every caller of a model outside the API (its usage log)."""
+    now = now or time.time()
+    since = dt.datetime.fromtimestamp(now - NEVER_DAYS * 86400, dt.timezone.utc)
+    seen = {}
+
+    def add(name, at, ok, reason):
+        f = seen.setdefault(name, {"tries": 0, "ok": 0, "first": at, "last": at, "reasons": {}})
+        f["tries"] += 1
+        f["ok"] += bool(ok)
+        f["first"], f["last"] = min(f["first"], at), max(f["last"], at)
+        if not ok:
+            f["reasons"][reason] = f["reasons"].get(reason, 0) + 1
+
+    for r in tail_rows_since(Path(path or AUDIT / "feature-outcomes.jsonl"), since, max_bytes=2 * 1024 * 1024):
+        if not r.get("synthetic") and r.get("feature") and parse_ts(r.get("at")):
+            add(str(r["feature"]), parse_ts(r["at"]).timestamp(), r.get("ok"), str(r.get("reason") or "no reason given"))
+    for r in tail_rows_since(Path(usage or EP / "state" / "offledger-llm-usage.jsonl"), since, max_bytes=8 * 1024 * 1024):
+        if r.get("caller") and parse_ts(r.get("at")):
+            add(f"model calls of {r['caller']}", parse_ts(r["at"]).timestamp(), r.get("status") == "ok", "call failed")
+    alerts = []
+    for name, f in sorted(seen.items()):
+        if f["tries"] >= NEVER_MIN and not f["ok"] and f["last"] - f["first"] >= NEVER_SPAN_H * 3600:
+            why = max(f["reasons"], key=f["reasons"].get)
+            alerts.append(alert(f"never_succeeds:{name}", "warn", f"{name}: tried {f['tries']} times in {NEVER_DAYS} days and "
+                                f"never succeeded ({why}); something else silently stands in for it"))
+    return result(worst(alerts), alerts, tried={n: [f["ok"], f["tries"]] for n, f in sorted(seen.items())})
+
+
 KB_FIRST_PLACES_LOST = 3
 KB_STALE_DAYS = 3
 KB_DEFECT_DAYS = 7
@@ -1412,6 +1447,7 @@ def main() -> int:
     checks["api_log"] = run_check("api_log", check_api_log)
     checks["recall_yield"] = run_check("recall_yield", check_recall_yield)
     checks["quiet_failures"] = run_check("quiet_failures", check_quiet_failures)
+    checks["never_succeeds"] = run_check("never_succeeds", check_never_succeeds)
     checks["knowledge_base"] = run_check("knowledge_base", check_knowledge_base)
 
     checks["token_budget"] = run_check("token_budget", check_token_budget)

@@ -4,55 +4,13 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
 
 sys.path.insert(0, '/Users/example/.hindsight/custom-codex/scripts')
-import recall
 from lib.memory_packet import build_memory_packet
 from fast_bank import FastMemoryBank
 
 
 class ReassessmentContracts(unittest.TestCase):
-    def resolve(self, result):
-        class Response:
-            def __enter__(self): return self
-            def __exit__(self, *args): pass
-            def read(self):
-                return json.dumps({'choices': [{'message': {'content': json.dumps(result)}}]}).encode()
-        with patch.object(recall, '_load_dotenv_values', return_value={
-            'HINDSIGHT_API_LLM_BASE_URL': 'https://test.invalid', 'HINDSIGHT_API_LLM_API_KEY': 'test',
-        }), patch.object(recall.urllib.request, 'urlopen', return_value=Response()) as call:
-            value = recall.qwen_full_prompt_fallback('继续', [
-                {'role': 'user', 'content': '继续核对 ICU 论文，保留数据可得性与论文出处。'},
-                {'role': 'assistant', 'content': '下一步检查候选论文。'},
-            ])
-        return value, json.loads(call.call_args.args[0].data)
-
-    def test_resolver_does_not_impose_memory_infrastructure(self):
-        _, request = self.resolve({'full_prompt': '继续核对 ICU 论文。', 'confidence': .99})
-        text = request['messages'][0]['content']
-        self.assertNotIn('Hook、Controller、Bank、Packet', text)
-
-    def test_resolver_rejects_untraceable_expansion_even_with_high_confidence(self):
-        value, _ = self.resolve({'full_prompt': '继续修复支付系统。', 'confidence': 1.0,
-                                 'context_evidence': [{'message_index': 0, 'quote': '支付系统'}]})
-        self.assertFalse(value['ok'])
-
-    def test_resolver_preserves_valid_source_evidence(self):
-        value, _ = self.resolve({'full_prompt': '继续核对 ICU 论文，保留数据可得性与论文出处。',
-                                 'confidence': .99, 'unresolved': [],
-                                 'context_evidence': [{'message_index': 0, 'quote': 'ICU 论文'}]})
-        self.assertTrue(value['ok'])
-        self.assertEqual(value.get('context_evidence', [{}])[0].get('quote'), 'ICU 论文')
-
-    def test_missing_task_data_does_not_discard_grounded_question(self):
-        value, _ = self.resolve({'full_prompt':'继续核对 ICU 论文；哪些论文尚未处理仍待查证。',
-            'confidence':.98, 'context_evidence':[{'message_index':0,'quote':'ICU 论文'}],
-            'unresolved':['尚未处理的论文清单']})
-        self.assertTrue(value['ok'])
-        self.assertEqual(value['resolution_state'], 'partial_with_unresolved')
-        self.assertEqual(value['unresolved'], ['尚未处理的论文清单'])
-
     def test_default_bank_record_is_not_verified_by_rendering(self):
         packet = build_memory_packet(full_prompt='当前状态？', items=[
             {'id': 'a', 'type': 'world', 'text': '助手认为任务已完成。'}])

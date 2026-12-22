@@ -13,7 +13,7 @@ class TaskContextMetadataTest(unittest.TestCase):
                     {'role':'assistant','content':'已经定位问题，下一步核对测试。'},
                     {'role':'user','content':PAGE}]
         envelope = build_contextual_intent_envelope('继续处理', messages, {})
-        self.assertIn('前一项活动任务：修复 Evolving Profile 的来源核验并验收',envelope['full_prompt'])
+        self.assertIn('（接上文：修复 Evolving Profile 的来源核验并验收',envelope['full_prompt'])
         self.assertNotIn('external_codex_apps_open_page',envelope['full_prompt'])
         self.assertEqual(envelope['current_user_message'],'继续处理')
         profile=build_profile('继续处理',messages,{})
@@ -25,7 +25,7 @@ class TaskContextMetadataTest(unittest.TestCase):
     def test_structural_metadata_preceding_human_prose_preserves_directive(self):
         messages=[{'role':'user','content':ENV+'\n'+PAGE+'\n继续核验原生来源，不要部署'}]
         envelope=build_contextual_intent_envelope('更细一点',messages,{})
-        self.assertIn('前一项活动任务：继续核验原生来源，不要部署',envelope['full_prompt'])
+        self.assertIn('（接上文：继续核验原生来源，不要部署',envelope['full_prompt'])
         self.assertEqual(build_profile('再细一点',messages,{})['recent'],['继续核验原生来源，不要部署'])
 
     def test_metadata_only_input_cannot_create_task_or_continuation_anchors(self):

@@ -113,3 +113,14 @@ def test_filter_extracted_against_tombstones_keeps_aligned_survivors():
     assert len(suppressed) == 1
     assert kept_ex == [ef2]
     assert kept_pr == [pf2]
+
+
+def test_rewritten_observation_is_as_new_as_its_last_source():
+    rows = [
+        {"id": "rewritten", "type": "observation", "slot_key": "s", "scope": "x", "occurred_start": "2026-09-20T00:00:00Z",
+         "mentioned_at": "2026-12-22T00:00:00Z", "text": "5609"},
+        {"id": "older", "type": "observation", "slot_key": "s", "scope": "x", "occurred_start": "2026-12-11T00:00:00Z",
+         "mentioned_at": "2026-12-11T00:00:00Z", "text": "2189"},
+    ]
+    kept, _ = arbitrate_conflicting_candidates(rows)
+    assert [c["id"] for c in kept] == ["rewritten"]

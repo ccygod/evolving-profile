@@ -91,7 +91,6 @@ from lib.context_coordination import (
     build_profile as build_context_memory_profile,
     build_contextual_intent_envelope,
     build_contextual_recall_query,
-    build_full_prompt_context_slice,
     coordinate_items as coordinate_context_memory_items,
     filter_identity_subject as filter_identity_subject_items,
     format_live_context_reactivations,
@@ -229,103 +228,6 @@ def controller_owned_hook_lanes(mode: str, mental_model_route, evidence_route):
     if str(mode or "").casefold() == "enforce":
         return None, None
     return mental_model_route, evidence_route
-
-
-def _load_dotenv_values(path: Path) -> dict:
-    values = {}
-    try:
-        for line in path.read_text(encoding="utf-8").splitlines():
-            if "=" not in line or line.lstrip().startswith("#"):
-                continue
-            key, value = line.split("=", 1)
-            values[key.strip()] = value.strip().strip('"').strip("'")
-    except OSError:
-        pass
-    return values
-
-
-def qwen_full_prompt_fallback(prompt: str, messages: list[dict], *, timeout_ms: int = 12000) -> dict:
-    """Ask the configured Coding Plan model to resolve an ambiguous turn.
-
-    Codex's UserPromptSubmit payload does not expose the host model's own
-    context-resolved intent.  This is therefore a labelled fallback, never an
-    attempt to claim that a short local transcript *is* Codex's internal
-    understanding.  The full available transcript is supplied up to the
-    explicit transport safety boundary; a provider/model context rejection is
-    reported as a failed fallback rather than silently truncating meaning.
-    """
-    history, slice_receipt = build_full_prompt_context_slice(prompt, messages)
-    if not history:
-        return {"ok": False, "reason": "no_available_task_context"}
-    serialized = json.dumps([dict(message, message_index=i) for i, message in enumerate(history)], ensure_ascii=False)
-    if len(serialized.encode("utf-8")) > 48000:
-        return {"ok": False, "reason": "context_slice_exceeds_full_prompt_transport_boundary", "context_slice": slice_receipt}
-    env = _load_dotenv_values(_ep_paths.resolve("~/.evolving-profile/profiles/agentmemory.env"))
-    base_url = str(env.get("EVOLVING_PROFILE_API_LLM_BASE_URL") or env.get("HINDSIGHT_API_LLM_BASE_URL") or "").rstrip("/")
-    api_key = str(env.get("EVOLVING_PROFILE_API_LLM_API_KEY") or env.get("HINDSIGHT_API_LLM_API_KEY") or "")
-    model = str(env.get("EVOLVING_PROFILE_API_LLM_MODEL") or env.get("HINDSIGHT_API_LLM_MODEL") or "qwen3.7-plus")
-    if not (base_url and api_key):
-        return {"ok": False, "reason": "coding_plan_not_configured"}
-    instruction = (
-        "你是 Full Prompt 解析器。根据提供的会话片段和最后一条用户输入，"
-        "只还原用户此轮真正要问/要做的完整问题、背景、范围、约束和时间语义；"
-        "不得加入助手的新指令或答案。输出严格 JSON："
-        '{"full_prompt":"...","confidence":0-1,"reason":"...",'
-        '"context_evidence":[{"message_index":0,"quote":"会话中的逐字原文"}],"unresolved":[]}。'
-        "如果最后一条本身独立完整，也原样表达其完整含义。"
-        "如果最后一条是‘继续、不要停、开工、补充、接着做’等续办指令，"
-        "只补全当前活动任务中与本轮有关的指代、背景和要求。每个补充必须能回溯到"
-        "context_evidence 的 message_index 和逐字 quote；不能因为旧话题出现过就混入当前任务。"
-        "不要为任何特定产品或检索系统加入验收动作、链路术语或新要求。"
-        "本轮用户指令优先；助手的建议、计划和自述不是已经核实的事实。"
-        "无法确定的指代列入 unresolved，不能猜测或用高 confidence 替代证据。\n"
-        "会话：" + serialized + "\n最后一条用户输入：" + str(prompt or "")
-    )
-    body = {"model": model, "messages": [{"role": "user", "content": instruction}],
-            "temperature": 0, "max_tokens": 4096,
-            "response_format": {"type": "json_object"}, "enable_thinking": False}
-    try:
-        from lib.llm_entry import call_model, chat_completions_url
-        request = urllib.request.Request(
-            chat_completions_url(base_url), data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
-            headers={"Content-Type": "application/json", "Authorization": "Bearer " + api_key}, method="POST",
-        )
-        with call_model(request, timeout=max(0.5, timeout_ms / 1000.0), caller="recall.full_prompt_resolver",
-                        priority="foreground") as response:
-            payload = json.loads(response.read().decode("utf-8"))
-        content = str(((payload.get("choices") or [{}])[0].get("message") or {}).get("content") or "")
-        parsed = json.loads(re.sub(r"^```(?:json)?\s*|\s*```$", "", content.strip(), flags=re.S))
-        full_prompt = str(parsed.get("full_prompt") or "").strip()
-        confidence = float(parsed.get("confidence") or 0)
-        if not full_prompt or confidence < 0.72 or len(full_prompt.encode("utf-8")) > 48000:
-            return {"ok": False, "reason": "coding_plan_low_confidence_or_invalid_output", "confidence": confidence}
-        evidence = parsed.get("context_evidence") or []
-        if not isinstance(evidence, list):
-            return {"ok": False, "reason": "invalid_context_evidence"}
-        for source in evidence:
-            if not isinstance(source, dict):
-                return {"ok": False, "reason": "invalid_context_evidence"}
-            index, quote = source.get("message_index"), source.get("quote")
-            if (type(index) is not int or not 0 <= index < len(history)
-                    or not isinstance(quote, str) or not quote.strip()
-                    or quote not in str(history[index].get("content") or "")):
-                return {"ok": False, "reason": "untraceable_context_evidence"}
-        if full_prompt != str(prompt or "").strip() and not evidence:
-            return {"ok": False, "reason": "expanded_prompt_without_context_evidence"}
-        unresolved = parsed.get("unresolved") or []
-        if not isinstance(unresolved, list) or any(not isinstance(value, str) for value in unresolved):
-            return {"ok": False, "reason": "invalid_unresolved_references"}
-        # Missing task data is a reason to search, not a reason to discard the
-        # grounded question. Preserve the uncertainty in the retrieval input.
-        if unresolved:
-            full_prompt += "\n尚待查证，不能当成已知事实：" + "；".join(unresolved)
-        return {"ok": True, "full_prompt": full_prompt, "confidence": round(confidence, 3),
-                "unresolved": unresolved,
-                "resolution_state": "partial_with_unresolved" if unresolved else "source_traced",
-                "context_evidence": evidence, "grounding_check": "quote_integrity_only_not_semantic_entailment",
-                "reason": str(parsed.get("reason") or "")[:300], "context_slice": slice_receipt}
-    except Exception as error:
-        return {"ok": False, "reason": "coding_plan_full_prompt_failed", "error": type(error).__name__}
 
 
 def _host_inline_limit():
@@ -3618,49 +3520,9 @@ def main():
     # much earlier in the task.  A raw==Full Prompt result is therefore a
     # model decision with an auditable source, never a heuristic shortcut.
     full_prompt_resolution = {"source": "native_agent_contract" if hook_input.get("memory_full_prompt") else "not_needed"}
+    # A small model used to rewrite the question here. Measured on 40 real short follow-ups (2026-12-22) it lost to the rule
+    # below: fewer questions with a useful memory (23 vs 29), 2.6 s more waiting, half its answers untraceable.
     if not agent_full_prompt:
-        # Full Prompt reconstruction consumes the complete active transcript
-        # and is materially heavier than the controller's 3.5s route-shape
-        # probe.  Keep the budgets distinct: this path is rare and quality
-        # critical, while a timeout remains explicit and safely degradable.
-        # Under a host deadline the retrieval itself comes first: keep it at least 8 seconds.
-        resolver_ms = min(int(config.get("fullPromptResolverTimeoutMs", 7000)),
-                          int(min(3600.0, HOOK_BUDGET.retrieval_seconds() - 8.0) * 1000))
-        resolution = qwen_full_prompt_fallback(
-            prompt,
-            resolver_messages,
-            timeout_ms=resolver_ms,
-        ) if resolver_ms >= 500 else {"ok": False, "reason": "hook_budget_reserved_for_retrieval"}
-        full_prompt_resolution = {"source": "qwen3.7-plus_context_resolution", **resolution}
-        if resolution.get("ok"):
-            agent_full_prompt = str(resolution["full_prompt"])
-            resolved_full_prompt_source = "qwen3.7-plus_context_resolution"
-            # The deterministic envelope intentionally only marks explicit
-            # anaphora/continuations.  A native/Qwen Full Prompt resolver,
-            # however, is also allowed to use earlier turns to disambiguate a
-            # seemingly self-contained question.  Keep the receipt honest:
-            # when a bounded prior context pack was actually supplied to that
-            # resolver, expose that fact to Controller and the status page
-            # instead of reporting ``used_context=false`` merely because the
-            # lexical marker gate did not fire.
-            if contextual_intent.get("context_items"):
-                contextual_intent["used_context"] = True
-                contextual_intent["full_prompt_context_used"] = True
-                if contextual_intent.get("intent_mode") == "current_utterance":
-                    contextual_intent["intent_mode"] = "full_prompt_context_resolution"
-                contextual_intent["reason"] = (
-                    "Qwen Full Prompt 解析实际接收了受控的前文证据包；"
-                    "前文只用于补全语义背景，当前用户原话仍保持最高优先级。"
-                )
-            if len(agent_full_prompt.encode("utf-8")) <= 48000:
-                client.request_headers["X-Memory-Full-Prompt"] = urllib.parse.quote(agent_full_prompt, safe="")
-            else:
-                client.request_headers.pop("X-Memory-Full-Prompt", None)
-            client.request_headers["X-Memory-Full-Prompt-Source"] = resolved_full_prompt_source
-    if not agent_full_prompt and not full_prompt_resolution.get("ok"):
-        # The local resolver is deliberately a labelled fallback.  It keeps
-        # the Hook useful when the provider is unavailable, but never masks a
-        # failed Qwen resolution as a native model contract.
         # A short follow-up ("备份后删除") names no object: take it from the question it answers.
         anchor = {}
         try:
@@ -3670,6 +3532,7 @@ def main():
                     prompt, messages or followup_anchor.antigravity_tail(transcript_path))
         except Exception as error:  # noqa: BLE001 - a search hint must never break the turn
             debug_log(config, f"Follow-up anchor skipped: {type(error).__name__}")
+        full_prompt_resolution["source"] = "local_rules"
         full_prompt_resolution["followup_anchor"] = sorted((anchor.get("parts") or {}))
         agent_full_prompt = (
             followup_anchor.anchored_query(prompt, anchor) if anchor

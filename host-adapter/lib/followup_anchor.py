@@ -19,6 +19,9 @@ _CODE = re.compile(r"```.*?(?:```|\Z)", re.S)
 _LINK = re.compile(r"\[([^\]]*)\]\([^)]*\)")
 _USER_REQUEST = re.compile(r"<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>", re.S)
 _NOISE = re.compile(r"</?pasted_content[^>]*>|https?://\S+")
+_HOST_BLOCK = re.compile(
+    r"<(system-reminder|task-notification|agent-message|teammate-message|side-sessions-event|ci-monitor-event)\b.*?(?:</\1>|\Z)"
+    r"|\A\s*(?:\[SYSTEM NOTIFICATION|Stop hook feedback|Base directory for this skill|This session is being continued from).*", re.S)
 _OPTION = re.compile(r"^\s*(?:[-*]\s*)?(?:\*\*)?(\d{1,2})[.、)）]\s*(.+)$")
 _CHOICE = re.compile(r"^(?:推荐|选|第|方案|执行|做)?\s*(\d{1,2})\s*(?:条|个|项|吧|号)?[。.!！]?$")
 
@@ -58,13 +61,18 @@ def antigravity_tail(path, max_bytes=TAIL_BYTES):
     return messages
 
 
+def said_by_person(text):
+    """False for what a host puts into the user's role itself: reminders, task notices, relayed agent reports."""
+    return bool(_HOST_BLOCK.sub("", str(text or "")).strip())
+
+
 def compact(value):
     return re.sub(r"\s+", "", str(value or ""))
 
 
 def _plain(text):
     text = _LINK.sub(r"\1", _CODE.sub("\n", _INSIGHT.sub("\n", str(text or ""))))
-    return re.sub(r"[*`#>]+", "", _NOISE.sub(" ", text))
+    return re.sub(r"[*`#>]+", "", _NOISE.sub(" ", _HOST_BLOCK.sub(" ", text)))
 
 
 def _clip(text, limit):
@@ -105,6 +113,18 @@ def headline(text):
     return ""
 
 
+def last_request(prompt, messages):
+    """The latest earlier message in which the person asked for something; bare go-aheads are skipped."""
+    current = compact(prompt)
+    for message in reversed(messages or []):
+        text = message.get("content")
+        if message.get("role") == "user" and isinstance(text, str) and said_by_person(text):
+            plain = _plain(text).strip()
+            if len(compact(plain)) > MAX_SHORT_CHARS / 2 and compact(plain) != current:
+                return _clip(plain, MAX_REQUEST_CHARS)
+    return ""
+
+
 def build_anchor(prompt, messages):
     """Return {"text", "parts"} for a short follow-up, or {} when nothing earlier applies."""
     current = compact(prompt)
@@ -112,7 +132,7 @@ def build_anchor(prompt, messages):
         return {}
     rows = [(str(m.get("role") or ""), m.get("content")) for m in messages or [] if isinstance(m, dict)]
     rows = [(role, text) for role, text in rows if isinstance(text, str) and text.strip()
-            and not text.lstrip().startswith("<agent-message")
+            and said_by_person(text)
             and not (role == "user" and compact(text) == current)]
     said = next((text for role, text in reversed(rows) if role == "assistant"), "")
     pointed = chosen_option(prompt, said) or last_question(said)

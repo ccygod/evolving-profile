@@ -184,3 +184,11 @@ def test_compare_script_on_sample():
     # 旧排版不再重复写证据编号后，两种排版的词元数已接近，新排版的好处只剩表态，不再断言更省
     report = mod.text_report(rows, summary)
     assert "旧排版" in report and "新排版" in report
+
+
+def test_rewritten_observation_shows_the_date_of_its_last_source():
+    row = {"id": "o1", "text": "2026年12月22日5609项测试通过。", "occurred_start": "2026-09-20T00:00:00Z",
+           "mentioned_at": "2026-12-22T00:00:00Z", "metadata": {}}
+    shown = lambda kind: json.dumps(packet([{**row, "type": kind}], "测试"), ensure_ascii=False, default=str)  # noqa: E731
+    assert "2026-12-22T" in shown("observation") and "2026-09-20" not in shown("observation")
+    assert "2026-09-20" in shown("world")

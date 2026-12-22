@@ -77,7 +77,6 @@ def test_hook_searches_with_the_anchor(monkeypatch, tmp_path):
     monkeypatch.setattr(recall, "ensure_bank_mission", lambda *a, **k: None)
     monkeypatch.setattr(recall, "index_session_transcript", lambda *a, **k: {})
     monkeypatch.setattr(recall, "retrieve_context_bundle", lambda *a, **k: {"messages": [], "receipt": {}})
-    monkeypatch.setattr(recall, "qwen_full_prompt_fallback", lambda *a, **k: {"ok": False, "reason": "off"})
     monkeypatch.setattr(recall, "read_transcript", lambda *a, **k: said("检查完了。要我备份后删除这些评测对话纪要吗？"))
     monkeypatch.setattr(recall, "build_contextual_recall_query", capture)
     monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(
@@ -85,3 +84,28 @@ def test_hook_searches_with_the_anchor(monkeypatch, tmp_path):
     with pytest.raises(Reached):
         recall.main()
     assert "评测对话纪要" in seen["query"] and seen["query"].startswith("备份后删除")
+
+
+def test_what_the_host_inserts_is_not_the_persons_request():
+    rows = said("全部改完了，一切正常。") + [
+        {"role": "user", "content": "<system-reminder>\nThe user started this session without choosing a folder"},
+        {"role": "user", "content": "<task-notification>\n<status>completed</status>\n</task-notification>"}]
+    assert fa.build_anchor("接着做", rows)["parts"]["request"].startswith("把全部备份都检查一遍")
+    mixed = said("好了，都处理完了。", "把会议纪要整理成一页发给我看 <system-reminder>host text</system-reminder>")
+    assert "host text" not in fa.build_anchor("接着做", mixed)["text"]
+
+
+def test_long_follow_up_takes_the_last_real_request_not_a_bare_go_ahead():
+    from lib.context_coordination import build_contextual_intent_envelope as envelope
+    rows = said("都好了。") + [{"role": "user", "content": "按你推荐的来"},
+                             {"role": "user", "content": "<agent-message from=\"a\">子智能体的报告</agent-message>"}]
+    asked = "继续看，把剩下的几项也都一起检查完，然后详细告诉我每一项的结果"
+    full = envelope(asked, rows, {})["full_prompt"]
+    assert full.startswith(asked) and "把全部备份都检查一遍" in full
+    assert "按你推荐的来" not in full and "子智能体" not in full
+
+
+def test_long_follow_up_without_an_earlier_request_stays_as_typed():
+    from lib.context_coordination import build_contextual_intent_envelope as envelope
+    asked = "继续看，把剩下的几项也都一起检查完，然后详细告诉我每一项的结果"
+    assert envelope(asked, [{"role": "user", "content": "接着做"}], {})["full_prompt"] == asked

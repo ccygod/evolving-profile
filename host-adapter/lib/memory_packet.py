@@ -245,6 +245,9 @@ def build_memory_packet(
         graph = graph if isinstance(graph, dict) else {}
         record_id = str(raw.get("id") or raw.get("chunk_id") or claim_id)
         occurred = str(raw.get("occurred_start") or raw.get("mentioned_at") or metadata.get("occurred_at") or "")
+        if str(raw.get("type") or raw.get("fact_type") or "") == "observation":
+            # 归纳记忆会随新事实改写，occurred_start 却一直是第一条来源的日期；正文说的是最近那次。
+            occurred = str(raw.get("mentioned_at") or raw.get("occurred_end") or "") or occurred
         bundle = grouped.get(claim_id)
         if bundle is None:
             bundle = {

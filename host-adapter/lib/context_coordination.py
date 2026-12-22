@@ -20,6 +20,7 @@ import json
 import re
 from typing import Iterable
 
+from lib import followup_anchor
 from lib.content import extract_task_user_request as extract_user_request
 from lib.retention_queue import estimate_tokens
 from lib.relevance import is_association_closure_query
@@ -397,17 +398,11 @@ def build_contextual_intent_envelope(prompt: str, messages: list[dict], config: 
         # a transcript replay and not an assistant instruction.  The adapter
         # labels it explicitly so the status page never claims that Codex
         # supplied a native model contract.
-        context_anchor = prior_user or "\n".join(
-            f"{row.get('role')}: {row.get('content')}"
-            for row in rows[-4:]
-            if str(row.get("content") or "").strip()
-        )
-        full_prompt = (
-            f"前一项活动任务：{context_anchor}\n"
-            f"本轮用户续问：{current}\n"
-            "完整任务：保持前一项活动任务的对象、范围和当前执行状态，继续完成本轮要求；"
-            "不得引入无关主题。"
-        )[:1600]
+        # "按你推荐的来" or a relayed agent report names no task: look further back for the last real request.
+        earlier = followup_anchor.last_request(current, [
+            {"role": "user", "content": extract_user_request(str(m.get("content") or ""))}
+            for m in messages or [] if m.get("role") == "user"])
+        full_prompt = (f"{current}（接上文：{earlier}）" if earlier else current)[:1600]
     elif test_protocol_comparison:
         # The Hook consumes full_prompt on provider failure; routing hints
         # alone cannot restore the omitted object in the retrieval query.

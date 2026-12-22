@@ -38,6 +38,7 @@ from pathlib import Path
 
 STATE_ROOT = Path(os.environ.get("EVOLVING_PROFILE_STATE_ROOT", str(Path.home() / ".evolving-profile")))
 USAGE_LOG = Path(os.environ.get("EVOLVING_PROFILE_OFFLEDGER_LLM_USAGE", str(STATE_ROOT / "state" / "offledger-llm-usage.jsonl")))
+_DEFAULT_USAGE_LOG = Path.home() / ".evolving-profile" / "state" / "offledger-llm-usage.jsonl"
 BUDGET_URL = os.environ.get("EVOLVING_PROFILE_SOURCE_API_URL", "http://127.0.0.1:12088").rstrip("/") + "/v1/default/daily-token-budget"
 # Background work stops at the "downgrade" tier or above; the API's own patient work does the same.
 PAUSE_TIERS = tuple(t for t in os.environ.get("EVOLVING_PROFILE_OFFLEDGER_PAUSE_TIERS", "downgrade,hard_cap").split(",") if t)
@@ -232,6 +233,8 @@ def record_usage(scope: str, model: str | None, usage: dict | None, *, status: s
     Besides tokens the row says which chain member the call was addressed to (``provider``, ``slot``,
     ``role`` primary / fallback / other, ``via_fallback``). ``model`` is the model that answered; when
     the answer carries none (failed calls, endpoints that leave it out) it is the model that was asked for."""
+    if path is None and USAGE_LOG == _DEFAULT_USAGE_LOG and "pytest" in sys.modules:
+        return  # a test's made-up call must not count towards the real day
     counts = normalize_usage(usage, prompt_chars=prompt_chars if status == "ok" else 0,
                              completion_chars=completion_chars if status == "ok" else 0)
     row = {

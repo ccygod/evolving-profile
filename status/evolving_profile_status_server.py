@@ -969,11 +969,12 @@ def _audit_qwen_summary(payload):
  """
  env={}
  try:
-  for line in (STATE_ROOT/'profiles/agentmemory.env').read_text(encoding='utf-8').splitlines():
+  for line in (STATE_ROOT/'profiles/evolving-profile-api.env').read_text(encoding='utf-8').splitlines():
    if '=' in line and not line.lstrip().startswith('#'):
     k,v=line.split('=',1);env[k.strip()]=v.strip().strip('"').strip("'")
  except OSError: pass
- base=str(env.get('EVOLVING_PROFILE_API_LLM_BASE_URL') or '').rstrip('/');key=str(env.get('EVOLVING_PROFILE_API_LLM_API_KEY') or '');model=str(env.get('EVOLVING_PROFILE_API_LLM_MODEL') or 'qwen3.7-plus')
+ # The first fallback is the quick, cheap member of the chain; this short explanation needs no more.
+ base,key,model=(str(env.get(name) or '').rstrip('/') for name in ('EVOLVING_PROFILE_API_LLM_1_BASE_URL','EVOLVING_PROFILE_API_LLM_1_API_KEY','EVOLVING_PROFILE_API_LLM_1_MODEL'))
  if not (base and key): return {'state':'unavailable','reason':'coding_plan_not_configured','model':model}
  instruction=('你是 Evolving Profile 的只读链路审计解释器。根据给定的确定性回执、Codex 回合证据和当前 Bank 核验，'
   '用简体中文输出严格 JSON：{"summary":"一句结论","steps":["最多6条"],"confirmed":["已证实"],"not_confirmed":["未证实"],"next_check":"下一步",'

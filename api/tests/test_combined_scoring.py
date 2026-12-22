@@ -252,3 +252,12 @@ class TestRecencyDecayFunction:
         apply_combined_scoring([sr], now=NOW, recency_decay_function="none")
         assert sr.recency == 0.5
         assert abs(sr.weight - 0.5) < 1e-9  # neutral → no recency boost
+
+
+def test_rewritten_observation_is_as_recent_as_its_last_source():
+    old, new = NOW - timedelta(days=300), NOW
+    fact = _make_result(ce_norm=0.5, occurred_start=old, mentioned_at=new)
+    observation = _make_result(ce_norm=0.5, occurred_start=old, mentioned_at=new)
+    observation.retrieval.fact_type = "observation"
+    apply_combined_scoring([fact, observation], now=NOW)
+    assert observation.recency > 0.99 and fact.recency < 0.3

@@ -71,6 +71,7 @@ from lib.governance import (  # noqa: E402
 )
 from lib import semantic_rescue  # noqa: E402
 from lib.quiet_failures import note as _note_quiet  # noqa: E402
+from lib.feature_outcomes import note_receipt as _note_outcomes  # noqa: E402
 from lib.admission_contract import CONTEXT_FIELDS, decision_key, make_decision  # noqa: E402
 from recall import filter_question_echo_evidence  # noqa: E402
 from fast_bank import FastMemoryBank  # noqa: E402
@@ -3732,7 +3733,8 @@ def build_plan(
     forbid_guidance=explicit_memory_opt_out(raw_for_needs) or any(term in raw_for_needs for term in ('不查历史','不查询历史','不调用长期记忆','不要使用记忆','不要用长期记忆'))
     requested_guidance=list(contextual_intent.get('guidance_requirements') or [])
     acceptance_followup=contextual_intent.get('intent_mode')=='contextual_acceptance_followup' and bool(contextual_intent.get('used_context'))
-    guidance_needed=not forbid_guidance and (bool(requested_guidance) or stable_guidance_needed(semantic_query_text,shapes))
+    task_followup=contextual_intent.get('intent_mode')=='contextual_followup' and bool(contextual_intent.get('used_context'))
+    guidance_needed=not forbid_guidance and (bool(requested_guidance) or task_followup or stable_guidance_needed(semantic_query_text,shapes))
     facts_needed=not forbid_guidance and plan.get('memory_action')!='source_first' and not acceptance_followup and (not bool(working_set.get('sufficient')) or historical_scope or 'timeline' in shapes)
     plan['memory_needs']={
         'facts':{'needed':facts_needed,'reason':'explicitly_forbidden' if forbid_guidance else 'current_task_facts_sufficient' if acceptance_followup else plan.get('memory_action')},
@@ -5968,6 +5970,9 @@ def _candidate_authority_tier(item: dict[str, Any]) -> int:
 
 def _candidate_valid_time(item: dict[str, Any]) -> datetime | None:
     raw = item.get("occurred_start") or item.get("event_date")
+    # A rewritten observation keeps the start date of its first source; what it says now is as new as its last one.
+    if str(item.get("fact_type") or item.get("type") or "").strip().lower() == "observation":
+        raw = item.get("mentioned_at") or item.get("occurred_end") or raw
     if not raw:
         return None
     try:
@@ -9507,6 +9512,8 @@ class ControllerHandler(BaseHTTPRequestHandler):
                 )
                 if not duplicate:
                     append_jsonl(self.app.effectiveness_path, event)
+                    if stage == "injection" and execution_mode == "production" and event.get("prompt_origin") != "test_probe":
+                        _note_outcomes("recall", event)
                     with self.app.effectiveness_receipt_index_lock:
                         upsert_receipt_index(self.app.effectiveness_receipt_index_path, event)
                     if stage == "correction" and execution_mode not in {"replay", "shadow_replay", "cassette_replay"}:

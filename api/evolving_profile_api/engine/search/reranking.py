@@ -153,7 +153,12 @@ def apply_combined_scoring(
         # facts or ongoing states that intentionally lack occurred_start) still gets
         # correct recency ordering instead of a flat neutral 0.5.
         sr.recency = 0.5
-        effective = sr.retrieval.occurred_start or sr.retrieval.mentioned_at or sr.retrieval.occurred_end
+        # An observation is rewritten as new facts arrive while occurred_start keeps the date of its very first
+        # source: its age is that of the newest source, or fresh news ranks as months old.
+        if sr.retrieval.fact_type == "observation":
+            effective = sr.retrieval.mentioned_at or sr.retrieval.occurred_end or sr.retrieval.occurred_start
+        else:
+            effective = sr.retrieval.occurred_start or sr.retrieval.mentioned_at or sr.retrieval.occurred_end
         if effective:
             occurred = effective
             if occurred.tzinfo is None:
