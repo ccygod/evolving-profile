@@ -212,7 +212,9 @@
         {"name": "RECALL_FUSION_WEIGHTS", "default": ""},
         {"name": "RECALL_COVERAGE_REPORT", "default": "false"},
         {"name": "CONSOLIDATION_PROMPT_LAYOUT", "default": "compact"},
-        {"name": "CONSOLIDATION_SOURCE_DETAIL_TOP_N", "default": "5"}
+        {"name": "CONSOLIDATION_SOURCE_DETAIL_TOP_N", "default": "5"},
+        {"name": "CONSOLIDATION_DETAIL_GUARD", "default": "true"},
+        {"name": "EMBEDDINGS_ONNX_MAPPED", "default": "true"}
       ]
     },
     {

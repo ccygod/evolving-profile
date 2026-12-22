@@ -28,6 +28,7 @@ import { RecallPolicySettings, updateRecallPolicy, RagMinimumRelevanceField, upd
 import { normalizeRecallPolicy } from "@/lib/recall-policy";
 import { modelIdentityMatches } from "@/lib/retrieval-model-identity";
 import {ScenarioCoverageSettings} from "./scenario-coverage-settings";
+import { LocalModelsCard } from "./local-models-card";
 import {RuntimeLoadStatus} from "./runtime-load-status";
 import { epDateKey, epLocaleTimeString } from "@/lib/time-zone";
 import { fetchRuntimeState } from "@/lib/runtime-state";
@@ -728,6 +729,7 @@ function RetrievalModelsPanel({ state, setState }: any) {
         )}
         message={message || (models.configuration_status === "unconfigured" ? enumUiText("unconfigured") : null)}
       />
+      <LocalModelsCard />
       <div className="grid gap-4 md:grid-cols-2">
         <ModelCard
           title={inlineUiText("向量模型（Embedding）")}

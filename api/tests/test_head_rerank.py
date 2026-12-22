@@ -3,6 +3,7 @@
 from datetime import datetime, timezone
 from types import SimpleNamespace
 
+from pathlib import Path
 import pytest
 
 from evolving_profile_api.engine.search import head_rerank
@@ -235,3 +236,45 @@ def test_breaker_opens_after_three_skips_in_a_row_and_closes_by_itself(monkeypat
     head_rerank.record_outcome("breaker_open", 0.0)  # skips while open must not extend it
     now[0] += head_rerank.BREAKER_SECONDS + 1
     assert head_rerank.score_head("q", results) == [0, 1]
+
+
+def test_half_precision_copy_is_made_once_and_never_blocks_loading(monkeypatch, tmp_path):
+    model = tmp_path / "model"
+    model.mkdir()
+    monkeypatch.setenv(head_rerank.ENV_CACHE_DIR, str(tmp_path / "cache"))
+    assert head_rerank.half_precision_copy(str(model)) == str(model)  # no weights file
+
+    (model / "model.safetensors").write_bytes(b"x")
+    (model / "config.json").write_text("{}")
+    assert head_rerank.half_precision_copy(str(model)) == str(model)  # broken weights
+    assert list((tmp_path / "cache").iterdir()) == []
+
+    runs = []
+
+    def halve(cmd, **_):
+        runs.append(cmd)
+        open(cmd[-1], "wb").close()
+
+    monkeypatch.setattr(head_rerank.subprocess, "run", halve)
+    copy = head_rerank.half_precision_copy(str(model))
+    assert copy != str(model) and head_rerank.half_precision_copy(str(model)) == copy
+    assert len(runs) == 1 and sorted(p.name for p in Path(copy).iterdir()) == ["config.json", "model.safetensors"]
+
+
+def test_gpu_pool_is_emptied_only_when_buffers_pile_up(monkeypatch):
+    import types
+
+    emptied = []
+    held = {"bytes": 1100 << 20}
+    mps = types.SimpleNamespace(
+        driver_allocated_memory=lambda: held["bytes"],
+        current_allocated_memory=lambda: 1000 << 20,
+        empty_cache=lambda: emptied.append(1),
+    )
+    backends = types.SimpleNamespace(mps=types.SimpleNamespace(is_available=lambda: True))
+    monkeypatch.setitem(__import__("sys").modules, "torch", types.SimpleNamespace(mps=mps, backends=backends))
+    head_rerank._trim_gpu_pool()
+    assert not emptied
+    held["bytes"] = 2300 << 20
+    head_rerank._trim_gpu_pool()
+    assert emptied == [1]

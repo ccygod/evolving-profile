@@ -22,7 +22,7 @@ Environment:
     EVOLVING_PROFILE_API_RECALL_HEAD_RERANK_MAX_LENGTH   tokens per pair (default 256)
     EVOLVING_PROFILE_API_RECALL_HEAD_RERANK_MODE         fuse | replace (default fuse)
     EVOLVING_PROFILE_API_RECALL_HEAD_RERANK_IDLE_UNLOAD_MINUTES
-        free the model (about 3 GB) after this many idle minutes, load it again on the next use;
+        free the model (about 1.5 GB) after this many idle minutes, load it again on the next use;
         0 = keep it loaded (default). 15 is a sensible value. The recalls that arrive while it
         loads keep their fused order.
 
@@ -32,12 +32,19 @@ outcome=skipped reason=...``; ep-health-watch.py reads the skip rate from them.
 
 from __future__ import annotations
 
-import gc
+import hashlib
 import logging
 import os
+import shutil
+import subprocess
+import sys
+import tempfile
 import threading
 import time
+from pathlib import Path
 from typing import Any
+
+from ..local_device import release_local_inference_memory
 
 logger = logging.getLogger(__name__)
 
@@ -48,13 +55,16 @@ ENV_MAX_LENGTH = "EVOLVING_PROFILE_API_RECALL_HEAD_RERANK_MAX_LENGTH"
 ENV_MODE = "EVOLVING_PROFILE_API_RECALL_HEAD_RERANK_MODE"
 ENV_TIMEOUT_MS = "EVOLVING_PROFILE_API_RECALL_HEAD_RERANK_TIMEOUT_MS"
 ENV_FP16 = "EVOLVING_PROFILE_API_RECALL_HEAD_RERANK_FP16"
+ENV_CACHE_DIR = "EVOLVING_PROFILE_API_RECALL_HEAD_RERANK_FP16_DIR"
 ENV_IDLE_UNLOAD_MINUTES = "EVOLVING_PROFILE_API_RECALL_HEAD_RERANK_IDLE_UNLOAD_MINUTES"
 
 DEFAULT_MODEL_PATH = "~/.evolving-profile/models/bge-reranker-v2-m3"
+DEFAULT_CACHE_DIR = "~/.evolving-profile/cache/reranker-fp16"
 DEFAULT_TOP_N = 10
 DEFAULT_MAX_LENGTH = 256
 RRF_K = 60
 DOC_CHAR_LIMIT = 1000
+GPU_POOL_SPARE_BYTES = 256 * 1024 * 1024
 # Whole-step deadline. Rerank is advisory: past this the recall keeps its fused
 # order instead of making the hook wait (12-21: busy machine pushed it to 26 s).
 DEFAULT_TIMEOUT_MS = 1500
@@ -167,19 +177,60 @@ def _idle_check() -> None:
         try:
             _model = None
             _idle_timer = None
-            gc.collect()
-            try:
-                import torch
-
-                if torch.backends.mps.is_available():
-                    torch.mps.empty_cache()
-            except Exception as exc:  # noqa: BLE001 - freeing the cache is best effort
-                logger.debug("head rerank cache not emptied: %s", exc)
+            # Also hands freed heap pages back to the system; without that the process stayed ~1.5 GB larger.
+            release_local_inference_memory("mps")
         finally:
             _predict_lock.release()
         logger.info("head rerank model unloaded after %.0f idle minutes", idle / 60)
         return
     _schedule_idle_check(max(remaining, 1.0))
+
+
+_HALVE = """
+import sys
+from safetensors.torch import load_file, save_file
+weights = load_file(sys.argv[1])
+save_file({k: v.half() if v.is_floating_point() else v for k, v in weights.items()}, sys.argv[2], metadata={"format": "pt"})
+"""
+
+
+def half_precision_copy(path: str) -> str:
+    """Directory of a copy with fp16 weights, made once; ``path`` itself when that is not possible.
+
+    The published file is fp32, and halving it while loading leaves about 1.1 GB of heap behind for a
+    model that needs 1.1 GB. From an fp16 file the scores are identical (12-21)."""
+    work = None
+    try:
+        source = Path(path).resolve(strict=True)
+        weights = source / "model.safetensors"
+        stat = weights.stat()
+        root = Path(os.getenv(ENV_CACHE_DIR, "").strip() or DEFAULT_CACHE_DIR).expanduser()
+        key = hashlib.sha256(f"{source}|{stat.st_size}|{stat.st_mtime_ns}".encode()).hexdigest()[:16]
+        target = root / key
+        if not (target / "model.safetensors").exists():
+            root.mkdir(parents=True, exist_ok=True)
+            work = tempfile.mkdtemp(prefix="building-", dir=root)
+            for item in source.iterdir():
+                if item.is_file() and item.name != weights.name:
+                    shutil.copy2(item, work)
+            # In a child process, so the fp32 weights never enter this one.
+            subprocess.run(
+                [sys.executable, "-c", _HALVE, str(weights), os.path.join(work, weights.name)],
+                check=True, capture_output=True, timeout=180,
+            )
+            try:
+                os.rename(work, target)
+                work = None
+            except OSError:
+                if not (target / "model.safetensors").exists():  # otherwise another process finished first
+                    raise
+        return str(target)
+    except Exception as exc:  # noqa: BLE001 - only a memory saving
+        logger.info("head rerank: no fp16 copy, loading the original weights (%s)", exc)
+        return path
+    finally:
+        if work:
+            shutil.rmtree(work, ignore_errors=True)
 
 
 def _load():
@@ -197,7 +248,7 @@ def _load():
             device = "mps" if torch.backends.mps.is_available() else "cpu"
             half = half_precision(device)
             _model = CrossEncoder(
-                model_path(),
+                half_precision_copy(model_path()) if half else model_path(),
                 device=device,
                 max_length=_int_env(ENV_MAX_LENGTH, DEFAULT_MAX_LENGTH),
                 model_kwargs={"torch_dtype": torch.float16} if half else None,
@@ -242,6 +293,22 @@ def reorder(order: list[int], scores: list[float], how: str) -> list[int]:
     for rank, i in enumerate(by_score, 1):
         fused[i] += 1.0 / (RRF_K + rank)
     return [order[i] for i in sorted(range(len(order)), key=lambda i: (-fused[i], i))]
+
+
+def _trim_gpu_pool() -> None:
+    """Hand the GPU buffers of past inputs back once they add up.
+
+    MPS keeps buffers for every input shape it has seen: after 30 varied queries the pool held twice the
+    model's 1.1 GB. Emptying it each time costs ~65 ms, so only when enough has piled up."""
+    try:
+        import torch
+
+        if torch.backends.mps.is_available():
+            idle = torch.mps.driver_allocated_memory() - torch.mps.current_allocated_memory()
+            if idle > GPU_POOL_SPARE_BYTES:
+                torch.mps.empty_cache()
+    except Exception as exc:  # noqa: BLE001 - housekeeping, never fail a finished rerank
+        logger.debug("head rerank GPU pool not trimmed: %s", exc)
 
 
 def score_head(
@@ -290,6 +357,7 @@ def score_head(
         return None
     try:
         scores = [float(s) for s in model.predict(pairs, batch_size=32, show_progress_bar=False)]
+        _trim_gpu_pool()
     finally:
         _mark_used()
         _predict_lock.release()

@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { access, mkdir, readFile, readdir, rename, stat, unlink, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { execFile } from "node:child_process";
@@ -189,7 +190,10 @@ function modelEnv(models: any) {
       values.EVOLVING_PROFILE_API_EMBEDDINGS_ONNX_MAX_TOKENS = String(embedding.max_tokens || 512);
       if (embedding.local_path) {
         values.EVOLVING_PROFILE_API_EMBEDDINGS_ONNX_MODEL_PATH = path.join(embedding.local_path, "onnx/model.onnx");
-        values.EVOLVING_PROFILE_API_EMBEDDINGS_ONNX_TOKENIZER_NAME_OR_PATH = path.join(embedding.local_path, "onnx");
+        // Usually next to config.json; some exports keep it inside onnx/. Pointing at the wrong one stops the API.
+        values.EVOLVING_PROFILE_API_EMBEDDINGS_ONNX_TOKENIZER_NAME_OR_PATH = existsSync(path.join(embedding.local_path, "tokenizer.json"))
+          ? embedding.local_path
+          : path.join(embedding.local_path, "onnx");
       }
     }
   } else {

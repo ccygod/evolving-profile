@@ -46,7 +46,8 @@ python3 host-adapter/mechanism-registry.py check     # 找"有开关没登记 / 
 | `RECALL_HEAD_RERANK_MAX_LENGTH` | `256` | 每对“问题 + 记忆”的 token 上限 | — |
 | `RECALL_HEAD_RERANK_MODE` | `fuse` | `fuse` 把重排名次与融合名次再融合一次（变差的题更少）；`replace` 只用重排器的顺序 | — |
 | `RECALL_HEAD_RERANK_TIMEOUT_MS` | `1500` | 头部重排整步的时间上限；超时，或模型被别的检索占用这么久，就保持融合后的原顺序（12-21 机器繁忙时单次重排曾到 26 秒） | — |
-| `RECALL_HEAD_RERANK_FP16` | `true` | 在 GPU 上以半精度加载头部重排模型（CPU 上不生效）。12-21 实测排序与全精度一致，快约 20%，内存更小。 |
+| `RECALL_HEAD_RERANK_FP16` | `true` | 在 GPU 上以半精度加载头部重排模型（CPU 上不生效）。12-21 实测排序与全精度一致，快约 20%，内存更小。 |。首次使用时在 `~/.evolving-profile/cache/reranker-fp16`（`..._FP16_DIR` 可改）存一份半精度副本，加载后占用从约 2.6 GB 降到 1.5 GB，分数不变
+| `RECALL_DENSE_V2`、`RECALL_DENSE_V3`、`RECALL_HEAD_RERANK`、`..._IDLE_UNLOAD_MINUTES` 的控制台入口 | — | 控制台「记忆库配置 → 检索与判断模型 → 本地模型与内存」。保存时写入 `~/.evolving-profile/config/local-models.env` 并重启 API 与 worker；启动脚本要在主 env 之后读取这个文件。worker 始终不加载重排模型 | — |
 | `RECALL_HEAD_RERANK_IDLE_UNLOAD_MINUTES` | `0` | 头部重排模型空闲多少分钟后卸载、下次使用再加载（`0` 表示一直常驻；内存紧张的机器建议 15）。加载期间到来的检索保持融合后的原顺序。 |
 | `RECALL_EMBEDDING_GUARD` | 关 | 检索前比较 bank 戳记的嵌入模型标识与运行中的模型；不一致时跳过稠密类检索臂（语义、图、时间）并在响应里写明（`signals.embedding_model`）；未戳记的 bank 行为不变。前提：先用 `api/tools/stamp_embedding_model.py` 盖戳（默认 dry-run，`--apply --expect-db` 才写，戳记可从 bank 配置里移除） | 不校验 |
 | `RECALL_SUFFICIENCY_SIGNAL` | 关 | 响应里附 `signals.sufficiency`（`sufficient`/`partial`/`insufficient`/`not_applicable`）：数值、时间、版本问点与多对象问句里每个对象是否出现在返回候选里。只标注。**仓库里的 host-adapter 还没有任何地方读这个字段**，打开只改响应、不改模型看到的内容 | 没有该信号 |
@@ -60,6 +61,8 @@ python3 host-adapter/mechanism-registry.py check     # 找"有开关没登记 / 
 | `LLM_SAMPLING_TABLE`、`LLM_NO_TEMPERATURE_MODELS` | 开；`*claude-haiku-5*` | 按模型的采样参数表：模型 id 匹配逗号分隔的 glob 之一时调用**不带** `temperature`（曾有一个模型家族拒绝该参数，导致整轮归并失败）。模式列表为空即关闭该表；`LLM_SAMPLING_TABLE=0` 关闭整个机制 | 参数发给所有模型 |
 | `CONSOLIDATION_PROMPT_LAYOUT` | `compact` | 整理记忆的请求怎么写数据。`compact`：短代号代替 UUID，一条观察一行，只给最相关的观察附来源事实；召回到的每条观察正文仍全部给出。多条事实的批次超时后直接对半拆，不再原样重发。填其他值会在启动时报错 | `full`：UUID、JSON 对象、每条观察都附来源事实，输入约为两倍 |
 | `CONSOLIDATION_SOURCE_DETAIL_TOP_N` | 5 | 仅 `compact` 有效：每条新事实排名最前的几条观察附来源事实；`-1` 为全部，`0` 为不附 | — |
+| `CONSOLIDATION_DETAIL_GUARD` | **开** | 整理记忆时，若一次更新会丢掉旧观察的大部分内容，写入前先用一次小调用裁定：旧内容已过时就照改；仍成立就并回去；是另一件事就另存一条、旧的不动。12-21 前 14 天的 1026 次更新里约三分之一会触发，其中 182 次一次丢掉 3 个以上具体信息。调用失败时按原更新写入 | 直接覆盖 |
+| `EMBEDDINGS_ONNX_MAPPED`、`EMBEDDINGS_ONNX_MAPPED_DIR` | **开**；`~/.evolving-profile/cache/onnx-mapped` | 首次启动把 ONNX 嵌入模型另存一份权重外置的副本，之后按需从磁盘映射，API 与 worker 共享。E5 每个进程约 2.2 GB → 0.5 GB，向量不变 | 权重整个读进内存 |
 | `SUPERSESSION_CHAIN` | 开 | 仅在取代链开启时有意义。新值要取代的记录本身已被取代时，沿链走到当前末端，而不是另挂一支 | 旧的单步行为 |
 | `SUPERSESSION_HONEST_ACTION` | 开 | 仅在取代链开启时有意义。模型判"取代"但实际没写入（被某道保护拒绝）时，裁决记录写实际发生的事，而不是重复意图 | 记录里写意图裁决 |
 | `HOST_ATTRIBUTION` | 开 | 读请求头 `X-EP-Host`、`X-EP-Host-Model`（只留字母数字与 `._:/@+-`，最长 120），写入 `llm_requests.metadata` 的 `host_id` / `host_model_id`；异步任务带着触发它的请求的来源（没有请求来源的标 `background:<任务类型>`）；新增只读接口 `GET …/llm-requests/by-host`。前提：调用方要发这两个头（仓库里的 host-adapter 与控制器会发） | 不写归因元数据 |

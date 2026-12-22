@@ -47,6 +47,7 @@ from ..config import (
     ENV_EMBEDDINGS_ZEROENTROPY_ENCODING_FORMAT,
     ENV_LLM_API_KEY,
 )
+from .onnx_memory import length_groups, load_tokenizer, mapped_model, shrinking_run_options
 from .bank_attribution import apply_bank_attribution
 from .local_device import (
     release_local_inference_memory,
@@ -350,6 +351,7 @@ class OnnxEmbeddings(Embeddings):
         self.output_name = output_name
         self._session = None
         self._tokenizer = None
+        self._run_options = None
         self._dimension: int | None = dimensions
 
     @property
@@ -368,10 +370,9 @@ class OnnxEmbeddings(Embeddings):
 
         try:
             import onnxruntime as ort
-            from transformers import AutoTokenizer
         except ImportError as exc:
             raise ImportError(
-                "onnxruntime and transformers are required for OnnxEmbeddings. "
+                "onnxruntime is required for OnnxEmbeddings. "
                 "Install with: pip install 'evolving-profile-api-slim[local-onnx]'"
             ) from exc
 
@@ -405,8 +406,9 @@ class OnnxEmbeddings(Embeddings):
             self.pooling,
             self.normalize,
         )
-        self._tokenizer = AutoTokenizer.from_pretrained(self.tokenizer_name_or_path)
-        self._session = ort.InferenceSession(model_path, providers=["CPUExecutionProvider"])
+        self._tokenizer = load_tokenizer(self.tokenizer_name_or_path, self.max_tokens)
+        self._session = ort.InferenceSession(mapped_model(model_path), providers=["CPUExecutionProvider"])
+        self._run_options = shrinking_run_options()
 
         detected = len(self.encode(["test"])[0])
         if self.configured_dimensions is not None and detected != self.configured_dimensions:
@@ -422,6 +424,14 @@ class OnnxEmbeddings(Embeddings):
         if not texts:
             return []
 
+        # Similar lengths together and few at a time: a run's scratch memory grows with rows x longest row.
+        out: list[list[float]] = [[] for _ in texts]
+        for group in length_groups(texts):
+            for i, vector in zip(group, self._encode_group([texts[i] for i in group])):
+                out[i] = vector
+        return out
+
+    def _encode_group(self, texts: list[str]) -> list[list[float]]:
         import numpy as np
 
         encoded = self._tokenizer(
@@ -436,7 +446,11 @@ class OnnxEmbeddings(Embeddings):
         if "token_type_ids" in input_names and "token_type_ids" not in ort_inputs:
             ort_inputs["token_type_ids"] = np.zeros_like(encoded["input_ids"])
 
-        outputs = self._session.run([self.output_name] if self.output_name else None, ort_inputs)
+        names = [self.output_name] if self.output_name else None
+        if self._run_options is None:
+            outputs = self._session.run(names, ort_inputs)
+        else:
+            outputs = self._session.run(names, ort_inputs, self._run_options)
         token_embeddings = outputs[0]
 
         # Some exported models expose a pooled 2-D embedding as their first output.

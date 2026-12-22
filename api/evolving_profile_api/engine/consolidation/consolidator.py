@@ -66,6 +66,7 @@ def _embedding_assignment() -> str:
     from ..schema import _is_oracle
 
     return "$2::vector" if _is_oracle() else _warm_tier.embedding_assignment("$2")
+from . import detail_guard
 from .prompts import (
     build_consolidation_input,
     build_consolidation_system_prompt,
@@ -2359,6 +2360,58 @@ async def _trigger_mental_model_refreshes(
     return refreshed_count
 
 
+async def _guard_lossy_updates(
+    llm_result: "_BatchLLMResult",
+    memory_engine: "MemoryEngine",
+    bank_id: str,
+    config: Any,
+    *,
+    observations: list["MemoryFact"],
+    memories: list[dict[str, Any]],
+    free_slots: int | None,
+) -> None:
+    """Rewrite ``llm_result`` in place where :mod:`detail_guard` rules an update would lose memory."""
+    old_by_id = {str(o.id): o.text or "" for o in observations}
+    fact_by_id = {str(m["id"]): m["text"] for m in memories}
+    flagged = [u for u in llm_result.updates if detail_guard.suspicious(old_by_id.get(u.observation_id, ""), u.text)]
+    if not flagged:
+        return
+    llm = memory_engine._consolidation_llm_config.with_config(
+        config, bank_id=bank_id, operation=detail_guard.SCOPE
+    )
+    verdicts = await _gather_or_cancel(
+        [
+            detail_guard.review(
+                llm,
+                old_by_id[u.observation_id],
+                u.text,
+                [fact_by_id[f] for f in u.source_fact_ids if f in fact_by_id],
+                temperature=config.llm_temperature_consolidation,
+                strict=get_config().llm_strict_schema_consolidation,
+            )
+            for u in flagged
+        ]
+    )
+    split: set[int] = set()
+    for update, verdict in zip(flagged, verdicts):
+        text = (sanitize_llm_output(verdict.text) or "").strip()
+        action = verdict.action if text or verdict.action == "accept" else "accept"
+        if action == "split" and free_slots is not None and len(llm_result.creates) >= free_slots:
+            action = "accept"
+        if action == "merge":
+            update.text = text
+        elif action == "split":
+            split.add(id(update))
+            llm_result.creates.append(
+                _CreateAction(text=text, source_fact_ids=list(update.source_fact_ids), reason=verdict.reason)
+            )
+        logger.info(
+            "[CONSOLIDATION] bank=%s detail guard %s observation=%s reason=%s",
+            bank_id, action, update.observation_id, verdict.reason[:160],
+        )
+    llm_result.updates = [u for u in llm_result.updates if id(u) not in split]
+
+
 async def _process_memory_batch(
     pool: DatabaseBackend,
     memory_engine: "MemoryEngine",
@@ -2526,6 +2579,19 @@ async def _process_memory_batch(
     )
     if llm_result.failed or invalid_sources or invalid_targets or invalid_update_evidence:
         return [{"action": "failed"} for _ in memories], 0, True
+
+    # 3b. An UPDATE that would throw away most of what its observation says gets a second look first.
+    # Before any write, so a provider pause raised here leaves nothing half done.
+    if llm_result.updates and detail_guard.enabled():
+        await _guard_lossy_updates(
+            llm_result,
+            memory_engine,
+            bank_id,
+            config,
+            observations=union_observations,
+            memories=memories,
+            free_slots=remaining_observation_slots,
+        )
 
     # 4. Sequential execution of deletes / updates / creates
     # Deletes run first to free observation slots before creates consume them.
