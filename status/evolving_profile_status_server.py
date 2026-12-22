@@ -115,6 +115,8 @@ def memory_map_snapshot():
                      'boundary':'navigation_only_not_fact_evidence'},
   'route_policy':{'targeted':'recall','multi_entity_or_timeline':'research','exact_source':'read_source','current_prompt_first':True,'unknown_requires_receipt':True}}
 
+PAGE_GENERIC_TERMS={'系统','项目','工具','方法','学习','问题','流程','and','of','the'}
+
 def _catalog_probe(prompt):
  """Low-budget Bank probe for route choice; never returns fact bodies."""
  try:
@@ -122,8 +124,15 @@ def _catalog_probe(prompt):
    tree=get(API,f'/v1/default/banks/{urllib.parse.quote(BANK,safe="")}/knowledge-base/tree',3).get('roots') or []
    terms=[value.casefold() for value in re.findall(r'[a-z][a-z0-9_.+-]{1,}|[\u4e00-\u9fff]{2,}',str(prompt or '').casefold())]
    ranked=[]
+   descriptions=[str(row.get('description') or '').casefold() for row in tree]
+   # Text every page shares is boilerplate, not a topic. A false page hit also hides the
+   # topic catalogue below, so Latin terms match whole words ("ai" is not in "Trainer").
+   shared=[term for term in terms if len(tree)>1 and all(term in text for text in descriptions)]
+   terms=[term for term in dict.fromkeys(terms) if term not in shared and term not in PAGE_GENERIC_TERMS]
+   def hit(term,text):
+    return bool(re.search(r'(?<![a-z0-9])'+re.escape(term)+r'(?![a-z0-9])',text)) if re.match('[a-z]',term) else term in text
    for row in tree:
-    corpus=(str(row.get('name') or '')+' '+str(row.get('description') or '')).casefold();score=sum(1 for term in terms if term in corpus)
+    corpus=(str(row.get('name') or '')+' '+str(row.get('description') or '')).casefold();score=sum(1 for term in terms if hit(term,corpus))
     if score:ranked.append((score,row))
    pages=[row for _,row in sorted(ranked,key=lambda item:item[0],reverse=True)[:5]]
   except Exception:pages=[]

@@ -142,8 +142,25 @@ def error_line(error: str) -> str:
     return (hits[-1] if hits else "")[:300]
 
 
+_SHELL_PREFIX = re.compile(r"^(?:\(eval\)|zsh|bash|sh)(?::(?: line)? ?\d+)?:\s*", re.I)
+
+
 def _error_class(line: str) -> str:
-    return error_signature("", line).split(":", 1)[1]
+    # "(eval):1: no matches found: a/*" and "zsh: no matches found" are the same failure
+    return re.sub(r":\s*<path>$", "", error_signature("", _SHELL_PREFIX.sub("", line)).split(":", 1)[1])
+
+
+_ASKED_ERROR = re.compile(r"(?:报错|错误|出错|error)[:：\s]*(.+)", re.I | re.S)
+_ASK_TAIL = re.compile(r"[，,。；;？?]\s*(?=[^，,。；;？?]*[\u4e00-\u9fff]).*$", re.S)
+
+
+def lookup_question(question: str, *, limit: int = 2, path: Path | None = None) -> list[dict]:
+    """``lookup`` for a person's question: "pytest 报错 <报错原文>，过去怎么修"."""
+    pairs = lookup(question, limit=limit, path=path)
+    asked = _ASKED_ERROR.search(question or "")
+    if pairs or not asked:
+        return pairs
+    return lookup(_ASK_TAIL.sub("", asked.group(1)).strip(), limit=limit, path=path)
 
 
 def _error_text(hook_input: dict) -> str:

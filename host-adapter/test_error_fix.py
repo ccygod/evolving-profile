@@ -216,3 +216,14 @@ def test_http_success_code_is_not_a_failure():
     assert midtask._exit_code({"code": 404}) == 404
     assert midtask._exit_code({"code": 127}) == 127
     assert midtask._exit_code({"exit_code": 1}) == 1
+
+
+def test_question_wrapped_error_finds_the_shell_failure(tmp_path):
+    from lib import error_fix
+    ledger = tmp_path / "e.jsonl"
+    ledger.write_text(json.dumps({"id": "1", "head": "ls", "error_line": "(eval):1: no matches found: tests/*.py",
+                                  "error": "(eval):1: no matches found: tests/*.py", "failed_command": "ls -la tests *.py",
+                                  "fix_command": "ls -la tests", "fix": "ls -la tests"}, ensure_ascii=False) + "\n", encoding="utf-8")
+    question = "Bash 报错 zsh: no matches found，路径里有方括号，过去怎么修"
+    assert [p["id"] for p in error_fix.lookup_question(question, path=ledger)] == ["1"]
+    assert error_fix.lookup_question("帮我看看这个方案，过去怎么修", path=ledger) == []

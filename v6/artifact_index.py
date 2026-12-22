@@ -234,6 +234,35 @@ def extract_rare_search_terms(query: str) -> list[str]:
     return terms[:8]
 
 
+# 用户明确在找文件时，常见词（pdf、html）也要照查，保持原来的宽匹配。
+_FILE_SEEKING = re.compile(r"文件|文档|路径|目录|放哪|放在哪|存哪|在哪|哪里|找一?下|找找|找出|发我|打开|产物|导出|成品|\bfile|\bpath|\bwhere", re.I)
+_LATIN_TERM = re.compile(r"[A-Za-z0-9_.-]+\Z")
+RARE_ARTIFACT_MAX = 60  # 命中产物数超过它就不算稀有词（12-22：4590 个产物里 ai 命中 1208、html 526、logo 37）
+
+
+def artifact_match_patterns(query: str, count_matches) -> list[str]:
+    """Regexes (Postgres ``~*``) that may pull deliverables into an ordinary recall.
+
+    ``count_matches(pattern)`` returns how many indexed artifacts a pattern hits. Unless the
+    user is looking for a file, a term must match as a whole word and be genuinely rare: the
+    "GB" of "1GB" used to put GB2761-2017.pdf at the head of an unrelated recall.
+    """
+    query = re.sub(r"</?[a-z_]+(?: [^<>]*)?>|https?://\S+", " ", query or "")  # 粘贴块标签和网址不是产物名
+    terms = extract_rare_search_terms(query)[:6]
+    if _FILE_SEEKING.search(query):
+        return [re.escape(t) for t in terms]
+    patterns = []
+    for term in terms:
+        pattern = re.escape(term)
+        if _LATIN_TERM.match(term):
+            if len(term) <= 3 and re.search(r"\d" + pattern, query):
+                continue  # 数字后的单位
+            pattern = "(^|[^A-Za-z0-9])" + pattern + "([^A-Za-z0-9]|$)"
+        if 0 < count_matches(pattern) <= RARE_ARTIFACT_MAX:
+            patterns.append(pattern)
+    return patterns
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--user", default=os.environ.get("PGUSER", "evolving_profile_admin"))

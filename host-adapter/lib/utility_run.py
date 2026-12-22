@@ -96,7 +96,9 @@ def default_rootcause(task: dict, result: dict) -> dict:
                        tool_error_class=err)
 
 
-def _pair_outcome(task: dict, with_runs: list[dict], without_runs: list[dict], judge: J.BlindJudge | None) -> tuple[dict, str]:
+def _pair_outcome(task: dict, with_runs: list[dict], without_runs: list[dict], judge: J.BlindJudge | None,
+                  prior: list[dict] | None = None) -> tuple[dict, str]:
+    """prior：结果文件里已存的量表判分（按 run 顺序）。同一对回答不再花钱重判，只判新增的那几对。"""
     if task["kind"] == S.CODING:
         w = [J.deterministic_pass(r) for r in with_runs]
         wo = [J.deterministic_pass(r) for r in without_runs]
@@ -105,8 +107,9 @@ def _pair_outcome(task: dict, with_runs: list[dict], without_runs: list[dict], j
         return {"outcome": "inconclusive", "stable": False, "votes": {}}, "judge"
     background = J.render_background([m.get("text") for m in task.get("memories") or []])
     if isinstance(judge, J.ScaleJudge):
-        judgements = [judge.judge(task["prompt"], a["answer"], b["answer"], background)
-                      for a, b in zip(with_runs, without_runs)]
+        pairs = list(zip(with_runs, without_runs))
+        judgements = list(prior or [])[:len(pairs)]
+        judgements += [judge.judge(task["prompt"], a["answer"], b["answer"], background) for a, b in pairs[len(judgements):]]
         out = J.scale_outcome(judgements, judge.tie_band)
         out["judgements"] = judgements
         return out, "judge"
@@ -148,7 +151,8 @@ def ingest_pack(pack_dir: Path, store: CreditStore, cfg: dict, *, judge: J.Blind
             summary["pending"] += 1
             continue
         family = family_of_host(cfg, task.get("host"))
-        outcome, basis = _pair_outcome(task, with_runs, without_runs, judge)
+        outcome, basis = _pair_outcome(task, with_runs, without_runs, judge,
+                                       prior=(result.get("judge_scale") or {}).get("runs"))
         label = outcome["outcome"]
         rc = rootcause_fn(task, result)
         summary["outcomes"][label] = summary["outcomes"].get(label, 0) + 1
@@ -192,7 +196,8 @@ def ingest_pack(pack_dir: Path, store: CreditStore, cfg: dict, *, judge: J.Blind
             if not drop_runs:
                 continue
             # 这条记忆的效应 = 带全部记忆 相对 去掉它之后：with_all 好于 drop → 它有益
-            sub, sub_basis = _pair_outcome(task, with_runs[:len(drop_runs)], drop_runs, judge)
+            sub, sub_basis = _pair_outcome(task, with_runs[:len(drop_runs)], drop_runs, judge,
+                                           prior=((result.get("judge_scale_drops") or {}).get(arm["arm"]) or {}).get("runs"))
             sub_label = sub["outcome"]
             if "judgements" in sub and sub_label != "inconclusive":
                 result.setdefault("judge_scale_drops", {})[arm["arm"]] = {"delta": sub.get("delta"), "runs": sub["judgements"]}

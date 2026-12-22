@@ -1891,6 +1891,7 @@ def format_memory_route_context(value: dict) -> str:
     payload={'check_id':check_id,'recommended_route':route,'reason':reason,'candidate_count':probe.get('candidate_count'),
              'catalog_status':probe.get('status'),'catalog_coverage':probe.get('catalog_coverage'),'matched_entities':entities,'catalog_hints':hints,'agent_may_override':True,
              'catalog_miss_does_not_prove_bank_absence':True}
+    no_history_signal=value.get('history_dependency')=='possible'
     coverage=None
     _route_aligned=None
     try:
@@ -1965,7 +1966,7 @@ def format_memory_route_context(value: dict) -> str:
             route_instruction, tail_rule = route_tool_names(route_instruction, mode), route_tool_names(tail_rule, mode)
     except Exception:
         pass
-    slim = _slim_route(route, payload, coverage)
+    slim = _slim_route(route, payload, coverage, no_history_signal=no_history_signal)
     if slim:
         payload, line = slim
         if weak_coverage:
@@ -1999,10 +2000,12 @@ SLIM_ROUTE_LINES = {
     'live_audit': '像是实时链路审计：建议先用 audit_thread_history 或读 Hook 回执，不查普通历史 Bank。',
 }
 SLIM_ROUTE_DEFAULT = '现有上下文够就直接处理；发现缺历史证据再调 EP 工具。'
+# 探针没认出任何历史信号时，路线也会落到 recall（兜底值）；这时不能说"像是单点历史问题"
+SLIM_ROUTE_NO_SIGNAL = '没有认出明确的历史信号，recall 只是默认路线：现有上下文够就直接处理；发现缺旧决定、事实或经验时再调 user_recall。'
 SLIM_ROUTE_TAIL = '目录没命中、候选为空都不等于没有记录，也不等于已经检索过。'
 
 
-def _slim_route(route: str, payload: dict, coverage):
+def _slim_route(route: str, payload: dict, coverage, no_history_signal: bool = False):
     """精简档：只留结论、主题定位和一句话。返回 (payload, 说明)；开关关时 None。"""
     try:
         from lib.injection_layout import slim_enabled
@@ -2018,7 +2021,9 @@ def _slim_route(route: str, payload: dict, coverage):
     if any(hints):
         keep['catalog_hints'] = [hint for hint in hints if hint]
     line = _coverage_instruction(coverage) if coverage else SLIM_ROUTE_LINES.get(route, SLIM_ROUTE_DEFAULT)
-    if _tier_route_enforcement() == 'required':
+    if route == 'recall' and no_history_signal and not coverage:
+        line = SLIM_ROUTE_NO_SIGNAL
+    elif _tier_route_enforcement() == 'required':
         line = line.replace('建议', '必须')  # 分档投递明确要求弱档强制时才用"必须"
     elif payload.get('route_enforcement') == 'advisory':
         line = _advisory(line)

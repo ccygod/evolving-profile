@@ -746,6 +746,20 @@ def run_rollup_cli(a, now):
     return 0
 
 
+def intent_hook():
+    """每小时的会话纪要也要抽取"以后要做的事"：真实会话大多由这条路径写纪要，夜间调度再看时已是最新而跳过。
+    只做确定性抽取，不调模型；EP_FORWARD_INTENTS 关闭时返回 None。"""
+    try:
+        import intents
+    except ImportError:
+        return None
+    if not intents.enabled():
+        return None
+    if os.environ.get("EP_FORWARD_INTENTS_STORE", "file").strip().lower() == "db":
+        return None  # 需要会话自己的连接，仍由夜间调度处理
+    return lambda ctx: intents.after_session(ctx, intents.FileStore())
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description="WP-211 layered summaries")
     ap.add_argument("--level", required=True, choices=LEVELS)
@@ -776,11 +790,13 @@ def main(argv=None):
     import envelope
     keys = [r["key"] for r in dry_run_candidates("session", a.since, a.until, a.key, now)]
 
+    hook = intent_hook()
+
     def work(key):
         host, sid = key.split(":", 1)
         conn = envelope.connect()  # one DB connection per session (safe across threads)
         try:
-            return run_session(conn, cfg, DbStore(conn), host, sid, now)
+            return run_session(conn, cfg, DbStore(conn), host, sid, now, hook=hook)
         finally:
             conn.close()
 

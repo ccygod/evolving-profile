@@ -271,3 +271,17 @@ def test_a_success_resets_the_non_model_failure_streak():
         raise ValueError("bad output")
     res = sp.run_pending(mk(9), runner=runner, now=NOW, workers=1, state={})
     assert res["stopped"] is None and res["errors"] == 6 and res["written"] == 3
+
+
+def test_recall_eval_workspaces_are_not_summarized():
+    c = [cand(1), cand(2, project_path="/private/var/folders/T/ep-recall-eval-ab12"), cand(3, project_path="/tmp/ep-recall-grade-x/")]
+    r = run_classify(c)
+    assert [x["key"] for x in r["pending"]] == ["codex:sess0001"] and r["skipped"]["synthetic"] == 2
+
+
+def test_hourly_summaries_extract_intents_only_when_enabled(monkeypatch):
+    monkeypatch.setenv("EP_FORWARD_INTENTS", "0")
+    assert sm.intent_hook() is None
+    monkeypatch.setenv("EP_FORWARD_INTENTS", "1")
+    monkeypatch.delenv("EP_FORWARD_INTENTS_STORE", raising=False)
+    assert callable(sm.intent_hook())

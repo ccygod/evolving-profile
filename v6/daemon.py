@@ -542,13 +542,13 @@ def build_production_jobs(data_root: str | Path, *, bank_id: str | None = None) 
         # last run by hand, so every "wait until there are enough samples" gate waited on nothing.
         ScheduledJob("outcome-signals", 3600.0, lambda: _run_cmd(
             [py, str(host_adapter / "outcome-signals.py"), "extract", "--since-days", "3"],
-            cwd=host_adapter, timeout=600), lane=MAINTENANCE),
+            cwd=host_adapter, timeout=600, whole_json=True), lane=MAINTENANCE),
         # A preference the system was unsure about is parked in the situational layer; it moves to
         # the stable layer once a second independent signal shows up. The step was only ever run
         # as a dry run, so nothing was ever promoted. Batched, logged, and reversible (--rollback).
         ScheduledJob("preference-promote", 86400.0, lambda: _run_cmd(
             [py, str(guidance_dir / "preference_backfill.py"), "--config", str(root / "guidance-v1" / "guidance-v1.json"),
-             "--step", "promote", "--apply"], cwd=guidance_dir, env=guidance_env, timeout=600), lane="catalog"),
+             "--step", "promote", "--apply"], cwd=guidance_dir, env=guidance_env, timeout=600, whole_json=True), lane="catalog"),
         # The injection chain can break without any error reaching the person (a host update drops
         # the hook, the MCP adapter stops listing tools). The probe runs the real hook entries with a
         # synthetic prompt in the probe workspace, calls no model, and raises a health alert when a
@@ -609,11 +609,12 @@ def build_production_jobs(data_root: str | Path, *, bank_id: str | None = None) 
         ScheduledJob("ledger-bank-bridge", 900.0, lambda: _run_cmd([py, "-m", "v6.ledger_bank_bridge"], timeout=600), lane="bank-write"),
         ScheduledJob("incremental-sync", 3600.0, lambda: _run_cmd([py, "-m", "v6.incremental_sync"], timeout=300), lane=MAINTENANCE),
         ScheduledJob("entity-graph", 3600.0, lambda: _run_cmd([py, "-m", "v6.entity_graph"], timeout=600), lane=MAINTENANCE),
-        ScheduledJob("entity-state", 3600.0, lambda: _run_cmd([py, "-m", "v6.entity_state"], timeout=300), lane=MAINTENANCE),
-        ScheduledJob("artifact-index", 3600.0, lambda: _run_cmd([py, "-m", "v6.artifact_index"], timeout=300), lane=MAINTENANCE),
-        ScheduledJob("ontology-hygiene", 86400.0, lambda: _run_cmd([py, "-m", "v6.ontology_hygiene", "--apply"], timeout=600), lane=MAINTENANCE),
-        ScheduledJob("sqlite-hygiene", 86400.0, lambda: _run_cmd([py, "-m", "v6.sqlite_hygiene", "--apply"], timeout=600), lane=MAINTENANCE),
-        ScheduledJob("pg-analyze", 86400.0, lambda: _run_cmd([py, "-m", "v6.pg_autotune", "--analyze-only"], timeout=300), lane=MAINTENANCE),
+        ScheduledJob("entity-state", 3600.0, lambda: _run_cmd([py, "-m", "v6.entity_state"], timeout=300, whole_json=True), lane=MAINTENANCE),
+        # These print an indented report; without whole_json only its closing brace reached the job state.
+        ScheduledJob("artifact-index", 3600.0, lambda: _run_cmd([py, "-m", "v6.artifact_index"], timeout=300, whole_json=True), lane=MAINTENANCE),
+        ScheduledJob("ontology-hygiene", 86400.0, lambda: _run_cmd([py, "-m", "v6.ontology_hygiene", "--apply"], timeout=600, whole_json=True), lane=MAINTENANCE),
+        ScheduledJob("sqlite-hygiene", 86400.0, lambda: _run_cmd([py, "-m", "v6.sqlite_hygiene", "--apply"], timeout=600, whole_json=True), lane=MAINTENANCE),
+        ScheduledJob("pg-analyze", 86400.0, lambda: _run_cmd([py, "-m", "v6.pg_autotune", "--analyze-only"], timeout=300, whole_json=True), lane=MAINTENANCE),
         # Storage governance (6.2): archive tool rows of sessions idle > 30 days
         # (self-skips unless the installed ledger carries the archived-session guard).
         ScheduledJob("events-retention", 86400.0, lambda: _run_cmd([py, "-m", "v6.events_retention"], env=storage_env, timeout=900), lane=MAINTENANCE),

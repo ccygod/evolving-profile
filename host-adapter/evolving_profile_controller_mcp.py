@@ -441,7 +441,7 @@ def _error_fix_hits(query: str) -> dict:
     """Corrections from the error-fix ledger, kept apart from the ranked records on purpose."""
     try:
         from lib import error_fix
-        pairs = error_fix.lookup(query, limit=3)
+        pairs = error_fix.lookup_question(query, limit=3)
     except Exception:  # noqa: BLE001 - an optional extra must not fail the search
         return {}
     if not pairs:

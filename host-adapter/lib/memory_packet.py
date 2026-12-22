@@ -125,7 +125,10 @@ def _render_bundle(bundle: dict[str, Any], max_chars: int | None = None) -> str:
     sources = "、".join(bundle["evidence_ids"])
     time_values = "、".join(bundle["time_values"]) or "时间未标注"
     path = " → ".join(bundle["relation_path"])
-    provenance = f"claim={bundle['claim_id']}｜证据={sources}｜时间={time_values}"
+    provenance = f"claim={bundle['claim_id']}"
+    if sources != bundle["claim_id"]:  # 绝大多数条目两个编号相同，重复写一遍不增加信息
+        provenance += f"｜证据={sources}"
+    provenance += f"｜时间={time_values}"
     if path:
         provenance += f"｜路径={path}"
     statements = bundle.get("evidence_summaries") or [bundle["summary"]]

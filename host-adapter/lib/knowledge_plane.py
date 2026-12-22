@@ -655,7 +655,7 @@ def _encode_loaded(texts: list[str], cfg: dict, kind: str) -> Any:
 
 
 def index_build(mount_id: str | None = None, full: bool = False, vectors: bool | None = None,
-                quiet_if_unchanged: bool = False) -> dict:
+                quiet_if_unchanged: bool = False, embed_budget_s: float | None = None) -> dict:
     cfg = load_config()
     started = time.time()
     conn = _db()
@@ -749,7 +749,7 @@ def index_build(mount_id: str | None = None, full: bool = False, vectors: bool |
             _meta_set(conn, f"full_indexed_at:{mount['id']}", _now())
     conn.commit()
     if want_vec:
-        report["vectors"] = _embed_pending(conn, cfg)
+        report["vectors"] = _embed_pending(conn, cfg, embed_budget_s)
         _meta_set(conn, "vector_signature", signature)
         conn.commit()
     report["elapsed_ms"] = int((time.time() - started) * 1000)
@@ -766,20 +766,27 @@ def _delete_docs(conn, ids: list[int]) -> None:
         conn.execute("DELETE FROM docs WHERE id=?", (did,))
 
 
-def _embed_pending(conn, cfg: dict) -> dict:
+def _embed_pending(conn, cfg: dict, budget_s: float | None = None) -> dict:
+    """给还没有向量的段落补向量。budget_s：检索路径用的时限，到点就停，剩下的 vec 仍为 NULL，
+    下次刷新或夜间任务接着补；这段时间里它们照样能被词法检索搜到。"""
     rows = conn.execute("SELECT c.id, d.title || CASE WHEN COALESCE(d.aliases,'')='' THEN '' ELSE '（' || d.aliases || '）' END,"
                         " c.heading, c.text FROM chunks c JOIN docs d ON d.id=c.doc_id WHERE c.vec IS NULL").fetchall()
     if not rows:
         return {"embedded": 0, "status": "up_to_date"}
     try:
         import numpy as np  # type: ignore
-        done = 0
-        for start in range(0, len(rows), 128):
-            batch = rows[start:start + 128]
+        done, began = 0, time.monotonic()
+        size = 128 if budget_s is None else 16
+        for start in range(0, len(rows), size):
+            if budget_s is not None and done and time.monotonic() - began >= budget_s:
+                return {"embedded": done, "status": "partial", "pending": len(rows) - done}
+            batch = rows[start:start + size]
             vecs = _encode([f"{r[1]} {r[2]}\n{r[3]}" for r in batch], cfg, "passage")
             conn.executemany("UPDATE chunks SET vec=? WHERE id=?",
                              [(np.asarray(v, dtype="float32").tobytes(), r[0]) for v, r in zip(vecs, batch)])
             done += len(batch)
+            if budget_s is not None:
+                conn.commit()  # 每小批提交，别的进程不用等写锁
         return {"embedded": done, "status": "ok"}
     except Exception as error:
         return {"embedded": 0, "status": f"unavailable:{type(error).__name__}:{str(error)[:160]}"}
@@ -819,6 +826,9 @@ def _mount_notes(cfg: dict, mount_ids: set) -> list[dict]:
     return out
 
 
+AUTO_REFRESH_EMBED_S = 1.5  # 检索前顺手补向量的时限；改动多时一次补完要 30–60 秒，会把 kb_search 卡住
+
+
 def _auto_refresh(cfg: dict) -> dict | None:
     """检索前的新鲜度检查：距上次检查超过 auto_refresh_seconds 就做一次增量更新（只处理变动文件）。
     让 Obsidian 里刚改的内容不用等夜间任务就能被 kb_search 搜到。0 或负数表示关闭。"""
@@ -838,7 +848,7 @@ def _auto_refresh(cfg: dict) -> dict | None:
     except Exception:
         pass
     try:
-        report = index_build(quiet_if_unchanged=True)
+        report = index_build(quiet_if_unchanged=True, embed_budget_s=AUTO_REFRESH_EMBED_S)
     except Exception as error:  # 刷新失败不能挡住检索，用旧索引继续
         return {"status": "error", "error": type(error).__name__}
     changed = sum(v.get("added", 0) + v.get("updated", 0) + v.get("removed", 0) for v in (report.get("mounts") or {}).values())

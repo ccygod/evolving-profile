@@ -52,6 +52,13 @@ MAX_CONSEC_BLOCKING, MAX_CONSEC_RETRYABLE = 3, 5
 FAIL_COOLDOWN = timedelta(hours=24)
 MAX_FAILS = 3
 PROBE_MARK = "probe-workspace"
+# 召回质量评测在一次性目录里作答/判分（与 context_incremental.DIAGNOSTIC_CWD_PREFIXES 一致）；早期的评测没登记合成标记
+EVAL_DIR_PREFIXES = ("ep-recall-eval-", "ep-recall-grade-")
+
+
+def is_test_workspace(project_path) -> bool:
+    path = str(project_path or "")
+    return PROBE_MARK in path or os.path.basename(path.rstrip("/")).startswith(EVAL_DIR_PREFIXES)
 
 
 # ------------------------------------------------------------------ 路径与状态
@@ -209,7 +216,7 @@ def classify(cands: list[dict], *, now: datetime, quiet: timedelta, min_events: 
                "cooling_down": 0, "out_of_range": 0}
     pending, total_real = [], 0
     for c in cands:
-        if c["session_id"] in synthetic or PROBE_MARK in (c.get("project_path") or ""):
+        if c["session_id"] in synthetic or is_test_workspace(c.get("project_path")):
             skipped["synthetic"] += 1
             continue
         if (c.get("events") or 0) < min_events:

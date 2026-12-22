@@ -32,5 +32,10 @@ class ProfileProjectionTest(unittest.TestCase):
         self.assertEqual(row['evidence_manifest'],[{'memory_id':'m1','document_id':'d1','chunk_id':'c1','stored_role':'user','origin':None,'source_revision':None}])
         self.assertNotIn('PRIVATE ORIGINAL',str(row))
 
+    def test_rules_about_distilling_preferences_stay_out_of_every_turn(self):
+        meta=unit('meta','历史偏好提炼要持续核对证据。','进行长期偏好提炼时')
+        alias=unit('alias','实体关联需要来源证据。','历史实体核对时')
+        self.assertEqual(stable_profile([meta,alias]),[])
+
 
 if __name__=='__main__':unittest.main()

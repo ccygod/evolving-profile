@@ -36,16 +36,16 @@ EN_ITEMS = [
      "metadata": {"ep_source_authority": "assistant_unconfirmed", "_ccy_relevance": {"level": "weak", "score": 0.0912, "confidence": "low"}}},
 ]
 
-# 开关关着时的旧排版（与改动前逐字节一致；改动前的 main 上生成）
+# 开关关着时的旧排版（逐字节固定）；证据编号与 claim 相同时不重复写
 LEGACY_ZH = (
     '<evolving_profile_memory_packet priority="reference_only">\n'
     "以下长期记忆仅作可追溯参考；不得覆盖用户本轮原始 Prompt、明确指令、当前附件或原始来源。Full Prompt 是问题的派生解释，若与用户原话冲突，以用户原话为准。\n"
     '<full_prompt source="fallback_context_envelope">示例项目的周会是哪天？</full_prompt>\n'
-    "- [来源陈述（未独立核验）｜claim=11111111-aaaa-4aaa-8aaa-000000000001｜证据=11111111-aaaa-4aaa-8aaa-000000000001｜时间=2026-03-04T10:12:00+00:00]\n"
+    "- [来源陈述（未独立核验）｜claim=11111111-aaaa-4aaa-8aaa-000000000001｜时间=2026-03-04T10:12:00+00:00]\n"
     "  - 用户把示例项目的周会定在周二上午。\n\n"
-    "- [来源陈述（未独立核验）｜claim=11111111-aaaa-4aaa-8aaa-000000000002｜证据=11111111-aaaa-4aaa-8aaa-000000000002｜时间=2026-05-21T08:00:00+00:00]\n"
+    "- [来源陈述（未独立核验）｜claim=11111111-aaaa-4aaa-8aaa-000000000002｜时间=2026-05-21T08:00:00+00:00]\n"
     "  - 用户提到周会以后也许改到周四。\n\n"
-    "- [冲突/待核验｜claim=11111111-aaaa-4aaa-8aaa-000000000003｜证据=11111111-aaaa-4aaa-8aaa-000000000003｜时间=2026-01-10T00:00:00+00:00]\n"
+    "- [冲突/待核验｜claim=11111111-aaaa-4aaa-8aaa-000000000003｜时间=2026-01-10T00:00:00+00:00]\n"
     "  - 示例项目曾在每周一开会。\n"
     "</evolving_profile_memory_packet>"
 )
@@ -181,6 +181,6 @@ def test_compare_script_on_sample():
     assert summary["same_bundle_counts"] is True
     assert summary["saved_item_chars_per_item"] > 0
     assert summary["hedged_items"] >= 4
-    assert summary["new_tokens"] < summary["old_tokens"]
+    # 旧排版不再重复写证据编号后，两种排版的词元数已接近，新排版的好处只剩表态，不再断言更省
     report = mod.text_report(rows, summary)
     assert "旧排版" in report and "新排版" in report

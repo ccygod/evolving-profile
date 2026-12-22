@@ -30,6 +30,30 @@ _CJK = re.compile(r"[\u3400-\u9fff]")
 _WORDS = re.compile(r"[a-z0-9][a-z0-9_+.-]{1,}", re.I)
 
 
+# Claude hosts write every transcript change to transcripts/revisions/<sha256>/<session>.jsonl.
+# Keyed by that path, each prompt re-indexed the whole session as a new source (12-22: 285k of
+# 294k rows were such copies). The session is one source here; offsets stay valid because a
+# revision is continued only when it starts with exactly the bytes already indexed.
+_REVISION = re.compile(r"^(.*/transcripts/revisions/)[0-9a-f]{64}/([^/]+)$")
+
+
+def _source_key(path):
+    match = _REVISION.match(path)
+    return match.group(1) + match.group(2) if match else path
+
+
+def _prefix_sha256(path, length):
+    digest, left = hashlib.sha256(), int(length)
+    with open(path, "rb") as handle:
+        while left > 0:
+            chunk = handle.read(min(1 << 20, left))
+            if not chunk:
+                return ""
+            digest.update(chunk)
+            left -= len(chunk)
+    return digest.hexdigest()
+
+
 def _connect(index_path):
     directory = os.path.dirname(os.path.abspath(index_path))
     if directory:
@@ -59,6 +83,10 @@ def _connect(index_path):
         );
         CREATE INDEX IF NOT EXISTS session_turn_source_id
           ON session_turn(source_path, id);
+        CREATE TABLE IF NOT EXISTS revision_prefix (
+          source_path TEXT PRIMARY KEY,
+          prefix_sha256 TEXT NOT NULL
+        );
         """
     )
     return connection
@@ -118,9 +146,18 @@ def index_transcript(transcript_path, index_path=None, rebuild=False,
     source_path = os.path.abspath(os.path.expanduser(str(transcript_path or "")))
     if not os.path.isfile(source_path):
         return {"ok": False, "reason": "transcript_missing", "indexed_messages": 0}
-    stat = os.stat(source_path)
+    actual_path, source_path = source_path, _source_key(source_path)
+    is_revision = actual_path != source_path
+    stat = os.stat(actual_path)
     connection = _connect(index_path)
     try:
+        if is_revision and not rebuild:
+            known = connection.execute(
+                "SELECT c.byte_offset, p.prefix_sha256 FROM source_checkpoint c "
+                "LEFT JOIN revision_prefix p USING(source_path) WHERE c.source_path = ?", (source_path,)
+            ).fetchone()
+            # A revision that does not continue the indexed bytes replaces the session's rows.
+            rebuild = bool(known) and (known[0] > stat.st_size or _prefix_sha256(actual_path, known[0]) != known[1])
         if rebuild:
             connection.execute("DELETE FROM session_turn WHERE source_path = ?", (source_path,))
             connection.execute("DELETE FROM source_checkpoint WHERE source_path = ?", (source_path,))
@@ -139,7 +176,7 @@ def index_transcript(transcript_path, index_path=None, rebuild=False,
             start_offset = 0
         indexed = 0
         last_hash = ""
-        with open(source_path, "rb") as handle:
+        with open(actual_path, "rb") as handle:
             if start_offset:
                 handle.seek(start_offset - 1)
                 at_line_start = handle.read(1) == b"\n"
@@ -185,12 +222,15 @@ def index_transcript(transcript_path, index_path=None, rebuild=False,
             "last_hash=excluded.last_hash, updated_at=excluded.updated_at",
             (source_path, stat.st_size, stat.st_mtime_ns, checkpoint_offset, last_hash, now),
         )
+        if is_revision:
+            connection.execute("INSERT OR REPLACE INTO revision_prefix VALUES (?, ?)",
+                               (source_path, _prefix_sha256(actual_path, checkpoint_offset)))
         connection.commit()
         total = connection.execute(
             "SELECT COUNT(*) FROM session_turn WHERE source_path = ?", (source_path,)
         ).fetchone()[0]
         return {"ok": True, "indexed_messages": indexed, "indexed_total": int(total),
-                "source_path": source_path, "bootstrap_tail": bootstrap,
+                "source_path": actual_path, "bootstrap_tail": bootstrap,
                 "checkpoint_offset": checkpoint_offset}
     finally:
         connection.close()
@@ -236,12 +276,13 @@ def retrieve_context_bundle(prompt, index_path=None, source_path=None,
         return {"recent": [], "older_matches": [], "messages": [], "rendered_context": "",
                 "receipt": {"strategy": "session_index_unavailable", "index_messages": 0}}
     source_path = os.path.abspath(os.path.expanduser(str(source_path))) if source_path else None
+    source_key = _source_key(source_path) if source_path else None
     connection = _connect(index_path)
     try:
         if source_path:
             rows = connection.execute(
                 "SELECT id,source_path,byte_offset,role,content,event_time FROM session_turn "
-                "WHERE source_path = ? ORDER BY id DESC", (source_path,)
+                "WHERE source_path = ? ORDER BY id DESC", (source_key,)
             ).fetchall()
         else:
             rows = connection.execute(
@@ -261,7 +302,7 @@ def retrieve_context_bundle(prompt, index_path=None, source_path=None,
     older_rows = [row for _, row in scored[:max(0, int(older_limit))] if row[0] not in recent_ids]
 
     def serialise(row):
-        return {"id": row[0], "source_path": row[1], "byte_offset": row[2],
+        return {"id": row[0], "source_path": source_path or row[1], "byte_offset": row[2],
                 "role": row[3], "content": row[4], "event_time": row[5]}
     recent = [serialise(row) for row in recent_rows]
     older = [serialise(row) for row in older_rows]

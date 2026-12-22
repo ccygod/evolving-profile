@@ -126,7 +126,7 @@ def test_item_quota_cuts_long_item_at_sentence_boundary_and_later_items_fit():
     assert len(ctx) <= 1600
     big_block = ctx.split(pd.QUOTA_MARKER)[0]
     assert big_block.rstrip().endswith("。")   # 落在句号上
-    assert "证据=big" in ctx                     # 编号在，可回读
+    assert "claim=big" in ctx                     # 编号在，可回读
     stats = capped["pack_stats"]
     assert stats["truncated_count"] == 1 and stats["extra_rendered_count"] == capped["rendered_bundle_count"] - base["rendered_bundle_count"] > 0
     assert stats["baseline_deferred_count"] > stats["deferred_count"]

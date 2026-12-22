@@ -194,6 +194,27 @@ class Meter:
         return self.hits[-1] if self.hits else None
 
 
+def affordable_followups(follow: list[dict], result_of: Callable[[dict], dict | None], meter: Meter, *, run_calls: int,
+                         judged: int) -> tuple[list[dict], int]:
+    """跟进轮只接剩余额度判得完的任务：先把全部单删臂答完再判，额度会在判到一半时用光，答完没判的全作废。
+    单价取本晚前几轮的实际均值；没有可用均值时不裁。至少保留一个任务。返回 (留下的任务, 放下的任务数)。"""
+    if not run_calls or not judged:
+        return follow, 0
+    per_run, per_pair = meter.tokens["run"] / run_calls, meter.tokens["judge"] / judged
+    left, kept = float(meter.cap - meter.total), []
+    for task in follow:
+        result = result_of(task) or {}
+        drops = len(result.get("extra_arms") or [])
+        runs = int(task["runs_max"] if result.get("escalate") else task["runs_initial"])
+        extra = runs - int(task["runs_initial"])  # 整体对照补跑的次数（两臂各一份，合一次裁判）
+        cost = drops * runs * (per_run + per_pair) + extra * (2 * per_run + per_pair)
+        if kept and cost > left:
+            continue
+        kept.append(task)
+        left -= cost
+    return kept, len(follow) - len(kept)
+
+
 def _budget_pause_type():
     from .utility_model import BudgetPaused
     return BudgetPaused
@@ -452,6 +473,11 @@ def tick(*, root: Path | str | None = None, cfg: dict | None = None, now_utc: _d
                           if (lambda r: bool(r and (r.get("extra_arms") or r.get("escalate"))))(S.load_result(pack, t["task_id"]))]
                 if not follow:
                     break
+                follow, deferred = affordable_followups(follow, lambda t: S.load_result(pack, t["task_id"]), meter,
+                                                        run_calls=sum(r["run"]["calls"] for r in rounds),
+                                                        judged=sum(r["ingest"]["ingested"] for r in rounds))
+                if deferred:
+                    rnd_rec["followups_deferred"] = deferred
                 S.write_pack(follow, pack, {"at": now_utc.isoformat(), "night": night, "source": "utility_nightly", "followup": True})
                 tasks_this_round = follow
         finally:

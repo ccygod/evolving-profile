@@ -435,3 +435,40 @@ def test_rejudge_cli_without_models_exits_cleanly(tmp_path):
     proc = subprocess.run([sys.executable, str(HERE / "utility-replay.py"), "rejudge", "--pack", str(pack)],
                           capture_output=True, text=True, env=env, timeout=60)
     assert proc.returncode == 2 and "no_executor" in proc.stderr
+
+
+def test_second_ingest_reuses_stored_scale_judgements(tmp_path):
+    turns, by = turns_and_signals()
+    p = R.plan(CFG, turns, by, replayed=set())
+    pack = tmp_path / "pack"
+    S.write_pack(p["tasks"], pack, {"night": "x"})
+    store = U.CreditStore(tmp_path / "c.sqlite")
+    calls = []
+
+    def fn(prompt):
+        calls.append(prompt)
+        a, b = _ab(prompt)
+        return scale_reply(dims(4 if "GOOD" in a else 2), dims(4 if "GOOD" in b else 2))
+
+    judge = make_scale(fn)
+    R.run_pack(pack, FakeExec("GOOD"), CFG, token_cap=10 ** 7, log=lambda *_: None)
+    first = R.ingest_pack(pack, store, CFG, judge=judge, batch_id="b")
+    n1 = len(calls)
+    R.run_pack(pack, FakeExec("GOOD"), CFG, token_cap=10 ** 7, log=lambda *_: None)
+    second = R.ingest_pack(pack, store, CFG, judge=judge, batch_id="b")
+    n2 = len(calls) - n1
+    R.ingest_pack(pack, store, CFG, judge=judge, batch_id="b")
+    store.close()
+    assert first["followups"] > 0 and second["outcomes"] == first["outcomes"]
+    assert n2 == 2 * first["followups"]          # 第二轮只判新的单删臂，每臂两种顺序
+    assert len(calls) == n1 + n2                 # 第三次入账一次都不用判
+
+
+def test_followups_are_trimmed_to_what_the_remaining_tokens_can_judge():
+    from lib import utility_nightly as N
+    meter = N.Meter(1000, 10 ** 9, lambda: 0)
+    meter.tokens.update(run=100, judge=400)      # 10 次回答、10 对裁判：每臂 10 + 40
+    tasks = [{"task_id": str(i), "runs_initial": 1, "runs_max": 3} for i in range(5)]
+    kept, deferred = N.affordable_followups(tasks, lambda t: {"extra_arms": [{}, {}, {}, {}]}, meter, run_calls=10, judged=10)
+    assert (len(kept), deferred) == (2, 3)       # 剩 500，每个任务 200
+    assert N.affordable_followups(tasks, lambda t: {"extra_arms": [{}]}, meter, run_calls=0, judged=0) == (tasks, 0)

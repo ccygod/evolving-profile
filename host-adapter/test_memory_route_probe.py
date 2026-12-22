@@ -71,5 +71,15 @@ class MemoryRouteProbeTest(unittest.TestCase):
         self.assertIn("修复链路页目录提示",seen[0])
 
 
+def test_default_recall_route_without_history_signal_does_not_claim_a_history_question(monkeypatch):
+    import recall
+    monkeypatch.setattr("lib.injection_layout.slim_enabled", lambda: True)
+    monkeypatch.setattr(recall, "_tier_route_enforcement", lambda: "")
+    payload = {"check_id": "c", "recommended_route": "recall"}
+    assert "像是单点历史问题" in recall._slim_route("recall", payload, None)[1]
+    line = recall._slim_route("recall", payload, None, no_history_signal=True)[1]
+    assert "像是单点历史问题" not in line and "user_recall" in line
+
+
 if __name__ == "__main__":
     unittest.main()

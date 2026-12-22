@@ -7,7 +7,9 @@ import re
 _NARROW_TERMS = re.compile(
     r"ppt|pptx|word|docx|客户拜访|签到|报销|招投标|标书|高校|课程|"
     r"小黛|trainer|flclash|computer\s*use|记忆系统|链路页|crm|视频|字幕|"
-    r"网页|网站|按钮|公文|演示|文档|图表|示意图|项目名称|产品型号",
+    r"网页|网站|按钮|公文|演示|文档|图表|示意图|项目名称|产品型号|"
+    # rules about how EP itself distils preferences or links entities: right for work on EP, noise elsewhere
+    r"偏好提炼|历史偏好|行为模式提炼|实体关联|历史实体",
     re.I,
 )
 

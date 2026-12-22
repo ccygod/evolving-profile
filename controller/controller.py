@@ -8267,22 +8267,27 @@ class MemoryQueryController:
                             if ep_v6_code not in sys.path and os.path.isdir(ep_v6_code):
                                 sys.path.insert(0, ep_v6_code)
                             try:
-                                from v6.artifact_index import extract_rare_search_terms
+                                from v6.artifact_index import artifact_match_patterns, extract_rare_search_terms
                                 rare_terms = extract_rare_search_terms(query_text)
                             except Exception:
                                 rare_terms = []
 
                             if rare_terms:
-                                patterns = [f"%{t}%" for t in rare_terms[:6]]
                                 cur.execute("SELECT to_regclass('ep_events.artifacts') IS NOT NULL")
                                 art_rows = []
-                                if cur.fetchone()[0]:
+
+                                def count_matches(pattern: str) -> int:
+                                    cur.execute("SELECT count(*) FROM ep_events.artifacts WHERE file_name ~* %s OR file_path ~* %s", (pattern, pattern))
+                                    return cur.fetchone()[0]
+
+                                patterns = artifact_match_patterns(query_text, count_matches) if cur.fetchone()[0] else []
+                                if patterns:
                                     cur.execute(
                                         """
                                         SELECT id, file_name, file_path, ext, project_key, COALESCE(snippet, ''), mentioned_at::text
                                         FROM ep_events.artifacts
-                                        WHERE file_name ILIKE ANY(%s) OR file_path ILIKE ANY(%s)
-                                        ORDER BY (file_name ILIKE ANY(%s)) DESC, mentioned_at DESC NULLS LAST
+                                        WHERE file_name ~* ANY(%s) OR file_path ~* ANY(%s)
+                                        ORDER BY (file_name ~* ANY(%s)) DESC, mentioned_at DESC NULLS LAST
                                         LIMIT 4
                                         """,
                                         (patterns, patterns, patterns),
