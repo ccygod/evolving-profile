@@ -130,7 +130,10 @@ class SchedulerDaemon:
                 status = str(summary.get("status") or "ok")
                 # A partial run is not a failure (no backoff), but one that never gets better has to
                 # show up somewhere: count it on its own. A budget pause says nothing either way.
-                partials = {"partial": "consecutive_partials+1", "paused_budget": "consecutive_partials"}.get(status, "0")
+                # A worker that caught its own exception exits 0 with status worker_error: same treatment.
+                partials = {"partial": "consecutive_partials+1", "worker_error": "consecutive_partials+1",
+                            "acknowledgement_conflict": "consecutive_partials+1",
+                            "paused_budget": "consecutive_partials"}.get(status, "0")
                 with self._connect() as conn:
                     conn.execute(
                         f"""

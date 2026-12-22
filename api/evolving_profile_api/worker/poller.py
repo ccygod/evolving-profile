@@ -348,6 +348,7 @@ class WorkerPoller:
         # Track active tasks locally: operation_id -> ActiveTaskInfo
         self._active_tasks: dict[str, ActiveTaskInfo] = {}
         self._heartbeat_tasks: dict[str, asyncio.Task[Any]] = {}
+        self._leased_tasks: dict[str, ClaimedTask] = {}
         # Track in-flight tasks by operation type
         self._in_flight_by_type: dict[str, int] = {}
         # Rotation offset for per-tenant fair claiming. Advances past the last
@@ -1215,23 +1216,39 @@ class WorkerPoller:
         try:
             while True:
                 await asyncio.sleep(self._heartbeat_interval_seconds)
-                alive = True
-                for operation_id in task.all_operation_ids:
-                    alive = (
-                        await self.heartbeat(
-                            operation_id,
-                            task.schema,
-                            lease_id=task.lease_id,
-                            claim_version=task.claim_version,
-                        )
-                        and alive
-                    )
-                if not alive:
-                    return
+                try:
+                    if not await self._refresh_lease(task):
+                        return
+                except Exception:
+                    # One failed refresh is not a lost lease: the next beat comes well before it expires.
+                    logger.warning("Worker %s heartbeat failed for %s", self._worker_id, task.operation_id, exc_info=True)
         except asyncio.CancelledError:
             raise
-        except Exception:
-            logger.warning("Worker %s heartbeat failed for %s", self._worker_id, task.operation_id, exc_info=True)
+
+    async def _refresh_lease(self, task: ClaimedTask) -> bool:
+        alive = True
+        for operation_id in task.all_operation_ids:
+            alive = (
+                await self.heartbeat(
+                    operation_id,
+                    task.schema,
+                    lease_id=task.lease_id,
+                    claim_version=task.claim_version,
+                )
+                and alive
+            )
+        return alive
+
+    async def _refresh_running_leases(self) -> None:
+        """Renew the leases of tasks running here before sweeping expired ones.
+
+        After a stall longer than the lease (a sleeping machine, a blocked database) the sweep can be the
+        first thing to run, and would take work back from this very process."""
+        for operation_id, task in list(self._leased_tasks.items()):
+            info = self._active_tasks.get(operation_id)
+            if info is None or info.bg_task is None or info.bg_task.done():
+                continue
+            await self._refresh_lease(task)
 
     async def execute_task(self, task: ClaimedTask):
         """Execute a single task as a background job (fire-and-forget)."""
@@ -1249,6 +1266,7 @@ class WorkerPoller:
         # code running under that task sees it via stage.set_stage().
         bg_task = asyncio.create_task(self._execute_task_inner(task, holder))
         if task.lease_id:
+            self._leased_tasks[task.operation_id] = task
             self._heartbeat_tasks[task.operation_id] = asyncio.create_task(self._heartbeat_loop(task))
 
         # Track this task as active
@@ -1271,6 +1289,7 @@ class WorkerPoller:
     async def _cleanup_task(self, operation_id: str, operation_type: str):
         """Remove task from tracking after completion."""
         heartbeat_task = self._heartbeat_tasks.pop(operation_id, None)
+        self._leased_tasks.pop(operation_id, None)
         if heartbeat_task is not None and not heartbeat_task.done():
             heartbeat_task.cancel()
         async with self._in_flight_lock:
@@ -1512,6 +1531,11 @@ class WorkerPoller:
         """Sweep expired leases at a low frequency while the worker is alive."""
         current = time.monotonic() if now is None else now
         if current - self._last_reclaim_at < self._reclaim_interval_seconds:
+            return 0
+        try:
+            await self._refresh_running_leases()
+        except Exception:
+            logger.warning("Worker %s could not renew running leases; sweep skipped", self._worker_id, exc_info=True)
             return 0
         self._last_reclaim_at = current
         try:

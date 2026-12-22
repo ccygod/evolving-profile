@@ -48,6 +48,7 @@ LEGACY_BRIDGE_SOURCE = {"workbuddy": "workbuddy-session-bridge"}
 # (metadata.source_role), so assistant self-reports fell to ``unknown_legacy`` (ranked ABOVE assistant_unconfirmed)
 # and could outrank or supersede what the user said. Set EP_LEDGER_BRIDGE_ROLE_ATTRIBUTION=0 to go back.
 ATTRIBUTION_REQUIRED = "role_quote_v1"
+MAX_OPERATION_RETRIES = 5
 
 
 def role_attribution_enabled() -> bool:
@@ -109,24 +110,41 @@ def _connect(dsn: str | None):
 
 
 def _load_state(path: Path) -> dict[str, Any]:
+    """No file means a first run. An unreadable one does not: raise, so the damaged file is kept and the
+    job shows up as failed instead of quietly starting over."""
     try:
         value = json.loads(path.read_text(encoding="utf-8"))
-        if isinstance(value, dict) and isinstance(value.get("sessions"), dict):
-            return value
-    except (OSError, ValueError):
-        pass
-    return {"version": 1, "sessions": {}}
+    except FileNotFoundError:
+        return {"version": 1, "sessions": {}}
+    if not isinstance(value, dict) or not isinstance(value.get("sessions"), dict):
+        raise ValueError("ledger_bridge_state_unreadable")
+    return value
 
 
 def _save_state(path: Path, state: dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(state, ensure_ascii=False, indent=1, sort_keys=True), encoding="utf-8")
+    with tmp.open("w", encoding="utf-8") as handle:
+        handle.write(json.dumps(state, ensure_ascii=False, indent=1, sort_keys=True))
+        handle.flush()
+        os.fsync(handle.fileno())
     tmp.replace(path)
 
 
 def _truncate(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[:limit] + f"…[truncated {len(text) - limit} chars]"
+
+
+def _own_seq(cur, bank: str, host: str, session_id: str) -> int:
+    """Return the last seq this bridge itself already stored, so a lost state file costs nothing."""
+    cur.execute(
+        "SELECT max(split_part(retain_params->'metadata'->>'seq_range', '-', 2)::bigint) FROM public.documents "
+        "WHERE bank_id=%s AND id LIKE %s AND retain_params->'metadata'->>'session_ids'=%s "
+        "AND retain_params->'metadata'->>'seq_range' ~ '^[0-9]+-[0-9]+$'",
+        (bank, f"{host}-ledger-{session_id[:8]}-%", session_id),
+    )
+    own = cur.fetchone()[0]
+    return -1 if own is None else int(own)
 
 
 def _bootstrap_seq(cur, bank: str, host: str, session_id: str) -> int:
@@ -181,6 +199,54 @@ def _post(api_base: str, bank: str, item: dict[str, Any], operation_id: str, tim
         return 0, {"error": f"{type(e).__name__}: {e}"}
 
 
+def _get_status(api_base: str, bank: str, operation_id: str, timeout: int = 10) -> str | None:
+    """The operation's status, or None when the answer says nothing about it."""
+    url = f"{api_base.rstrip('/')}/v1/default/banks/{bank}/operations/{operation_id}"
+    try:
+        with urllib.request.urlopen(url, timeout=timeout) as r:
+            status = json.loads(r.read() or b"{}").get("status")
+    except Exception:
+        return None
+    return status if status in ("pending", "processing", "completed", "failed", "cancelled", "not_found") else None
+
+
+def _retry(api_base: str, bank: str, operation_id: str, timeout: int = 10) -> bool:
+    url = f"{api_base.rstrip('/')}/v1/default/banks/{bank}/operations/{operation_id}/retry"
+    try:
+        with urllib.request.urlopen(urllib.request.Request(url, data=b"", method="POST"), timeout=timeout):
+            return True
+    except Exception:
+        return False
+
+
+def _settle_inflight(state: dict[str, Any], api_base: str, bank: str, summary: dict[str, Any]) -> None:
+    """Follow accepted submissions to their end: acceptance is not storage.
+
+    failed/cancelled is retried in place (the payload is on the server); not_found moves the watermark
+    back so this run sends the messages again; an unclear answer waits for the next run."""
+    for key, rec in state["sessions"].items():
+        keep = []
+        for sub in rec.get("inflight") or []:
+            status = _get_status(api_base, bank, sub["op"])
+            if status == "completed":
+                continue
+            if status == "not_found":
+                rec["seq"] = min(int(rec["seq"]), int(sub["first"]) - 1)
+                summary["resubmitting"] = summary.get("resubmitting", 0) + 1
+                continue
+            if status in ("failed", "cancelled"):
+                if sub.get("retries", 0) >= MAX_OPERATION_RETRIES:
+                    summary["failed"] += 1
+                    summary.setdefault("errors", []).append(f"{key}: operation {sub['op']} {status} after retries")
+                elif _retry(api_base, bank, sub["op"]):
+                    sub["retries"] = sub.get("retries", 0) + 1
+            keep.append(sub)
+        if keep:
+            rec["inflight"] = keep
+        else:
+            rec.pop("inflight", None)
+
+
 def run(*, state_path: Path, dry_run: bool = False, **kwargs: Any) -> dict[str, Any]:
     if dry_run:
         return _run(state_path=state_path, dry_run=True, **kwargs)
@@ -201,6 +267,9 @@ def _run(*, bank: str, hosts: tuple[str, ...], state_path: Path, api_base: str, 
                                "failed": 0, "messages": 0}
     if unmigrated:
         summary["hosts_waiting_for_migration"] = unmigrated
+    if not dry_run:
+        _settle_inflight(state, api_base, bank, summary)
+        _save_state(state_path, state)
     try:
         conn.set_session(readonly=True, autocommit=True)
         cur = conn.cursor()
@@ -217,7 +286,9 @@ def _run(*, bank: str, hosts: tuple[str, ...], state_path: Path, api_base: str, 
             key = f"{host}:{sid}"
             rec = state["sessions"].get(key)
             if rec is None:
-                seq0 = _bootstrap_seq(cur, bank, host, sid)
+                seq0 = _own_seq(cur, bank, host, sid)
+                if seq0 < 0:
+                    seq0 = _bootstrap_seq(cur, bank, host, sid)
                 rec = {"seq": seq0, "batches": 0}
                 if seq0 >= 0:
                     summary["bootstrapped"] += 1
@@ -283,8 +354,11 @@ def _run(*, bank: str, hosts: tuple[str, ...], state_path: Path, api_base: str, 
                     continue
                 op_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"ep-ledger-bridge:{bank}:{host}:{sid}:{first}:{last}:{digest}"))
                 status, resp = _post(api_base, bank, item, op_id)
-                if status in (200, 201, 202, 409):
+                # Accepted means the API names this operation back. An empty body, or a 409 (the id belongs
+                # to something else), is not an acceptance: keep the watermark.
+                if status in (200, 201, 202) and isinstance(resp, dict) and resp.get("operation_id") == op_id:
                     summary["submitted"] += 1
+                    rec.setdefault("inflight", []).append({"op": op_id, "first": int(first)})
                     rec["seq"] = int(last)
                     rec["batches"] = int(rec.get("batches", 0)) + 1
                     rec["updated_at"] = datetime.now(timezone.utc).isoformat()

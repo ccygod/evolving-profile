@@ -163,29 +163,39 @@ def main():
     inserted = skipped = 0
     conn = None if a.dry_run else envelope.connect()
     for f in files:
-        if a.adapter == "ep_transcript":
-            host = EP_TRANSCRIPT_HOSTS[next(k for k in EP_TRANSCRIPT_HOSTS if k in f)]
-            parsed = mod.parse(f, host, stats=stats)
-        elif a.adapter in ("codex", "claude_native"):
-            parsed = mod.parse(f, strict=a.strict, stats=stats)
-        elif a.adapter in ("trae", "antigravity", "doubao"):
-            parsed = mod.parse(f, stats=stats)
-        else:
-            parsed = mod.parse(f)
+        # One unreadable file costs that file only; it is reported, and the run exits 3 (partial).
         try:
+            if a.adapter == "ep_transcript":
+                host = EP_TRANSCRIPT_HOSTS[next(k for k in EP_TRANSCRIPT_HOSTS if k in f)]
+                parsed = mod.parse(f, host, stats=stats)
+            elif a.adapter in ("codex", "claude_native"):
+                parsed = mod.parse(f, strict=a.strict, stats=stats)
+            elif a.adapter in ("trae", "antigravity", "doubao"):
+                parsed = mod.parse(f, stats=stats)
+            else:
+                parsed = mod.parse(f)
             rows = [finish_row(r, a.batch_id) for r in parsed if r.get("session_id")]
-        except (OSError, subprocess.CalledProcessError) as exc:
+        except Exception as exc:
+            if a.strict and not isinstance(exc, (OSError, subprocess.CalledProcessError)):
+                raise
             failed_files.append(f)
             print("failed file: %s (%s)" % (f, type(exc).__name__), file=sys.stderr)
             continue
         by_type.update(r["event_type"] for r in rows)
         if a.dry_run:
             continue
-        i, s = envelope.insert_events(conn, rows)
-        inserted += i
-        skipped += s
-        for key in {(r["host"], r["session_id"], r["source_kind"]) for r in rows}:
-            envelope.upsert_session(conn, *key)
+        try:
+            i, s = envelope.insert_events(conn, rows)
+            inserted += i
+            skipped += s
+            for key in {(r["host"], r["session_id"], r["source_kind"]) for r in rows}:
+                envelope.upsert_session(conn, *key)
+        except Exception as exc:
+            if conn.closed:  # the database went away: that is not about this file
+                raise
+            conn.rollback()
+            failed_files.append(f)
+            print("failed file: %s (%s)" % (f, type(exc).__name__), file=sys.stderr)
     if conn:
         with conn.cursor() as cur:
             cur.execute(

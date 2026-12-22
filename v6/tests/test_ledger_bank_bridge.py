@@ -137,7 +137,7 @@ class SubmissionTest(unittest.TestCase):
 
         def post(api, bank, item, op, timeout=45):
             sent.append(item)
-            return 202, {}
+            return 202, {"success": True, "operation_id": op}
         with tempfile.TemporaryDirectory() as tmp, mock.patch.object(bridge, "_connect", return_value=conn), \
                 mock.patch.object(bridge, "_post", side_effect=post), mock.patch.dict(os.environ, env or {}):
             os.environ.pop("EP_LEDGER_BRIDGE_ROLE_ATTRIBUTION", None) if not env else None

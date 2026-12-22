@@ -116,8 +116,20 @@ if [[ "$MODE" == "interval" ]] && (( INTERVAL_DAYS > 1 )); then
   fi
 fi
 
-if ! security find-generic-password -a "$KEYCHAIN_ACCOUNT" -s "$KEYCHAIN_SERVICE" -w >/dev/null 2>&1; then
-  security add-generic-password -U -a "$KEYCHAIN_ACCOUNT" -s "$KEYCHAIN_SERVICE" -w "$(openssl rand -base64 48)" >/dev/null
+key_status=0
+security find-generic-password -a "$KEYCHAIN_ACCOUNT" -s "$KEYCHAIN_SERVICE" -w >/dev/null 2>&1 || key_status=$?
+if (( key_status == 44 )); then
+  # 44 = no such item. Existing encrypted sets were made with a key that is now gone: a new one would hide that.
+  if [[ -n "$(find "$target" -maxdepth 1 -type f -name 'evolving-profile-*.enc' -print -quit)" ]]; then
+    print -u2 -- "backup key is missing from the keychain but encrypted backups exist; restore the key first"
+    exit 1
+  fi
+  # No -U: never overwrite a key.
+  security add-generic-password -a "$KEYCHAIN_ACCOUNT" -s "$KEYCHAIN_SERVICE" -w "$(openssl rand -base64 48)" >/dev/null
+elif (( key_status != 0 )); then
+  # A locked keychain or a refused read says nothing about the key: stop, do not replace it.
+  print -u2 -- "backup key could not be read (security exit $key_status); nothing was changed"
+  exit 1
 fi
 key_file=$(mktemp "${TMPDIR:-/tmp}/evolving-profile-backup-key.XXXXXX")
 chmod 600 "$key_file"
