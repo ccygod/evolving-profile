@@ -1,5 +1,6 @@
 "use client";
 
+import { pollWhileVisible } from "@/lib/poll-while-visible";
 import { ActionButton } from "@/components/ui/action-button";
 
 import { useState, useEffect, useRef } from "react";
@@ -256,8 +257,7 @@ export function BankProfileView({ hideReflectFields = false }: { hideReflectFiel
     if (currentBank) {
       loadData();
       // Refresh read-only profile data every 5 seconds without overwriting form state.
-      const interval = setInterval(() => loadData(true), 5000);
-      return () => clearInterval(interval);
+      return pollWhileVisible(() => loadData(true), 5000);
     }
   }, [currentBank]);
 

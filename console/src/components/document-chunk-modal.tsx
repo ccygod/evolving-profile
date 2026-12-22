@@ -1,5 +1,6 @@
 "use client";
 
+import { epLocaleString } from "@/lib/time-zone";
 import { useState, useEffect } from "react";
 import { useTranslations } from "next-intl";
 import { client } from "@/lib/api";
@@ -99,7 +100,7 @@ export function DocumentChunkModal({ type, id, onClose }: DocumentChunkModalProp
                             {t("sectionCreated")}
                           </div>
                           <div className="text-sm text-foreground">
-                            {new Date(data.created_at).toLocaleString()}
+                            {epLocaleString(data.created_at)}
                           </div>
                         </div>
                         <div className="p-3 bg-muted rounded-lg">
@@ -168,7 +169,7 @@ export function DocumentChunkModal({ type, id, onClose }: DocumentChunkModalProp
                           {t("sectionCreated")}
                         </div>
                         <div className="text-sm text-foreground">
-                          {new Date(data.created_at).toLocaleString()}
+                          {epLocaleString(data.created_at)}
                         </div>
                       </div>
                     )}

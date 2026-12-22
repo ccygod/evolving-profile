@@ -30,6 +30,7 @@ SCHEMA = "ep.status.ep7-projection.v1"
 MAX_BYTES = int(os.environ.get("EP_STATUS_PROJECTION_MAX_BYTES", str(96 * 1024)))
 TEXT_LIMIT = 48
 CACHE_TTL = 30.0
+EVOLUTION_MAX_BYTES = MAX_BYTES * 4  # 机制登记表一行一个机制，要给全：超限会把列表砍掉一半
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
@@ -294,6 +295,7 @@ def trace_projection(root: Path | None = None, days: int = 7, recent: int = 12) 
         return unavailable("回执轨迹目录不存在")
     kinds, hosts, models, actions, origins, per_day = Counter(), Counter(), Counter(), Counter(), Counter(), {}
     injected, candidates, rows = [], [], []
+    probes = 0
     for path in _iter_trace_files(base, days):
         day = path.stem
         try:
@@ -306,6 +308,9 @@ def trace_projection(root: Path | None = None, days: int = 7, recent: int = 12) 
             except ValueError:
                 continue
             kind = record.get("kind") or "unknown"
+            if kind == "injection" and record.get("prompt_origin") == "test_probe":
+                probes += 1  # 测试探针不代表真实使用，混进来会把平均投递条数压低近一半
+                continue
             kinds[kind] += 1
             per_day.setdefault(day, Counter())[kind] += 1
             state = record.get("retrieval_state") or {}
@@ -323,12 +328,12 @@ def trace_projection(root: Path | None = None, days: int = 7, recent: int = 12) 
                              "action": state.get("memory_action"), "injected": len(record.get("injected_ids") or []),
                              "candidates": total, "origin": record.get("prompt_origin")})
     if not kinds:
-        return unavailable("窗口内没有回执记录", days=days)
+        return unavailable("窗口内没有回执记录", days=days, probe_injections=probes)
 
     def avg(values):
         return round(sum(values) / len(values), 2) if values else None
     rows.sort(key=lambda row: row.get("at") or "", reverse=True)
-    return ok(window_days=days, totals=dict(kinds), by_host=dict(hosts.most_common(12)), by_model=dict(models.most_common(12)),
+    return ok(window_days=days, totals=dict(kinds), probe_injections=probes, by_host=dict(hosts.most_common(12)), by_model=dict(models.most_common(12)),
               by_action=dict(actions.most_common(12)), by_origin=dict(origins.most_common(8)),
               per_day=[{"day": day, **dict(counter)} for day, counter in sorted(per_day.items())],
               injected_avg=avg(injected), candidates_avg=avg(candidates),
@@ -2185,9 +2190,9 @@ def overview_projection() -> dict:
     """全链路图各节点的角标：只摘各投影的一两个数。"""
     e, t, o, s = (cached(key, fn) for key, fn in (("eval", eval_projection), ("trace", trace_projection),
                                                   ("outcome", outcome_projection), ("supersession", supersession_projection)))
-    p, k, v, b, u = (cached(key, fn) for key, fn in (("preference", preference_projection), ("kb", kb_projection),
-                                                     ("evolution", evolution_projection), ("budget", budget_projection),
-                                                     ("utility", utility_projection)))
+    p, k, b, u = (cached(key, fn) for key, fn in (("preference", preference_projection), ("kb", kb_projection),
+                                                     ("budget", budget_projection), ("utility", utility_projection)))
+    v = cached("evolution", evolution_projection, 60, limit=EVOLUTION_MAX_BYTES)
     latest = next((run for run in reversed(e.get("runs") or []) if run.get("comparable")), None) if e.get("available") else None
     alert = cached("usage_alert", usage_alert, 30)
     fresh = cached("freshness", freshness_projection, 60)
@@ -2206,7 +2211,7 @@ def overview_projection() -> dict:
         "registry": {"available": v["available"], "headline": f"机制 {v['counts']['total']} · 补偿类 {v['counts']['compensating']}" if v["available"] else None},
         "tiers": {"available": v["available"], "headline": f"{len(v.get('tier_rules') or [])} 条分档规则" if v["available"] else None},
         "preference": {"available": p["available"], "headline": f"现行 {p['units']} 条 · 硬谓词 {p['hard_predicate_count']}" if p["available"] else None},
-        "budget": {"available": b["available"], "headline": f"{b['window_days']} 天 {b['tokens']} tokens" if b["available"] else None},
+        "budget": {"available": b["available"], "headline": f"{b['per_day'][0]['day'][5:] if b.get('per_day') else ''} 起离账 {b['tokens'] / 10000:.0f} 万 tokens" if b["available"] else None},
         "utility": {"available": u["available"], "headline": (f"重放配对 {u['active']['replayed_pairs']} 对" if u["available"] else "暂无数据")},
     })
 
@@ -2219,7 +2224,7 @@ ROUTES = {
     "/api/ep7/supersession": lambda: cached("supersession", supersession_projection, 60),
     "/api/ep7/preference-governance": lambda: cached("preference", preference_projection),
     "/api/ep7/kb-governance": lambda: cached("kb", kb_projection),
-    "/api/ep7/evolution": lambda: cached("evolution", evolution_projection, 60),
+    "/api/ep7/evolution": lambda: cached("evolution", evolution_projection, 60, limit=EVOLUTION_MAX_BYTES),
     "/api/ep7/episodes": lambda: cached("episodes", episode_projection, 120),
     "/api/ep7/budget": lambda: cached("budget", budget_projection),
     "/api/ep7/freshness": lambda: cached("freshness", freshness_projection, 60),

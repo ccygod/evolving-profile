@@ -1,5 +1,6 @@
 "use client";
 
+import { epLocaleString } from "@/lib/time-zone";
 import { useEffect, useMemo, useState } from "react";
 import { useLocale } from "next-intl";
 import { ActionButton } from "@/components/ui/action-button";
@@ -210,7 +211,7 @@ export function PreferenceView() {
     }
     finally { setEditSaving(false); }
   };
-  const eventTime = (at: number) => at ? new Date(at).toLocaleString(language === "zh" ? "zh-CN" : "en-US", { hour12: false }) : "—";
+  const eventTime = (at: number) => at ? epLocaleString(at, language === "zh" ? "zh-CN" : "en-US", { hour12: false }) : "—";
 
   return (
     <section className="space-y-4">

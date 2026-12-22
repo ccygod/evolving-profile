@@ -1,5 +1,6 @@
 "use client";
 
+import { pollWhileVisible } from "@/lib/poll-while-visible";
 import { ActionButton } from "@/components/ui/action-button";
 import { sourceConsolidationProgress } from "@/lib/consolidation-progress";
 
@@ -770,18 +771,19 @@ export function BankStatsView() {
 
     setLoading(true);
     try {
-      const [statsData, guidance] = await Promise.all([
-        client.getBankStats(currentBank),
-        loadGuidanceStats(),
-      ]);
-      setStats(statsData as BankStats);
-      setEvolvingModels(guidance.models);
-      setCandidateReadiness(guidance.readiness);
+      setStats((await client.getBankStats(currentBank)) as BankStats);
     } catch (error) {
       console.error("Error loading bank stats:", error);
     } finally {
       setLoading(false);
     }
+  };
+
+  // 偏好与心智模型计数要拉约 550KB，且很少变化，单独用慢频率刷新。
+  const loadGuidance = async () => {
+    const guidance = await loadGuidanceStats();
+    setEvolvingModels(guidance.models);
+    setCandidateReadiness(guidance.readiness);
   };
 
   const loadTimeseries = async () => {
@@ -796,17 +798,18 @@ export function BankStatsView() {
 
   useEffect(() => {
     if (currentBank) {
+      void loadGuidance();
+      const stopStats = pollWhileVisible(loadData, 5000);
+      const stopGuidance = pollWhileVisible(loadGuidance, 60_000);
       loadData();
-      const interval = setInterval(loadData, 5000);
-      return () => clearInterval(interval);
+      return () => { stopStats(); stopGuidance(); };
     }
   }, [currentBank]);
 
   useEffect(() => {
     if (currentBank) {
       loadTimeseries();
-      const interval = setInterval(loadTimeseries, 5000);
-      return () => clearInterval(interval);
+      return pollWhileVisible(loadTimeseries, 30_000);
     }
   }, [currentBank, period, timeField]);
 

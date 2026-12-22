@@ -1,5 +1,6 @@
 "use client";
 
+import { epLocaleDateString } from "@/lib/time-zone";
 import { useRef, useState } from "react";
 import { useLocale, useTranslations } from "next-intl";
 import { client } from "@/lib/api";
@@ -429,7 +430,7 @@ export function SearchDebugView() {
                                 )}
                                 {result.occurred_start && (
                                   <span>
-                                    {new Date(result.occurred_start).toLocaleDateString()}
+                                    {epLocaleDateString(result.occurred_start)}
                                   </span>
                                 )}
                               </div>
@@ -629,15 +630,11 @@ export function SearchDebugView() {
                                                       <span className="flex items-center gap-1 text-[10px] text-muted-foreground">
                                                         <Calendar className="h-3 w-3" />
                                                         {method.metadata.constraint.start
-                                                          ? new Date(
-                                                              method.metadata.constraint.start
-                                                            ).toLocaleDateString()
+                                                          ? epLocaleDateString(method.metadata.constraint.start)
                                                           : "any"}
                                                         {" → "}
                                                         {method.metadata.constraint.end
-                                                          ? new Date(
-                                                              method.metadata.constraint.end
-                                                            ).toLocaleDateString()
+                                                          ? epLocaleDateString(method.metadata.constraint.end)
                                                           : "any"}
                                                       </span>
                                                     )}

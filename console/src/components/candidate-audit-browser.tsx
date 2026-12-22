@@ -1,5 +1,6 @@
 "use client";
 
+import { epLocaleString } from "@/lib/time-zone";
 import { useEffect, useState } from "react";
 import { useLocale } from "next-intl";
 import { ChevronLeft, ChevronRight, Search } from "lucide-react";
@@ -65,7 +66,7 @@ export function CandidateAuditBrowser({ promptId, groups }: { promptId: string; 
       <div className="mt-2 space-y-2 leading-5 break-words">
         <p>{inlineUiText("处理原因：")}{REASONS[item.reason ?? ""] ?? item.reason ?? inlineUiText("未记录")}</p>
         <p className="whitespace-pre-wrap">{item.snapshot_stage === "source_read" ? inlineUiText("后续源读取预览（非当时发现快照）") : inlineUiText("检索时预览")}：{item.text || inlineUiText("无正文")}{item.text_truncated ? inlineUiText("（预览截断）") : ""}</p>
-        {item.snapshot_at ? <p className="text-muted-foreground">{inlineUiText("快照时间：")}{new Date(item.snapshot_at).toLocaleString(locale.startsWith("zh") ? locale : "en-US")}</p> : null}
+        {item.snapshot_at ? <p className="text-muted-foreground">{inlineUiText("快照时间：")}{epLocaleString(item.snapshot_at, locale.startsWith("zh") ? locale : "en-US")}</p> : null}
         {item.delivery === "text_returned" ? <p className="whitespace-pre-wrap">{inlineUiText("实际返回给 Agent：")}{item.delivered_text || inlineUiText("历史回执未保存片段")}</p> : null}
         <p className="font-mono text-[10px] text-muted-foreground break-all">{inlineUiText("来源 ID：")}{item.id}</p>
       </div>

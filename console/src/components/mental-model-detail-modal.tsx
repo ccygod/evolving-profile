@@ -1,5 +1,6 @@
 "use client";
 
+import { epLocaleString } from "@/lib/time-zone";
 import { useState, useEffect, useMemo } from "react";
 import { useTranslations } from "next-intl";
 import { client, MentalModel } from "@/lib/api";
@@ -565,7 +566,7 @@ function MentalModelHistoryView({
             v{history.length - idx + 1}
             {idx === 0 ? t("versionCurrent") : ""}
           </span>{" "}
-          &middot; {t("changedAt", { date: new Date(entry.changed_at).toLocaleString() })}
+          &middot; {t("changedAt", { date: epLocaleString(entry.changed_at) })}
         </span>
         <div className="flex items-center gap-1">
           <Button

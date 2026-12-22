@@ -12,7 +12,7 @@ export type EvalGroup = { cases: number | null; pass: number | null; rate: numbe
 export type EvalRun = {
   file: string; at: string; label: string; commit: string | null; questions: number; conclusion: string | null; comparable: boolean;
   overall: EvalGroup | null; groups: Record<string, EvalGroup>;
-  baseline: { system_rate: number | null; baseline_rate: number | null; net: number | null; verdict: string | null } | null;
+  baseline: { system_rate: number | null; baseline_rate: number | null; net: number | null; paired?: number; verdict: string | null } | null;
   payload_chars: { p50: number | null; p95: number | null }; latency_ms: { p50: number | null; p95: number | null };
   payload_tokens_est: { p50: number | null; p95: number | null };
   anchors_failed: string[]; trap_alarms: number;

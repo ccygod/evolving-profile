@@ -1,5 +1,6 @@
 "use client";
 
+import { epLocaleString } from "@/lib/time-zone";
 import { useEffect, useState } from "react";
 import { BookOpen, ExternalLink } from "lucide-react";
 import { inlineUiText } from "@/lib/inline-i18n";
@@ -42,7 +43,7 @@ export function KnowledgeLaneDetail({ checkId, at, until, bankHref }: { checkId:
   const Table = ({ rows, bound }: { rows: Row[]; bound: boolean }) => rows.length ? (
     <ul className="space-y-2">{rows.map((r, i) => (
       <li key={`${r.at}-${i}`} className={`rounded-lg border p-2.5 text-xs ${bound ? "" : "border-dashed"}`}>
-        <div className="flex flex-wrap gap-x-2 text-muted-foreground"><span className="font-medium text-foreground">{r.action}</span><span>{r.host}</span><span>{r.at ? new Date(r.at).toLocaleString() : ""}</span></div>
+        <div className="flex flex-wrap gap-x-2 text-muted-foreground"><span className="font-medium text-foreground">{r.action}</span><span>{r.host}</span><span>{r.at ? epLocaleString(r.at) : ""}</span></div>
         <div className="mt-1 break-words">{rowSummary(r)}</div>
         {!!r.docs?.length && <div className="mt-1 text-muted-foreground">{r.docs.map((d) => `#${d.rank} ${d.doc}`).join(" · ")}</div>}
       </li>))}</ul>

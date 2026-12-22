@@ -123,7 +123,7 @@ function BudgetSection() {
     <Gate state={state}>{(data: Json) => <div className="space-y-4">
       <div className="grid grid-cols-2 gap-3 xl:grid-cols-4">
         <Stat label={tx(`近 ${data.window_days} 天调用`, `Calls, last ${data.window_days} days`)} value={data.calls} hint={tx(`失败 ${formatCount(data.failed)}`, `${formatCount(data.failed)} failed`)} tone={data.failed ? "warn" : undefined} />
-        <Stat label={tx("Token 合计", "Total tokens")} value={data.tokens} />
+        <Stat label={tx("离账 Token 合计", "Off-ledger tokens")} value={data.tokens} hint={data.per_day?.[0]?.day ? tx(`记录自 ${data.per_day[0].day} 起；不含记忆提炼与整理，全部用量见“主供应商与备用供应商”`, `Recorded since ${data.per_day[0].day}; excludes extraction and consolidation. Full usage is under Providers and fallback`) : undefined} />
         <Stat label={tx("今日账本", "Today's ledger")} value={data.today_ledger.tokens ?? 0} hint={data.today_ledger.day ?? ""} />
         <Stat label={tx("调用方数", "Callers")} value={data.by_caller.length} />
       </div>

@@ -1,5 +1,6 @@
 "use client";
 
+import { epLocaleTimeString, formatEpDateTime } from "@/lib/time-zone";
 import { useEffect, useMemo, useState } from "react";
 import { Activity, RefreshCw, ShieldCheck, Timer, Zap } from "lucide-react";
 import { CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
@@ -60,7 +61,7 @@ export function MemoryQualityEngineView() {
         read("/api/evolving-profile/quality/events?limit=500"),
       ]);
       setRows(Array.isArray(promptPayload?.items) ? promptPayload.items : []); setLedgerEvents(Array.isArray(ledgerPayload?.events) ? ledgerPayload.events : []); setBindingSummary(ledgerPayload?.binding_summary ?? { prompt_bound_events: 0, ledger_events: 0, unattributed_activity: 0, prompt_samples: 0 }); setUnattributedActivity(ledgerPayload?.unattributed_activity ?? {}); setJudgeReviews(ledgerPayload?.judge_reviews || []);
-      setLastRefresh(new Date().toLocaleTimeString());
+      setLastRefresh(epLocaleTimeString(new Date()));
       setCoverage(ledgerPayload?.coverage || {});
     } finally { setLoading(false); }
   };
@@ -73,9 +74,10 @@ export function MemoryQualityEngineView() {
   const recent = events.slice(-30).reverse();
   const activity = useMemo(() => {
     const buckets = new Map<string, { bucket: string; user: number; agent: number; scenario: number; rag: number }>();
-    for (const event of events) {
+    const ordered = [...events].sort((a, b) => String(a.created_at).localeCompare(String(b.created_at)));
+    for (const event of ordered) {
       const date = new Date(event.created_at);
-      const bucket = Number.isNaN(date.getTime()) ? "unknown" : `${String(date.getHours()).padStart(2, "0")}:00`;
+      const bucket = Number.isNaN(date.getTime()) ? "unknown" : `${formatEpDateTime(event.created_at).slice(5, 13)}:00`;
       const row = buckets.get(bucket) ?? { bucket, user: 0, agent: 0, scenario: 0, rag: 0 };
       if (event.plane === "user_memory") row.user += 1;
       else if (event.plane === "agent_process") row.agent += 1;
@@ -119,7 +121,7 @@ export function MemoryQualityEngineView() {
       {judgeReview ? <JevReviewCard review={judgeReview} /> : judgeReviews.length ? <JevReviewCard review={judgeReviews[judgeReviews.length - 1]} /> : <p className="mt-3 text-xs text-muted-foreground">{jevText("noReview")}</p>}
     </section>
     <section className="grid gap-3 md:grid-cols-2 lg:grid-cols-6">
-      {[{ icon: Zap, label: copy.prompts, value: rows.length }, { icon: Activity, label: copy.events, value: summary.measuredEventCount }, { icon: Timer, label: copy.returned, value: summary.totals.returned }, { icon: ShieldCheck, label: copy.delivered, value: summary.deliveryMeasuredEventCount ? summary.totals.delivered : "—" }, { icon: Zap, label: copy.llm, value: summary.totals.llmCalls }, { icon: ShieldCheck, label: english ? "Attention" : "需关注", value: findings.length }].map(({ icon: Icon, label, value }) => <div className="rounded-xl border bg-card p-4" key={label}><Icon className="h-4 w-4 text-primary" /><div className="mt-3 text-2xl font-semibold">{loading ? "—" : value}</div><div className="text-xs text-muted-foreground">{loading ? (english ? "Loading…" : "加载中…") : label}</div></div>)}
+      {[{ icon: Zap, label: copy.prompts, value: rows.length }, { icon: Activity, label: copy.events, value: summary.measuredEventCount }, { icon: Timer, label: copy.returned, value: summary.totals.returned }, { icon: ShieldCheck, label: copy.delivered, value: summary.deliveryMeasuredEventCount ? summary.totals.delivered : "—" }, { icon: Zap, label: copy.llm, value: summary.totals.llmCalls }, { icon: ShieldCheck, label: english ? "Attention" : "需关注", value: findings.filter((item) => item.severity !== "info").length }].map(({ icon: Icon, label, value }) => <div className="rounded-xl border bg-card p-4" key={label}><Icon className="h-4 w-4 text-primary" /><div className="mt-3 text-2xl font-semibold">{loading ? "—" : value}</div><div className="text-xs text-muted-foreground">{loading ? (english ? "Loading…" : "加载中…") : label}</div></div>)}
     </section>
     <section className="rounded-xl border bg-card p-4 text-sm" data-testid="quality-source-coverage">
       <p>{english ? "Return and delivery totals count occurrences and may overlap. Unique source IDs: " : "返回与送达按累计次数计数，内容可能重复。去重来源 ID："}{summary.uniqueSourceCount}</p>

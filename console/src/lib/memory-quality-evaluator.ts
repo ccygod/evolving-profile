@@ -8,7 +8,7 @@ export function evaluateMemoryQuality(events: MemoryQualityEvent[]): QualityFind
     if (event.status === "not_called") return [{ code: "missing_call", severity: "warning", event_id: event.event_id, message: `${event.route} was required but no bound call was observed.` }];
     if (event.status === "source_navigation_returned") return [{code:"unverified",severity:"info",event_id:event.event_id,message:`${event.route} returned source navigation; subject and claims still require original-source review.`}];
     if (event.status === "returned_zero") return [{ code: "empty_route", severity: "info", event_id: event.event_id, message: `${event.route} completed with an observed empty result.` }];
-    if (event.returned_count !== null && event.delivered_count === null && event.status === "returned") return [{ code: "delivery_gap", severity: "warning", event_id: event.event_id, message: `${event.route} returned candidates but host delivery was not measured.` }];
+    if (event.returned_count !== null && event.delivered_count === null && event.status === "returned") return [{ code: "delivery_gap", severity: "info", event_id: event.event_id, message: `${event.route} returned candidates but host delivery was not measured.` }];
     if (event.status === "verified" && event.verified_count === null) return [{ code: "unverified", severity: "warning", event_id: event.event_id, message: `${event.route} is labelled verified without a measured verification count.` }];
     return [];
   });

@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
+import { epLocaleString } from "@/lib/time-zone";
 import { KnowledgeLaneDetail } from "@/components/knowledge-flow-lane";
 import { ArrowDownToLine, BookMarked, BookOpen, Boxes, Braces, ChevronDown, Clock3, Eye, FileSearch, FileText, GitFork, Globe, Heart, History, Layers, Link2, MessageSquare, Package, Route as RouteIcon, Save, Scale, Send, ShieldCheck, ShieldQuestion, Sparkles, Telescope, Database, Bot, Inbox, Quote, Search } from "lucide-react";
 
@@ -97,7 +98,7 @@ const EVIDENCE: Record<string, [string, string]> = {
   hook_log_recall_event: ["只在 Hook 日志里看到生成记录，Claude 会话记录里没找到对应内容。", "Only the hook log shows it was produced; Claude's transcript has no matching content."],
 };
 const reasonText = (en: boolean, code?: string) => (code && REASONS[code] ? REASONS[code][en ? 1 : 0] : code ?? "");
-const fmtTime = (iso?: string) => { const d = iso ? new Date(iso) : null; return d && !Number.isNaN(d.getTime()) ? d.toLocaleString(undefined, { hour12: false, month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit" }) : "—"; };
+const fmtTime = (iso?: string) => { const d = iso ? new Date(iso) : null; return d && !Number.isNaN(d.getTime()) ? epLocaleString(d, undefined, { hour12: false, month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit" }) : "—"; };
 const ms = (v?: number | null) => (typeof v === "number" ? (v >= 1000 ? `${(v / 1000).toFixed(1)}s` : `${Math.round(v)}ms`) : "—");
 const STATE_TEXT: Record<NState, [string, string]> = { done: ["已触发", "Triggered"], partial: ["部分确认", "Partial"], idle: ["本轮未触发", "Not triggered"], none: ["无回执", "No receipt"] };
 

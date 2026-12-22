@@ -76,6 +76,21 @@ class TraceAndOutcomeTest(unittest.TestCase):
             self.assertEqual(out["recent"][0]["check"], "ffff")
             self.assertEqual(out["recent"][1]["check"], "abcdef12")
 
+    def test_trace_excludes_test_probes_from_totals_and_average(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            rows = [
+                {"kind": "injection", "at": "2026-12-17T01:00:00Z", "check_id": "real", "injected_ids": ["m1", "m2", "m3", "m4"],
+                 "prompt_origin": "user_direct", "retrieval_state": {"host_id": "h1", "candidates": {"total": 10}}},
+                {"kind": "injection", "at": "2026-12-17T02:00:00Z", "check_id": "probe", "injected_ids": [],
+                 "prompt_origin": "test_probe", "retrieval_state": {"host_id": "h1"}},
+            ]
+            write(root / "audit/turn-traces/2026-12-17.jsonl", "\n".join(json.dumps(r) for r in rows))
+            out = ep7.trace_projection(root)
+        self.assertEqual((out["totals"], out["probe_injections"]), ({"injection": 1}, 1))
+        self.assertEqual((out["injected_avg"], out["injected_zero"]), (4.0, 0))
+        self.assertEqual([row["check"] for row in out["recent"]], ["real"])
+
     def test_trace_without_directory(self):
         with tempfile.TemporaryDirectory() as tmp:
             self.assertFalse(ep7.trace_projection(Path(tmp))["available"])
@@ -336,7 +351,8 @@ class CapAndRouteTest(unittest.TestCase):
             value = ep7.route(path)
             self.assertIn("available", value, path)
             # 开关表要给全（一行一个开关），单独放宽；其余接口仍守统一上限
-            limit = ep7.MAX_BYTES * 6 if path == "/api/ep7/switches" else ep7.MAX_BYTES
+            limit = {"/api/ep7/switches": ep7.MAX_BYTES * 6, "/api/ep7/evolution": ep7.EVOLUTION_MAX_BYTES,
+                     "/api/ep7/checkup": ep7.MAX_BYTES * 4}.get(path, ep7.MAX_BYTES)
             self.assertLessEqual(ep7._size(value), limit, path)
             if not value["available"]:
                 self.assertTrue(value.get("reason"), path)

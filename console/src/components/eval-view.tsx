@@ -47,9 +47,9 @@ function EvalSection() {
       <section className="grid grid-cols-2 gap-3 xl:grid-cols-4" data-guide="eval-latest-run">
         <Stat label={tx("最近一次全量运行", "Latest full run")} value={<span className="text-lg">{latest?.label ?? "—"}</span>} hint={`${latest?.at ? formatDateTime(latest.at) : ""} · ${tx(`${latest?.questions ?? 0} 题`, `${latest?.questions ?? 0} cases`)} · ${tx("提交", "commit")} ${latest?.commit ?? "—"}`} />
         <Stat label={tx("总命中率", "Overall hit rate")} value={pct(latest?.overall?.rate)} hint={latest?.overall?.ci95 ? `${tx("95% 区间", "95% CI")} ${pct(latest.overall.ci95[0], 0)} – ${pct(latest.overall.ci95[1], 0)}` : undefined} />
-        <Stat label={tx("对朴素基线净值", "Net vs naive baseline")} value={base?.net != null ? (base.net > 0 ? `+${base.net}` : base.net) : "—"} tone={base?.verdict === "pass" ? "ok" : base?.verdict ? "bad" : undefined}
+        <Stat label={tx("对朴素基线净值", "Net vs naive baseline")} value={base?.paired && base?.net != null ? (base.net > 0 ? `+${base.net}` : base.net) : "—"} tone={!base?.paired ? undefined : base.verdict === "pass" ? "ok" : base.verdict ? "bad" : undefined}
           hint={`${tx("系统", "System")} ${pct(base?.system_rate)} · ${tx("基线", "baseline")} ${pct(base?.baseline_rate)} · ${tx("裁决", "verdict")} ${base?.verdict ?? "—"}`} />
-        <Stat label={tx("锚点题未过", "Anchors failed")} value={(data.anchors_failed as string[]).length} tone={(data.anchors_failed as string[]).length ? "bad" : "ok"} hint={tx(`结论：${latest?.conclusion ?? "—"}（锚点必须全过）`, `Conclusion: ${latest?.conclusion ?? "—"} (all anchors must pass)`)} />
+        <Stat label={tx("锚点题未过", "Anchors failed")} value={(data.anchors_failed as string[]).length} tone={(data.anchors_failed as string[]).length ? "bad" : "ok"} hint={data.anchors_run ? tx(`取自 ${formatDateTime(data.anchors_run.at)} 那次运行，共 ${data.anchors_run.cases ?? "—"} 道锚点（最近的运行可能没跑锚点）`, `From the ${formatDateTime(data.anchors_run.at)} run, ${data.anchors_run.cases ?? "—"} anchors (newer runs may skip anchors)`) : tx("还没有跑过锚点题", "No anchor run yet")} />
       </section>
 
       <Section guide="eval-trend" title={tx("各分组命中率走势", "Hit rate by group")} hint={tx(`按运行顺序排列，共 ${rows.length} 次${small ? "（含小样本冒烟运行）" : `全量运行；已隐藏 ${runs.length - comparable.length} 次小样本运行`}。参数只看开发集定，留出集单独报。`, `In run order, ${rows.length} runs${small ? " (including small smoke runs)" : `; ${runs.length - comparable.length} small runs hidden`}. Parameters are tuned on dev only; holdout is reported separately.`)}
@@ -98,7 +98,7 @@ function TraceSection() {
   return <Section guide="eval-turn-traces" id="turn-traces" title={tx("回执轨迹", "Turn receipts")} hint={tx("每一轮注入与工具调用都有回执（候选集、分数、策略、代码版本）。这里只汇总计数，条目只显示回执 id 前缀。", "Every injection and tool call leaves a receipt (candidates, scores, policy, code version). Only counts are summarized here; entries show receipt id prefixes.")}>
     <Gate state={state}>{(data: Json) => <div className="space-y-4">
       <div className="grid grid-cols-2 gap-3 xl:grid-cols-4">
-        <Stat label={tx(`近 ${data.window_days} 天投递`, `Injections, last ${data.window_days} days`)} value={data.totals.injection ?? 0} hint={tx(`工具调用 ${formatCount(data.totals.tool_call ?? 0)}`, `Tool calls ${formatCount(data.totals.tool_call ?? 0)}`)} />
+        <Stat label={tx(`近 ${data.window_days} 天投递`, `Injections, last ${data.window_days} days`)} value={data.totals.injection ?? 0} hint={tx(`工具调用 ${formatCount(data.totals.tool_call ?? 0)}${data.probe_injections ? ` · 另有 ${formatCount(data.probe_injections)} 次测试探针未计入` : ""}`, `Tool calls ${formatCount(data.totals.tool_call ?? 0)}${data.probe_injections ? ` · ${formatCount(data.probe_injections)} test probes excluded` : ""}`)} />
         <Stat label={tx("平均投递条数", "Avg items injected")} value={data.injected_avg ?? "—"} hint={tx(`其中 ${data.injected_zero} 次未投递`, `${data.injected_zero} turns injected nothing`)} />
         <Stat label={tx("平均候选数", "Avg candidates")} value={data.candidates_avg ?? "—"} />
         <Stat label={tx("覆盖宿主", "Hosts")} value={Object.keys(data.by_host).length} />

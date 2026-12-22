@@ -4,6 +4,7 @@ import { useKbPending, notifyKbPendingChanged, KB_PENDING_INTERVAL_MS } from "@/
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import ReactMarkdown from "react-markdown";
+import { epLocaleString, epLocaleTimeString } from "@/lib/time-zone";
 import remarkGfm from "remark-gfm";
 import { toast } from "sonner";
 import {
@@ -59,7 +60,7 @@ function useKp<T = Json>(action: string, args: Record<string, unknown> = {}, dep
 const fmtTime = (v?: string | number | null) => {
   if (v === null || v === undefined || v === "") return "—";
   const d = typeof v === "number" ? new Date(v * 1000) : new Date(v);
-  return Number.isNaN(d.getTime()) ? String(v) : d.toLocaleString("zh-CN", { hour12: false });
+  return Number.isNaN(d.getTime()) ? String(v) : epLocaleString(d, "zh-CN", { hour12: false });
 };
 
 function Section({ title, hint, actions, children, testId, guide }: { title: ReactNode; hint?: ReactNode; actions?: ReactNode; children: ReactNode; testId?: string; guide?: string }) {
@@ -1001,7 +1002,7 @@ function ReviewTab({ onChanged }: { onChanged: () => void }) {
       className="w-full rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-left text-sm text-amber-900 hover:bg-amber-100">
       有 {fresh.length} 条新提案被拦下未生效：{fresh.slice(0, 3).map((x) => `「${x.title}」`).join("、")}{fresh.length > 3 ? " 等" : ""} —— 点这里载入
     </button>}
-    <div className="text-right text-[11px] text-muted-foreground">每 {KB_PENDING_INTERVAL_MS / 1000} 秒自动检查新提案{poll.checkedAt ? `，上次 ${poll.checkedAt.toLocaleTimeString("zh-CN", { hour12: false })}` : ""}</div>
+    <div className="text-right text-[11px] text-muted-foreground">每 {KB_PENDING_INTERVAL_MS / 1000} 秒自动检查新提案{poll.checkedAt ? `，上次 ${epLocaleTimeString(poll.checkedAt, "zh-CN", { hour12: false })}` : ""}</div>
     <Section title={`被拦下未生效的提案（${inbox.length}）`} hint="所有提案（含改说明书、RSI 通则、配置与黄金题的）默认自动生效，不需要你审核。留在这里的只有被安全检查拦下的，和撤销过的提案；不处理也不影响其他提案。展开可看 AI 写的采纳前讲解、系统核对的影响和原文差异。"
       actions={<ActionButton variant="outline" size="sm" onAction={reload}>刷新</ActionButton>}>
       {inbox.length ? <div className="space-y-3">{inbox.map((it) => <div key={it.path} className="rounded-lg border p-3" data-testid="kb-review-item">

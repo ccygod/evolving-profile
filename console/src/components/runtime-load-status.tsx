@@ -6,6 +6,8 @@ import {formatEpDateTime} from '@/lib/time-zone';
 export function RuntimeLoadStatus({data}:{data:any}){
  const t=useTranslations('runtimeLoad'),locale=useLocale(),tx=useTx();
  const status=['installed_unknown','not_observed','stale','mixed_observations','recent_reply_matches','reconnect_required'].includes(data?.mcp_status)?data.mcp_status:'not_observed';
+ // 已绑定回复与“仅有活动”两种证据取较新的时间，避免长期停在最后一次绑定回复上。
+ const latestAt=[data?.latest_observation_at,data?.latest_activity_at].filter(Boolean).sort((a:string,b:string)=>Date.parse(b)-Date.parse(a))[0];
  return <section className="rounded-lg border bg-background p-4 text-foreground" data-testid="runtime-load-status">
   <h3 className="font-semibold">{t('title')}</h3><p className="mt-1 text-xs text-muted-foreground">{t('boundary')}</p>
   {!['en','zh-CN','zh-TW','yue-Hant'].includes(locale)?<p className="text-xs text-muted-foreground">{t('fallback')}</p>:null}
@@ -21,7 +23,7 @@ export function RuntimeLoadStatus({data}:{data:any}){
     <code className="mt-2 block break-all text-xs">{data?.console_disk_build_id??t('unknown')}</code><p className="mt-1 text-[10px] text-muted-foreground">{t('webBoundary')}</p></article>
    <article className="rounded border p-3"><h4 className="text-sm font-medium">{t('observed')}</h4>
     <p className="mt-2 text-xs" role="status">{t(status)}</p><p className="text-[10px]">{t('replyCount',{count:data?.observed_reply_count??0})}</p>
-    <p className="break-all text-[10px] text-muted-foreground">{data?.latest_observation_at?formatEpDateTime(data.latest_observation_at,true):'—'}</p>
+    <p className="break-all text-[10px] text-muted-foreground">{latestAt?formatEpDateTime(latestAt,true):'—'}</p>
     {typeof data?.recent_activity_count==='number'&&<p className="mt-1 text-[10px]" data-testid="runtime-load-activity">{
       data.recent_activity_count>0
         ?tx(`近 15 分钟有 ${data.recent_activity_count} 次 MCP 调用（宿主绑定未证实）`,`${data.recent_activity_count} MCP calls in the last 15 minutes (host binding unattested)`)

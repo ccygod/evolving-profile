@@ -1,5 +1,6 @@
 "use client";
 
+import { pollWhileVisible } from "@/lib/poll-while-visible";
 import { ActionButton } from "@/components/ui/action-button";
 import { MemoryRecoveryEntry } from "@/components/memory-recovery-dialog";
 
@@ -242,8 +243,8 @@ export function OperationalOverview() {
     setSnapshot(null); setError(false); setSelected(null); setSelectedAttempt(null);
     setLoading(Boolean(bankId));
     void load();
-    const timer = window.setInterval(() => void load(), 30_000);
-    return () => { window.clearInterval(timer); requestVersion.current++; };
+    const stop = pollWhileVisible(() => load(), 30_000);
+    return () => { stop(); requestVersion.current++; };
   }, [load, bankId]);
 
   useEffect(()=>{

@@ -1,5 +1,6 @@
 "use client";
 
+import { epLocaleDateString, epLocaleString } from "@/lib/time-zone";
 import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { useLocale, useTranslations } from "next-intl";
 import { toast } from "sonner";
@@ -250,7 +251,7 @@ function DocumentRetainTraces({ bankId, documentId }: { bankId: string; document
               />
               <span className="font-mono text-xs">{run.entry.operation || "retain"}</span>
               <span className="text-muted-foreground text-xs truncate">
-                {run.start ? new Date(run.start).toLocaleString() : ""}
+                {run.start ? epLocaleString(run.start) : ""}
               </span>
             </span>
             <span className="text-muted-foreground text-xs font-mono shrink-0">
@@ -475,9 +476,9 @@ function InvalidatedFactsSection({ bankId, documentId }: { bankId: string; docum
               )}
               {row.occurred_start && (
                 <div className="text-xs text-muted-foreground mt-0.5">
-                  {new Date(row.occurred_start).toLocaleDateString()}
+                  {epLocaleDateString(row.occurred_start)}
                   {row.occurred_end && row.occurred_end !== row.occurred_start && (
-                    <> → {new Date(row.occurred_end).toLocaleDateString()}</>
+                    <> → {epLocaleDateString(row.occurred_end)}</>
                   )}
                 </div>
               )}
@@ -489,7 +490,7 @@ function InvalidatedFactsSection({ bankId, documentId }: { bankId: string; docum
                     </>
                   )}
                   {row.invalidation_reason && row.invalidated_at && " · "}
-                  {row.invalidated_at && new Date(row.invalidated_at).toLocaleString()}
+                  {row.invalidated_at && epLocaleString(row.invalidated_at)}
                 </div>
               )}
             </div>
@@ -1237,7 +1238,7 @@ export function DocumentsView() {
                       </TableCell>
                       <TableCell
                         className="text-card-foreground"
-                        title={new Date(upload.createdAt).toLocaleString()}
+                        title={epLocaleString(upload.createdAt)}
                       >
                         {formatRelativeTime(upload.createdAt, locale)}
                       </TableCell>
@@ -1279,13 +1280,13 @@ export function DocumentsView() {
                         </TableCell>
                         <TableCell
                           className="text-card-foreground"
-                          title={doc.created_at ? new Date(doc.created_at).toLocaleString() : ""}
+                          title={doc.created_at ? epLocaleString(doc.created_at) : ""}
                         >
                           {doc.created_at ? formatRelativeTime(doc.created_at, locale) : (locale.startsWith("zh") ? inlineUiText("无") : "N/A")}
                         </TableCell>
                         <TableCell
                           className="text-card-foreground"
-                          title={doc.updated_at ? new Date(doc.updated_at).toLocaleString() : ""}
+                          title={doc.updated_at ? epLocaleString(doc.updated_at) : ""}
                         >
                           {doc.updated_at ? formatRelativeTime(doc.updated_at, locale) : (locale.startsWith("zh") ? inlineUiText("无") : "N/A")}
                         </TableCell>
@@ -1529,13 +1530,13 @@ export function DocumentsView() {
                         {selectedDocument.created_at && (
                           <MetadataRow
                             label={t("labelCreated")}
-                            value={new Date(selectedDocument.created_at).toLocaleString()}
+                            value={epLocaleString(selectedDocument.created_at)}
                           />
                         )}
                         {selectedDocument.updated_at && (
                           <MetadataRow
                             label={t("labelUpdated")}
-                            value={new Date(selectedDocument.updated_at).toLocaleString()}
+                            value={epLocaleString(selectedDocument.updated_at)}
                           />
                         )}
                         {selectedDocument.original_text && (
@@ -1622,9 +1623,7 @@ export function DocumentsView() {
                         {selectedDocument.retain_params?.event_date && (
                           <MetadataRow
                             label={t("labelEventDate")}
-                            value={new Date(
-                              selectedDocument.retain_params.event_date
-                            ).toLocaleString()}
+                            value={epLocaleString(selectedDocument.retain_params.event_date)}
                           />
                         )}
                         {selectedDocument.retain_params?.metadata &&

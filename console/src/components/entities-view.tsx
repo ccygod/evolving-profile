@@ -1,5 +1,6 @@
 "use client";
 
+import { epLocaleDateString } from "@/lib/time-zone";
 import { ActionButton } from "@/components/ui/action-button";
 import { WindowLoadMore } from "./graph-window-controls";
 
@@ -221,7 +222,7 @@ export function EntitiesView() {
 
   const formatDate = (dateStr?: string) => {
     if (!dateStr) return t("na");
-    return new Date(dateStr).toLocaleDateString();
+    return epLocaleDateString(dateStr);
   };
 
   return (

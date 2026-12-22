@@ -104,7 +104,8 @@ async function localPromptList(request: NextRequest) {
         origin_kind: row.origin_kind,
         origin_status: row.origin_status,
         origin_evidence: row.origin_evidence,
-        routes: {},
+        // 本地列表没有状态服务的 routes 字段；有绑定到本轮的入口回执，就说明入口钩子跑过。
+        routes: guidance ? { entry_guidance: "observed_entry_adapter" } : {},
         candidate_groups: [],
         memory_route_receipt: route,
         guidance_receipt: guidance ? guidanceReceiptFromRow(guidance) : null,

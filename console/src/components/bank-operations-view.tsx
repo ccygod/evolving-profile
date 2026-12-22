@@ -1,5 +1,6 @@
 "use client";
 
+import { pollWhileVisible } from "@/lib/poll-while-visible";
 import { ActionButton } from "@/components/ui/action-button";
 
 import { useState, useEffect, useCallback, useRef } from "react";
@@ -439,11 +440,10 @@ export function BankOperationsView() {
   useEffect(() => {
     if (currentBank) {
       loadOperations(statusFilter, offset, taskTypeFilter);
-      const interval = setInterval(
+      return pollWhileVisible(
         () => loadOperations(statusFilter, offset, taskTypeFilter),
         hasProcessing ? 2000 : 5000
       );
-      return () => clearInterval(interval);
     }
   }, [currentBank, statusFilter, offset, taskTypeFilter, hasProcessing, loadOperations]);
 
@@ -530,7 +530,7 @@ export function BankOperationsView() {
               ))}
             </SelectContent>
           </Select>
-          <div className="flex gap-1 bg-muted p-1 rounded-lg">
+          <div className="flex flex-wrap gap-1 bg-muted p-1 rounded-lg">
             {STATUS_FILTER_VALUES.map((filter) => (
               <button
                 type="button"

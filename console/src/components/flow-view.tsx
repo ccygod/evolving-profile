@@ -1,5 +1,6 @@
 "use client";
 
+import { epLocaleString, epLocaleTimeString } from "@/lib/time-zone";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { ActionButton } from "@/components/ui/action-button";
 import { useLocale, useTranslations } from "next-intl";
@@ -330,7 +331,7 @@ function ToolRail({
             {toolEvents.slice(-6).map((event, index) => (
               <div key={`${event.tool}-${event.at ?? index}`} className="flex flex-wrap gap-x-2 gap-y-0.5 text-muted-foreground">
                 <span className="font-medium text-foreground">{displayToolLabel(event.tool)}</span>
-                {event.at && <span>{new Date(event.at).toLocaleString(english ? "en-US" : locale)}</span>}
+                {event.at && <span>{epLocaleString(event.at, english ? "en-US" : locale)}</span>}
                 {event.returned_count != null && <span>{inlineUiText("返回")} {event.returned_count} 条</span>}
                 {event.source_navigation_returned_count != null ? <span>{inlineUiText("原文导航返回数")} {event.source_navigation_returned_count}</span> : null}
                 {event.candidate_count != null && <span>{inlineUiText("发现候选")} {event.candidate_count} 条</span>}
@@ -372,7 +373,7 @@ function ToolRail({
           </div>
           {windowActivity.start && windowActivity.end && (
             <div className="mt-1 text-muted-foreground">
-              {new Date(windowActivity.start).toLocaleTimeString(english ? "en-US" : locale)} – {new Date(windowActivity.end).toLocaleTimeString(english ? "en-US" : locale)}
+              {epLocaleTimeString(windowActivity.start, english ? "en-US" : locale)} – {epLocaleTimeString(windowActivity.end, english ? "en-US" : locale)}
             </div>
           )}
           <div className="mt-2 flex flex-wrap gap-1.5">
@@ -836,7 +837,7 @@ export function FlowView() {
                   className={`w-full border-b p-3 text-left text-sm transition-colors hover:bg-muted/60 ${selected?.prompt_id === row.prompt_id ? "bg-muted" : ""}`}
                 >
                   <div className="text-xs text-muted-foreground">
-                    {new Date(row.at).toLocaleString(english ? "en-US" : locale)}
+                    {epLocaleString(row.at, english ? "en-US" : locale)}
                   </div>
                   <div className="mt-1 line-clamp-3 leading-5">{row.user_prompt}</div>
                   <div className="mt-2 flex flex-wrap gap-2 text-[11px] text-muted-foreground">

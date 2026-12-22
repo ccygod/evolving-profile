@@ -1,5 +1,6 @@
 "use client";
 
+import { epLocaleDateString, epLocaleString } from "@/lib/time-zone";
 import { useState, useEffect, useRef, useMemo, useCallback } from "react";
 import { useLocale, useTranslations } from "next-intl";
 import { memoryProvenanceBadges, type ProvenanceBadge } from "@/lib/memory-provenance";
@@ -723,9 +724,7 @@ export function DataView({
                       consolidationStatus.pending_consolidation === 0
                         ? consolidationStatus.last_consolidated_at
                           ? t("allConsolidatedWithDate", {
-                              date: new Date(
-                                consolidationStatus.last_consolidated_at
-                              ).toLocaleString(),
+                              date: epLocaleString(consolidationStatus.last_consolidated_at),
                             })
                           : t("allConsolidated")
                         : t("pendingConsolidation", {
@@ -1282,14 +1281,14 @@ export function DataView({
                             <TableBody>
                               {paginatedRows.map((row: any, idx: number) => {
                                 const occurredDisplay = row.occurred_start
-                                  ? new Date(row.occurred_start).toLocaleDateString(locale, {
+                                  ? epLocaleDateString(row.occurred_start, locale, {
                                       month: "short",
                                       day: "numeric",
                                       year: "numeric",
                                     })
                                   : null;
                                 const mentionedDisplay = row.mentioned_at
-                                  ? new Date(row.mentioned_at).toLocaleDateString(locale, {
+                                  ? epLocaleDateString(row.mentioned_at, locale, {
                                       month: "short",
                                       day: "numeric",
                                       year: "numeric",

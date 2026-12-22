@@ -1,5 +1,6 @@
 "use client";
 
+import { epLocaleString } from "@/lib/time-zone";
 import { ActionButton } from "@/components/ui/action-button";
 
 import { useState, useEffect } from "react";
@@ -479,7 +480,7 @@ export function WebhooksView() {
 
   const formatDate = (dateStr: string | null) => {
     if (!dateStr) return t("formatDateNA");
-    return new Date(dateStr).toLocaleString();
+    return epLocaleString(dateStr);
   };
 
   if (!currentBank) return null;

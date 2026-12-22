@@ -1,5 +1,6 @@
 "use client";
 
+import { epLocaleDateString, epLocaleString } from "@/lib/time-zone";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useLocale, useTranslations } from "next-intl";
 import { Calendar, List, Network, ScatterChart } from "lucide-react";
@@ -500,7 +501,7 @@ export function ContextMemoryView({ bankId }: { bankId: string | null }) {
                       className="flex w-full items-center gap-2 rounded-md border border-transparent px-2 py-1.5 text-left text-xs hover:border-border"
                     >
                       <span className="w-24 shrink-0 rounded bg-muted px-1.5 py-1 text-center font-mono text-[10px] text-muted-foreground">
-                        {item.at ? new Date(item.at).toLocaleDateString(dateLocale) : inlineUiText("未知时间")}
+                        {item.at ? epLocaleDateString(item.at, dateLocale) : inlineUiText("未知时间")}
                       </span>
                       <span
                         className={`shrink-0 rounded px-1.5 py-1 text-[10px] ${item.type.startsWith("bank_") ? "bg-sky-100 text-sky-800" : "bg-violet-100 text-violet-800"}`}
@@ -552,7 +553,7 @@ export function ContextMemoryView({ bankId }: { bankId: string | null }) {
           {inlineUiText("。当前 Bank 共")} {graph?.bankRecordLinks.liveTotal ?? inlineUiText("未知")} {inlineUiText("条，快照后新增")}{" "}
           {graph?.bankRecordLinks.unscanned ?? inlineUiText("未知")} {inlineUiText("条未扫描；快照时间")}{" "}
           {graph?.bankRecordLinks.indexedAt
-            ? new Date(graph.bankRecordLinks.indexedAt).toLocaleString(dateLocale)
+            ? epLocaleString(graph.bankRecordLinks.indexedAt, dateLocale)
             : inlineUiText("未知")}
           {inlineUiText("；情景摘要待复核")} {data?.context?.pendingReview ?? inlineUiText("未知")} {inlineUiText("条。")}
         </p>
