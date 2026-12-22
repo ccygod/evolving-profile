@@ -159,6 +159,11 @@ def detect_turn_actions(task: dict | None, config: dict | None = None) -> dict:
              for tag, hits in _tags_from_text("\n".join(texts + domains + media), config).items()}
     for tag, hits in _tags_from_scope(domains, media, config).items():
         found.setdefault(tag, []).extend("structured:" + h for h in hits)
+    # 多义词（“目录”“格式”）：本轮已识别出别的动作时，单凭它们不算命中；没有别的动作时照旧带出，宁多勿漏
+    weak = {tag for tag, hits in found.items()
+            if {h.removeprefix("keyword:") for h in hits} <= set(config["action_tags"][tag].get("weak_keywords") or [])}
+    if weak and set(found) - weak:
+        found = {tag: hits for tag, hits in found.items() if tag not in weak}
     return {"tags": sorted(found), "basis": {tag: hits[:6] for tag, hits in sorted(found.items())}}
 
 

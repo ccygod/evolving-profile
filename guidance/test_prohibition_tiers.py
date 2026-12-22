@@ -204,3 +204,11 @@ def test_preview_lists_tier_and_basis_for_every_ban():
     assert all(row["basis"] for row in out["rows"]) and {row["id"] for row in out["rows"]} == {u["id"] for u in RED_LINES + LAYOUT}
     assert len(out["simulations"][0]["carried"]) == 11 and len(out["simulations"][1]["carried"]) == 2
     assert len(pv.preview(RED_LINES + [plain], [], include_all=True)["rows"]) == 3
+
+
+def test_ambiguous_layout_words_do_not_fire_next_to_another_action():
+    def detect(text):
+        return pt.detect_turn_actions({"current_user_message": text})["tags"]
+    assert detect("这个脚本报错，把目录结构和返回格式改一下") == ["code_change"]
+    assert "document_layout" in detect("把表格对齐一下")  # 没有别的动作：照旧带出
+    assert "document_layout" in detect("写个脚本调整 Word 的字体")  # 有明确排版词：照旧带出

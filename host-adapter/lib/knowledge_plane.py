@@ -261,10 +261,21 @@ def _read_jsonl(path: Path, limit: int = 20000) -> list[dict]:
     return rows
 
 
+GIT_BUSY_WAITS = (0.5, 1.5, 3.0)  # 别的程序（Obsidian 同步、用户自己）正在提交时等一会儿再试
+
+
+def _git_busy(text: str) -> bool:
+    return ".lock': File exists" in text or "Another git process seems to be running" in text
+
+
 def _git(mount_path: str, *args: str, timeout: int = 30, env_extra: dict | None = None) -> subprocess.CompletedProcess:
-    env = {**os.environ, **env_extra} if env_extra else None
-    return subprocess.run(["git", "-c", "core.quotePath=false", "-C", mount_path, *args],
-                          capture_output=True, text=True, timeout=timeout, env=env)
+    env = {**os.environ, "LC_ALL": "C", **(env_extra or {})}
+    for wait in (*GIT_BUSY_WAITS, None):
+        res = subprocess.run(["git", "-c", "core.quotePath=false", "-C", mount_path, *args],
+                             capture_output=True, text=True, timeout=timeout, env=env)
+        if wait is None or res.returncode == 0 or not _git_busy(res.stderr):
+            return res
+        time.sleep(wait)
 
 
 # 控制面禁区锁的人工放行变量（与主库 meta/scripts/kb_guard_rules.py 的 UNLOCK_ENV 一致）。
@@ -5192,6 +5203,9 @@ def inbox_autoapply(host: str = "auto") -> dict:
             reason = res.get("error") or "unknown"
             if res.get("log"):
                 reason += "：" + res["log"].strip().splitlines()[-1][:300]
+            if _git_busy(res.get("log") or ""):
+                blocked.append({"path": rel, "reason": "git_busy", "retry": True})  # 一时占用，不记成被拦，下轮再试
+                continue
             state = _review_state(for_update=True)
             state[rel] = {"auto_error": reason, "auto_error_mtime": mtime}
             _state_json.write(REVIEW_STATE_PATH, state)

@@ -34,6 +34,19 @@ QUEUE_SCHEMA = "ep.preference-review-queue.v1"
 CONTEXT_CHARS = 600  # 原文片段前后各取多少字给评审（控制 token）
 
 
+def content_origin(metadata: dict) -> str | None:
+    """同一条消息会随会话续接、分叉被复制到几个会话文件里，按文件路径认会算成几个独立来源；原始行的指纹对副本不变，
+    而用户真的说了两遍时时间戳不同、指纹也不同。没有指纹的旧记录返回 None，沿用原口径。"""
+    record = metadata.get("source_record")
+    if isinstance(record, str):
+        try:
+            record = json.loads(record)
+        except ValueError:
+            return None
+    digest = record.get("raw_line_sha256") if isinstance(record, dict) else None
+    return f"origin:line:{digest}" if digest else None
+
+
 def _metadata(source: dict) -> dict:
     value = source.get("memory_metadata") or source.get("metadata") or {}
     if isinstance(value, str):
@@ -187,7 +200,7 @@ def source_locator(memory_id: str, memory: dict | None, chunk_text: str | None =
         "statement_kind": kind or None,
         "document_id": memory.get("document_id"),
         "chunk_id": memory.get("chunk_id"),
-        "evidence_group_id": meta.get("evidence_group_id") or memory.get("document_id"),
+        "evidence_group_id": content_origin(meta) or meta.get("evidence_group_id") or memory.get("document_id"),
         "host": host,
         "day": _day(memory.get("mentioned_at") or meta.get("retained_at")),
         "project": meta.get("project"),

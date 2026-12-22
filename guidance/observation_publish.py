@@ -7,6 +7,8 @@ import json
 import re
 from hashlib import sha256
 
+from preference_review import content_origin
+
 ROLE = re.compile(
     r"^\[role:\s*(user|assistant|tool|system|developer)\]\s*$|^\[(user|assistant|tool|system|developer):end\]\s*$",
     re.M,
@@ -373,6 +375,9 @@ def _independent_origin(item: dict, witness: dict) -> str:
         and record.get("session_id")
         and (record.get("message_id") or record.get("raw_line_sha256"))
     ):
+        copied = content_origin({"source_record": record})
+        if copied:
+            return copied
         if witness.get("verified_evidence_group_id"):
             return "origin:" + witness["verified_evidence_group_id"]
         identity = {

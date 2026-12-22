@@ -16,6 +16,7 @@
   "action_tags": {
     "document_layout": {
       "label": "文档排版与格式",
+      "weak_keywords": ["格式", "目录", "表格", "段落", "文档"],
       "domains": ["documents_layout"],
       "media": ["docx", "pdf"],
       "keywords": ["排版", "版式", "格式", "字体", "字号", "行距", "段落", "缩进", "加粗", "斜体", "下划线", "页眉", "页脚", "页码", "目录", "标题层级", "表格", "表头", "公文", "文档", "word", "docx", "pdf", "layout", "typeset", "formatting", "font"]
