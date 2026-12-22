@@ -395,26 +395,54 @@ SEL = ("select event_id, seq, source_kind, source_uri, turn_key, event_type, rol
        "where host=%s and session_id=%s and source_kind=%s and ingested_at <= %s order by " + EVENT_ORDER_SQL)
 
 
-def _insert(cur, table, cols, rows):
+def _insert(cur, table, cols, rows, schema="ep_events."):
     if not rows:
         return
     from envelope import clean_row
     from psycopg2.extras import execute_values
     cleaned = [clean_row(r)[0] for r in rows]
-    execute_values(cur, "insert into ep_events.%s (%s) values %%s" % (table, ",".join(cols)),
+    execute_values(cur, "insert into %s%s (%s) values %%s" % (schema, table, ",".join(cols)),
                    [tuple(r[c] for c in cols) for r in cleaned], page_size=500)
 
 
+# Tables written by difference, with the key columns that follow (host, session_id).
+KEYED = (("ledger_entities", ENT_COLS, ("turn_seq", "entity_id")),
+         ("ledger_artifacts", ART_COLS, ("turn_seq", "action_seq", "path")),
+         ("ledger_actions", ACTION_COLS, ("turn_seq", "action_seq")),
+         ("work_ledger", TURN_COLS, ("turn_seq",)))
+
+
+def _replace(cur, table, cols, key, rows, host, sid):
+    """Make the session's rows equal to `rows`, touching only those that differ.
+
+    An active session is rebuilt after every turn; deleting and re-inserting all of it was
+    the largest source of database writes. The new rows wait in a temporary table, which
+    is not write-ahead logged.
+    """
+    new, names = "new_" + table, ",".join(cols)
+    cur.execute("create temp table if not exists %s on commit delete rows as "
+                "select %s from ep_events.%s with no data" % (new, names, table))
+    cur.execute("delete from %s" % new)
+    _insert(cur, new, cols, rows, schema="pg_temp.")
+    same = "%s and (%s) is not distinct from (%s)" % (
+        " and ".join("n.%s = o.%s" % (k, k) for k in key),
+        ",".join("n." + c for c in cols), ",".join("o." + c for c in cols))
+    cur.execute("delete from ep_events.%s o where host=%%s and session_id=%%s and not exists "
+                "(select 1 from pg_temp.%s n where %s)" % (table, new, same), (host, sid))
+    cur.execute("insert into ep_events.%s (%s) select %s from pg_temp.%s n where not exists "
+                "(select 1 from ep_events.%s o where o.host=%%s and o.session_id=%%s and %s)"
+                % (table, names, names, new, table, same), (host, sid))
+
+
 def write_session(conn, host, sid, built, ent_rows):
+    rows = {"ledger_entities": ent_rows, "ledger_artifacts": built["artifacts"],
+            "ledger_actions": built["actions"], "work_ledger": built["turns"]}
     with conn.cursor() as cur:
-        for t in ("ledger_entities", "ledger_fix_episodes", "ledger_artifacts", "ledger_actions", "work_ledger"):
-            cur.execute("delete from ep_events.%s where host=%%s and session_id=%%s" % t, (host, sid))
-        cur.execute("delete from ep_events.memory_turn_link where host=%s and session_id=%s", (host, sid))
-        _insert(cur, "work_ledger", TURN_COLS, built["turns"])
-        _insert(cur, "ledger_actions", ACTION_COLS, built["actions"])
-        _insert(cur, "ledger_artifacts", ART_COLS, built["artifacts"])
+        for table, cols, key in KEYED:
+            _replace(cur, table, cols, key, rows[table], host, sid)
+        cur.execute("delete from ep_events.ledger_fix_episodes where host=%s and session_id=%s", (host, sid))
         _insert(cur, "ledger_fix_episodes", FIX_COLS, built["fix_episodes"])
-        _insert(cur, "ledger_entities", ENT_COLS, ent_rows)
+        cur.execute("delete from ep_events.memory_turn_link where host=%s and session_id=%s", (host, sid))
     conn.commit()
 
 
