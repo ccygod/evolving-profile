@@ -111,6 +111,8 @@ def _git_repo(tmp_path, email):
     (repo / "tracked.txt").write_text("a")
     subprocess.run(["git", "-C", str(repo), "add", "tracked.txt"], check=True)
     subprocess.run(["git", "-C", str(repo), "commit", "-qm", "x"], check=True)
+    # the identity checks only apply to a repository that can be pushed
+    subprocess.run(["git", "-C", str(repo), "remote", "add", "origin", "https://example.invalid/x.git"], check=True)
     return repo
 
 

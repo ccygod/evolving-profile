@@ -45,6 +45,7 @@ python3 host-adapter/mechanism-registry.py check     # 找"有开关没登记 / 
 | `RECALL_HEAD_RERANK_MODE` | `fuse` | `fuse` 把重排名次与融合名次再融合一次（变差的题更少）；`replace` 只用重排器的顺序 | — |
 | `RECALL_HEAD_RERANK_TIMEOUT_MS` | `1500` | 头部重排整步的时间上限；超时，或模型被别的检索占用这么久，就保持融合后的原顺序（12-21 机器繁忙时单次重排曾到 26 秒） | — |
 | `RECALL_HEAD_RERANK_FP16` | `true` | 在 GPU 上以半精度加载头部重排模型（CPU 上不生效）。12-21 实测排序与全精度一致，快约 20%，内存更小。 |
+| `RECALL_HEAD_RERANK_IDLE_UNLOAD_MINUTES` | `0` | 头部重排模型空闲多少分钟后卸载、下次使用再加载（`0` 表示一直常驻；内存紧张的机器建议 15）。加载期间到来的检索保持融合后的原顺序。 |
 | `RECALL_EMBEDDING_GUARD` | 关 | 检索前比较 bank 戳记的嵌入模型标识与运行中的模型；不一致时跳过稠密类检索臂（语义、图、时间）并在响应里写明（`signals.embedding_model`）；未戳记的 bank 行为不变。前提：先用 `api/tools/stamp_embedding_model.py` 盖戳（默认 dry-run，`--apply --expect-db` 才写，戳记可从 bank 配置里移除） | 不校验 |
 | `RECALL_SUFFICIENCY_SIGNAL` | 关 | 响应里附 `signals.sufficiency`（`sufficient`/`partial`/`insufficient`/`not_applicable`）：数值、时间、版本问点与多对象问句里每个对象是否出现在返回候选里。只标注。**仓库里的 host-adapter 还没有任何地方读这个字段**，打开只改响应、不改模型看到的内容 | 没有该信号 |
 | `RECALL_CROSS_LAYER_CHECK` | 关 | 对前 10 条结果附 `signals.cross_layer`：事实、观察、原文三层一致（`consistent`）、冲突（`conflict`）或只有一层（`single_layer`）。只标注，每次请求多一些 SQL；和充分性信号一样**host-adapter 尚未读取** | 没有该信号 |

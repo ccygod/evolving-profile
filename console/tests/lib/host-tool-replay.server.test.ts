@@ -108,3 +108,11 @@ it("preserves a valid large compaction record inside the turn without losing its
   expect((await read()).memory_route_receipt.call_coverage).toBe("exact_host_turn_complete");
   expect((await read()).host_replay_read.strategy).toBe("cached_turn_range");
 });
+it("sees Prompts appended after an earlier lookup, and the last row of a repeated identity",async()=>{
+  const f=await fixture();const ingress=path.join(f.state,"audit","prompt-ingress.jsonl");
+  expect((await f.read()).memory_route_receipt.call_coverage).toBe("exact_host_turn_complete");
+  await appendFile(ingress,"{half a row\n"+encode([{prompt_fingerprint:"fp",at,session_id:sid,turn_id:"unknown-turn",transcript_path:f.file}]));
+  expect((await f.read()).memory_route_receipt.call_coverage).not.toBe("exact_host_turn_complete");
+  await rm(ingress);
+  expect((await f.read()).memory_route_receipt.tool_events).toEqual([]);
+});
