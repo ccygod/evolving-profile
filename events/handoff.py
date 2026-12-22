@@ -31,6 +31,15 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import episode_schema as es  # noqa: E402
+
+def _note_quiet(where, exc):
+    """Recorded only inside a host hook, which has loaded the recorder already. Importing ``lib`` from here would
+    claim that name for whatever directory happens to be on the path."""
+    recorder = sys.modules.get("lib.quiet_failures")
+    if recorder is not None:
+        recorder.note(where, exc)
+
+
 try:  # 机制触发计数（只记账）；桥没装到位时照常工作
     from mechanism_fire_bridge import fire as _fire
 except ImportError:
@@ -206,7 +215,8 @@ def _db_path_lookup(session_id: str) -> str | None:
     try:
         import summarize as sm
         conn = sm._open_readonly()
-    except Exception:  # noqa: BLE001 - 读路径不能因库不可用而失败
+    except Exception as quiet_exc:  # noqa: BLE001 - 读路径不能因库不可用而失败
+        _note_quiet("handoff._db_path_lookup", quiet_exc)
         return None
     try:
         want = session_id.split(":", 1)[-1]
@@ -216,7 +226,8 @@ def _db_path_lookup(session_id: str) -> str | None:
                     (session_id, want, want, session_id))
         row = cur.fetchone()
         return row[0] if row else None
-    except Exception:  # noqa: BLE001
+    except Exception as quiet_exc:  # noqa: BLE001
+        _note_quiet("handoff._db_path_lookup", quiet_exc)
         return None
     finally:
         try:
@@ -363,7 +374,8 @@ def _block_strip():
                 if hasattr(module, "has_unclosed_leading_block"):
                     _STRIP_MODULE = module
                     return module
-            except Exception:  # noqa: BLE001
+            except Exception as quiet_exc:  # noqa: BLE001
+                _note_quiet("handoff._block_strip", quiet_exc)
                 continue
     _STRIP_MODULE = False
     return None
@@ -380,8 +392,8 @@ def user_authored_text(body) -> str:
     if module is not None:
         try:
             text = module.strip_host_blocks(text, delivered=None, stats={}).strip()
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as quiet_exc:  # noqa: BLE001
+            _note_quiet("handoff.user_authored_text", quiet_exc)
     if not text or text.startswith(_HOST_TEXT_PREFIX):
         return ""
     return text
@@ -492,7 +504,8 @@ def fetch_tail(session_key: str, after_turn: int, after_time: str | None = None,
     try:
         import envelope
         conn = envelope.connect(connect_timeout=max(1, int(deadline_s)), statement_timeout_ms=int(deadline_s * 1000))
-    except Exception:  # noqa: BLE001 - 读路径不能因库不可用而失败
+    except Exception as quiet_exc:  # noqa: BLE001 - 读路径不能因库不可用而失败
+        _note_quiet("handoff.fetch_tail", quiet_exc)
         return None
     try:
         cur = conn.cursor()
@@ -502,7 +515,8 @@ def fetch_tail(session_key: str, after_turn: int, after_time: str | None = None,
                     "WHERE host = %s AND session_id = %s AND NOT is_automated AND " + cond + " ORDER BY turn_seq DESC",
                     (RAW_BODY_CHARS, RAW_BODY_CHARS, host, sid, value))
         rows = [{"turn_seq": n, "request": user_authored_text(q), "answer": a, "status": st} for n, q, a, st in cur.fetchall()]
-    except Exception:  # noqa: BLE001
+    except Exception as quiet_exc:  # noqa: BLE001
+        _note_quiet("handoff.fetch_tail", quiet_exc)
         return None
     finally:
         try:

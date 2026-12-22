@@ -9,8 +9,10 @@ if __name__ == "__main__":  # EP 自有开关文件：宿主没设的开关从 <
         sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
         from lib.ep_switch_file import apply_once as _ep_switch_apply
         _ep_switch_apply()
-    except Exception:
-        pass
+    except Exception as quiet_exc:
+        from lib.quiet_failures import note
+        note("pre_tool_use.switch_file", quiet_exc)
+from lib.quiet_failures import note as _note_quiet
 from lib.config import load_config
 from memory_turn_check import local_memory_access_guard
 
@@ -41,8 +43,8 @@ def _count_guard(hook, blocked):
         from lib.host_identity import resolve_host_id
         from lib.mechanism_fires import fire
         fire('local_memory_access_guard', blocked, host=resolve_host_id('pre_tool_use', hook), weight=1 if blocked else 20)
-    except Exception:
-        pass
+    except Exception as quiet_exc:
+        _note_quiet("pre_tool_use._count_guard", quiet_exc)
 
 def main():
     hook=json.load(sys.stdin);config=load_config()

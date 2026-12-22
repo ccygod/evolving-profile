@@ -28,6 +28,15 @@ import types
 from pathlib import Path
 from typing import Any
 
+try:
+    from .quiet_failures import note as _note_quiet
+except ImportError:  # guidance/ and events/ load this file by path, outside the package
+    import importlib.util as _ilu
+    _spec = _ilu.spec_from_file_location("ep_quiet_failures", Path(__file__).with_name("quiet_failures.py"))
+    _quiet = _ilu.module_from_spec(_spec)
+    _spec.loader.exec_module(_quiet)
+    _note_quiet = _quiet.note
+
 SWITCH_ENV = "EVOLVING_PROFILE_MECHANISM_FIRE_LOG"
 ROOT_ENV = "EVOLVING_PROFILE_MECHANISM_FIRE_ROOT"
 SCHEMA = "ep.mechanism_fire.v1"
@@ -74,8 +83,8 @@ def set_context(*, host: str | None = None, model=None, tier: str | None = None,
             for key, value in (("host", host), ("model", model), ("tier", tier), ("synthetic", synthetic)):
                 if value is not None:
                     _STATE.context[key] = value
-    except Exception:  # noqa: BLE001
-        pass
+    except Exception as quiet_exc:  # noqa: BLE001
+        _note_quiet("mechanism_fires.set_context", quiet_exc)
 
 
 def fire(mechanism_id: str, changed: bool | None = None, *, host: str | None = None, weight: int = 1) -> None:
@@ -93,8 +102,8 @@ def fire(mechanism_id: str, changed: bool | None = None, *, host: str | None = N
             due = _STATE.calls >= FLUSH_CALLS or time.monotonic() - _STATE.last_flush >= FLUSH_SECONDS
         if due:
             flush()
-    except Exception:  # noqa: BLE001
-        pass
+    except Exception as quiet_exc:  # noqa: BLE001
+        _note_quiet("mechanism_fires.fire", quiet_exc)
 
 
 def _tier_of(context: dict) -> str | None:
@@ -109,7 +118,8 @@ def _tier_of(context: dict) -> str | None:
             import model_tiers  # type: ignore
         model = context["model"]
         return model_tiers.tier_for(model() if callable(model) else model)["tier"]
-    except Exception:  # noqa: BLE001
+    except Exception as quiet_exc:  # noqa: BLE001
+        _note_quiet("mechanism_fires._tier_of", quiet_exc)
         return None
 
 
@@ -137,7 +147,8 @@ def flush() -> bool:
         with (root / f"{now.date().isoformat()}.jsonl").open("a", encoding="utf-8") as fh:
             fh.write("".join(lines))
         return True
-    except Exception:  # noqa: BLE001
+    except Exception as quiet_exc:  # noqa: BLE001
+        _note_quiet("mechanism_fires.flush", quiet_exc)
         return False
 
 
@@ -169,7 +180,8 @@ def record(mechanism_id: str, *, host: str | None = None, changed_output: bool |
         with (root / f"{now.date().isoformat()}.jsonl").open("a", encoding="utf-8") as fh:
             fh.write(json.dumps(row, ensure_ascii=False) + "\n")
         return True
-    except Exception:  # noqa: BLE001  日志失败绝不影响调用方
+    except Exception as quiet_exc:  # noqa: BLE001  日志失败绝不影响调用方
+        _note_quiet("mechanism_fires.record", quiet_exc)
         return False
 
 

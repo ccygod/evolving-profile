@@ -22,8 +22,10 @@ if __name__ == "__main__":  # EP 自有开关文件：宿主没设的开关从 <
         sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
         from lib.ep_switch_file import apply_once as _ep_switch_apply
         _ep_switch_apply()
-    except Exception:
-        pass
+    except Exception as quiet_exc:
+        from lib.quiet_failures import note
+        note("evolving_profile_controller_mcp.switch_file", quiet_exc)
+from lib.quiet_failures import note as _note_quiet
 from lib import platform_lock as fcntl
 import urllib.parse
 import urllib.request
@@ -87,8 +89,8 @@ def _watch_parent_process() -> None:
         if os.getppid() != _PARENT_PID:
             try:
                 drain_trajectory_captures(5.0)  # 手头的过程记忆写入先写完，不留半截文件
-            except Exception:
-                pass
+            except Exception as quiet_exc:
+                _note_quiet("evolving_profile_controller_mcp._watch_parent_process", quiet_exc)
             os._exit(0)
 
 PROCESS_DIMENSION_BY_KIND = {
@@ -188,8 +190,8 @@ def _merge_process_workspace(workspace_id: str, payload: dict) -> dict:
     try:
         from lib.trace_slim import slim_relevance_audit
         merged['relevance_audit'] = slim_relevance_audit(merged.get('relevance_audit'))
-    except Exception:
-        pass
+    except Exception as quiet_exc:
+        _note_quiet("evolving_profile_controller_mcp._merge_process_workspace", quiet_exc)
     merged['query_snapshots'] = {**(current.get('query_snapshots') or {}), **(payload.get('query_snapshots') or {})}
     # Paging calls append/refresh candidate references instead of discarding
     # the previous page.  The stable ID is the merge key, so an Agent can keep
@@ -442,7 +444,8 @@ def _error_fix_hits(query: str) -> dict:
     try:
         from lib import error_fix
         pairs = error_fix.lookup_question(query, limit=3)
-    except Exception:  # noqa: BLE001 - an optional extra must not fail the search
+    except Exception as quiet_exc:  # noqa: BLE001 - an optional extra must not fail the search
+        _note_quiet("evolving_profile_controller_mcp._error_fix_hits", quiet_exc)
         return {}
     if not pairs:
         return {}
@@ -734,7 +737,8 @@ def capture_tool_trajectory(tool_name: str, arguments: dict, *, outcome: str = '
         # reads the whole base file; skipped traces stay inside the next pass's window.
         promote = getattr(store, 'auto_promote_if_due', None) or store.auto_promote_verified_process
         promote(limit=100)
-    except Exception:
+    except Exception as quiet_exc:
+        _note_quiet("evolving_profile_controller_mcp.capture_tool_trajectory", quiet_exc)
         # Process-memory capture cannot break an EP5.1 tool response.
         return
 
@@ -767,8 +771,8 @@ def _capture_audit(event: str, **fields) -> None:
         row = {'at': datetime.datetime.now(datetime.timezone.utc).isoformat(), 'event': event, 'pid': os.getpid(), **fields}
         with (root / 'mcp-trajectory-capture.jsonl').open('a', encoding='utf-8') as stream:
             stream.write(json.dumps(row, ensure_ascii=False) + '\n')
-    except Exception:
-        pass
+    except Exception as quiet_exc:
+        _note_quiet("evolving_profile_controller_mcp._capture_audit", quiet_exc)
 
 
 def _capture_worker(queue_):
@@ -1126,7 +1130,8 @@ def _human_checkup_tools():
     try:
         from lib import human_checkup as _hc
         return [HUMAN_CHECKUP_TOOL] if _hc.enabled() else []
-    except Exception:
+    except Exception as quiet_exc:
+        _note_quiet("evolving_profile_controller_mcp._human_checkup_tools", quiet_exc)
         return []
 
 
@@ -1696,7 +1701,8 @@ def _resolve_host_id():
             if guessed:
                 return guessed
         return unidentified('mcp_controller')
-    except Exception:
+    except Exception as quiet_exc:
+        _note_quiet("evolving_profile_controller_mcp._resolve_host_id", quiet_exc)
         return "unknown"
 
 
@@ -1708,7 +1714,8 @@ def _attribution_headers():
         headers = attribution_request_headers('mcp_controller')
         headers[HEADER_HOST] = re.sub(r'[^A-Za-z0-9._:@+/<>-]', '', _resolve_host_id())[:120] or headers.get(HEADER_HOST, '')
         return headers
-    except Exception:
+    except Exception as quiet_exc:
+        _note_quiet("evolving_profile_controller_mcp._attribution_headers", quiet_exc)
         return {}
 
 
@@ -1720,8 +1727,8 @@ def _record_client_info(params):
     try:
         from lib.mechanism_fires import set_context
         set_context(host=_resolve_host_id())  # otherwise mechanism counts from this process have no host
-    except Exception:
-        pass
+    except Exception as quiet_exc:
+        _note_quiet("evolving_profile_controller_mcp._record_client_info", quiet_exc)
     return CLIENT_INFO
 
 
@@ -1762,8 +1769,8 @@ def _record_failed_tool_call(tool, args, error, event_at):
         from lib.turn_trace import record_tool_call
         trace_state = record_tool_call(event, None, args=args if isinstance(args, dict) else None)
         if trace_state: event['retrieval_state'] = trace_state
-    except Exception:
-        pass
+    except Exception as quiet_exc:
+        _note_quiet("evolving_profile_controller_mcp._record_failed_tool_call", quiet_exc)
     audit_root = _ep_audit_root()
     audit_root.mkdir(parents=True,exist_ok=True)
     with (audit_root/'mcp-tool-activity.jsonl').open('a',encoding='utf-8') as stream:
@@ -1961,8 +1968,8 @@ def _advertised_schemas():
     try:
         from lib.tool_facade_surface import FACADE_TOOLS
         tools = tools + FACADE_TOOLS
-    except Exception:
-        pass
+    except Exception as quiet_exc:
+        _note_quiet("evolving_profile_controller_mcp._advertised_schemas", quiet_exc)
     tools = tools + _human_checkup_tools()
     return {t['name']: t.get('inputSchema') for t in tools if isinstance(t, dict) and t.get('name')}
 
@@ -2000,8 +2007,8 @@ def _record_schema_drift(name, arguments):
         _ep_audit_root().mkdir(parents=True, exist_ok=True)
         with (_ep_audit_root() / 'mcp-schema-drift.jsonl').open('a', encoding='utf-8') as stream:
             stream.write(json.dumps(event, ensure_ascii=False) + '\n')
-    except Exception:
-        pass
+    except Exception as quiet_exc:
+        _note_quiet("evolving_profile_controller_mcp._record_schema_drift", quiet_exc)
 
 
 def _with_verbose_option(tools):
@@ -2167,12 +2174,12 @@ def reply(message_id, result=None, error=None):
                 from lib.turn_trace import record_tool_call
                 trace_state=record_tool_call(event,value,args=args)
                 if trace_state:event['retrieval_state']=trace_state
-            except Exception:
-                pass
+            except Exception as quiet_exc:
+                _note_quiet("evolving_profile_controller_mcp.reply", quiet_exc)
             with activity_root.open('a',encoding='utf-8') as stream:
                 stream.write(json.dumps(event,ensure_ascii=False)+'\n')
-    except Exception:
-        pass
+    except Exception as quiet_exc:
+        _note_quiet("evolving_profile_controller_mcp.reply", quiet_exc)
     if tool and call.get('tool_call_id'):
         body = {}
         try:
@@ -2241,8 +2248,8 @@ def reply(message_id, result=None, error=None):
                 _route_receipt_counts(receipt)
                 receipt['unresolved'] = [] if events else (['EP历史工具尚未调用；本地文件搜索或候选提示不计为历史核验'] if required else [])
                 root.mkdir(parents=True,exist_ok=True);tmp=target.with_suffix('.tmp');tmp.write_text(json.dumps(receipt,ensure_ascii=False),encoding='utf-8');tmp.replace(target)
-    except Exception:
-        pass
+    except Exception as quiet_exc:
+        _note_quiet("evolving_profile_controller_mcp.reply", quiet_exc)
     # Result preparation and successful write are separate audit stages. Never
     # label a tool result as visible to the host merely because this flush ran.
     if result and isinstance(result,dict) and result.get('content'):
@@ -2266,8 +2273,8 @@ def reply(message_id, result=None, error=None):
     if pending_capture:
         try:
             _schedule_capture(capture_mode, *pending_capture[0], **pending_capture[1])
-        except Exception:
-            pass
+        except Exception as quiet_exc:
+            _note_quiet("evolving_profile_controller_mcp.reply", quiet_exc)
 
 def memory_check_route(args):
     """Ask the local catalog projection for a cheap route hint."""
@@ -2277,7 +2284,8 @@ def memory_check_route(args):
     try:
         request=urllib.request.Request(endpoint,headers={'Cache-Control':'no-store'})
         with urllib.request.urlopen(request,timeout=1.5) as response: value=json.loads(response.read(512*1024))
-    except Exception:
+    except Exception as quiet_exc:
+        _note_quiet("evolving_profile_controller_mcp.memory_check_route", quiet_exc)
         value={'schema':'evolving-profile.memory-check.v1','query':prompt,'decision':'unknown','recommended_route':'unknown','reason':'目录探针不可用；需要由Codex根据说明和当前证据决定。','matched_nodes':[],'confidence':0.0,'requires_receipt':True}
     value.update({'tool':'memory_check','bank_detail_read':False,'history_receipt_required':True,'adapter_version':VERSION,'check_id':str(args.get('check_id') or uuid.uuid4().hex)})
     if (os.environ.get('EVOLVING_PROFILE_HOST_ID') or os.environ.get('HINDSIGHT_AGENT_NAME') or 'codex')!='codex':
@@ -2471,7 +2479,9 @@ def catalog_result(operation,args):
     if operation=='catalog_list':
         limit=int(args.get('limit') or 30);entity_rows=catalog.list(limit);official_available=True
         try:official_rows=[redact_unreviewed_page(row) for row in official_json(prefix+'/tree').get('roots') or []]
-        except Exception:official_rows=[];official_available=False
+        except Exception as quiet_exc:
+            _note_quiet("evolving_profile_controller_mcp.catalog_result", quiet_exc)
+            official_rows=[];official_available=False
         items=merge_catalog_rows([],entity_rows,limit) if catalog.metadata().get('hierarchy_coverage') else merge_catalog_rows(official_rows,entity_rows,limit)
         value={'items':items,'source':'merged_navigation_catalog','coverage_totals':{
             'knowledge_pages':len(official_rows),'knowledge_pages_available':official_available,
@@ -2491,7 +2501,9 @@ def catalog_result(operation,args):
             official_rows=[redact_unreviewed_page(row) for row in official_value.get('results') or []]
             terms=catalog_module._terms(query)
             official_rows=[row for row in official_rows if terms & catalog_module._terms(str(row.get('name') or '')+' '+str(row.get('description') or ''))]
-        except Exception:official_rows=[];official_available=False
+        except Exception as quiet_exc:
+            _note_quiet("evolving_profile_controller_mcp.catalog_result", quiet_exc)
+            official_rows=[];official_available=False
         items=merge_catalog_rows(official_rows,entity_rows,limit)
         value={'items':items,'source':'merged_navigation_catalog','coverage_totals':{
             'knowledge_page_matches':len(official_rows),'knowledge_pages_available':official_available,
@@ -3396,7 +3408,8 @@ def _memory_lifecycle_value(args):
         return {row[0]: {'superseded_by': row[1], 'superseded_at': row[2]} for row in cur.fetchall()}
     finally:
         try:conn.rollback()
-        except Exception:pass
+        except Exception as quiet_exc:
+            _note_quiet("evolving_profile_controller_mcp._memory_lifecycle_value", quiet_exc)
         conn.close()
 
 
@@ -3468,7 +3481,8 @@ def _surface_instructions():
     from lib.tool_facade_surface import instructions_for
     try:
         return instructions_for(_tool_surface()['mode'], GUIDANCE_INSTRUCTIONS)
-    except Exception:
+    except Exception as quiet_exc:
+        _note_quiet("evolving_profile_controller_mcp._surface_instructions", quiet_exc)
         return GUIDANCE_INSTRUCTIONS
 
 
@@ -3505,8 +3519,8 @@ def _write_facade_channels(entry, channels, args):
                 if channel.get('error'):
                     row['error'] = mask_text(str(channel['error']))[:300]
                 stream.write(json.dumps(row, ensure_ascii=False) + '\n')
-    except Exception:
-        pass
+    except Exception as quiet_exc:
+        _note_quiet("evolving_profile_controller_mcp._write_facade_channels", quiet_exc)
 
 
 def facade_call(name, args):
@@ -3533,7 +3547,8 @@ def _alias_fields(tool, args):
         entry = LEGACY_MAP.get(str(tool or ''))
         return {'via_alias': bool(entry), 'alias_of': entry[0] if entry else None,
                 'tool_surface': surface.get('mode'), 'argument_summary': summarize_arguments(args)}
-    except Exception:
+    except Exception as quiet_exc:
+        _note_quiet("evolving_profile_controller_mcp._alias_fields", quiet_exc)
         return {}
 
 
@@ -3541,7 +3556,8 @@ def _facade_returned_count(value, tool):
     try:
         from lib.tool_facade import returned_count
         return returned_count(value, tool)
-    except Exception:
+    except Exception as quiet_exc:
+        _note_quiet("evolving_profile_controller_mcp._facade_returned_count", quiet_exc)
         return 0
 
 
@@ -3677,7 +3693,8 @@ for line in (_stdin_lines() if __name__ == "__main__" else ()):
         if method == "initialize":
             client_info = _record_client_info(request.get("params"))
             try:record_instruction(_ep_state_root()/'guidance-v1/instruction-receipts','mcp_initialize_prepared','mcp-server',{'pid':os.getpid(), **({'client_info':client_info} if client_info else {})})
-            except Exception:pass
+            except Exception as quiet_exc:
+                _note_quiet("evolving_profile_controller_mcp._terminate_after_drain", quiet_exc)
             reply(message_id, {"protocolVersion": "2024-11-05", "capabilities": {"tools": {}}, "serverInfo": {"name": "evolving-profile-controller-mcp", "version": VERSION}, "instructions": _surface_instructions()})
         elif method == "notifications/initialized":
             continue

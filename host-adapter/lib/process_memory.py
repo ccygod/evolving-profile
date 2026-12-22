@@ -36,6 +36,7 @@ from . import process_journal as _journal
 EXTERNAL_SOURCE_PREFIXES = ("codex_thread_history:",)
 from . import process_distill_gate as _gate
 from . import process_layers as _layers
+from .quiet_failures import note as _note_quiet
 
 
 def _fire(mechanism_id, changed=None, **kw):
@@ -43,8 +44,8 @@ def _fire(mechanism_id, changed=None, **kw):
     try:
         from lib.mechanism_fires import fire
         fire(mechanism_id, changed, **kw)
-    except Exception:  # noqa: BLE001
-        pass
+    except Exception as quiet_exc:  # noqa: BLE001
+        _note_quiet("process_memory._fire", quiet_exc)
 
 
 _MUTATION_LOCKS = {}
@@ -329,8 +330,8 @@ class ProcessMemoryStore:
             return
         try:
             _journal.sweep_stale_tmp(self.path.parent)
-        except Exception:  # noqa: BLE001 - 清理失败绝不影响读写
-            pass
+        except Exception as quiet_exc:  # noqa: BLE001 - 清理失败绝不影响读写
+            _note_quiet("process_memory._sweep_tmp", quiet_exc)
 
     @contextmanager
     def locked(self):
@@ -444,14 +445,15 @@ class ProcessMemoryStore:
                 view = _psv.SearchView(_psv.view_path_for(self.path), self.path)
                 if view.is_current():
                     view_total = view.total()
-            except Exception:  # noqa: BLE001
+            except Exception as quiet_exc:  # noqa: BLE001
+                _note_quiet("process_memory._journal_commit", quiet_exc)
                 view_total = None
         _journal.append_commit(self.path, records, profiles, at=_now())
         if view_total is not None:
             try:
                 _psv.SearchView(_psv.view_path_for(self.path), self.path).append_one(records[0], index=view_total, expected_prev=prev_stat, profiles=profiles or None)
-            except Exception:  # noqa: BLE001 - 视图是派生物；失败时下次检索按（大小，mtime）自愈重建
-                pass
+            except Exception as quiet_exc:  # noqa: BLE001 - 视图是派生物；失败时下次检索按（大小，mtime）自愈重建
+                _note_quiet("process_memory._journal_commit", quiet_exc)
         if _journal.journal_size(self.path) >= _journal.compact_threshold_bytes():
             self.compact_journal()
 
@@ -462,8 +464,8 @@ class ProcessMemoryStore:
             if appended is not None and view.append_one(appended, index=len(value["records"]) - 1, expected_prev=prev_stat):
                 return
             view.rebuild(value["records"], value.get("profiles") or {})
-        except Exception:  # noqa: BLE001 - 视图是派生物，不能拖垮原始层写入
-            pass
+        except Exception as quiet_exc:  # noqa: BLE001 - 视图是派生物，不能拖垮原始层写入
+            _note_quiet("process_memory._view_after_write", quiet_exc)
 
     @staticmethod
     def _projected(row: Any) -> dict[str, Any]:
@@ -498,8 +500,8 @@ class ProcessMemoryStore:
                         return {row[0] for row in conn.execute("SELECT id FROM records") if not row[0].startswith("__noid__:")}
                     finally:
                         conn.close()
-        except Exception:  # noqa: BLE001 - derived view; the store itself stays authoritative
-            pass
+        except Exception as quiet_exc:  # noqa: BLE001 - derived view; the store itself stays authoritative
+            _note_quiet("process_memory.known_ids", quiet_exc)
         return self._source_id_index(self.all())
 
     @staticmethod
@@ -894,8 +896,8 @@ class ProcessMemoryStore:
                     except (TypeError, ValueError):
                         projected.append(project_task_outcome(row))
                 return {"records": projected, "known_ids": loaded["all_ids"], "total": loaded["total"], "view_excluded": loaded["excluded"]}
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as quiet_exc:  # noqa: BLE001
+                _note_quiet("process_memory._search_corpus", quiet_exc)
         records = self.all()
         return {"records": records, "known_ids": self._source_id_index(records), "total": len(records), "view_excluded": None}
 
@@ -1056,7 +1058,8 @@ class ProcessMemoryStore:
                 view = _psv.SearchView(_psv.view_path_for(self.path), self.path)
                 if view.is_current():
                     profiles = view.profiles()
-            except Exception:  # noqa: BLE001
+            except Exception as quiet_exc:  # noqa: BLE001
+                _note_quiet("process_memory.capability_profile", quiet_exc)
                 profiles = None
         if profiles is None:
             profiles = self._read().get("profiles", {})

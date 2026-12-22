@@ -29,6 +29,7 @@ ALLOWED = {
     "api/evolving_profile_api/engine/llm_wrapper.py": "API process model layer (comment only); metered by the API itself",
     "api/evolving_profile_api/engine/retain/fact_extraction.py": "builds a provider batch request line inside the API process; metered by the API itself",
     "v6/model_router.py": "the local model router / failover proxy is itself the provider layer that forwards calls; it has its own breaker and telemetry",
+    "scripts/arch-ratchet.py": "the deploy gate names the markers it searches for; it sends nothing",
     "benchmarks/run_longmemeval.py": "offline benchmark run by hand against an arbitrary endpoint, never part of the running system",
     "benchmarks/run_personamem.py": "offline benchmark run by hand against an arbitrary endpoint, never part of the running system",
     "console/src/app/api/evolving-profile/provider-test/route.ts": "TypeScript console button that tests a provider connection on demand; cannot use the Python entry",

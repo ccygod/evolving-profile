@@ -24,6 +24,7 @@ from concurrent.futures import ThreadPoolExecutor, TimeoutError as _FutureTimeou
 from typing import Any, Callable
 
 from lib import tool_router
+from .quiet_failures import note as _note_quiet
 
 SCHEMA = "ep.facade.v1"
 ENTRY_NAMES = ("ep_find", "ep_read", "ep_status", "ep_write")
@@ -449,8 +450,8 @@ def _fire(mechanism_id, changed=None, **kw):
     try:
         from lib.mechanism_fires import fire
         fire(mechanism_id, changed, **kw)
-    except Exception:  # noqa: BLE001
-        pass
+    except Exception as quiet_exc:  # noqa: BLE001
+        _note_quiet("tool_facade._fire", quiet_exc)
 
 
 def _run_parallel(backend: Backend, calls: list[dict], *, limits: list[float] | None = None) -> list[dict]:
@@ -573,7 +574,8 @@ def apply_lifecycle(items: list[dict], runs: list[dict], ctx: dict, backend: Bac
         if lookup:
             try:
                 found = lookup({"ids": unit_ids[:500]}) or {}
-            except Exception:  # noqa: BLE001 — 补查失败不拖垮入口，条目标"未核取代"
+            except Exception as quiet_exc:  # noqa: BLE001 — 补查失败不拖垮入口，条目标"未核取代"
+                _note_quiet("tool_facade.apply_lifecycle", quiet_exc)
                 found = None
         for row in items:
             if row.get("role") != "memory_unit":
@@ -653,8 +655,8 @@ def dedupe_across_channels(items: list[dict]) -> tuple[list[dict], int]:
             gone_idx = {int(g) for g in gone}
             rows = [r for i, r in enumerate(rows) if i not in gone_idx]
             dropped = len(items) - len(rows)
-    except Exception:  # noqa: BLE001
-        pass
+    except Exception as quiet_exc:  # noqa: BLE001
+        _note_quiet("tool_facade.dedupe_across_channels", quiet_exc)
     return rows, dropped
 
 
@@ -846,7 +848,8 @@ def compact_for_host(value: dict, *, query: str = "", env=None) -> dict:
     primary = (route.get("kinds") or [None])[0]
     try:
         from lib.recall_delivery import key_sentence_excerpt
-    except Exception:  # noqa: BLE001
+    except Exception as quiet_exc:  # noqa: BLE001
+        _note_quiet("tool_facade.compact_for_host", quiet_exc)
         key_sentence_excerpt = None
     items = []
     for row in out.get("items") or []:
@@ -863,7 +866,8 @@ def compact_for_host(value: dict, *, query: str = "", env=None) -> dict:
     try:
         from lib.host_projection import _slim_annotate_rows
         header = _slim_annotate_rows(items)
-    except Exception:  # noqa: BLE001
+    except Exception as quiet_exc:  # noqa: BLE001
+        _note_quiet("tool_facade.compact_for_host", quiet_exc)
         header = {}
     defaults = dict(header.get("row_defaults") or {})
     _hoist(items, _HOIST_KEYS, defaults)

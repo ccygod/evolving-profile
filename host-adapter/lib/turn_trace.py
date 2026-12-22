@@ -19,6 +19,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+from .quiet_failures import note as _note_quiet
 
 SCHEMA = "ep.turn_trace.v1"
 STATE_SCHEMA = "ep.retrieval_state.v1"
@@ -80,7 +81,8 @@ def config_fingerprint(config: dict | None) -> str | None:
     safe = {k: v for k, v in config.items() if not any(h in str(k).lower() for h in _SECRET_HINTS)}
     try:
         return _sha(json.dumps(safe, sort_keys=True, ensure_ascii=False, default=str).encode())[:16]
-    except Exception:
+    except Exception as quiet_exc:
+        _note_quiet("turn_trace.config_fingerprint", quiet_exc)
         return None
 
 
@@ -241,7 +243,8 @@ def _identity(entry: str, hook_input: dict | None) -> dict:
     try:
         from lib.host_identity import resolve_host_id, resolve_model_id
         return {"host_id": resolve_host_id(entry, hook_input), "model_id": resolve_model_id(entry, hook_input)}
-    except Exception:
+    except Exception as quiet_exc:
+        _note_quiet("turn_trace._identity", quiet_exc)
         return {"host_id": None, "model_id": None}
 
 
@@ -250,7 +253,8 @@ def delivery_tier_state(model_id: str | None) -> dict:
     try:
         from lib.recall_delivery import tier_delivery
         tier = tier_delivery(model_id)
-    except Exception:  # noqa: BLE001
+    except Exception as quiet_exc:  # noqa: BLE001
+        _note_quiet("turn_trace.delivery_tier_state", quiet_exc)
         tier = None
     if not tier:
         return {"delivery_tier": "baseline", "tier_layer": None, "tier_basis": "分档投递开关关闭，按全局策略投递"}
@@ -314,7 +318,8 @@ def append_trace(record: dict, *, config: dict | None = None, root: Path | None 
         finally:
             os.close(fd)
         return True
-    except Exception:
+    except Exception as quiet_exc:
+        _note_quiet("turn_trace.append_trace", quiet_exc)
         return False
 
 
@@ -338,7 +343,8 @@ def record_injection(payload: dict, *, hook_input: dict | None = None, config: d
             "retrieval_state": state,
         }, config=config)
         return state
-    except Exception:
+    except Exception as quiet_exc:
+        _note_quiet("turn_trace.record_injection", quiet_exc)
         return None
 
 
@@ -364,7 +370,8 @@ def record_tool_call(event: dict, value: dict | None, *, args: dict | None = Non
         append_trace({"kind": "tool_call", **{k: event.get(k) for k in keep if k in event},
                       "retrieval_state": state})
         return state
-    except Exception:
+    except Exception as quiet_exc:
+        _note_quiet("turn_trace.record_tool_call", quiet_exc)
         return None
 
 

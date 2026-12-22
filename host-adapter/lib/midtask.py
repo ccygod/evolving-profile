@@ -18,6 +18,7 @@ from pathlib import Path
 from .ep_paths import state_root as _ep_state_root
 
 from . import platform_lock as fcntl
+from .quiet_failures import note as _note_quiet
 
 
 MAX_EVENTS = 80
@@ -525,7 +526,8 @@ def record_tool_event(hook_input: dict) -> dict:
         if signature:
             result["recall_query"] = _error_recall_query(hook_input or {}, tool, exit_code, detail)
         return result
-    except Exception:
+    except Exception as quiet_exc:
+        _note_quiet("midtask.record_tool_event", quiet_exc)
         return result
 
 
@@ -535,7 +537,8 @@ def _journal_text(session_id: str) -> str:
             journal = _load_journal(session_id)
         events = journal.get("events", [])
         return _journal_text_from_events(events)
-    except Exception:
+    except Exception as quiet_exc:
+        _note_quiet("midtask._journal_text", quiet_exc)
         return ""
 
 
@@ -552,8 +555,8 @@ def render_checkpoint(session_id: str, project: str) -> str:
     try:
         with _locked(session_id):
             _atomic_write(_checkpoint_path(session_id), checkpoint)
-    except Exception:
-        pass
+    except Exception as quiet_exc:
+        _note_quiet("midtask.render_checkpoint", quiet_exc)
     return checkpoint
 
 
@@ -582,7 +585,8 @@ def snapshot_journal(session_id: str) -> dict:
                 "text": _journal_text_from_events(events),
                 "through_sequence": max((item.get("sequence", 0) for item in events), default=0),
             }
-    except Exception:
+    except Exception as quiet_exc:
+        _note_quiet("midtask.snapshot_journal", quiet_exc)
         return {"text": "", "through_sequence": 0}
 
 
@@ -596,7 +600,8 @@ def acknowledge_journal(session_id: str, through_sequence: int) -> bool:
                 item for item in journal.get("events", []) if int(item.get("sequence", 0)) > boundary
             ]
             return _save_journal(session_id, journal)
-    except Exception:
+    except Exception as quiet_exc:
+        _note_quiet("midtask.acknowledge_journal", quiet_exc)
         return False
 
 
@@ -620,8 +625,8 @@ def _journal_text_from_events(events: list) -> str:
     try:
         from .mechanism_fires import fire
         fire("midtask_subagent_scope", bool(delegated))
-    except Exception:  # noqa: BLE001  counting must never break the journal
-        pass
+    except Exception as quiet_exc:  # noqa: BLE001  counting must never break the journal
+        _note_quiet("midtask._journal_text_from_events", quiet_exc)
     lines = ["<evolving_profile_midtask_journal>", "工具过程摘要（已脱敏，仅供恢复任务上下文）："]
     lines.extend(f"- {item.get('kind', '事件')}｜{item.get('tool', 'tool')}｜{item.get('summary', '')}" for item in own)
     if delegated:
@@ -654,8 +659,8 @@ def clear_checkpoint(session_id: str) -> None:
     try:
         with _locked(session_id):
             _checkpoint_path(session_id).unlink(missing_ok=True)
-    except Exception:
-        pass
+    except Exception as quiet_exc:
+        _note_quiet("midtask.clear_checkpoint", quiet_exc)
 
 
 def clear_session_state(session_id: str) -> None:
@@ -664,5 +669,5 @@ def clear_session_state(session_id: str) -> None:
             _journal_path(session_id).unlink(missing_ok=True)
             _checkpoint_path(session_id).unlink(missing_ok=True)
             _signature_path(session_id).unlink(missing_ok=True)
-    except Exception:
-        pass
+    except Exception as quiet_exc:
+        _note_quiet("midtask.clear_session_state", quiet_exc)
