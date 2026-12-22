@@ -259,6 +259,8 @@ def read_codex(since: float):
                 source = str(call.get("input") or call.get("arguments") or "")
                 if "write_stdin" in source and "exec_command" not in source:
                     continue  # polling a running process: neither a mistake nor a fix
+                if source.count("exec_command(") != 1 or "*** Begin Patch" in source:
+                    continue  # several commands share one output: the error cannot be tied to one of them
                 inner =_CX_INNER_CMD.search(source)
                 command = (_json(f'"{inner.group(1)}"') or inner.group(1)) if inner else source
                 inner_exit = _CX_INNER_EXIT.search(text)
@@ -289,10 +291,9 @@ def main() -> int:
     from lib import error_fix
 
     since = time.time() - args.since_days * 86400
-    store_factory = (lambda: type("Null", (), {"record_trajectory": lambda self, r: r})()) if args.dry_run else None
     persist = error_fix.persist
     if args.dry_run:
-        error_fix.persist = lambda pair, store_factory=None: None
+        error_fix.persist = lambda pair: None
     report = {}
     try:
         for host in [h.strip() for h in args.hosts.split(",") if h.strip()]:
@@ -301,7 +302,7 @@ def main() -> int:
             pairs = []
             for at, hook_input in events:
                 shell += hook_input.get("tool_name") == "Bash"
-                out = error_fix.observe(hook_input, now=at, store_factory=store_factory)
+                out = error_fix.observe(hook_input, now=at)
                 failures += bool(out.get("pending"))
                 if out.get("paired"):
                     pairs.append(out["paired"])

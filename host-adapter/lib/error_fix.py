@@ -5,13 +5,14 @@ same tool with a similar command succeeds within ``PAIR_WINDOW_SECONDS``, the tw
 become one pair: what failed, the error text, and what worked (plus the files
 edited in between when the very same command was simply re-run).
 
-Each pair is written twice:
+Pairs live only in ``error-fixes.jsonl`` next to the process-memory store. They were
+briefly also written as Agent Process Memory traces (12-22): ~1,400 raw command dumps
+crowded real experience out of ``agent_recall`` and made it 10x slower, so the ledger is
+now the single home; ``agent_recall`` returns ledger hits in a separate field.
 
-* ``error-fixes.jsonl`` next to the process-memory store - a small ledger the
-  failure hook searches in milliseconds;
-* a ``trace`` row in Agent Process Memory (``failure_signature`` +
-  ``repair_actions``), so ``agent_recall`` and the existing distillation that
-  promotes traces into episodes/patterns see it too.
+Not every pair teaches something. ``reject_reason`` drops the mispairings found by
+reading 100+ samples (guard denials, code-mode scripts, rewritten commands, ...), both
+before writing and when reading older rows.
 
 Everything here is best-effort: a hook must never fail because of it.
 """
@@ -32,7 +33,7 @@ from . import platform_lock as fcntl
 PAIR_WINDOW_SECONDS = 15 * 60
 MAX_PENDING = 6
 MAX_EDITS = 12
-MATCH_THRESHOLD = 0.45  # calibrated 12-22: same class >= 0.58, unrelated <= 0.39
+MATCH_THRESHOLD = 0.6  # calibrated 12-22 on 62 real failures: 28% -> ~90% of shown hints useful
 SHELL_TOOLS = {"bash", "shell", "execcommand", "exec_command", "localshell", "runcommand", "run_command",
                "terminal", "shellcommand", "runterminalcommand"}
 
@@ -167,7 +168,7 @@ def _save(path: Path, value) -> None:
     midtask._atomic_write(path, json.dumps(value, ensure_ascii=False))
 
 
-def observe(hook_input: dict, *, now: float | None = None, store_factory=None) -> dict:
+def observe(hook_input: dict, *, now: float | None = None) -> dict:
     """Call on every tool result. Returns {"pending": bool, "paired": pair-or-None}."""
     result: dict[str, Any] = {"pending": False, "paired": None}
     try:
@@ -229,7 +230,11 @@ def observe(hook_input: dict, *, now: float | None = None, store_factory=None) -
         if not state["pending"]:
             state["edits"] = []
         _save(path, state)
-        persist(pair, store_factory=store_factory)
+        reason = reject_reason(pair)
+        if reason:
+            result["rejected"] = reason
+            return result
+        persist(pair)
         result["paired"] = pair
         return result
     except Exception:  # noqa: BLE001 - never break the hook
@@ -274,7 +279,54 @@ def make_pair(session_id: str, hook_input: dict, failed: dict, fix_command: str,
     }
 
 
-def persist(pair: dict, *, store_factory=None) -> None:
+_GUARD = re.compile(r"Rejected\(|PreToolUse|denied by the Claude Code auto|tool_use_error|\buse Monitor\b|Blocked:|"
+                    r"Failed to create unified exec", re.I)
+_CODE_MODE = re.compile(r"^\s*(?:const|let|var|await)\b|^\s*text\(")
+_TEST_OR_BUILD = re.compile(r"\b(?:pytest|unittest|vitest|jest|npm (?:run )?test|playwright test|tsc|ruff|"
+                            r"npm run (?:build|lint|typecheck))\b")
+_USAGE = re.compile(r"unrecognized arguments|No module named|command not found|unknown (?:flag|option)|no such option|"
+                    r"invalid choice|not found: |usage:|unrecognized option|requires an argument", re.I)
+_JUNK_LINE = re.compile(
+    r"^(?:=+|def |class |\{\"is_error\"|Script error:?$|\.?F+$|E?RROR: test_|\d+ failed|if |print\(|' exited|return )"
+    r"|^Stdout:?\s*$|^AssertionError$|\d+ failed, \d+ passed|[;{]$|^\{\"(?:chunk_id|id)\"|\"exit_code\":0")
+_BROWSE = {"sed", "tail", "head", "cat", "find", "ls", "rg", "nl", "wc", "sleep", "for", "echo"}
+_BROWSE_ERROR = re.compile(r"no such file|no matches found|not found|illegal option|unrecognized", re.I)
+_JS_SYNTAX = re.compile(r"SyntaxError: (?:missing \)|Unexpected|Invalid or)")
+_SCRIPT_FILE = re.compile(r"(?:^|[\s/])([\w.-]+\.(?:py|js|mjs|ts|sh|zsh|rb))(?=\s|$)")
+
+
+def reject_reason(pair: dict) -> str:
+    """Why this pair must not be taught, or "" when it looks like a real correction."""
+    failed, fixed = str(pair.get("failed_command") or ""), str(pair.get("fix_command") or "")
+    line, error, head = str(pair.get("error_line") or ""), str(pair.get("error") or ""), pair.get("head") or ""
+    if "*** Begin Patch" in failed or _CODE_MODE.match(failed):
+        return "code_mode_or_patch"
+    if _GUARD.search(error) or _NOT_A_FIX_CASE.search(error):
+        return "guard_or_sandbox_denial"  # never teach a way around a guard
+    if not line or _JUNK_LINE.search(line):
+        return "no_real_error_line"
+    if head in _BROWSE and not _BROWSE_ERROR.search(line):
+        return "browsing_output_mistaken_for_error"
+    if _JS_SYNTAX.match(line) and head != "node":
+        return "outer_script_error"
+    if failed == fixed:
+        return ""
+    usage = bool(_USAGE.search(error))
+    if _TEST_OR_BUILD.search(failed) and not usage:
+        return "test_went_green_by_editing_code"
+    before = [part.strip() for part in failed.splitlines() if part.strip()]
+    after = {part.strip() for part in fixed.splitlines() if part.strip()}
+    if len(before) > 3:
+        return "script_rewritten" if len(set(before) & after) / len(set(before)) < 0.4 else ""
+    scripts = _SCRIPT_FILE.search(failed), _SCRIPT_FILE.search(fixed)
+    if head.startswith(("python", "node", "bash", "zsh", "sh")) and all(scripts) and scripts[0][1] != scripts[1][1]:
+        return "different_script"
+    if not usage and similarity(tokens(failed), tokens(fixed)) < 0.4:
+        return "different_command"
+    return ""
+
+
+def persist(pair: dict) -> None:
     path = ledger_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(path, "a+", encoding="utf-8") as handle:
@@ -287,83 +339,61 @@ def persist(pair: dict, *, store_factory=None) -> None:
             handle.write(json.dumps(pair, ensure_ascii=False) + "\n")
         finally:
             fcntl.flock(handle, fcntl.LOCK_UN)
-    if pair.get("retry_only"):
-        return  # a bare retry teaches nothing durable; keep it out of process memory
+
+
+# Errors whose text says little about the cause: the command must look alike too.
+_GENERIC_ERROR = re.compile(
+    r"^(?:KeyError|IndexError|AssertionError|FileNotFoundError|SyntaxError: invalid syntax|json\.decoder|TypeError|"
+    r"ValueError|AttributeError|During handling|NameError)|no such file", re.I)
+_MISSING_NAME = re.compile(
+    r"(?:No module named|command not found:|unknown (?:flag|option):?|unrecognized (?:arguments?|option):?|no such option:?|"
+    r"illegal option(?: --)?|invalid option(?: --)?)\s*['\"`]?([^\s'\"`]+)|([A-Za-z][\w.-]*): command not found(?!:)", re.I)
+
+
+def _missing_name(line: str) -> str:
+    match = _MISSING_NAME.search(line or "")
+    return (match.group(1) or match.group(2) or "").lower() if match else ""
+
+
+def lookup(error_text: str, tool: str = "", command: str = "", *, limit: int = 2, path: Path | None = None) -> list[dict]:
+    """Past corrections for the same kind of failure, best first. Empty beats a wrong hint."""
+    line = error_line(error_text)
+    if not line:
+        return []
     try:
-        # Append to the journal like the MCP server does (every reader merges it); a full
-        # rewrite of the 68 MB store took ~1.2 s inside the agent's tool call (12-22).
-        if store_factory is None:
-            from .process_memory import ProcessMemoryStore
-
-            def store_factory():
-                return ProcessMemoryStore(_ep_root() / "records.json")
-        store = store_factory()
-        previous = os.environ.get("EVOLVING_PROFILE_PROCESS_JOURNAL")
-        os.environ["EVOLVING_PROFILE_PROCESS_JOURNAL"] = previous or "1"  # scoped: restored below
-        try:
-            _record(store, pair)
-        finally:
-            if previous is None:
-                os.environ.pop("EVOLVING_PROFILE_PROCESS_JOURNAL", None)
-    except Exception:  # noqa: BLE001
-        pass
-
-
-def _record(store, pair: dict) -> None:
-    store.record_trajectory({
-        "process_memory_id": f"pm_trace_{pair['id']}",
-        "phase": "recover",
-        "outcome": "recovered",
-        "task_archetype": ["bugfix"],
-        "process_dimensions": ["tool_error_recovery"],
-        "failure_signature": [error_signature(pair.get("head"), pair.get("error_line", ""))],
-        "repair_actions": [pair["fix"]],
-        "text": (f"工具报错后修好：{pair.get('tool')} 命令 `{pair.get('failed_command')}` 报错「{pair.get('error_line')}」；"
-                 f"{pair['fix']}。"),
-        "primary_context": {"session_id": pair.get("session_id")},
-        # Narrow, honest claim: the same failing step later exited 0. It proves the error
-        # cleared, not that the surrounding task was right.
-        "verification_evidence": [{"verifier_kind": "deterministic_tool", "status": "passed",
-                                   "scope": "error_cleared_by_later_success", "command": pair.get("fix_command"),
-                                   "at": pair.get("at")}],
-        "source_type": "tool_observation",
-    })
-
-
-def lookup(error_text: str, tool: str, command: str = "", *, limit: int = 3, path: Path | None = None) -> list[dict]:
-    """Past pairs whose error looks like this one, best first. Bare retries are kept last."""
-    path = path or ledger_path()
-    try:
-        lines = path.read_text(encoding="utf-8").splitlines()
+        rows = (path or ledger_path()).read_text(encoding="utf-8").splitlines()
     except OSError:
         return []
-    want = tokens(error_text)
-    want_class = _error_class(error_line(error_text) or error_text)
-    want_class_tokens = tokens(want_class)
-    head = command_head(command)
+    want, want_class = tokens(error_text), _error_class(line)
+    want_class_tokens, name = tokens(want_class), _missing_name(line)
+    head, command_tokens = command_head(command), tokens(command)
+    generic = bool(_GENERIC_ERROR.search(line))
     scored, seen = [], set()
-    for line in reversed(lines[-5000:]):
+    for row in reversed(rows[-5000:]):
         try:
-            pair = json.loads(line)
+            pair = json.loads(row)
         except ValueError:
             continue
         signature = (pair.get("head"), pair.get("error_line"), pair.get("fix"))
-        if signature in seen:
+        if signature in seen or pair.get("retry_only"):
             continue
         seen.add(signature)
-        # Paths and numbers dominate raw token overlap; compare the error class too
-        # ("no matches found: <path>"), so the same mistake in another file still matches.
-        pair_class = _error_class(pair.get("error_line") or "")
-        score = 0.5 * similarity(want, tokens(pair.get("error"))) + 0.5 * similarity(want_class_tokens, tokens(pair_class))
-        if want_class and want_class == pair_class:
-            score += 0.3
-        if head and head == pair.get("head"):
-            score += 0.1
-        if _norm_tool(pair.get("tool")) != _norm_tool(tool):
-            score -= 0.1
-        if pair.get("retry_only"):
-            score -= 0.15
-        if score >= MATCH_THRESHOLD:
+        pair_line = pair.get("error_line") or ""
+        pair_class = _error_class(pair_line)
+        same_class, same_head = want_class == pair_class, bool(head) and head == pair.get("head")
+        command_score = similarity(command_tokens, tokens(pair.get("failed_command")))
+        if name or _missing_name(pair_line):
+            if name != _missing_name(pair_line):
+                continue  # another missing module/flag is another problem
+        elif generic:
+            if not (same_head and command_score >= 0.35):
+                continue
+        elif not (same_class or same_head):
+            continue
+        # Paths and numbers dominate raw token overlap, so the error class counts as much.
+        score = (0.5 * similarity(want, tokens(pair.get("error"))) + 0.5 * similarity(want_class_tokens, tokens(pair_class))
+                 + (0.3 if same_class else 0) + (0.1 if same_head else 0) + 0.2 * command_score)
+        if score >= MATCH_THRESHOLD and not reject_reason(pair):
             scored.append((score, pair))
     scored.sort(key=lambda item: -item[0])
     return [pair for _, pair in scored[:limit]]

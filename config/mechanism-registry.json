@@ -4240,7 +4240,7 @@
       "kind": "data_contract",
       "judgement": "给信息",
       "compensates": "智能体在不同会话、不同宿主里反复踩同一个坑（zsh 方括号路径、pytest 默认参数、缺模块），每次都从头排查；EP 只记了零散的事件，没把“错在哪→怎么修好”成对存下来",
-      "does": "同一会话里命令失败后，15 分钟内同类命令成功（或改文件后原命令重跑成功）就记成一对，写入 process-memory/error-fixes.jsonl 并作为带验证的 recover 轨迹进 Agent 过程记忆；工具失败时按错误类别匹配，每对每会话最多提示一次。各宿主原始会话由 v6 定时任务 error-fix-backfill 每 30 分钟增量回放",
+      "does": "同一会话里命令失败后，15 分钟内同类命令成功（或改文件后原命令重跑成功）就记成一对，先过误配对过滤（护栏拒绝、代码模式脚本、换了命令等不收），只写账本 process-memory/error-fixes.jsonl，不进通用过程记忆；工具失败时按错误类别匹配，最多 2 条，每对每会话最多提示一次；agent_recall 用单独的 error_fixes 字段返回。各宿主原始会话由 v6 定时任务 error-fix-backfill 每 30 分钟增量回放",
       "locations": [
         {
           "file": "host-adapter/lib/error_fix.py",

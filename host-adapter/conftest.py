@@ -8,6 +8,9 @@ import pytest
 # EP's own switch file (<state root>/config/switches.env) must not leak the owner's live switches
 # into tests, including hook scripts the tests start as subprocesses (they inherit this).
 os.environ.setdefault('EVOLVING_PROFILE_SWITCH_FILE', 'off')
+# Both default to on in production; most tests inspect records.json directly, so they opt in explicitly.
+os.environ.setdefault('EVOLVING_PROFILE_PROCESS_JOURNAL', '0')
+os.environ.setdefault('EVOLVING_PROFILE_PROCESS_SEARCH_VIEW', '0')
 
 # runtime_settings 在相邻的 guidance/ 目录：干净 shell 里直接跑 pytest 也要能找到它
 _GUIDANCE = Path(__file__).resolve().parent.parent / 'guidance'

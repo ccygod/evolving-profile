@@ -273,7 +273,10 @@ def _is_diagnostic_process_record(record: dict[str, Any]) -> bool:
     text = str(record.get("text") or "")
     markers = ("实际验证：", "验证结果：", "→ Agent Recall", "MCP 工具测试", "当前策略改成")
     tool_diagnostic = ("agent_recall" in text or "agent_research" in text) and "返回 0 条" in text
-    return text.startswith("自动捕获失败-修复过程") and (sum(marker in text for marker in markers) >= 2 or tool_diagnostic)
+    if not text.startswith("自动捕获失败-修复过程"):
+        return False
+    # Without a repair action these are only quoted chat fragments (294 of them, 10-02..10-06).
+    return not record.get("repair_actions") or sum(marker in text for marker in markers) >= 2 or tool_diagnostic
 
 
 def compute_intervention(profile: dict[str, Any], task: dict[str, Any] | None) -> dict[str, Any]:
@@ -391,7 +394,7 @@ class ProcessMemoryStore:
         fd, temp = tempfile.mkstemp(prefix="process-memory-", suffix=".tmp", dir=str(self.path.parent))
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                json.dump(value, handle, ensure_ascii=False, indent=2)
+                json.dump(value, handle, ensure_ascii=False)
                 handle.write("\n")
                 handle.flush()
                 os.fsync(handle.fileno())
@@ -662,7 +665,8 @@ class ProcessMemoryStore:
         records = [self._projected(row) if (row.get("kind") if isinstance(row, dict) else None) in {"episode", "pattern"} else row for row in raw_rows]
         episode_sources = {str(source) for row in records if row.get("kind") == "episode" for source in row.get("source_trace_ids") or []}
         added_episodes = 0
-        traces = [row for row in records if isinstance(row, dict) and row.get("kind") == "trace"][-max(1, int(limit)):]
+        traces = [row for row in records if isinstance(row, dict) and row.get("kind") == "trace"
+                  and not _psv.is_error_fix_record(row)][-max(1, int(limit)):]
         for trace in [self._projected(row) for row in traces]:
             if not allow_episodes:
                 continue
@@ -679,7 +683,7 @@ class ProcessMemoryStore:
                 "transfer_scope": {"transfer_status": "candidate"},
                 "rollout_state": "shadow",
                 "auto_derived": True,
-            })
+            }, trace=trace)
             added_episodes += 1
         # 没有新增 episode 时存储没变，不必再整库读一遍（旧行为每次调用都读两遍）。
         refreshed = self.all() if added_episodes else [row for row in records if isinstance(row, dict) and row.get("kind") in {"episode", "pattern"}]
@@ -735,8 +739,9 @@ class ProcessMemoryStore:
         return self._append(value)
 
     @serialized_mutation
-    def promote_episode(self, trace_id: str, payload: dict[str, Any]) -> dict[str, Any]:
-        trace = next((item for item in self.all() if item.get("process_memory_id") == trace_id and item.get("kind") == "trace"), None)
+    def promote_episode(self, trace_id: str, payload: dict[str, Any], *, trace: dict[str, Any] | None = None) -> dict[str, Any]:
+        """``trace``: already-loaded source row, so batch promotion does not re-read the store per item."""
+        trace = trace or next((item for item in self.all() if item.get("process_memory_id") == trace_id and item.get("kind") == "trace"), None)
         if trace is None:
             raise ValueError("process_memory_trace_not_found")
         evidence = _list(payload.get("verification_evidence"))
@@ -873,12 +878,15 @@ class ProcessMemoryStore:
         # Count only the first rejecting gate. This distinguishes an explicit
         # mature-only request from a content-relevance zero without exposing
         # excluded record bodies, contexts, or compatibility values.
-        excluded_by_gate = dict.fromkeys(("diagnostic", "rollout", "status_or_drift", "maturity", "context", "compatibility"), 0)
+        excluded_by_gate = dict.fromkeys(("diagnostic", "error_fix_ledger", "rollout", "status_or_drift", "maturity", "context", "compatibility"), 0)
         if corpus["view_excluded"] is not None:
             excluded_by_gate["search_view_noise"] = sum(corpus["view_excluded"].values())
         for record in records:
             if _is_diagnostic_process_record(record):
                 excluded_by_gate["diagnostic"] += 1
+                continue
+            if _psv.is_error_fix_record(record):
+                excluded_by_gate["error_fix_ledger"] += 1
                 continue
             rollout = record.get('rollout_state', 'active')
             if rollout in {'shadow', 'rolled_back'} or (rollout == 'canary' and (not experiment_id or experiment_id != record.get('experiment_id'))):

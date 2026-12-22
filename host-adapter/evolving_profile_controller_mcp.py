@@ -437,6 +437,22 @@ def _untrusted_section(store, query: str, args: dict, policy) -> dict:
             'untrusted_note': '非可信分区：外部文本或未经独立验证的自述，只作线索；转正用 promote_agent_process_memory(target_kind=confirm_untrusted)'}
 
 
+def _error_fix_hits(query: str) -> dict:
+    """Corrections from the error-fix ledger, kept apart from the ranked records on purpose."""
+    try:
+        from lib import error_fix
+        pairs = error_fix.lookup(query, limit=3)
+    except Exception:  # noqa: BLE001 - an optional extra must not fail the search
+        return {}
+    if not pairs:
+        return {}
+    return {'error_fixes': [{'id': pair.get('id'), 'at': pair.get('at'), 'host': pair.get('host'),
+                             'error': str(pair.get('error_line') or '')[:200],
+                             'failed_command': str(pair.get('failed_command') or '')[:200],
+                             'fix': str(pair.get('fix') or '')[:300]} for pair in pairs],
+            'error_fixes_note': '同类报错以前的改法，只证明当时报错消失，不证明任务做对'}
+
+
 def search_agent_process_memory(args: dict) -> dict:
     gate = process_runtime_disabled('retrieve', args.get('kind'))
     if gate:
@@ -462,7 +478,7 @@ def search_agent_process_memory(args: dict) -> dict:
     profile = store.capability_profile(str(args.get('model_family') or 'unknown'), str(args.get('task_archetype') or 'other'), str(args.get('phase') or 'observe'), args.get('model_version'))
     intervention = compute_intervention(profile, {'complexity': args.get('complexity', 'normal')})
     scenario_followup = agent_process_scenario_followup(rows)
-    return _process_reply({'schema': 'evolving-profile.agent-process-search.v1', 'status': 'observed', 'returned_count': len(rows), 'records': rows, 'total_count': page['total_count'], 'offset': page['offset'], 'page_size': page['page_size'], 'next_offset': page['next_offset'], 'relevance_audit': page['relevance_audit'], 'workspace_id': workspace['workspace_id'], 'workspace': workspace, 'scenario_followup': scenario_followup, 'research_gate': agent_research_gate(rows, scenario_followup, args.get('query')), 'recall_policy': 'recall_first_weak_background_no_global_cap', 'capability_profile': profile, 'intervention': intervention, 'source': 'agent_process_memory', 'automatic_injection': False, **_untrusted_section(store, query, args, policy)}, args)
+    return _process_reply({'schema': 'evolving-profile.agent-process-search.v1', 'status': 'observed', 'returned_count': len(rows), 'records': rows, 'total_count': page['total_count'], 'offset': page['offset'], 'page_size': page['page_size'], 'next_offset': page['next_offset'], 'relevance_audit': page['relevance_audit'], 'workspace_id': workspace['workspace_id'], 'workspace': workspace, 'scenario_followup': scenario_followup, 'research_gate': agent_research_gate(rows, scenario_followup, args.get('query')), 'recall_policy': 'recall_first_weak_background_no_global_cap', 'capability_profile': profile, 'intervention': intervention, 'source': 'agent_process_memory', 'automatic_injection': False, **_error_fix_hits(query), **_untrusted_section(store, query, args, policy)}, args)
 
 
 def research_agent_process_memory(args: dict) -> dict:
@@ -660,6 +676,8 @@ def capture_tool_trajectory(tool_name: str, arguments: dict, *, outcome: str = '
     """Capture bounded tool metadata; never copy prompt or Bank bodies into process memory."""
     if tool_name.startswith('record_agent_') or tool_name.startswith('promote_agent_'):
         return
+    if os.environ.get('EP_SYNTHETIC_TYPE'):
+        return  # health probes and evals are not agent work
     if process_runtime_disabled('record', 'trace'):
         return
     dimensions = ['tool_use']

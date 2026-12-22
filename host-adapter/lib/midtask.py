@@ -300,7 +300,11 @@ def _exit_code(response):
         texts = [item.get("text") for item in response if isinstance(item, dict)]
         return _text_exit_code("\n".join(str(t) for t in texts if t)) or 0
     if isinstance(response, dict):
-        value = _first_value(response, ("exit_code", "exitCode", "code", "status_code"))
+        value = _first_value(response, ("exit_code", "exitCode"))
+        if value is None or value == "":
+            value = _first_value(response, ("code", "status_code"))
+            if str(value).isdigit() and 200 <= int(value) < 400:
+                value = 0  # an HTTP success/redirect (WebFetch), not an exit code
         if isinstance(value, int):
             return value
         if isinstance(value, str) and value.strip().lstrip("-").isdigit():

@@ -54,7 +54,7 @@ def _dump(store, query, **kw):
 
 def test_view_returns_same_content_records_and_drops_noise(tmp_path, monkeypatch):
     store = _store(tmp_path)
-    monkeypatch.delenv("EVOLVING_PROFILE_PROCESS_SEARCH_VIEW", raising=False)
+    monkeypatch.setenv("EVOLVING_PROFILE_PROCESS_SEARCH_VIEW", "0")
     plain = _dump(store, "分页 过滤 偏移")
     plain_noise = _dump(store, "exec_command")
     monkeypatch.setenv("EVOLVING_PROFILE_PROCESS_SEARCH_VIEW", "1")
@@ -69,7 +69,7 @@ def test_view_returns_same_content_records_and_drops_noise(tmp_path, monkeypatch
 
 
 def test_switch_off_creates_no_view_and_no_new_audit_key(tmp_path, monkeypatch):
-    monkeypatch.delenv("EVOLVING_PROFILE_PROCESS_SEARCH_VIEW", raising=False)
+    monkeypatch.setenv("EVOLVING_PROFILE_PROCESS_SEARCH_VIEW", "0")
     store = _store(tmp_path, 4)
     page = _dump(store, "分页")
     assert not psv.view_path_for(store.path).exists()

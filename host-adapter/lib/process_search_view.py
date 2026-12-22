@@ -11,7 +11,7 @@
 - 噪声判定保守且可解释：只有同时满足全部条件才算噪声（见 classify_record）。拿不准就保留。
 - 视图随写入增量维护（ProcessMemoryStore 在 _write 后调 on_write），外部写入靠
   records.json 的（大小，mtime）对不上来发现，然后从原始层重建。
-- 开关 EVOLVING_PROFILE_PROCESS_SEARCH_VIEW（默认关，见 view_enabled）。关闭时本模块不被调用，
+- 开关 EVOLVING_PROFILE_PROCESS_SEARCH_VIEW（默认开，见 view_enabled）。关闭时本模块不被调用，
   行为与此前完全一致。
 
 规则版本号写入视图元数据；规则变了版本号变，旧视图自动重建。
@@ -30,7 +30,7 @@ from typing import Any, Iterable
 
 from . import process_journal as _journal
 
-RULES_VERSION = "noise-rules.v1"
+RULES_VERSION = "noise-rules.v2"
 
 # 规则 R1：形如 `tool=<工具名>; outcome=<结局>[; task_verification=<状态>]` 的整行回执。
 _R1 = re.compile(r"^tool=(?P<tool>[^;\s]+); outcome=\w+(?:; task_verification=\w+)?$")
@@ -41,6 +41,9 @@ NOISE_RULES = {
     "R1_tool_receipt": "kind=trace，正文整行就是 tool=X; outcome=Y[; task_verification=Z]，没有别的字；且无失败签名/修复动作/验证证据/自然语言前提",
     "R2_native_invocation": "kind=trace，正文整行就是 Native tool invocation: X，没有别的字；且无失败签名/修复动作/验证证据/自然语言前提",
 }
+# 报错→修法配对只放账本 error-fixes.jsonl（见 error_fix.py）；12-22 误写进来的约 1400 条不参与检索，原记录不删。
+ERROR_FIX_DIMENSION = "tool_error_recovery"
+NOISE_RULES["R3_error_fix_pair"] = "process_dimensions 含 tool_error_recovery：整段命令原文，检索走账本，不进通用过程记忆"
 # 以下任何一项非空，就说明这条回执带了失败/修复/验证内容，不算噪声（保守）。
 _CONTENT_FIELDS = ("failure_signature", "repair_actions", "counterevidence", "verification_evidence")
 _IDENT = re.compile(r"^[A-Za-z0-9_.:\-]+$")
@@ -56,8 +59,12 @@ def _has_prose_preconditions(record: dict[str, Any]) -> bool:
     return any(not (isinstance(item, str) and _IDENT.match(item)) for item in items)
 
 
+def is_error_fix_record(record: Any) -> bool:
+    return isinstance(record, dict) and ERROR_FIX_DIMENSION in (record.get("process_dimensions") or [])
+
+
 def view_enabled() -> bool:
-    return str(os.environ.get("EVOLVING_PROFILE_PROCESS_SEARCH_VIEW", "0")).strip().casefold() in {"1", "true", "on", "yes"}
+    return str(os.environ.get("EVOLVING_PROFILE_PROCESS_SEARCH_VIEW", "1")).strip().casefold() in {"1", "true", "on", "yes"}
 
 
 def view_path_for(store_path: str | os.PathLike[str]) -> Path:
@@ -72,6 +79,8 @@ def classify_record(record: Any) -> tuple[str, str]:
     """返回 (类别, 规则)。类别只有 retain / noise；规则 id 见 NOISE_RULES，保留时给出原因。"""
     if not isinstance(record, dict):
         return "retain", "not_a_dict"
+    if is_error_fix_record(record):
+        return "noise", "R3_error_fix_pair"
     if record.get("kind") != "trace":
         return "retain", "kind_not_trace"
     text = record.get("text")

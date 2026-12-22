@@ -53,19 +53,20 @@ def _compact_forever(path):
         store.compact_journal()
 
 
-def test_flag_off_is_byte_identical_and_creates_no_journal(tmp_path, monkeypatch):
-    monkeypatch.delenv("EVOLVING_PROFILE_PROCESS_JOURNAL", raising=False)
+def test_flag_off_rewrites_the_store_and_creates_no_journal(tmp_path, monkeypatch):
+    monkeypatch.setenv("EVOLVING_PROFILE_PROCESS_JOURNAL", "0")
     path = tmp_path / "records.json"
     store = _seed(path)
     assert not pj.journal_path(path).exists()
     data = json.loads(path.read_text(encoding="utf-8"))
-    assert path.read_text(encoding="utf-8") == json.dumps(data, ensure_ascii=False, indent=2) + "\n"
+    assert path.read_text(encoding="utf-8") == json.dumps(data, ensure_ascii=False) + "\n"
     assert len(store.all()) == 3
 
 
 def test_append_goes_to_journal_and_base_bytes_untouched(tmp_path, journal_on):
     path = tmp_path / "records.json"
-    monkey_off = os.environ.pop("EVOLVING_PROFILE_PROCESS_JOURNAL")
+    monkey_off = os.environ["EVOLVING_PROFILE_PROCESS_JOURNAL"]
+    os.environ["EVOLVING_PROFILE_PROCESS_JOURNAL"] = "0"
     _seed(path)
     os.environ["EVOLVING_PROFILE_PROCESS_JOURNAL"] = monkey_off
     before = path.read_bytes()
@@ -175,7 +176,7 @@ def test_flag_turned_off_still_reads_and_folds_existing_journal(tmp_path, monkey
 
 def test_five_processes_fifty_each_no_loss_no_damage(tmp_path):
     path = tmp_path / "records.json"
-    os.environ.pop("EVOLVING_PROFILE_PROCESS_JOURNAL", None)
+    os.environ["EVOLVING_PROFILE_PROCESS_JOURNAL"] = "0"
     _seed(path)
     ctx = mp.get_context("fork")
     procs = [ctx.Process(target=_writer, args=(str(path), f"p{k}", 50)) for k in range(5)]
@@ -193,12 +194,12 @@ def test_five_processes_fifty_each_no_loss_no_damage(tmp_path):
         store.compact_journal()
         assert len(json.loads(path.read_text(encoding="utf-8"))["records"]) == 253
     finally:
-        os.environ.pop("EVOLVING_PROFILE_PROCESS_JOURNAL", None)
+        os.environ["EVOLVING_PROFILE_PROCESS_JOURNAL"] = "0"
 
 
 def test_killed_mid_append_leaves_data_intact_and_next_write_recovers(tmp_path):
     path = tmp_path / "records.json"
-    os.environ.pop("EVOLVING_PROFILE_PROCESS_JOURNAL", None)
+    os.environ["EVOLVING_PROFILE_PROCESS_JOURNAL"] = "0"
     _seed(path)
     ctx = mp.get_context("fork")
     for round_ in range(4):
@@ -218,12 +219,12 @@ def test_killed_mid_append_leaves_data_intact_and_next_write_recovers(tmp_path):
         store.compact_journal()
         assert len(json.loads(path.read_text(encoding="utf-8"))["records"]) == len(rows) + 1
     finally:
-        os.environ.pop("EVOLVING_PROFILE_PROCESS_JOURNAL", None)
+        os.environ["EVOLVING_PROFILE_PROCESS_JOURNAL"] = "0"
 
 
 def test_killed_mid_compaction_leaves_base_valid_and_tmp_is_swept(tmp_path, monkeypatch):
     path = tmp_path / "records.json"
-    monkeypatch.delenv("EVOLVING_PROFILE_PROCESS_JOURNAL", raising=False)
+    monkeypatch.setenv("EVOLVING_PROFILE_PROCESS_JOURNAL", "0")
     store = ProcessMemoryStore(path)
     for i in range(200):
         store.record_trajectory(_rec("big", i, "z" * 4000))
@@ -302,7 +303,7 @@ def test_sweep_can_be_disabled(tmp_path, monkeypatch):
 
 def test_search_view_stays_current_across_journal_appends(tmp_path, monkeypatch):
     monkeypatch.setenv("EVOLVING_PROFILE_PROCESS_SEARCH_VIEW", "1")
-    monkeypatch.delenv("EVOLVING_PROFILE_PROCESS_JOURNAL", raising=False)
+    monkeypatch.setenv("EVOLVING_PROFILE_PROCESS_JOURNAL", "0")
     path = tmp_path / "records.json"
     store = _seed(path, 4)
     view = psv.SearchView(psv.view_path_for(path), path)
@@ -334,7 +335,7 @@ def _old_code_rewrites_baseline(path, mutate):
 
 
 def _seed_base_then_journal(path, monkeypatch):
-    monkeypatch.delenv("EVOLVING_PROFILE_PROCESS_JOURNAL", raising=False)
+    monkeypatch.setenv("EVOLVING_PROFILE_PROCESS_JOURNAL", "0")
     store = _seed(path)
     monkeypatch.setenv("EVOLVING_PROFILE_PROCESS_JOURNAL", "1")
     return store
@@ -380,7 +381,7 @@ def test_legacy_commit_without_base_stamp_keeps_overwrite_behaviour(tmp_path, mo
 
 def test_journal_and_view_together_keep_profile_commit_incremental(tmp_path, monkeypatch):
     monkeypatch.setenv("EVOLVING_PROFILE_PROCESS_SEARCH_VIEW", "1")
-    monkeypatch.delenv("EVOLVING_PROFILE_PROCESS_JOURNAL", raising=False)
+    monkeypatch.setenv("EVOLVING_PROFILE_PROCESS_JOURNAL", "0")
     path = tmp_path / "records.json"
     store = _seed(path, 3)
     view = psv.SearchView(psv.view_path_for(path), path)
@@ -405,3 +406,11 @@ def test_layer_rollback_refuses_unreadable_base(tmp_path):
     with pytest.raises(ValueError, match="process_memory_store_unreadable"):
         process_layers.rollback_skill_lineage(store, "x", 1)
     assert path.read_text(encoding="utf-8") == "{not json"
+
+
+def test_journal_and_view_default_to_on(monkeypatch):
+    # A host that starts the MCP server without the launcher must not rewrite the whole store per call.
+    from lib import process_search_view
+    monkeypatch.delenv("EVOLVING_PROFILE_PROCESS_JOURNAL", raising=False)
+    monkeypatch.delenv("EVOLVING_PROFILE_PROCESS_SEARCH_VIEW", raising=False)
+    assert pj.journal_enabled() and process_search_view.view_enabled()

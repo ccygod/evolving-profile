@@ -43,7 +43,7 @@ def _truthy(name: str, default: str) -> bool:
 
 
 def journal_enabled() -> bool:
-    return _truthy("EVOLVING_PROFILE_PROCESS_JOURNAL", "0")
+    return _truthy("EVOLVING_PROFILE_PROCESS_JOURNAL", "1")
 
 
 def sweep_enabled() -> bool:
