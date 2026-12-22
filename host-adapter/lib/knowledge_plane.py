@@ -44,8 +44,19 @@ except ImportError:  # 被当作顶层模块直接加载时
     _spec = _ilu.spec_from_file_location("kb_roles", os.path.join(os.path.dirname(os.path.abspath(__file__)), "kb_roles.py"))
     _kb_roles = _ilu.module_from_spec(_spec)
     _spec.loader.exec_module(_kb_roles)
+try:
+    from . import platform_lock as _platform_lock
+except ImportError:  # 被当作顶层模块直接加载时
+    import importlib.util as _ilu
+    import os
+    _spec = _ilu.spec_from_file_location("platform_lock", os.path.join(os.path.dirname(os.path.abspath(__file__)), "platform_lock.py"))
+    _platform_lock = _ilu.module_from_spec(_spec)
+    _spec.loader.exec_module(_platform_lock)
+import contextlib
 import fnmatch
+import functools
 import hashlib
+import tempfile
 import json
 import sys
 import math
@@ -235,9 +246,7 @@ def load_config(for_update: bool = False) -> dict:
 
 def _save_config(cfg: dict) -> None:
     _ensure_root()
-    tmp = CONFIG_PATH.with_suffix(".tmp")
-    tmp.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
-    tmp.replace(CONFIG_PATH)
+    _state_json.write(CONFIG_PATH, cfg)
 
 
 def audit(kind: str, action: str, **fields: Any) -> None:
@@ -261,6 +270,128 @@ def _read_jsonl(path: Path, limit: int = 20000) -> list[dict]:
     return rows
 
 
+# --------------------------------------------------------------------------- 写入互斥与中断恢复
+# 提案、采纳、拒绝、撤销都是“读目标 → 改文件 → 提交”。多个宿主的 MCP 进程、控制台轮询和检索前的刷新会同时做这些事：
+# 不互斥时，后写的整篇正文盖掉先写的修订，或者同一份提案被两边各采纳一半。
+WRITE_LOCK_WAIT_S = 120.0
+_write_rlock = threading.RLock()
+_write_depth = 0
+
+
+class WriteBusy(ValueError):
+    """另一个进程正在写知识库，等了 WRITE_LOCK_WAIT_S 还没轮到。"""
+
+
+@contextlib.contextmanager
+def _write_lock(wait: float | None = None):
+    global _write_depth
+    wait = WRITE_LOCK_WAIT_S if wait is None else wait
+    if not _write_rlock.acquire(timeout=max(wait, 0)):
+        raise WriteBusy("kb_write_busy:另一个写入还没结束，本次没有写入，稍后原样重试")
+    try:
+        if _write_depth:  # 同一线程里的内层调用（提案 → 自动生效 → 采纳）
+            yield
+            return
+        _ensure_root()
+        lock = _platform_lock.file_lock(KP_ROOT / "write.lock", timeout_seconds=wait)
+        try:
+            lock.__enter__()
+        except TimeoutError:
+            raise WriteBusy("kb_write_busy:另一个写入还没结束，本次没有写入，稍后原样重试") from None
+        _write_depth += 1
+        try:
+            _recover_interrupted()
+            yield
+        finally:
+            _write_depth -= 1
+            lock.__exit__(None, None, None)
+    finally:
+        _write_rlock.release()
+
+
+def _exclusive(fn):
+    @functools.wraps(fn)
+    def inner(*args, **kwargs):
+        with _write_lock():
+            return fn(*args, **kwargs)
+    return inner
+
+
+def _write_text(path: Path, text: str) -> None:
+    """整份替换：中途断电时看到的是旧文件或新文件，不会是半份。"""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=f".{path.name[:40]}.", suffix=".tmp", dir=path.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.chmod(tmp, stat.S_IMODE(path.stat().st_mode) if path.exists() else 0o644)
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+
+
+def _inflight_path() -> Path:
+    return KP_ROOT / "write-inflight.json"
+
+
+@contextlib.contextmanager
+def _undo_if_killed(root: Path, paths: list):
+    """动文件之前记下它们的原文，做完（提交成功或已自行还原）后删掉。进程死在中间时，下一个写入者据此退回原样重做。"""
+    files = {str(root / p): None for p in paths}
+    for name in files:
+        if Path(name).exists():
+            files[name] = Path(name).read_text(encoding="utf-8", errors="surrogateescape")
+    _write_text(_inflight_path(), json.dumps({"at": time.time(), "root": str(root), "files": files,
+                                              "head": _git(str(root), "rev-parse", "HEAD").stdout.strip()}))
+    try:
+        yield
+    except BaseException:
+        _recover_interrupted()
+        raise
+    _inflight_path().unlink(missing_ok=True)
+
+
+def _recover_interrupted() -> None:
+    path = _inflight_path()
+    if not path.exists():
+        return
+    try:
+        job = json.loads(path.read_text(encoding="utf-8"))
+        root, files, at = Path(job["root"]), job["files"], float(job["at"])
+    except (OSError, ValueError, KeyError, TypeError):  # 记录是整份替换写的，读不出来说明还没开始动文件
+        path.unlink(missing_ok=True)
+        return
+    rels = [os.path.relpath(name, root) for name in files if Path(name).is_relative_to(root)]
+    # 提交已经落地（死在收尾阶段）：这些文件已随某个新提交进库，没有要退的
+    done = bool(_git(str(root), "log", "--format=%h", f"{job.get('head')}..HEAD", "--", *rels).stdout.strip())
+    restored, kept = [], []
+    for name, text in ({} if done else files).items():
+        target = Path(name)
+        now = target.read_text(encoding="utf-8", errors="surrogateescape") if target.exists() else None
+        if now == text:
+            continue
+        if now is not None and target.stat().st_mtime > at + 180:  # 之后又被人改过：不动它
+            kept.append(name)
+            continue
+        if text is None:
+            target.unlink()
+        else:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            tmp = target.with_name(f".{target.name[:40]}.{os.getpid()}.tmp")
+            tmp.write_text(text, encoding="utf-8", errors="surrogateescape")
+            os.replace(tmp, target)
+        restored.append(name)
+    if not done:
+        known = [rel for rel in rels if _known_to_git(root, rel)]
+        if known:
+            _git(str(root), "reset", "-q", "--", *known)
+    path.unlink(missing_ok=True)
+    audit("write", "interrupted_write_recovered", committed=done, restored=len(restored), kept=kept)
+
+
 GIT_BUSY_WAITS = (0.5, 1.5, 3.0)  # 别的程序（Obsidian 同步、用户自己）正在提交时等一会儿再试
 
 
@@ -268,14 +399,46 @@ def _git_busy(text: str) -> bool:
     return ".lock': File exists" in text or "Another git process seems to be running" in text
 
 
+GIT_STALE_LOCK_S = 1800
+
+
+def _clear_dead_git_lock(text: str) -> bool:
+    """git 被杀或断电会留下 index.lock，此后每次提交都“正忙”，知识库从此写不进去。
+
+    只清半小时以上、且没有 git 进程正停在这个仓库里时的锁（查不了进程就不清）。"""
+    m = re.search(r"Unable to create '(.+?\.lock)': File exists", text or "")
+    if not m:
+        return False
+    lock = Path(m.group(1))
+    try:
+        age = time.time() - lock.stat().st_mtime
+        if age < GIT_STALE_LOCK_S:
+            return False
+        repo = os.path.realpath(str(lock).split("/.git/")[0])
+        seen = subprocess.run(["lsof", "-a", "-c", "git", "-d", "cwd", "-Fn"], capture_output=True, text=True, timeout=10)
+        if seen.stderr.strip() or any(os.path.realpath(line[1:]).startswith(repo) for line in seen.stdout.splitlines() if line.startswith("n")):
+            return False
+        lock.unlink()
+    except (OSError, subprocess.SubprocessError):
+        return False
+    audit("write", "dead_git_lock_removed", path=str(lock), age_s=int(age))
+    return True
+
+
 def _git(mount_path: str, *args: str, timeout: int = 30, env_extra: dict | None = None) -> subprocess.CompletedProcess:
     env = {**os.environ, "LC_ALL": "C", **(env_extra or {})}
     for wait in (*GIT_BUSY_WAITS, None):
         res = subprocess.run(["git", "-c", "core.quotePath=false", "-C", mount_path, *args],
                              capture_output=True, text=True, timeout=timeout, env=env)
-        if wait is None or res.returncode == 0 or not _git_busy(res.stderr):
+        if res.returncode == 0 or not _git_busy(res.stderr):
             return res
+        if wait is None:
+            break
         time.sleep(wait)
+    if _clear_dead_git_lock(res.stderr):
+        res = subprocess.run(["git", "-c", "core.quotePath=false", "-C", mount_path, *args],
+                             capture_output=True, text=True, timeout=timeout, env=env)
+    return res
 
 
 # 控制面禁区锁的人工放行变量（与主库 meta/scripts/kb_guard_rules.py 的 UNLOCK_ENV 一致）。
@@ -2209,6 +2372,7 @@ def _next_kb_id(conn) -> str:
     return f"kb-{day}-{(max(nums) + 1 if nums else 1):03d}"
 
 
+@_exclusive
 def review_accept(path: str, target: str | None = None, host: str = "console") -> dict:
     cfg = load_config()
     m = _primary(cfg)
@@ -2239,17 +2403,18 @@ def review_accept(path: str, target: str | None = None, host: str = "console") -
             text = re.sub(r"^(---\s*\n)(?:id:.*\n)?", lambda mm: f"{mm.group(1)}id: {added_id}\n", text, count=1)
         else:
             text = f"---\nid: {added_id}\ntype: concept\nstatus: draft\nsources: []\n---\n\n{text}"
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    dest.write_text(text, encoding="utf-8")
-    src.unlink()
     src_rel = str(src.relative_to(root.resolve()))
-    moved = _archive_note(root, src.name, "accepted", {"target": dest_rel})
-    ok, commit, log = _commit(root, [src_rel, dest_rel, *moved], f"{w.get('commit_prefix', 'kb(review):')} accept {src.name} -> {dest_rel}", host=host)
+    with _undo_if_killed(root, [src_rel, dest_rel, *_note_paths(src.name)]):
+        _write_text(dest, text)
+        src.unlink()
+        moved = _archive_note(root, src.name, "accepted", {"target": dest_rel})
+        ok, commit, log = _commit(root, [src_rel, dest_rel, *moved], f"{w.get('commit_prefix', 'kb(review):')} accept {src.name} -> {dest_rel}", host=host)
+        if not ok:
+            dest.unlink(missing_ok=True)
+            _write_text(src, original_text)
+            _unarchive(root, moved)
+            _git(str(root), "add", "-A", "--", src_rel)  # restore index state of the inbox file
     if not ok:
-        dest.unlink(missing_ok=True)
-        src.write_text(original_text, encoding="utf-8")
-        _unarchive(root, moved)
-        _git(str(root), "add", "-A", "--", src_rel)  # restore index state of the inbox file
         audit("write", "accept_refused", host=host, path=path, log=log[-2000:])
         return {"ok": False, "error": "pre_commit_refused", "log": log[-4000:]}
     _clear_review_state(path)
@@ -2267,20 +2432,23 @@ def _accept_merge(root: Path, m: dict, w: dict, src: Path, merge_rel: str, host:
     dest = _inside(root, merge_rel)
     proposal_text = src.read_text(encoding="utf-8", errors="ignore")
     original_target = dest.read_text(encoding="utf-8", errors="ignore")
-    new_len = len(parse_frontmatter(proposal_text)[1].strip())
+    merged_from = _replayed_patch(root, src.name, proposal_text, original_target)
+    new_len = len(parse_frontmatter(merged_from)[1].strip())
     old_len = len(parse_frontmatter(original_target)[1].strip())
     if old_len and new_len < 0.6 * old_len:  # 融合 = 整篇替换正文；修订稿太短多半只写了片段，会冲掉原文
         raise ValueError(f"merge_body_too_short:修订稿正文 {new_len} 字，原文 {old_len} 字；融合修订要提交完整正文，不能只写新增片段")
-    dest.write_text(_merged_text(original_target, proposal_text), encoding="utf-8")
-    src.unlink()
     src_rel = str(src.relative_to(root.resolve()))
-    moved = _archive_note(root, src.name, "accepted", {"target": merge_rel})
-    ok, commit, log = _commit(root, [src_rel, merge_rel, *moved], f"{w.get('commit_prefix', 'kb(review):')} merge {src.name} -> {merge_rel}", host=host)
+    with _undo_if_killed(root, [src_rel, merge_rel, *_note_paths(src.name)]):
+        _write_text(dest, _merged_text(original_target, merged_from))
+        src.unlink()
+        moved = _archive_note(root, src.name, "accepted", {"target": merge_rel})
+        ok, commit, log = _commit(root, [src_rel, merge_rel, *moved], f"{w.get('commit_prefix', 'kb(review):')} merge {src.name} -> {merge_rel}", host=host)
+        if not ok:
+            _write_text(dest, original_target)
+            _write_text(src, proposal_text)
+            _unarchive(root, moved)
+            _git(str(root), "add", "-A", "--", src_rel)
     if not ok:
-        dest.write_text(original_target, encoding="utf-8")
-        src.write_text(proposal_text, encoding="utf-8")
-        _unarchive(root, moved)
-        _git(str(root), "add", "-A", "--", src_rel)
         audit("write", "accept_refused", host=host, path=path, log=log[-2000:])
         return {"ok": False, "error": "pre_commit_refused", "log": log[-4000:]}
     _clear_review_state(path)
@@ -2292,6 +2460,24 @@ def _accept_merge(root: Path, m: dict, w: dict, src: Path, merge_rel: str, host:
         out["golden"] = _golden_after(f"auto:{commit} {merge_rel}")
     _gov_after_accept(m, path, out, host)
     return out
+
+
+def _text_sha(text: str) -> str:
+    return hashlib.sha256(text.strip().encode("utf-8", "surrogatepass")).hexdigest()
+
+
+def _replayed_patch(root: Path, name: str, proposal_text: str, target_text: str) -> str:
+    """按条修订的提案里存的是“提案当时的整篇 + 本次改动”。目标在这之后又变过，就把同样的几条改动重新应用到
+    现在的正文上；整篇盖上去会冲掉中间那次修订。提案正文被人手改过的，按手改后的正文走。"""
+    note = _read_note(root, name)
+    base, result = note.get("base_sha256"), note.get("result_sha256")
+    head = FM_RE.match(proposal_text)
+    current = parse_frontmatter(target_text)[1]
+    if not (note.get("ops") and base and head) or _text_sha(current) == base \
+            or _text_sha(parse_frontmatter(proposal_text)[1]) != result:
+        return proposal_text
+    body, _ = apply_rule_patch(current, note["ops"], core_locked=_human_gate())
+    return proposal_text[:head.end()] + "\n" + body.strip() + "\n"
 
 
 def _gov_after_accept(m: dict, inbox_rel: str, res: dict, host: str) -> None:
@@ -2313,6 +2499,7 @@ def _gov_after_accept(m: dict, inbox_rel: str, res: dict, host: str) -> None:
         audit("write", "governance_error", host=host, path=inbox_rel, error=str(error)[:300])
 
 
+@_exclusive
 def review_reject(path: str, reason: str, host: str = "console") -> dict:
     cfg = load_config()
     m = _primary(cfg)
@@ -2332,16 +2519,17 @@ def review_reject(path: str, reason: str, host: str = "console") -> dict:
         new_text = text[:end] + "\n" + note + text[end:]
     else:
         new_text = note + text
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    dest.write_text(new_text, encoding="utf-8")
-    src.unlink()
     src_rel = str(src.relative_to(root.resolve()))
-    moved = _archive_note(root, src.name, "rejected", {"reason": reason})
-    ok, commit, log = _commit(root, [src_rel, dest_rel, *moved], f"{w.get('commit_prefix', 'kb(review):')} reject {src.name}: {reason[:60]}", host=host)
+    with _undo_if_killed(root, [src_rel, dest_rel, *_note_paths(src.name)]):
+        _write_text(dest, new_text)
+        src.unlink()
+        moved = _archive_note(root, src.name, "rejected", {"reason": reason})
+        ok, commit, log = _commit(root, [src_rel, dest_rel, *moved], f"{w.get('commit_prefix', 'kb(review):')} reject {src.name}: {reason[:60]}", host=host)
+        if not ok:
+            _write_text(src, text)
+            dest.unlink(missing_ok=True)
+            _unarchive(root, moved)
     if not ok:
-        src.write_text(text, encoding="utf-8")
-        dest.unlink(missing_ok=True)
-        _unarchive(root, moved)
         audit("write", "reject_refused", host=host, path=path, log=log[-2000:])
         return {"ok": False, "error": "pre_commit_refused", "log": log[-4000:]}
     _clear_review_state(path)
@@ -2350,6 +2538,7 @@ def review_reject(path: str, reason: str, host: str = "console") -> dict:
     return {"ok": True, "commit": commit, "target": dest_rel}
 
 
+@_exclusive
 def review_restore(path: str, host: str = "console") -> dict:
     cfg = load_config()
     m = _primary(cfg)
@@ -2359,13 +2548,16 @@ def review_restore(path: str, host: str = "console") -> dict:
     dest_rel = str(Path(w.get("inbox_dir", "inbox/")) / src.name)
     dest = _inside(root, dest_rel)
     text = re.sub(r"\n?> \*\*拒绝原因\*\*[^\n]*\n\n?", "\n", src.read_text(encoding="utf-8", errors="ignore"), count=1)
-    dest.write_text(text, encoding="utf-8")
-    src.unlink()
-    ok, commit, log = _commit(root, [str(src.relative_to(root.resolve())), dest_rel], f"{w.get('commit_prefix', 'kb(review):')} reopen {src.name}", host=host)
+    src_rel = str(src.relative_to(root.resolve()))
+    with _undo_if_killed(root, [src_rel, dest_rel]):
+        _write_text(dest, text)
+        src.unlink()
+        ok, commit, log = _commit(root, [src_rel, dest_rel], f"{w.get('commit_prefix', 'kb(review):')} reopen {src.name}", host=host)
     audit("write", "reopen", host=host, path=path, commit=commit, ok=ok)
     return {"ok": ok, "commit": commit, "log": log[-2000:]}
 
 
+@_exclusive
 def review_defer(path: str, days: int = 7, host: str = "console") -> dict:
     state = _review_state(for_update=True)
     until = (_ep_time.today() + _dt.timedelta(days=int(days))).isoformat()
@@ -2414,6 +2606,7 @@ def _undo_window(cfg: dict, commit: str, commits: set | None = None) -> float:
     return hours
 
 
+@_exclusive
 def review_undo(commit: str, host: str = "console") -> dict:
     cfg = load_config()
     m = _primary(cfg)
@@ -2684,6 +2877,10 @@ def _read_note(root: Path, name: str) -> dict:
     return {}
 
 
+def _note_paths(name: str) -> list[str]:
+    return [_note_rel(name), ARCHIVE_DIR + Path(name).stem + ".json"]
+
+
 def _archive_note(root: Path, name: str, outcome: str, extra: dict | None = None) -> list[str]:
     """采纳或拒绝时把讲解从 inbox/notes/ 移到 meta/提案档案/，返回需要一起提交的路径。"""
     src = root / _note_rel(name)
@@ -2843,23 +3040,24 @@ def _accept_config(root: Path, m: dict, w: dict, src: Path, host: str, path: str
     before_cfg = CONFIG_PATH.read_text(encoding="utf-8") if CONFIG_PATH.exists() else None
     before_golden = GOLDEN_PATH.read_text(encoding="utf-8") if GOLDEN_PATH.exists() else None
     _ensure_root()
-    if plan["touch_config"]:
-        _save_config(plan["stored"])
-    if plan["touch_golden"]:
-        _state_json.write(GOLDEN_PATH, plan["golden"])
-    src.unlink()
     src_rel = str(src.relative_to(root.resolve()))
-    moved = _archive_note(root, src.name, "accepted")
-    ok, commit, log = _commit(root, [src_rel, *moved], f"{w.get('commit_prefix', 'kb(review):')} apply-config {src.name}", host=host)
+    with _undo_if_killed(root, [src_rel, *_note_paths(src.name), CONFIG_PATH, GOLDEN_PATH]):
+        if plan["touch_config"]:
+            _save_config(plan["stored"])
+        if plan["touch_golden"]:
+            _state_json.write(GOLDEN_PATH, plan["golden"])
+        src.unlink()
+        moved = _archive_note(root, src.name, "accepted")
+        ok, commit, log = _commit(root, [src_rel, *moved], f"{w.get('commit_prefix', 'kb(review):')} apply-config {src.name}", host=host)
+        if not ok:
+            if before_cfg is not None and plan["touch_config"]:
+                _write_text(CONFIG_PATH, before_cfg)
+            if before_golden is not None and plan["touch_golden"]:
+                _write_text(GOLDEN_PATH, before_golden)
+            _write_text(src, text)
+            _unarchive(root, moved)
+            _git(str(root), "add", "-A", "--", src_rel, *[x for x in moved if x.startswith(NOTES_DIR)])
     if not ok:
-        if before_cfg is not None and plan["touch_config"]:
-            CONFIG_PATH.write_text(before_cfg, encoding="utf-8")
-        if before_golden is not None and plan["touch_golden"]:
-            GOLDEN_PATH.write_text(before_golden, encoding="utf-8")
-        _git(str(root), "checkout", "--", src_rel, *[x for x in moved if x.startswith(NOTES_DIR)])
-        for x in moved:
-            if x.startswith(ARCHIVE_DIR):
-                (root / x).unlink(missing_ok=True)
         audit("write", "accept_refused", host=host, path=path, log=log[-2000:])
         return {"ok": False, "error": "pre_commit_refused", "log": log[-4000:]}
     with CONFIG_HISTORY_PATH.open("a", encoding="utf-8") as fh:
@@ -3524,6 +3722,7 @@ def _gov():
     return g
 
 
+@_exclusive
 def _propose(title: str, body: str, host: str = "console", target_kb_id: str | None = None, sources: list[str] | None = None,
              check_id: str | None = None, ops: list[dict] | None = None, explain: str | None = None,
              config_changes: list[dict] | None = None, supersedes: str | None = None) -> dict:
@@ -3542,6 +3741,7 @@ def _propose(title: str, body: str, host: str = "console", target_kb_id: str | N
             raise ValueError("secret_detected_refused")
     patch_notes = None
     evidence = None
+    base_body = None
     explain = (explain or "").strip()
     if config_changes is not None:
         if target_kb_id or ops:
@@ -3559,6 +3759,7 @@ def _propose(title: str, body: str, host: str = "console", target_kb_id: str | N
             rationale = body.strip()
             evidence = _evidence_gate(cfg, root, ops, sources, host)
             live_before = len(_entry_blocks(target_body.splitlines()))
+            base_body = target_body
             body, patch_notes = apply_rule_patch(target_body, ops, core_locked=_human_gate(cfg))
             live_after = len(_entry_blocks(body.splitlines()))
             budget = int(w.get("rule_budget") or 0)
@@ -3627,16 +3828,16 @@ def _propose(title: str, body: str, host: str = "console", target_kb_id: str | N
                    + json.dumps({"changes": config_changes}, ensure_ascii=False, indent=2) + "\n```")
     else:
         content = body.strip() if target_kb_id else f"# {title}\n\n{body.strip()}"
-    dest.write_text("\n".join(fm_lines) + f"\n\n{content}\n", encoding="utf-8")
     rel = str(dest.relative_to(root))
     to_commit = [rel]
     if explain or config_changes is not None or ops:
         note_rel = _note_rel(dest.name)
-        (root / note_rel).parent.mkdir(parents=True, exist_ok=True)
-        (root / note_rel).write_text(json.dumps({"title": title, "host": host, "created": _now(), "explain": explain or None,
+        patch = {"ops": ops, "base_sha256": _text_sha(base_body), "result_sha256": _text_sha(content)} if base_body is not None else {}
+        _write_text(root / note_rel, json.dumps({"title": title, "host": host, "created": _now(), "explain": explain or None,
                                                  "rationale": locals().get("_explain_rationale") or (body.strip()[:2000] if config_changes is not None else None),
-                                                 "check_id": check_id or None}, ensure_ascii=False, indent=2), encoding="utf-8")
+                                                 "check_id": check_id or None, **patch}, ensure_ascii=False, indent=2))
         to_commit.append(note_rel)
+    _write_text(dest, "\n".join(fm_lines) + f"\n\n{content}\n")  # 讲解先落盘：提案一出现在 inbox 就可能被采纳
     commit = None
     if w.get("auto_commit", True):
         ok, commit, log = _commit(root, to_commit, f"kb(propose): {host} {title[:60]}")
@@ -3734,6 +3935,7 @@ def _validate(cfg: dict) -> list[str]:
     return errors
 
 
+@_exclusive
 def config_set(patch: dict, host: str = "console") -> dict:
     try:
         before = load_config(for_update=True)
@@ -3752,6 +3954,7 @@ def config_set(patch: dict, host: str = "console") -> dict:
     return {"ok": True, "changed": changed, "config": after}
 
 
+@_exclusive
 def config_reset(host: str = "console") -> dict:
     before = load_config()
     _save_config(json.loads(json.dumps(DEFAULT_CONFIG)))
@@ -5172,6 +5375,19 @@ def meta_review(days: int = 30) -> dict:
 
 def inbox_autoapply(host: str = "auto") -> dict:
     """把 inbox 里的提案自动生效（新建进 wiki/，或融合修订目标文档）。被安全拦截的留在 inbox 并记原因。"""
+    background = host in ("auto", "schedule")  # 检索、轮询顺带来的：别人正在写就让它做完，不排队
+    try:
+        with _write_lock(0 if background else None):
+            res = _inbox_autoapply(host)
+    except WriteBusy as error:
+        res = {"ok": True, "applied": [], "blocked": [], "skipped": str(error)}
+    if background and res.get("ok") and res.get("skipped") != "auto_accept_off":
+        _auto_reflect_tick(host)  # 检索前的新鲜度检查、控制台轮询、每晚刷新：顺带看一眼要不要自动复盘
+        _revision_watch_tick(host)
+    return res
+
+
+def _inbox_autoapply(host: str) -> dict:
     cfg = load_config()
     w = cfg.get("write") or {}
     if not w.get("auto_accept", True):
@@ -5212,9 +5428,6 @@ def inbox_autoapply(host: str = "auto") -> dict:
             blocked.append({"path": rel, "reason": reason})
     if applied or blocked:
         audit("write", "auto_apply", host=host, applied=applied, blocked=blocked)
-    if host in ("auto", "schedule"):  # 检索前的新鲜度检查、控制台轮询、每晚刷新：顺带看一眼要不要自动复盘
-        _auto_reflect_tick(host)
-        _revision_watch_tick(host)
     return {"ok": True, "applied": applied, "blocked": blocked}
 
 

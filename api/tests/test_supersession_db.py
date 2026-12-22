@@ -391,13 +391,13 @@ async def test_duplicate_backfill_apply_resume_rollback(memory, tmp_path):
         pool, fq_table, bank_id=bank, groups=groups, batch_size=10, max_batches=None,
         checkpoint=bf.Checkpoint(), checkpoint_path=cp_path, journal=journal.append,
     )
-    assert len(cp.batches) == 1 and cp.batches[0]["superseded"] == 2 and cp.batches[0]["reviews"] == 1
+    assert len(cp.batches) == 1 and cp.batches[0]["superseded"] == 2 and cp.batches[0]["reviews"] == 0
     async with pool.acquire() as conn:
         rows = {r[0]: r for r in await _snapshot(conn, bank)}
     assert str(rows[d1][1]) == k and rows[d1][2] == "duplicate"
     assert str(rows[d2][1]) == k
     assert rows[k][3] == 2  # max with the same-session copy (1), + the other session's copy (1)
-    assert rows[obs][4]["ep_needs_review"] == "true"
+    assert "ep_needs_review" not in rows[obs][4]  # the keeper says the same words
 
     # resume: the checkpoint says the group is done
     cp2 = await bf.apply_duplicate_groups(

@@ -1,9 +1,11 @@
 import json
+import sqlite3
 import sys
 import tempfile
 import threading
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import recent_index as R
@@ -59,6 +61,47 @@ class RecentIndexTest(unittest.TestCase):
         with self.assertRaises(KeyError):
             R.upsert(self.path, "a", lambda now: now["missing"], keep=5)
         self.assertEqual(R.get(self.path, "a"), row("1"))
+
+    def test_damaged_database_is_replaced_on_the_next_write(self):
+        R.upsert(self.path, "a", lambda _: row("1"), keep=5)
+        target = R.database_path(self.path)
+        for damage in (b"garbage" * 2000, b"SQLite format 3\x00" + b"\xff" * 9000):
+            for suffix in ("-wal", "-shm"):
+                target.with_name(target.name + suffix).unlink(missing_ok=True)
+            target.write_bytes(damage)
+            R.upsert(self.path, "b", lambda _: row("2"), keep=5)
+            self.assertEqual(self.ids(), ["b"])
+            self.assertEqual(target.with_name(target.name + ".damaged").read_bytes(), damage)
+
+    def test_a_locked_database_is_not_treated_as_damaged(self):
+        R.upsert(self.path, "a", lambda _: row("1"), keep=5)
+        with patch.object(R, "_upsert", side_effect=sqlite3.OperationalError("database is locked")):
+            with self.assertRaises(sqlite3.OperationalError):
+                R.upsert(self.path, "b", lambda _: row("2"), keep=5)
+        self.assertEqual(self.ids(), ["a"])
+
+
+class BookkeepingFailureTest(unittest.TestCase):
+    """A full disk or a damaged status view must not turn a finished recall into an error."""
+
+    def test_recall_audit_failure_is_reported_not_raised(self):
+        import controller
+        with tempfile.TemporaryDirectory() as name:
+            app = object.__new__(controller.MemoryQueryController)
+            app.audit_path = Path(name) / "audit.jsonl"
+            app.status = controller.ControllerState(Path(name) / "status.json")
+            event = {"event": "recall", "execution_id": "e1", "query_id": "q1", "at": "2026-01-01T00:00:00+00:00"}
+            full = OSError(28, "No space left on device")
+            with patch.object(controller, "append_jsonl", side_effect=full), patch.object(controller, "atomic_json", side_effect=full):
+                app._append_audit_event(event)
+                self.assertEqual(app.status.snapshot()["audit_write_errors"], 1)
+                self.assertIn("status_write_error", app.status.snapshot())
+                store = controller.ProjectStateStore(Path(name) / "projects.json")
+                self.assertTrue(store.touch({"project_key": "p"}, "q")["available"])
+            app._append_audit_event(event)
+            self.assertEqual(len(app.audit_path.read_text().splitlines()), 1)
+            app.status.update(x=1)
+            self.assertNotIn("status_write_error", app.status.snapshot())
 
 
 if __name__ == "__main__":

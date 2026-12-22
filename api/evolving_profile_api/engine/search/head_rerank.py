@@ -308,6 +308,27 @@ def warm_up() -> None:
         logger.warning("head rerank warm-up failed: %s", exc)
 
 
+def _prepare() -> None:
+    from .dense_v2 import load_enabled_arms
+
+    try:
+        load_enabled_arms()  # needed first, and llama.cpp loads run one at a time
+        with _predict_lock:
+            if _load() is not None:
+                _mark_used()
+    except Exception as exc:  # noqa: BLE001 - advisory step
+        logger.warning("head rerank early load failed: %s", exc)
+
+
+def load_ahead() -> None:
+    """Start loading an unloaded model while the recall is still searching.
+
+    The first question after an idle spell used to load it after the search: 0.8 s of the step's 1.5 s,
+    then no time left to use it (12-22). Returns at once."""
+    if enabled() and _model is None and not _load_failed and not _lock.locked() and not breaker_open():
+        threading.Thread(target=_prepare, name="head-rerank-load", daemon=True).start()
+
+
 def document_text(retrieval: Any) -> str:
     """The text the reranker scored offline: ``[date] text`` with the date when known."""
     stamp = getattr(retrieval, "occurred_start", None) or getattr(retrieval, "mentioned_at", None)
@@ -358,7 +379,7 @@ def score_head(
 
     Pure: never touches ``scored_results``, so a caller that stopped waiting can
     drop the answer safely. Skips (None) when another query holds the model longer
-    than ``lock_wait`` seconds instead of queueing behind it, or is still loading it.
+    than ``lock_wait`` seconds instead of queueing behind it, or cannot finish loading it in time.
     ``deadline_at`` (``time.monotonic``) is when the caller stops waiting: an inference
     that cannot finish by then is not started.
     ``status["reason"]`` tells the caller why a step that should have run was skipped.
@@ -370,15 +391,18 @@ def score_head(
     if breaker_open():
         status["reason"] = "breaker_open"
         return None
-    if _model is None and _lock.locked():
-        status["reason"] = "loading"
-        return None
+    needed = min(MIN_PREDICT_SECONDS, timeout_seconds() / 2)
+    if _model is None:  # another thread may be loading it (load_ahead): wait only as long as it can still be used
+        left = 0.0 if deadline_at is None else max(0.0, deadline_at - needed - time.monotonic())
+        if not _lock.acquire(timeout=left):
+            status["reason"] = "loading"
+            return None
+        _lock.release()
     if _load() is None:
         status["reason"] = "model_unavailable"
         return None
     pairs = [(query, document_text(sr.candidate.retrieval)) for sr in scored_results[:n]]
     wait = timeout_seconds() if lock_wait is None else lock_wait
-    needed = min(MIN_PREDICT_SECONDS, timeout_seconds() / 2)
     if deadline_at is not None:
         wait = min(wait, deadline_at - needed - time.monotonic())
     # Parallel facet requests share one model; one inference at a time keeps the

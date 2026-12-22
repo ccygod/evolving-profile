@@ -1040,6 +1040,47 @@ def notify(title, message) -> bool:
         return False
 
 
+def rebuild_kit_missing():
+    """Stamp of the newest complete backup set that has no rebuild kit although the kit builder was already installed.
+    The backup only prints "rebuild kit skipped" and still records success, so nothing else shows it."""
+    builder = EP / "bin" / "ep-rebuild-kit.py"
+    try:
+        root = json.loads((EP / "config" / "backup-settings.json").read_text())["local"]["root"]
+        root = Path(str(root).replace("$HOME", str(HOME))).expanduser()
+    except Exception:
+        root = EP / "backups" / "managed"
+    done = max(root.glob("*/evolving-profile-complete-*"), key=lambda p: p.stat().st_mtime, default=None)
+    if done is None or not builder.exists() or done.stat().st_mtime < builder.stat().st_mtime:
+        return None
+    stamp = re.search(r"\d{8}-\d{6}", done.name)
+    if not stamp or (done.parent / f"evolving-profile-config-{stamp.group()}.rebuild-kit.enc").exists():
+        return None
+    return stamp.group()
+
+
+def unreadable_state(hours=24):
+    """State files that existed but could not be parsed in the last day (lib/state_json.py logs them). Writers refuse
+    to touch such a file, so what depends on it has stopped being saved until somebody repairs or restores it."""
+    names = set()
+    try:
+        lines = (AUDIT / "state-read-errors.jsonl").read_text(errors="replace").splitlines()[-500:]
+    except OSError:
+        return []
+    for line in lines:
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        at = parse_ts(row.get("at"))
+        path = Path(str(row.get("file") or ""))
+        if at and (now_utc() - at).total_seconds() < hours * 3600 and path.is_relative_to(EP) and path.exists():
+            try:
+                json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                names.add(str(path.relative_to(EP)))
+    return sorted(names)
+
+
 def check_backup():
     """The daily local backup (evolving-profile-backup.zsh): its last run must have
     succeeded and a success must be recent. A failed run used to stay silent."""
@@ -1091,6 +1132,14 @@ def check_backup():
     if missing:
         alerts.append(alert("backup:uncovered", "warn",
                             f"{len(missing)} state files are in no backup list: {', '.join(missing)[:160]}"))
+    kit = rebuild_kit_missing()
+    if kit:
+        alerts.append(alert("backup:rebuild_kit_missing", "warn",
+                            f"backup {kit} has no rebuild kit (launchers, env files, host hooks; see logs/backup.error.log)"))
+    damaged = unreadable_state()
+    if damaged:
+        alerts.append(alert("state:unreadable", "critical",
+                            f"state files cannot be read, so nothing is saved to them; repair or restore: {', '.join(damaged)[:160]}"))
     if cloud_copy_unproven():
         alerts.append(alert("backup:offsite_unproven", "warn",
                             "the cloud mirror is a folder on this disk; nothing shows it was ever uploaded"))

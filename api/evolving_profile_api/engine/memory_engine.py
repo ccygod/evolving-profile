@@ -566,7 +566,14 @@ from .reflect.retractions import (
     prune_based_on,
 )
 from .reflect.structured_doc import StructuredDocument
-from .reflect.tools import tool_expand, tool_recall, tool_search_mental_models, tool_search_observations
+from .reflect.tools import (
+    RECENT_EVIDENCE_DAYS,
+    tool_expand,
+    tool_recall,
+    tool_search_mental_models,
+    tool_search_observations,
+    with_recent_evidence,
+)
 from .response_models import (
     VALID_RECALL_FACT_TYPES,
     DryRunExtractionResult,
@@ -6692,6 +6699,11 @@ class MemoryEngine(MemoryEngineInterface):
 
         tracer_otel = get_tracer()
 
+        if reranking == "cross_encoder":
+            from .search import head_rerank
+
+            head_rerank.load_ahead()
+
         try:
             # Step 1: Generate query embedding (for semantic search)
             step_start = time.time()
@@ -7421,6 +7433,16 @@ class MemoryEngine(MemoryEngineInterface):
                         tracer.add_phase_metric(
                             "head_rerank", head_seconds, report or {"skipped": True, "reason": skip_reason}
                         )
+
+                # Step 4.8b: "how is it now" questions get the freshest related memories behind the head.
+                # A caller that pinned the question's date is asking about that date, not about today.
+                if reranking == "cross_encoder" and question_date is None:
+                    from .search.currency_lift import asks_current_state, lift_recent
+
+                    if asks_current_state(query):
+                        lifted = lift_recent(scored_results, _recall_scoring_now(question_date, scoring_now))
+                        if lifted:
+                            log_buffer.append(f"  [4.8b] Current-state question: lifted {lifted} recent result(s)")
 
             # Step 4.9: post-query min_scores filters (reranker + final). The
             # semantic/text floors are applied earlier inside the SQL arms (see
@@ -13162,6 +13184,7 @@ class MemoryEngine(MemoryEngineInterface):
         recall_chunks_max_tokens_override: int | None = None,
         created_after: datetime | None = None,
         created_before: datetime | None = None,
+        recent_since: datetime | None = None,
         answer_as_document: bool = False,
         _skip_span: bool = False,
         _operation_label: str = "reflect",
@@ -13201,6 +13224,8 @@ class MemoryEngine(MemoryEngineInterface):
                 match them.
             exclude_mental_model_ids: Optional list of mental model IDs to exclude from search
                 (used when refreshing a mental model to avoid circular reference)
+            recent_since: Also search the memories stated since this time on their own, so an
+                all-time search cannot leave the current state out (see ``with_recent_evidence``).
 
         Returns:
             ReflectResult containing:
@@ -13345,21 +13370,24 @@ class MemoryEngine(MemoryEngineInterface):
         )
 
         async def search_observations_fn(q: str, max_tokens: int = 5000) -> dict[str, Any]:
-            return await tool_search_observations(
-                self,
-                bank_id,
-                q,
-                request_context,
-                max_tokens=max_tokens,
-                tags=tags,
-                tags_match=tags_match,
-                tag_groups=tag_groups,
-                last_consolidated_at=last_consolidated_at,
-                pending_consolidation=pending_consolidation,
-                source_facts_max_tokens=reflect_source_facts_max_tokens,
-                created_after=created_after,
-                created_before=created_before,
-            )
+            async def search(query: str, tokens: int, since: datetime | None) -> dict[str, Any]:
+                return await tool_search_observations(
+                    self,
+                    bank_id,
+                    query,
+                    request_context,
+                    max_tokens=tokens,
+                    tags=tags,
+                    tags_match=tags_match,
+                    tag_groups=tag_groups,
+                    last_consolidated_at=last_consolidated_at,
+                    pending_consolidation=pending_consolidation,
+                    source_facts_max_tokens=reflect_source_facts_max_tokens,
+                    created_after=since or created_after,
+                    created_before=created_before,
+                )
+
+            return await with_recent_evidence(search, q, max_tokens, recent_since)
 
         # Determine which tools to enable based on fact_types and exclude_mental_models
         include_observations = fact_types is None or "observation" in fact_types
@@ -13374,21 +13402,24 @@ class MemoryEngine(MemoryEngineInterface):
             max_tokens: int = effective_recall_max_tokens,
             max_chunk_tokens: int = effective_recall_chunks_max_tokens,
         ) -> dict[str, Any]:
-            return await tool_recall(
-                self,
-                bank_id,
-                q,
-                request_context,
-                max_tokens=max_tokens,
-                tags=tags,
-                tags_match=tags_match,
-                tag_groups=tag_groups,
-                max_chunk_tokens=max_chunk_tokens,
-                fact_types=recall_fact_types if fact_types is not None else None,
-                include_chunks=effective_recall_include_chunks,
-                created_after=created_after,
-                created_before=created_before,
-            )
+            async def search(query: str, tokens: int, since: datetime | None) -> dict[str, Any]:
+                return await tool_recall(
+                    self,
+                    bank_id,
+                    query,
+                    request_context,
+                    max_tokens=tokens,
+                    tags=tags,
+                    tags_match=tags_match,
+                    tag_groups=tag_groups,
+                    max_chunk_tokens=max_chunk_tokens,
+                    fact_types=recall_fact_types if fact_types is not None else None,
+                    include_chunks=effective_recall_include_chunks and since is None,
+                    created_after=since or created_after,
+                    created_before=created_before,
+                )
+
+            return await with_recent_evidence(search, q, max_tokens, recent_since)
 
         async def expand_fn(memory_ids: list[str], depth: str) -> dict[str, Any]:
             async with backend.acquire() as conn:
@@ -15160,6 +15191,8 @@ class MemoryEngine(MemoryEngineInterface):
                 else:
                     created_after = seen_at_raw
                 reflect_kwargs["created_after"] = created_after
+        if created_after is None:
+            reflect_kwargs["recent_since"] = refresh_cutoff - timedelta(days=RECENT_EVIDENCE_DAYS)
 
         window = MentalModelRefreshWindow(
             created_after=created_after,

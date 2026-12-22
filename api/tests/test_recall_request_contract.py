@@ -27,3 +27,10 @@ def test_recall_rejects_oversized_ep_prompt_provenance(field: str, limit: int) -
     with pytest.raises(ValidationError):
         RecallRequest(query="status", **{field: "x" * (limit + 1)})
 
+
+
+def test_recall_can_leave_the_local_reranker_to_another_request() -> None:
+    assert RecallRequest(query="status").reranking == "cross_encoder"
+    assert RecallRequest(query="status", reranking="rrf").reranking == "rrf"
+    with pytest.raises(ValidationError):
+        RecallRequest(query="status", reranking="other")

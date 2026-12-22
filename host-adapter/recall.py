@@ -131,8 +131,6 @@ from lib.relevance import (
 from lib.guidance_provenance import registry_revision
 from lib.admission_contract import partition_verified_decisions
 from lib.state import read_state, write_state
-from iphone_memory_mode import apply_strategy as apply_iphone_strategy
-from iphone_memory_mode import consume_strategy as consume_iphone_strategy
 
 LAST_RECALL_STATE = "last_recall.json"
 
@@ -517,6 +515,7 @@ def emit_deadline_fallback() -> bool:
     if _EMITTED:
         _observe("flush")  # the watchdog leaves through os._exit, which skips atexit
         return False
+    settle_entry_probes(0)
     wrote = emit_hook_output(recall_status_notice("timeout"))
     _observe("fire", "hook_budget", wrote)
     _observe("flush")
@@ -547,6 +546,7 @@ def emit_hook_output(context: str = "") -> bool:
     Returns False when the deadline watchdog already answered for this process.
     """
     global _EMITTED
+    settle_entry_probes()
     with _EMIT_LOCK:
         if _EMITTED and _RUN_AS_HOOK:
             return False
@@ -694,6 +694,7 @@ HOOK_BUDGET = HookBudget(None)
 
 def publish_injection(context: str, payload: dict, config: dict) -> bool:
     """Record output only after the actual stdout boundary succeeds."""
+    settle_entry_probes()
     delivered_context = _with_entry_guidance(context)
     payload.setdefault("entry_guidance", dict(ENTRY_GUIDANCE_RECEIPT or {}))
     payload["entry_guidance_context_chars"] = len(delivered_context)
@@ -1477,20 +1478,20 @@ def packet_delivery_source_items(
     )
 
 
+_MEMORY_CORRECTION_MARKERS = (
+    "你记错", "记错了", "记忆错了", "记忆不对", "以这个为准", "以附件为准", "不要用前面", "前面的不对",
+    "旧版本不对", "旧版本错误", "旧版本作废", "旧版本不用", "不要旧版本", "以新版本为准",
+)
+
+
 def explicit_correction(prompt: str) -> bool:
+    """用户是否在说"记忆/旧资料错了、以现在给的为准"。
+
+    只认指向记忆或旧资料的说法。"格式有没有不对的""更新到最新版了吗""字打错了"说的是手头的活，
+    不是记忆错了；把它们当纠正会让本轮不查历史。
+    """
     normalized = re.sub(r"\s+", "", str(prompt or "")).casefold()
-    markers = (
-        "不对", "不是这个意思", "你记错", "记错了", "错了", "纠正一下", "我纠正",
-        "以这个为准", "以附件为准", "不要用前面", "前面的不对", "最新版",
-    )
-    # Mentioning an old version as an analysis object (for example, asking how
-    # to arbitrate old and new evidence) is not itself a correction.  Only an
-    # explicit replacement/negation may activate source-first and suppress
-    # long-term recall.
-    old_version_correction = any(marker in normalized for marker in (
-        "旧版本不对", "旧版本错误", "旧版本作废", "旧版本不用", "不要旧版本", "以新版本为准",
-    ))
-    return old_version_correction or any(marker in normalized for marker in markers)
+    return any(marker in normalized for marker in _MEMORY_CORRECTION_MARKERS)
 
 
 def extract_current_source_paths(prompt: str) -> list[str]:
@@ -1863,6 +1864,68 @@ def record_memory_route_probe(hook_input: dict, prompt: str, config: dict, invoc
         return value
     except (OSError,ValueError,TypeError):
         return {}
+
+
+# Text of the route and knowledge probes, being prepared while the recall runs: (thread, finished parts).
+_ENTRY_PROBES: tuple[threading.Thread, list[str]] | None = None
+
+
+def _run_entry_probes(parts: list[str], hook_input: dict, prompt: str, config: dict, invocation_id: str,
+                      prompt_origin: str, session_id: str) -> None:
+    route_probe=record_memory_route_probe(hook_input, prompt, config, invocation_id)
+    parts.append(format_memory_route_context(route_probe))
+    # EP 知识库（知识平面）：确定性预查——固定导航 + 领域触发词点名库 + 沉淀意图提示。
+    # 不加载向量模型；任何异常都不影响记忆注入。
+    try:
+        from lib.knowledge_plane import hook_probe as _kb_hook_probe
+        _kb = _kb_hook_probe(prompt, check_id=invocation_id,
+                             host=resolve_host_id("recall", hook_input))
+        if _kb.get("text"):
+            parts.append(_kb["text"])
+    except Exception as _kb_error:
+        sys.stderr.write('knowledge-plane hook probe skipped: ' + type(_kb_error).__name__ + '\n')
+    # 前瞻意图 / 主动记忆（接口预留，开关默认关；关时只读两个环境变量，零开销）
+    try:
+        if os.environ.get('EP_FORWARD_INTENTS') or os.environ.get('EP_PROACTIVE_MODE'):
+          from lib import forward_entry as _forward
+          if _forward.enabled():
+            _due_text, _ = _forward.due_block(str(session_id or ''), prompt, project=str(hook_input.get('project_key') or ''), host=str(resolve_host_id('recall', hook_input) or ''))
+            if _due_text:
+                parts.append(_due_text)
+    except Exception:
+        pass
+    # 用户以“元认知：……”开头：原话记为最高权重的飞轮信号（显式标记，零误报）。测试流量不记。
+    if prompt_origin == 'user_direct':
+        try:
+            from lib.knowledge_plane import capture_user_marker as _kb_marker
+            _mark = _kb_marker(prompt, host=resolve_host_id("recall", hook_input),
+                               check_id=invocation_id)
+            if _mark and _mark.get('ok'):
+                parts.append('- 用户这句以“元认知：”开头，系统已原样记为元认知信号（' + str(_mark.get('id')) + '）。'
+                             '照常回应内容即可，不要当场改说明书；复盘时按条修订。')
+        except Exception as _mark_error:
+            sys.stderr.write('knowledge-plane marker skipped: ' + type(_mark_error).__name__ + '\n')
+
+
+def start_entry_probes(*args) -> None:
+    """The probes need nothing from the recall and it needs nothing from them, so neither waits for the other."""
+    global _ENTRY_PROBES
+    parts: list[str] = []
+    thread = threading.Thread(target=_run_entry_probes, args=(parts, *args))
+    _ENTRY_PROBES = (thread, parts)
+    thread.start()
+
+
+def settle_entry_probes(timeout: float | None = None) -> None:
+    """Append the probes' text to the entry guidance; past ``timeout``, only what is ready."""
+    global _ENTRY_PROBES, ENTRY_GUIDANCE_CONTEXT
+    pending, _ENTRY_PROBES = _ENTRY_PROBES, None
+    if pending is None:
+        return
+    thread, parts = pending
+    thread.join(timeout)
+    for text in list(parts):
+        ENTRY_GUIDANCE_CONTEXT += "\n" + text
 
 
 def _coverage_instruction(contract) -> str:
@@ -3340,39 +3403,7 @@ def main():
         if not hook_input.get('_ep_prompt_ingress_recorded'):
             record_prompt_ingress(config, prompt, session_id, str(hook_input.get("cwd") or ""),turn_id=hook_input.get('turn_id'),hook_invocation_id=hook_invocation_id,prompt_origin=prompt_origin,
                               transcript_path=hook_input.get('transcript_path'), model=hook_input.get('model'),model_provider=hook_input.get('model_provider'),task_id=hook_input.get('task_id'))
-        route_probe=record_memory_route_probe(hook_input, prompt, config, hook_invocation_id)
-        ENTRY_GUIDANCE_CONTEXT += '\n'+format_memory_route_context(route_probe)
-        # EP 知识库（知识平面）：确定性预查——固定导航 + 领域触发词点名库 + 沉淀意图提示。
-        # 不加载向量模型；任何异常都不影响记忆注入。
-        try:
-            from lib.knowledge_plane import hook_probe as _kb_hook_probe
-            _kb = _kb_hook_probe(prompt, check_id=hook_invocation_id,
-                                 host=resolve_host_id("recall", hook_input))
-            if _kb.get("text"):
-                ENTRY_GUIDANCE_CONTEXT += '\n' + _kb["text"]
-        except Exception as _kb_error:
-            sys.stderr.write('knowledge-plane hook probe skipped: ' + type(_kb_error).__name__ + '\n')
-        # 前瞻意图 / 主动记忆（接口预留，开关默认关；关时只读两个环境变量，零开销）
-        try:
-            if os.environ.get('EP_FORWARD_INTENTS') or os.environ.get('EP_PROACTIVE_MODE'):
-              from lib import forward_entry as _forward
-              if _forward.enabled():
-                _due_text, _ = _forward.due_block(str(session_id or ''), prompt, project=str(hook_input.get('project_key') or ''), host=str(resolve_host_id('recall', hook_input) or ''))
-                if _due_text:
-                    ENTRY_GUIDANCE_CONTEXT += '\n' + _due_text
-        except Exception:
-            pass
-        # 用户以“元认知：……”开头：原话记为最高权重的飞轮信号（显式标记，零误报）。测试流量不记。
-        if prompt_origin == 'user_direct':
-            try:
-                from lib.knowledge_plane import capture_user_marker as _kb_marker
-                _mark = _kb_marker(prompt, host=resolve_host_id("recall", hook_input),
-                                   check_id=hook_invocation_id)
-                if _mark and _mark.get('ok'):
-                    ENTRY_GUIDANCE_CONTEXT += ('\n- 用户这句以“元认知：”开头，系统已原样记为元认知信号（' + str(_mark.get('id')) + '）。'
-                                               '照常回应内容即可，不要当场改说明书；复盘时按条修订。')
-            except Exception as _mark_error:
-                sys.stderr.write('knowledge-plane marker skipped: ' + type(_mark_error).__name__ + '\n')
+        start_entry_probes(hook_input, prompt, config, hook_invocation_id, prompt_origin, session_id)
         reconcile_native_context_async(hook_input)
     # Exact opt-in scope while independent host acceptance remains pending.
     # Capture the original occurrence above, but do not run the legacy query
@@ -3402,7 +3433,8 @@ def main():
             "query_id": previous_recall["query_id"],
             "stage": "correction",
             "session_id": session_id,
-            "corrected_ids": previous_recall.get("injected_ids") or [],
+            # 不知道用户指的是哪一条，就不把上一轮整包记忆都记成"被纠正"。
+            "corrected_ids": [],
             "correction_preview": prompt[:240],
             "project_key": hashlib.sha256(str(hook_input.get("cwd") or "").encode("utf-8")).hexdigest()[:16] if hook_input.get("cwd") else "",
             "feedback_id": hashlib.sha256(
@@ -3433,25 +3465,6 @@ def main():
         handoff_record,
         max_chars=int(config.get("taskHandoffMaxChars", 4200)),
     )
-
-    iphone_strategy = consume_iphone_strategy(hook_input, prompt)
-    config = apply_iphone_strategy(config, iphone_strategy)
-    if iphone_strategy and iphone_strategy["max_tokens"] == 0:
-        persist_hook_state(
-            LAST_RECALL_STATE,
-            {
-                "context": "",
-                "saved_at": time.strftime(
-                    "%Y-%m-%dT%H:%M:%SZ", time.gmtime()
-                ),
-                "bank_id": config.get("bankId"),
-                "result_count": 0,
-                "iphone_memory_strategy": iphone_strategy,
-                "skipped": "memory_off",
-            },
-        )
-        emit_hook_output()
-        return
 
     def _dbg(*a):
         debug_log(config, *a)
@@ -3695,8 +3708,6 @@ def main():
             query = query[:-len(suffix)] + "\n\nLatest user message:\n" + prompt
 
     query = query.encode('utf-8', errors='ignore').decode('utf-8')
-    if iphone_strategy and iphone_strategy.get("query_suffix"):
-        query += iphone_strategy["query_suffix"]
     # Do not hide a real user turn merely because it is short.  The controller
     # can correctly decide "no long-term memory needed" for greetings, but the
     # status page still needs a zero-result receipt so its chain never appears
@@ -3856,9 +3867,6 @@ def main():
         live_authority_only = False
         shared_bank = None
     evidence_route = None
-    force_iphone_evidence = bool(
-        iphone_strategy and iphone_strategy.get("force_evidence")
-    )
     if (
         config.get("evidenceFallbackEnabled", False)
         and not noop_long_term
@@ -3866,7 +3874,6 @@ def main():
         and (
             asks_for_direct_evidence(semantic_query, config)
             or asks_for_direct_evidence(intent_query, config)
-            or force_iphone_evidence
             or bool(query_plan and query_plan.get("requires_direct_evidence"))
         )
     ):
@@ -4881,7 +4888,6 @@ def main():
     evidence_status = ""
     explicit_evidence = (
         (asks_for_direct_evidence(semantic_query, config) or asks_for_direct_evidence(intent_query, config))
-        or force_iphone_evidence
         or bool(query_plan and query_plan.get("requires_direct_evidence"))
     )
     sufficient = bool(results or evidence_results or mental_model_formatted or authority_snapshot_section or handoff_section or source_guard_section or live_context_reactivation_section)
@@ -5075,7 +5081,6 @@ def main():
             "evidence_result_count": len(evidence_results),
             "memory_query_plan": executed_query_plan,
             "shared_result_count": len(shared_results),
-            "iphone_memory_strategy": iphone_strategy,
             "memory_action": effective_memory_action,
             # Mirror the same authoritative counts written to the feedback
             # ledger.  The per-session state is consumed by local diagnostics

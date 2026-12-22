@@ -109,6 +109,25 @@ class SessionCursor(Base):
         self.assertEqual(self.q.resolve_cursor('s1', BANK, turns(8), latest_turn_start=6), 6)
         self.assertTrue(self.q.capture('s1', 8, BANK, '/p', '新的一轮', {}))
 
+    def test_old_count_inside_the_latest_turn_goes_back_to_its_start(self):
+        """A session captured before marks existed, resumed after its transcript was renumbered shorter: the
+        old count (10) lands past the new request (index 7) and the request was never captured."""
+        self.q.capture('s1', 10, BANK, '/p', '前十条', {})
+        messages = turns(7) + turns(12, 7)
+        self.assertEqual(self.q.resolve_cursor('s1', BANK, messages, latest_turn_start=7), 7)
+        self.assertTrue(self.q.capture('s1', 12, BANK, '/p', '新的一轮', {}))
+        self.q.remember_position('s1', BANK, messages)
+        self.assertEqual(self.q.resolve_cursor('s1', BANK, messages, latest_turn_start=7), 12)  # once, not every Stop
+
+    def test_marks_that_no_longer_match_do_not_skip_the_latest_request(self):
+        self.q.capture('s1', 10, BANK, '/p', '前十条', {})
+        self.q.remember_position('s1', BANK, turns(110, 100))
+        self.assertEqual(self.q.resolve_cursor('s1', BANK, turns(12), latest_turn_start=8), 8)
+
+    def test_old_count_before_the_latest_turn_is_kept(self):
+        self.q.capture('s1', 6, BANK, '/p', '前六条', {})
+        self.assertEqual(self.q.resolve_cursor('s1', BANK, turns(10), latest_turn_start=8), 6)
+
     def test_unchanged_transcript_does_not_move(self):
         self.q.capture('s1', 10, BANK, '/p', '前十条', {})
         self.q.remember_position('s1', BANK, turns(10))

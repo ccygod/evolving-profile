@@ -6,7 +6,7 @@ import pytest
 ROOT=Path(__file__).resolve().parents[1]
 
 
-@pytest.mark.parametrize('entry',['evolving_profile_controller_mcp.py','hindsight_controller_mcp.py','guidance_entry.py'])
+@pytest.mark.parametrize('entry',['evolving_profile_controller_mcp.py','guidance_entry.py'])
 def test_guidance_defaults_are_package_relative_and_home_scoped(entry,tmp_path):
     script='''
 import importlib.util,json,sys
@@ -25,19 +25,6 @@ print(json.dumps({'source':str(Path(src).resolve()),'config':str(Path(cfg).resol
     actual=json.loads(result.stdout.splitlines()[-1])
     assert Path(actual['source'])==ROOT/'guidance'
     assert Path(actual['config']).is_relative_to(tmp_path)
-
-
-def test_retrieval_quality_bridge_loads_the_bundled_implementation():
-    script='''
-import json,sys
-from pathlib import Path
-root=Path(sys.argv[1]);sys.path.insert(0,str(root/'host-adapter'))
-from lib.retrieval_quality import build_retrieval_contract
-print(json.dumps({'implementation':build_retrieval_contract.__code__.co_filename}))
-'''
-    result=subprocess.run([sys.executable,'-c',script,str(ROOT)],text=True,capture_output=True,timeout=20)
-    assert result.returncode==0,result.stderr
-    assert Path(json.loads(result.stdout)['implementation'])==ROOT/'guidance/retrieval_quality.py'
 
 
 def test_hook_entry_honors_the_same_explicit_guidance_overrides(tmp_path):

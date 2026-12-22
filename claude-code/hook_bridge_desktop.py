@@ -565,7 +565,9 @@ def main():
                 log(w.get('event') or 'desktop_user_message_dropped', host=AGENT, session=session_id[:12], **{k: v for k, v in w.items() if k != 'event'})
         except Exception as exc:
             extra = {'rollout': f'bridge_error:{type(exc).__name__}'}
-    if event in ('session', 'recall', 'retain'):  # write deferred updates whose rollout has been quiet long enough
+    # Deferred updates whose rollout has been quiet long enough. Not at 'recall': the user is waiting for the
+    # answer there (0.5-0.8 s, 12-22), and the same turn's Stop writes them.
+    if event in ('session', 'retain'):
         try:
             sys.path.insert(0, str(BASE))
             import desktop_rollout

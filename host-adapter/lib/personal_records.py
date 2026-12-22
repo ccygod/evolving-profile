@@ -11,10 +11,12 @@ import hashlib
 import json
 import os
 import re
-import tempfile
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
+
+from . import state_json
+from .platform_lock import file_lock
 
 PHONE_RE = re.compile(r"(?<!\d)(?:\+?86[- ]?)?1[3-9]\d{9}(?!\d)")
 LANDLINE_RE = re.compile(r"(?<!\d)0\d{2,3}[- ]?\d{7,8}(?!\d)")
@@ -62,23 +64,18 @@ def _hash(value: str) -> str:
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
 
 
-def _load(path: Path) -> dict:
-    try:
-        value = json.loads(path.read_text(encoding="utf-8"))
-        if isinstance(value, dict) and isinstance(value.get("records"), list):
-            return value
-    except (OSError, ValueError, TypeError):
-        pass
+def _empty() -> dict:
     return {"schema": "ep.personal-record-index.v1", "records": [], "updated_at": None}
 
 
-def _write(path: Path, value: dict) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_suffix(".tmp")
-    temporary.write_text(json.dumps(value, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    temporary.chmod(0o600)
-    os.replace(temporary, path)
-    path.chmod(0o600)
+def _load(path: Path, *, for_update: bool = False) -> dict:
+    """for_update: a file that exists but cannot be read raises instead of looking empty, so it is never overwritten."""
+    value = (state_json.read_for_update if for_update else state_json.read)(path, _empty())
+    if isinstance(value, dict) and isinstance(value.get("records"), list):
+        return value
+    if for_update:
+        raise state_json.StateUnreadable(f"state_unreadable:{path.name} has an unexpected shape")
+    return _empty()
 
 
 def _extract(text: str) -> list[dict]:
@@ -126,9 +123,7 @@ def _extract_groups(text: str) -> list[list[dict]]:
 
 def record_messages(messages: list[dict], *, session_id: str = "", turn_id: str = "", host_id: str = "", transcript_path: str = "", root=None) -> dict:
     path = _path(root)
-    data = _load(path)
-    records = data["records"]
-    created = 0
+    found = []
     for message in messages or []:
         if not isinstance(message, dict) or message.get("role") != "user":
             continue
@@ -163,18 +158,23 @@ def record_messages(messages: list[dict], *, session_id: str = "", turn_id: str 
         for field in fields:
             record_type = "credential_reference" if field["field"] == "credential" else "identity_record" if field["field"] in {"national_id", "vehicle_plate"} else "contact_record" if field["field"] in {"phone", "landline", "email"} else "person_record"
             record_id = _hash(f"{record_type}\0{field['field']}\0{field['value']}\0{text_hash}")
-            if any(row.get("record_id") == record_id for row in records):
-                continue
             group = field_group.get((field["field"], field["value"]))
             row_related = group if group else [] if groups else related_fields
             row_confidence = "explicit_block" if group else relation_confidence
-            records.append({"record_id": record_id, "record_type": record_type, "field": field["field"], "value": field["value"], "source_text_sha256": text_hash, "source": source, "observed_at": _now(), "verification_state": "candidate" if field["field"] == "person_name" else "observed", "status": "current", "relation_confidence": row_confidence, "related_fields": row_related, "schema": "evolving-profile.personal-record.v1"})
-            created += 1
-    data["records"] = records[-20000:]
-    data["updated_at"] = _now()
-    if created:
-        _write(path, data)
-    return {"created": created, "total_records": len(data["records"]), "path": str(path), "source": "user_supplied_transcript"}
+            found.append({"record_id": record_id, "record_type": record_type, "field": field["field"], "value": field["value"], "source_text_sha256": text_hash, "source": source, "observed_at": _now(), "verification_state": "candidate" if field["field"] == "person_name" else "observed", "status": "current", "relation_confidence": row_confidence, "related_fields": row_related, "schema": "evolving-profile.personal-record.v1"})
+    if not found:
+        return {"created": 0, "total_records": len(_load(path)["records"]), "path": str(path), "source": "user_supplied_transcript"}
+    # Every host's prompt hook and Stop hook writes this file: without the lock the later writer drops the other's rows.
+    with file_lock(path.with_name(path.name + ".lock")):
+        data = _load(path, for_update=True)
+        records = data["records"]
+        known = {row.get("record_id") for row in records}
+        new = list({row["record_id"]: row for row in reversed(found) if row["record_id"] not in known}.values())[::-1]
+        if new:
+            data["records"] = (records + new)[-20000:]
+            data["updated_at"] = _now()
+            state_json.write(path, data)
+    return {"created": len(new), "total_records": len(data["records"]), "path": str(path), "source": "user_supplied_transcript"}
 
 
 def search(query: str, *, limit: int = 20, root=None) -> dict:

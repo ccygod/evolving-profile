@@ -452,14 +452,33 @@ def _annotate_page(state,memories,page_size):
     return memories,page_meta
 
 
+def _lean_signals(signals):
+    """只留会改变智能体判断的信号：充分性整份保留；跨层只留说法冲突的条目，其余记条数；
+    嵌入模型一致、查询改写成功是运行遥测，不进回包（完整值仍在状态文件的 facet_receipts 里）。"""
+    out={k:v for k,v in signals.items() if k not in ('embedding_model','query_rewrite','cross_layer')}
+    model=signals.get('embedding_model')
+    if isinstance(model,dict) and (model.get('status')!='match' or model.get('skipped_arms')):
+        out['embedding_model']=model
+    rewrite=signals.get('query_rewrite')
+    if isinstance(rewrite,dict) and rewrite.get('status') and rewrite['status']!='ok':
+        out['query_rewrite']={k:rewrite[k] for k in ('status','skipped_reason') if rewrite.get(k)}
+    layers=signals.get('cross_layer')
+    if isinstance(layers,dict) and layers:
+        conflicts={mid:{'label':'conflict','detail':row.get('detail')} for mid,row in layers.items()
+                   if isinstance(row,dict) and row.get('label')=='conflict'}
+        out['cross_layer']={'checked':len(layers),'conflicts':conflicts}
+    return out
+
+
 def recall_signals(receipts):
     """API 召回回包里的 signals（召回充分性 sufficiency、跨层校验 cross_layer）。单个查询原样给；多分面按分面列出。
-    只标注，不删不改序；上游没给（两个 API 开关默认关）时返回 None，结果里不出现 signals 键。"""
-    rows=[(r.get('query'),r['signals']) for r in receipts or [] if isinstance(r,dict) and isinstance(r.get('signals'),dict) and r['signals']]
+    只标注，不删不改序；上游没给时返回 None，结果里不出现 signals 键。"""
+    rows=[(r.get('query'),_lean_signals(r['signals'])) for r in receipts or [] if isinstance(r,dict) and isinstance(r.get('signals'),dict) and r['signals']]
+    rows=[(q,sig) for q,sig in rows if sig]
     if not rows:
         return None
     if len(receipts)==1:
-        return {**rows[0][1],'note':'检索侧标注：sufficiency 是"候选里有没有所问那类信息"的确定性判断，cross_layer 是同一对象在不同层的说法是否一致；都不是事实核实'}
+        return {**rows[0][1],'note':'检索侧标注：sufficiency 是"候选里有没有所问那类信息"的确定性判断，cross_layer.conflicts 列出不同层说法不一致的候选；都不是事实核实'}
     return {'by_facet':[{'query':q,**sig} for q,sig in rows],
             'note':'检索侧标注，按分面给出；不是事实核实'}
 

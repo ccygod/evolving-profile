@@ -4,7 +4,7 @@
 而每次 MCP 工具调用都会在回复之前写一条轨迹。实际出现过状态目录里留下写到一半的临时文件：
 宿主在工具调用途中结束会话、取消调用或回收子进程时，写入进程被杀，整文件重写停在半截。
 
-做法（开关 EVOLVING_PROFILE_PROCESS_JOURNAL，默认关）：
+做法（开关 EVOLVING_PROFILE_PROCESS_JOURNAL，默认开）：
 - `records.json` 仍是权威基线。开关打开后，新增一条记录只往 `records.journal.jsonl` 追加一行并 fsync，
   不读也不重写基线。每行形如 {"v":1,"at":...,"records":[...],"profiles":{键:整条画像}}，一行一次提交。
 - 读取（ProcessMemoryStore._read）= 基线 + 日志里"基线中还没有的记录"。日志先读、基线后读：

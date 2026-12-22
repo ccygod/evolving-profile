@@ -22,8 +22,9 @@ except ModuleNotFoundError:  # pragma: no cover - Python 3.10 fallback
 HOME = Path.home()
 HOOKS_PATH = HOME / ".codex" / "hooks.json"
 CODEX_CONFIG_PATH = HOME / ".codex" / "config.toml"
-HINDSIGHT_PROFILE_ENV_PATH = HOME / ".evolving-profile" / "profiles" / "agentmemory.env"
-HINDSIGHT_BACKUP_SCRIPT_PATH = HOME / ".evolving-profile" / "bin" / "hindsight-backup.zsh"
+API_PROFILE_ENV_PATH = HOME / ".evolving-profile" / "profiles" / "evolving-profile-api.env"
+BACKUP_SCRIPT_PATH = HOME / ".evolving-profile" / "bin" / "evolving-profile-backup.zsh"
+BACKUP_SETTINGS_PATH = HOME / ".evolving-profile" / "config" / "backup-settings.json"
 
 LIB_ROOT = Path(__file__).resolve().parent
 if str(LIB_ROOT) not in sys.path:
@@ -704,7 +705,7 @@ def _load_coding_plan_runtime() -> dict:
     }
 
 
-def _load_hindsight_runtime_limits() -> dict:
+def _load_model_task_limits() -> dict:
     wanted = {
         "EVOLVING_PROFILE_API_LLM_MAX_CONCURRENT": "global",
         "EVOLVING_PROFILE_API_RETAIN_LLM_MAX_CONCURRENT": "retain",
@@ -714,7 +715,7 @@ def _load_hindsight_runtime_limits() -> dict:
     }
     values = {}
     try:
-        lines = HINDSIGHT_PROFILE_ENV_PATH.read_text(encoding="utf-8").splitlines()
+        lines = API_PROFILE_ENV_PATH.read_text(encoding="utf-8").splitlines()
     except OSError:
         return values
     for line in lines:
@@ -726,26 +727,24 @@ def _load_hindsight_runtime_limits() -> dict:
     return values
 
 
-def coding_plan_authority_result() -> dict:
+def coding_plan_authority_result() -> dict | None:
+    """Live concurrency facts, or None when neither source can be read."""
     status = _load_coding_plan_runtime()
-    limits = _load_hindsight_runtime_limits()
-    maximum = status.get("max_concurrency")
-    rendered_maximum = maximum if maximum is not None else "unavailable"
-    text = (
-        "Coding Plan 实时权威状态（从本机 127.0.0.1:3211 代理读取）："
-        f"maxConcurrency={rendered_maximum}，"
-        f"active={status.get('active', 'unavailable')}，"
-        f"queued={status.get('queued', 'unavailable')}，"
-        f"rateLimits={status.get('rate_limits', 'unavailable')}。"
-        f"Hindsight 模型任务实时限制：retain {limits.get('retain', 'unavailable')}，"
-        f"reflect {limits.get('reflect', 'unavailable')}，"
-        f"consolidation {limits.get('consolidation', 'unavailable')}，"
-        f"consolidation 内部 parallelism {limits.get('consolidation_parallelism', 'unavailable')}。"
-        "当前并发问题以此实时状态和较新的实测结论为准；过期并发结论"
-        "只能作为历史时间线，不得覆盖当前配置。"
-    )
+    limits = _load_model_task_limits()
+    parts = []
+    if status.get("max_concurrency") is not None:
+        parts.append(
+            "Coding Plan 代理（127.0.0.1:3211）："
+            f"maxConcurrency={status['max_concurrency']}，active={status['active']}，"
+            f"queued={status['queued']}，rateLimits={status['rate_limits']}。"
+        )
+    if limits:
+        parts.append("EP 模型任务并发上限（evolving-profile-api.env）："
+                     + "，".join(f"{name} {value}" for name, value in limits.items()) + "。")
+    if not parts:
+        return None
     return {
-        "text": text,
+        "text": "".join(parts) + "当前并发问题以此为准；历史并发结论只能作为时间线。",
         "type": "world",
         "mentioned_at": datetime.now(timezone.utc).isoformat(),
         "metadata": {
@@ -756,26 +755,23 @@ def coding_plan_authority_result() -> dict:
     }
 
 
-def backup_authority_result() -> dict:
-    """Read non-secret backup policy from the executable backup script."""
+def backup_authority_result() -> dict | None:
+    """Non-secret backup policy from the files that enforce it, or None when they cannot be read."""
     try:
-        script = HINDSIGHT_BACKUP_SCRIPT_PATH.read_text(encoding="utf-8")
-    except OSError:
-        script = ""
-
-    def extract(pattern: str, default: str) -> str:
-        match = re.search(pattern, script, re.I | re.M)
-        return match.group(1) if match else default
-
-    keep = extract(r"^CLOUD_KEEP_SETS=(\d+)", "unavailable")
-    service = extract(r'^KEYCHAIN_SERVICE="([^"]+)"', "unavailable")
-    iterations = extract(r"-iter\s+(\d+)", "unavailable")
-    text = (
-        "Hindsight 当前备份策略（从可执行脚本 ~/.evolving-profile/bin/hindsight-backup.zsh 读取）："
-        "云端全量与配置归档使用 AES-256-CBC，密钥派生使用 PBKDF2-HMAC-SHA256，"
-        f"迭代 {iterations} 次；恢复密钥由 macOS 钥匙串 Keychain 服务 {service} 保存；"
-        f"WPS 云端只保留最近 {keep} 套完整备份。此记录不包含密钥正文。"
-    )
+        script = BACKUP_SCRIPT_PATH.read_text(encoding="utf-8")
+        settings = json.loads(BACKUP_SETTINGS_PATH.read_text(encoding="utf-8"))
+        local, cloud = settings["local"], settings["cloud"]
+        service = re.search(r'^KEYCHAIN_SERVICE="([^"]+)"', script, re.M).group(1)
+        iterations = re.search(r"-iter\s+(\d+)", script).group(1)
+        text = (
+            "EP 当前备份策略（读自 ~/.evolving-profile/bin/evolving-profile-backup.zsh 与 config/backup-settings.json）："
+            f"本地保留 {local['retention_days']} 天、最多 {local['max_sets']} 套；"
+            f"云端镜像{'开启' if cloud.get('enabled') else '关闭'}，保留 {cloud['retention_sets']} 套。"
+            f"加密为 AES-256-CBC，密钥派生 PBKDF2-HMAC-SHA256 迭代 {iterations} 次，"
+            f"密钥在 macOS 钥匙串服务 {service}。此记录不包含密钥正文。"
+        )
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None
     return {
         "text": text,
         "type": "world",
@@ -1065,11 +1061,11 @@ def apply_recall_governance(
 
     prefix = []
     if coding_plan_query:
-        prefix.append(coding_plan_authority_result())
+        prefix.extend(filter(None, [coding_plan_authority_result()]))
     if runtime_query:
         prefix.append(runtime_authority_result(config))
     if backup_query:
-        prefix.append(backup_authority_result())
+        prefix.extend(filter(None, [backup_authority_result()]))
     if wps_sync_query:
         prefix.append(wps_sync_authority_result())
     if is_memory_pipeline_explanation_query(query):

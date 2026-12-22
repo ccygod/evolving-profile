@@ -206,21 +206,26 @@ class RetentionQueue:
 
         A transcript converter that starts filtering one more kind of host text shortens the message
         list. The stored count then points past the end, and ``capture`` refused every new turn until the
-        list had grown past the old count. The marks of the last captured messages locate the true place."""
+        list had grown past the old count. A count that still fits is no proof either: it can land inside the
+        new turn. The marks of the last captured messages locate the true place."""
         with self._locked():
             state = self._read()
             count = self._session_count(state, bank_id, session_id)
             marks = (state.get("anchors") or {}).get(f"{bank_id}::{session_id}") or []
-            if not count or (count <= len(messages) and (not marks or self._message_mark(messages[count - 1]) == marks[-1])):
+            if not count or (marks and count <= len(messages) and self._message_mark(messages[count - 1]) == marks[-1]):
                 return count
             found = 0
             if marks:
                 place = {self._message_mark(m): i + 1 for i, m in enumerate(messages)}
                 found = next((place[mark] for mark in reversed(marks) if mark in place), 0)
             if not found:
-                if count <= len(messages):
+                # Nothing proves where the old count points now. Every capture ran to the end of a turn, so a
+                # count inside the latest turn is a leftover of the longer, older numbering: going on from it
+                # would skip the person's request that opens the turn. One turn sent twice beats one lost.
+                latest = min(len(messages), max(0, int(latest_turn_start)))
+                if count <= len(messages) and (not latest or count <= latest):
                     return count
-                found = min(len(messages), max(0, int(latest_turn_start)))
+                found = latest
             for key in self._session_keys(state, bank_id, session_id):
                 state["sessions"][key] = found
             self._write(state)

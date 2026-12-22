@@ -193,7 +193,8 @@ def check_config_drift(repo: Path, state_root: Path) -> list[dict]:
         if mate.is_file() and _canon(path) != _canon(mate):
             out.append(finding(f"config-drift:{path.name}", "info",
                                f"config/{path.name} differs from the installed runtime/config copy (content, not formatting)",
-                               fix=f"install: cp '{path}' '{mate}'  (rollback: keep the old file as {mate.name}.bak)"))
+                               fix="compare the two first: the installed copy may hold deliberate local values "
+                                   "(scripts/deploy-runtime.py merges repository changes and keeps them)"))
     return out
 
 

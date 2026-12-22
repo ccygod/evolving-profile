@@ -56,3 +56,13 @@ def test_active_source_expires_after_ttl(tmp_path):
     expired_summary = ProjectStateStore._summary(row, current_session_id="sess-1", now_dt=future)
     assert expired_summary["active_source"] is None
     assert expired_summary["authority_mode"] == "shared_memory_fallback"
+
+
+def test_correction_never_blocks_memories_and_old_blocklist_is_dropped(tmp_path):
+    path = tmp_path / "project-current-state.json"
+    path.write_text('{"schema": 1, "projects": {"p": {"project_key": "p", "rejected_memory_ids": ["m1", "m2"]}}}', encoding="utf-8")
+    store = ProjectStateStore(path)
+    assert "rejected_memory_ids" not in store.state["projects"]["p"]
+    store.record_correction({"project_key": "p", "corrected_ids": ["m3"]})
+    row = store.state["projects"]["p"]
+    assert row["authority_mode"] == "current_user_correction" and "m3" not in str(row)

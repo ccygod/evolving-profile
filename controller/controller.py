@@ -14,6 +14,7 @@ import hashlib
 import json
 import os
 import re
+import sqlite3
 import sys
 import tempfile
 import threading
@@ -106,7 +107,6 @@ DEFAULT_EFFECTIVENESS_RECEIPT_INDEX = STATE_ROOT / "control-plane/memory-effecti
 # construction.
 DEFAULT_TRACE_INDEX = STATE_ROOT / "control-plane/recall-trace-index.json"
 DEFAULT_STATUS = STATE_ROOT / "control-plane/query-controller-status.json"
-DEFAULT_CONTINUATION_CACHE = STATE_ROOT / "control-plane/recall-continuation-cache.json"
 # Read-only freshness receipt produced after the mental-model scheduler verifies
 # a stable official generation.  It is not a duplicate memory store.
 DEFAULT_MENTAL_MODEL_CACHE = STATE_ROOT / "control-plane/mental-model-cache.json"
@@ -145,11 +145,6 @@ DEFAULT_ENTITY_ALIAS_REGISTRY = STATE_ROOT / "entity-resolution-v2.json"
 # embedding index. It records the live project/source context that Hindsight must
 # honor before it considers older semantic memories.
 DEFAULT_PROJECT_STATE = STATE_ROOT / "control-plane/project-current-state.json"
-DEFAULT_BACKUP_ROOT = HOME / "hindsight-backups"
-DEFAULT_CLOUD_BACKUP_DIR = DEFAULT_BACKUP_ROOT / "wps-cloud-hindsight-backups"
-DEFAULT_BACKUP_LOG = STATE_ROOT / "backup.log"
-DEFAULT_BACKUP_ERROR_LOG = STATE_ROOT / "backup-error.log"
-DEFAULT_RESTORE_DRILL_REPORT = STATE_ROOT / "system-restore-drill-report.json"
 RECALL_PATH = re.compile(r"^/v1/default/banks/([^/]+)/memories/recall$")
 UPSTREAM_QUERY_TOKEN_LIMIT = 500
 SAFE_QUERY_TOKEN_LIMIT = 480
@@ -3978,30 +3973,6 @@ def evaluate_coverage(results: list[dict[str, Any]], plan: dict[str, Any]) -> di
     }
 
 
-def _file_info(path: Path) -> dict[str, Any]:
-    stat = path.stat()
-    return {
-        "name": path.name,
-        "path": str(path),
-        "bytes": stat.st_size,
-        "modified_at": datetime.fromtimestamp(stat.st_mtime, timezone.utc).isoformat(),
-    }
-
-
-def _backup_timestamp(value: str) -> datetime | None:
-    match = re.search(r"(20\d{6}-\d{6})", value)
-    if not match:
-        return None
-    try:
-        # Backup filenames are emitted by the local scheduled script in local
-        # wall-clock time.  Treating them as UTC made a 03:10 backup appear to
-        # have completed at 11:10 in China and could even yield a negative age.
-        return datetime.strptime(match.group(1), "%Y%m%d-%H%M%S").astimezone()
-    except ValueError:
-        return None
-
-
-
 def _parse_audit_time(value: Any) -> datetime | None:
     try:
         parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
@@ -4078,137 +4049,6 @@ def token_savings_payload(query: dict[str, list[str]]) -> dict[str, Any]:
         "saved_tokens": sum(row["saved"] for row in rows), "full_coverage_tokens": len(rows) * baseline,
         "by_profile": [{"profile": name, **value} for name, value in sorted(groups.items(), key=lambda kv: (-kv[1]["saved_tokens"], kv[0]))],
         "recent_examples": rows[:12], "generated_at": now.isoformat(),
-    }
-
-
-def backup_status_payload() -> dict[str, Any]:
-    """Build a cheap, non-secret backup receipt for the local control plane."""
-    daily = DEFAULT_BACKUP_ROOT / "daily"
-    local_sets: dict[str, dict[str, Any]] = {}
-    for path in daily.glob("*") if daily.exists() else []:
-        stamp = re.search(r"(20\d{6}-\d{6})", path.name)
-        if not path.is_file() or not stamp:
-            continue
-        local_sets.setdefault(stamp.group(1), {"timestamp": stamp.group(1), "files": []})["files"].append(_file_info(path))
-    local_rows = sorted(local_sets.values(), key=lambda row: row["timestamp"], reverse=True)[:10]
-    for row in local_rows:
-        names = [item["name"] for item in row["files"]]
-        row["complete_set"] = (
-            any(name.startswith("hindsight-full-") and name.endswith(".zip") for name in names)
-            and any(name.startswith("hindsight-config-") and name.endswith(".tar.gz") for name in names)
-            and any(name.startswith("SHA256SUMS-") for name in names)
-        )
-        row["total_bytes"] = sum(int(item["bytes"]) for item in row["files"])
-
-    cloud_rows = []
-    for folder in sorted(DEFAULT_CLOUD_BACKUP_DIR.glob("hindsight-backup-*"), reverse=True)[:10] if DEFAULT_CLOUD_BACKUP_DIR.exists() else []:
-        if not folder.is_dir():
-            continue
-        files = [_file_info(path) for path in sorted(folder.iterdir()) if path.is_file()]
-        names = [item["name"] for item in files]
-        cloud_rows.append({
-            "timestamp": folder.name.removeprefix("hindsight-backup-"),
-            "path": str(folder),
-            "files": files,
-            "total_bytes": sum(int(item["bytes"]) for item in files),
-            "complete_set": (
-                sum(name.endswith(".enc") for name in names) >= 2
-                and any(name.startswith("SHA256SUMS-") for name in names)
-            ),
-        })
-
-    latest_local = next((row for row in local_rows if row["complete_set"]), None)
-    latest_cloud = next((row for row in cloud_rows if row["complete_set"]), None)
-    latest_time = _backup_timestamp((latest_local or {}).get("timestamp", ""))
-    age_hours = None
-    if latest_time:
-        age_hours = round((datetime.now().astimezone() - latest_time).total_seconds() / 3600, 2)
-    error_tail = ""
-    try:
-        error_tail = "\n".join(DEFAULT_BACKUP_ERROR_LOG.read_text(encoding="utf-8", errors="replace").splitlines()[-40:])
-    except OSError:
-        pass
-    latest_epoch = latest_time.timestamp() if latest_time else 0
-    # The backup script intentionally redirects stderr into backup-error.log;
-    # tar's harmless “Removing leading /” and package download progress also
-    # land there.  Do not call those failures.  Require an actual failure token
-    # in the recent tail and independently confirm that the matching run ended
-    # with the script's completed receipt.
-    meaningful_error_lines = [
-        line for line in error_tail.splitlines()
-        if re.search(r"(?:^|\b)(?:error|failed|fatal|traceback|no space left|permission denied|checksum mismatch)(?:\b|:)", line, re.I)
-        and not re.search(r"no errors detected", line, re.I)
-    ]
-    recent_error = bool(
-        meaningful_error_lines
-        and DEFAULT_BACKUP_ERROR_LOG.exists()
-        and DEFAULT_BACKUP_ERROR_LOG.stat().st_mtime > latest_epoch
-    )
-    backup_log_tail = ""
-    try:
-        backup_log_tail = "\n".join(DEFAULT_BACKUP_LOG.read_text(encoding="utf-8", errors="replace").splitlines()[-120:])
-    except OSError:
-        pass
-    latest_stamp = (latest_local or {}).get("timestamp", "")
-    log_completed = bool(
-        latest_stamp
-        and f"hindsight-full-{latest_stamp}.zip" in backup_log_tail
-        and '"status": "completed"' in backup_log_tail
-    )
-    restore_drill_matches = False
-    try:
-        drill = json.loads(DEFAULT_RESTORE_DRILL_REPORT.read_text(encoding="utf-8"))
-        restore_drill_matches = bool(
-            drill.get("status") == "passed"
-            and latest_stamp
-            and f"hindsight-full-{latest_stamp}.zip" in str(drill.get("database_backup") or "")
-            and f"hindsight-config-{latest_stamp}.tar.gz" in str(drill.get("configuration_backup") or "")
-            and (drill.get("database_restore") or {}).get("status") == "passed"
-            and not drill.get("production_routing_changed")
-        )
-    except (OSError, ValueError, TypeError):
-        pass
-    healthy = bool(
-        latest_local and latest_cloud and age_hours is not None and age_hours <= 48
-        and (log_completed or restore_drill_matches) and not recent_error
-    )
-    now = datetime.now().astimezone()
-    next_run = now.replace(hour=3, minute=10, second=0, microsecond=0)
-    if next_run <= now:
-        from datetime import timedelta
-        next_run += timedelta(days=1)
-    return {
-        "schema": 1,
-        "generated_at": utc_now(),
-        "overall_status": "healthy" if healthy else "attention",
-        "status_explanation": (
-            "本地完整集和 WPS 同步目录加密完整集均存在，最近一次不超过 48 小时。"
-            if healthy else "最近备份、完整集或错误日志至少有一项需要查看。"
-        ),
-        "schedule": {"local_time": "每天 03:10", "next_run_at": next_run.isoformat()},
-        "retention": {
-            "local": "最近7个日备份 + 第2/3/4周锚点 + 上月锚点",
-            "wps_cloud": "最近2个加密完整备份集",
-        },
-        "encryption": "WPS 副本：AES-256-CBC + PBKDF2-SHA256(iter=600000)；密钥不在本接口展示",
-        "local": {"directory": str(daily), "latest": latest_local, "recent_sets": local_rows, "age_hours": age_hours},
-        "wps_cloud": {
-            "directory": str(DEFAULT_CLOUD_BACKUP_DIR),
-            "local_sync_directory_readable": DEFAULT_CLOUD_BACKUP_DIR.is_dir(),
-            "local_sync_directory_writable": os.access(DEFAULT_CLOUD_BACKUP_DIR, os.W_OK),
-            "remote_receipt_scope": "这里只验证 WPS 同步目录中的本地副本；云端最终同步状态以 WPS 客户端为准",
-            "latest": latest_cloud,
-            "recent_sets": cloud_rows,
-        },
-        "verification": {
-            "matching_run_completed": log_completed,
-            "matching_restore_drill_passed": restore_drill_matches,
-            "local_complete_set": bool(latest_local),
-            "wps_directory_complete_set": bool(latest_cloud),
-            "recent_failure_signal": recent_error,
-        },
-        "latest_error_after_backup": recent_error,
-        "error_tail": "\n".join(meaningful_error_lines[-8:]) if recent_error else "",
     }
 
 
@@ -6849,6 +6689,10 @@ class ProjectStateStore:
         self.state = state if isinstance(state, dict) else {}
         self.state.setdefault("schema", 1)
         self.state.setdefault("projects", {})
+        # 旧版把"上一轮注入的全部记忆"记成被纠正并在该项目里永久屏蔽；名单里没有逐条证据，不再沿用。
+        for row in self.state["projects"].values():
+            if isinstance(row, dict):
+                row.pop("rejected_memory_ids", None)
 
     ACTIVE_SOURCE_TTL_SECONDS = 1800
 
@@ -6942,7 +6786,7 @@ class ProjectStateStore:
                 oldest = sorted(projects, key=lambda item: str((projects[item] or {}).get("last_seen_at") or ""))[:-120]
                 for item in oldest:
                     projects.pop(item, None)
-            atomic_json(self.path, self.state)
+            self._save()
             return self._summary(row, current_session_id=current_session_id, now_dt=now_dt)
 
     def record_correction(self, event: dict[str, Any]) -> None:
@@ -6953,21 +6797,16 @@ class ProjectStateStore:
             row = dict((self.state.setdefault("projects", {})).get(key) or {})
             if not row:
                 return
-            rejected = list(row.get("rejected_memory_ids") or [])
-            for value in event.get("corrected_ids") or []:
-                if value and value not in rejected:
-                    rejected.append(str(value)[:160])
-            row["rejected_memory_ids"] = rejected[-100:]
             row["last_correction_feedback_at"] = utc_now()
             row["authority_mode"] = "current_user_correction"
             self.state["projects"][key] = row
-            atomic_json(self.path, self.state)
+            self._save()
 
-    def rejected_ids(self, context: dict[str, Any]) -> set[str]:
-        key = str(context.get("project_key") or "")
-        with self.lock:
-            row = (self.state.get("projects") or {}).get(key) or {}
-            return {str(value) for value in (row.get("rejected_memory_ids") or []) if value}
+    def _save(self) -> None:
+        try:
+            atomic_json(self.path, self.state)
+        except OSError:  # disk full: this process keeps the state in memory and writes it on the next change
+            pass
 
     def summary(self, context: dict[str, Any]) -> dict[str, Any]:
         key = str(context.get("project_key") or "")
@@ -6999,7 +6838,6 @@ class ProjectStateStore:
             "active_source": source or None,
             "source_count": len(row.get("sources") or []),
             "correction_count": len(row.get("corrections") or []),
-            "rejected_memory_count": len(row.get("rejected_memory_ids") or []),
             "last_prompt_preview": row.get("last_prompt_preview") or "",
         }
 
@@ -7036,7 +6874,12 @@ class ControllerState:
                 else:
                     self.values[key] = value
             self.values["updated_at"] = utc_now()
-            atomic_json(self.status_path, self.values)
+            try:
+                atomic_json(self.status_path, self.values)
+            except OSError as error:  # disk full: the counters stay in memory and /health still answers
+                self.values["status_write_error"] = f"{utc_now()} {error!r}"
+            else:
+                self.values.pop("status_write_error", None)
 
     def snapshot(self) -> dict[str, Any]:
         with self.lock:
@@ -7099,26 +6942,10 @@ class MemoryQueryController:
         # trace. This is intentionally short-lived and never persisted as memory.
         self.foreground_reuse_lock = threading.Lock()
         self.foreground_reuse_cache: dict[str, dict[str, Any]] = {}
-        self.continuation_lock = threading.Lock()
-        self.continuation_persist_lock = threading.Lock()
-        self.continuation_cache_path = Path(
-            str(self.config.get("continuationCachePath") or DEFAULT_CONTINUATION_CACHE)
-        ).expanduser()
-        self.continuation_cache = (
-            load_json(self.continuation_cache_path)
-            if self.continuation_cache_path.exists() and self.continuation_cache_path.stat().st_size <= int(self.config.get("continuationCacheMaxBytes",16*1024*1024))
-            else {"schema": 1, "items": {}}
-        )
-        if not isinstance(self.continuation_cache, dict):
-            self.continuation_cache = {"schema": 1, "items": {}}
-        self.continuation_cache.setdefault("schema", 1)
-        self.continuation_cache.setdefault("items", {})
-        self.continuation_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="hindsight-continuation")
         self.status.update(
             status="healthy",
             functional_status="healthy",
             relevance_policy=RELEVANCE_POLICY,
-            continuation_cache_identity="controller_version+relevance_policy+bank+query+types+budget+profile+session",
             upstream_url=self.upstream_url,
             contract_schema=self.contract.get("schema"),
             contract_sha256=hashlib.sha256(contract_path.read_bytes()).hexdigest(),
@@ -7132,7 +6959,18 @@ class MemoryQueryController:
         )
 
     def _append_audit_event(self, event: dict[str, Any]) -> None:
-        """Append the immutable audit, then refresh its bounded status view."""
+        """Append the immutable audit, then refresh its bounded status view.
+
+        Bookkeeping never costs the caller the recall it describes: a full disk or a damaged status view is
+        reported in the controller status instead of turning a finished recall into an error."""
+        try:
+            self._write_audit_event(event)
+        except (OSError, sqlite3.Error) as error:
+            status = getattr(self, "status", None)
+            if status is not None:
+                status.update(inc_audit_write_errors=1, last_audit_error=repr(error), last_audit_error_at=utc_now())
+
+    def _write_audit_event(self, event: dict[str, Any]) -> None:
         append_jsonl(self.audit_path, compact_audit_event(event))
         if str(event.get("event") or "") in {"recall", "recall_failed"}:
             # A few narrow unit tests construct a bare controller via
@@ -7279,6 +7117,17 @@ class MemoryQueryController:
                 return json.loads(body.decode("utf-8"))
             finally:
                 self.status.update(inc_active_reads=-1)
+
+    def _direct_evidence_lookups(
+        self, banks: list[str], anchor: str, headers: dict[str, str], deadline_at: float,
+    ) -> list[tuple[str, list[dict[str, Any]], dict[str, Any]]]:
+        """``(bank, matches, receipt)`` of the literal lookup in every bank.
+
+        One bank at a time: the facets need the other read slots, and only the main bank takes long."""
+        return [
+            (bank, *self.anchored_evidence_lookup(bank, anchor, headers, max(0.25, deadline_at - time.monotonic())))
+            for bank in banks
+        ]
 
     def anchored_evidence_lookup(
         self,
@@ -7848,99 +7697,6 @@ class MemoryQueryController:
             newest = sorted(self.foreground_reuse_cache.items(), key=lambda row: str(row[1].get("completed_at") or ""), reverse=True)[:80]
             self.foreground_reuse_cache = dict(newest)
 
-    def _continuation_cache_get(self, key: str) -> dict[str, Any] | None:
-        ttl = max(60, int(self.config.get("continuationCacheTtlSeconds", 86400)))
-        with self.continuation_lock:
-            item = dict((self.continuation_cache.get("items") or {}).get(key) or {})
-        completed_at = str(item.get("completed_at") or "")
-        try:
-            age = (datetime.now(timezone.utc) - datetime.fromisoformat(completed_at.replace("Z", "+00:00"))).total_seconds()
-        except ValueError:
-            age = ttl + 1
-        if not item or age > ttl or not item.get("response"):
-            return None
-        cached_receipt = ((item.get("response") or {}).get("query_controller") or {})
-        if str(cached_receipt.get("version") or "") != VERSION:
-            return None
-        return item
-
-    def _continuation_cache_put(self, key: str, response: dict[str, Any], meta: dict[str, Any]) -> None:
-        # Keep exact selected evidence, but compact duplicate diagnostic
-        # ledgers. Full immutable traces remain in the audit, not this cache.
-        cached_response=dict(response)
-        if isinstance(response.get("query_controller"),dict):
-            cached_response["query_controller"]=status_trace_projection(response["query_controller"])
-            cached_response["trace"]={"query_controller":cached_response["query_controller"]}
-        entry={"completed_at":utc_now(),"response":cached_response,**meta}
-        # Conservative serialized-size accounting includes nested indentation.
-        encoded=json.dumps(entry,ensure_ascii=False,indent=2)
-        entry["_cache_bytes"]=len(encoded.encode())+6*encoded.count('\n')+256
-        max_bytes=max(1024,int(self.config.get("continuationCacheMaxBytes",16*1024*1024)))
-        with self.continuation_lock:
-            items = dict(self.continuation_cache.get("items") or {})
-            items[key] = entry
-            # Keep only a bounded local cache; this is an execution-result cache,
-            # not another memory store or vector index.
-            newest = sorted(items.items(), key=lambda row: str(row[1].get("completed_at") or ""), reverse=True)[:80]
-            bounded={};used=512
-            for cache_key,value in newest:
-                # Legacy oversized entries have no size receipt and are
-                # safely recomputable; never let them bypass the byte bound.
-                size=int(value.get("_cache_bytes") or max_bytes)
-                if used+size>max_bytes:continue
-                bounded[cache_key]=value;used+=size
-            self.continuation_cache={"schema":1,"items":bounded,"max_bytes":max_bytes}
-            if not hasattr(self,"continuation_persist_lock"):
-                self.continuation_persist_lock=threading.Lock()
-        # Serialise writers, not readers. Snapshot after taking this lock so
-        # a delayed older writer cannot replace a newer cache generation.
-        with self.continuation_persist_lock:
-            with self.continuation_lock:
-                snapshot=dict(self.continuation_cache)
-            atomic_json(self.continuation_cache_path, snapshot)
-
-    def _schedule_continuation(self, key: str, path: str, body: dict[str, Any], headers: dict[str, str], bank_id: str, parent: dict[str, Any]) -> None:
-        if not bool(self.config.get("backgroundContinuation", {}).get("enabled", True)):
-            return
-        if headers.get("X-Memory-Background-Continuation") == "1":
-            return
-        with self.inflight_lock:
-            if key in self.inflight_requests and self.inflight_requests[key].get("continuation_scheduled"):
-                return
-            if key in self.inflight_requests:
-                self.inflight_requests[key]["continuation_scheduled"] = True
-        payload = dict(body)
-        background_headers = dict(headers)
-        background_headers["X-Memory-Background-Continuation"] = "1"
-        background_headers["X-Memory-Recall-Profile"] = "deep"
-        parent_execution = str(parent.get("execution_id") or "")
-
-        def run() -> None:
-            started_at = utc_now()
-            try:
-                result = self._execute_recall_uncached(path, payload, background_headers, bank_id)
-                receipt = dict((result.get("query_controller") or {}))
-                self._continuation_cache_put(key, result, {
-                    "status": "completed" if receipt.get("execution_complete") else "partial",
-                    "parent_execution_id": parent_execution,
-                    "bank_id": urllib.parse.unquote(bank_id),
-                    "coverage_complete": bool(receipt.get("coverage_complete")),
-                    "started_at": started_at,
-                })
-                self._append_audit_event({
-                    "at": utc_now(), "event": "background_continuation", "outcome": "completed" if receipt.get("execution_complete") else "partial",
-                    "parent_execution_id": parent_execution, "cache_key": key, "bank_id": urllib.parse.unquote(bank_id),
-                    "coverage_complete": bool(receipt.get("coverage_complete")), "execution_complete": bool(receipt.get("execution_complete")),
-                    "result_count": int(receipt.get("result_count") or 0), "deadline_ms": int(receipt.get("deadline_ms") or 0),
-                })
-            except Exception as error:
-                self._append_audit_event({
-                    "at": utc_now(), "event": "background_continuation", "outcome": "failed",
-                    "parent_execution_id": parent_execution, "cache_key": key, "bank_id": urllib.parse.unquote(bank_id), "error": repr(error),
-                })
-
-        self.continuation_executor.submit(run)
-
     def _record_reused_invocation(
         self,
         result: dict[str, Any],
@@ -8061,21 +7817,14 @@ class MemoryQueryController:
                     "foreground_reused": True,
                     "reused_from_execution_id": origin,
                     "foreground_reuse_window_seconds": max(5, min(120, int(self.config.get("foregroundReuseWindowSeconds", 45)))),
-                    "continuation_cache_key": key,
                 })
                 result = self._record_reused_invocation(result, body, headers, bank_id, origin=origin, reuse_kind="foreground")
                 self.status.update(inc_foreground_reuses=1)
                 return result
-        cached = self._continuation_cache_get(key)
-        if cached:
-            result = json.loads(json.dumps(cached["response"], ensure_ascii=False))
-            receipt = result.setdefault("query_controller", {})
-            receipt.update({"cache_hit": True, "coalesced": False, "continuation_status": "ready", "continuation_cache_key": key})
-            return self._record_reused_invocation(result, body, headers, bank_id, origin=str(cached.get("parent_execution_id") or receipt.get("execution_id") or ""), reuse_kind="continuation_cache")
         with self.inflight_lock:
             slot = self.inflight_requests.get(key)
             if slot is None:
-                slot = {"event": threading.Event(), "result": None, "error": None, "continuation_scheduled": False}
+                slot = {"event": threading.Event(), "result": None, "error": None}
                 self.inflight_requests[key] = slot
                 owner = True
             else:
@@ -8091,6 +7840,9 @@ class MemoryQueryController:
                 # the actual user turn.
                 foreground_headers = dict(headers)
                 foreground_headers["X-Memory-Foreground-Completion"] = "1"
+                lane_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="v6-lanes")
+                lanes = lane_pool.submit(self._v6_database_rows, body)
+                lane_pool.shutdown(wait=False)
                 result = self._execute_recall_uncached(path, body, foreground_headers, bank_id)
                 receipt = dict(result.get("query_controller") or {})
                 needs_foreground_completion = bool(
@@ -8101,15 +7853,14 @@ class MemoryQueryController:
                     and not receipt.get("coverage_complete")
                     # A fast foreground packet is already deliverable.  Do
                     # not synchronously run the 180–300s official/graph lane
-                    # and make the real Hook appear hung; that lane is
-                    # scheduled below and can update the continuation cache.
+                    # and make the real Hook appear hung.
                     and not receipt.get("fast_recovered")
                 )
                 if needs_foreground_completion:
                     # The normal Hook contract is synchronous.  Complete the
                     # missing required facets while that contract is still
-                    # open, and only fall back to the old background cache if
-                    # this bounded deep attempt fails or remains incomplete.
+                    # open; if this bounded deep attempt fails or remains
+                    # incomplete, the focused result is the answer.
                     deep_headers = dict(headers)
                     deep_headers["X-Memory-Background-Continuation"] = "1"
                     deep_headers["X-Memory-Foreground-Continuation"] = "1"
@@ -8127,40 +7878,24 @@ class MemoryQueryController:
                                 "foreground_continuation": True,
                                 "foreground_parent_execution_id": parent_execution,
                                 "continuation_status": "foreground_complete",
-                                "continuation_cache_key": key,
                             })
                             deep_result["trace"] = {"query_controller": dict(deep_receipt)}
                             result = deep_result
-                        else:
-                            self._schedule_continuation(
-                                key, path, body, headers, bank_id, receipt
-                            )
-                    except Exception:
-                        # Preserve the truthful focused result and let the
-                        # existing durable continuation path retry later.  A
-                        # deep failure must never turn a valid first pass into
-                        # a synthetic zero-result response.
-                        self._schedule_continuation(
-                            key, path, body, headers, bank_id, receipt
-                        )
+                    except Exception as error:
+                        # A deep failure must never turn a valid first pass
+                        # into a synthetic zero-result response.
+                        self._note_optional_lane_failure(result, "foreground_deep_completion", error)
                 elif bool(
                     (receipt.get("fast_recovered") or headers.get("X-Memory-Transport-Timeout-Ms"))
                     and receipt.get("execution_complete")
                     and receipt.get("coverage_required")
                     and not receipt.get("coverage_complete")
                 ):
-                    # Fast recovery deliberately returns before the official
-                    # deep lane.  Preserve the honest partial receipt for the
-                    # current turn, and let the durable continuation finish
-                    # without holding the Hook response open.
-                    self._schedule_continuation(
-                        key, path, body, headers, bank_id, receipt
-                    )
                     result.setdefault("query_controller", {}).update({
-                        "continuation_status": "background_running",
+                        "continuation_status": "not_continued",
                         "foreground_partial": True,
                     })
-                self._apply_v6_trust_and_state(result, body)
+                self._apply_v6_trust_and_state(result, body, lanes)
                 self._foreground_reuse_put(foreground_key, result)
                 slot["result"] = result
                 return result
@@ -8169,25 +7904,94 @@ class MemoryQueryController:
                 raise
             finally:
                 slot["event"].set()
-                # Keep slot long enough for a continuation scheduler to mark it,
-                # then release it: future same requests use completed cache only.
                 with self.inflight_lock:
                     self.inflight_requests.pop(key, None)
         wait_seconds = max(1.0, min(float(self.config.get("singleflightWaitSeconds", 22)), float(self.config.get("deepDeadlineMs", 180000))/1000.0))
         if not slot["event"].wait(wait_seconds):
             # Do not turn shared work into a false failure. Caller receives an
             # explicit retryable receipt while original request keeps running.
-            return {"results": [], "entities": {}, "query_controller": {"version": VERSION, "coalesced": True, "execution_complete": False, "coverage_complete": False, "continuation_status": "in_flight", "continuation_cache_key": key, "scope_claim": "shared_request_still_running"}, "trace": {"query_controller": {"version": VERSION, "coalesced": True, "execution_complete": False, "coverage_complete": False, "continuation_status": "in_flight"}}}
+            return {"results": [], "entities": {}, "query_controller": {"version": VERSION, "coalesced": True, "execution_complete": False, "coverage_complete": False, "continuation_status": "in_flight", "scope_claim": "shared_request_still_running"}, "trace": {"query_controller": {"version": VERSION, "coalesced": True, "execution_complete": False, "coverage_complete": False, "continuation_status": "in_flight"}}}
         if slot.get("error"):
             raise slot["error"]
         result = json.loads(json.dumps(slot.get("result") or {}, ensure_ascii=False))
         receipt = result.setdefault("query_controller", {})
-        receipt.update({"coalesced": True, "cache_hit": False, "continuation_cache_key": key})
+        receipt.update({"coalesced": True, "cache_hit": False})
         result["trace"] = {"query_controller": dict(receipt)}
         return result
 
-    def _apply_v6_trust_and_state(self, result: dict[str, Any], body: dict[str, Any]) -> None:
-        """EP v6.1 post-pass: soft-demote unconfirmed assistant statements / fragments and attach active entity_state hints."""
+    @staticmethod
+    def _v6_database_rows(body: dict[str, Any]) -> tuple[list[tuple], list[tuple], Exception | None]:
+        """Active entity states and deliverables named in the query. Needs only the query, so it runs beside the searches.
+
+        A failure of the second lookup is returned, so that it does not cost the rows of the first."""
+        query_text = str(body.get("query") or "").strip()
+        if len(query_text) < 2:
+            return [], [], None
+        import psycopg2
+        pg_port = int(os.environ.get("PGPORT", "15432"))
+        pg_db = os.environ.get("PGDATABASE", "evolving_profile")
+        pg_user = os.environ.get("PGUSER", "evolving_profile_admin")
+        with psycopg2.connect(port=pg_port, dbname=pg_db, user=pg_user, connect_timeout=1, options="-c statement_timeout=400") as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT entity_type, entity_key, status, left(COALESCE(summary, ''), 180), updated_at::text
+                    FROM ep_events.entity_state
+                    WHERE valid_to IS NULL
+                      AND length(entity_key) >= 3
+                      AND (%s ILIKE '%%' || entity_key || '%%' OR entity_key ILIKE '%%' || %s || '%%')
+                    ORDER BY updated_at DESC
+                    LIMIT 3
+                    """,
+                    (query_text, query_text[:60]),
+                )
+                entity_rows = cur.fetchall()
+
+                try:
+                    return entity_rows, MemoryQueryController._v6_artifact_rows(cur, query_text), None
+                except Exception as exc:
+                    return entity_rows, [], exc
+
+    @staticmethod
+    def _v6_artifact_rows(cur: Any, query_text: str) -> list[tuple]:
+        # EP v6.3 Hybrid Lane 2: Deliverable/Artifact direct match on rare search terms
+        ep_v6_code = os.environ.get("EP_CODE_ROOT") or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        if ep_v6_code not in sys.path and os.path.isdir(ep_v6_code):
+            sys.path.insert(0, ep_v6_code)
+        try:
+            from v6.artifact_index import artifact_match_patterns, extract_rare_search_terms
+            rare_terms = extract_rare_search_terms(query_text)
+        except Exception:
+            rare_terms = []
+        if not rare_terms:
+            return []
+        cur.execute("SELECT to_regclass('ep_events.artifacts') IS NOT NULL")
+        if not cur.fetchone()[0]:
+            return []
+
+        def count_matches(pattern: str) -> int:
+            cur.execute("SELECT count(*) FROM ep_events.artifacts WHERE file_name ~* %s OR file_path ~* %s", (pattern, pattern))
+            return cur.fetchone()[0]
+
+        patterns = artifact_match_patterns(query_text, count_matches)
+        if not patterns:
+            return []
+        cur.execute(
+            """
+            SELECT id, file_name, file_path, ext, project_key, COALESCE(snippet, ''), mentioned_at::text
+            FROM ep_events.artifacts
+            WHERE file_name ~* ANY(%s) OR file_path ~* ANY(%s)
+            ORDER BY (file_name ~* ANY(%s)) DESC, mentioned_at DESC NULLS LAST
+            LIMIT 4
+            """,
+            (patterns, patterns, patterns),
+        )
+        return cur.fetchall()
+
+    def _apply_v6_trust_and_state(self, result: dict[str, Any], body: dict[str, Any], lanes: Any = None) -> None:
+        """EP v6.1 post-pass: soft-demote unconfirmed assistant statements / fragments and attach active entity_state hints.
+
+        ``lanes`` is the running ``_v6_database_rows(body)``; without it the rows are read here."""
         try:
             items = result.get("results")
             if isinstance(items, list) and len(items) > 1:
@@ -8206,90 +8010,40 @@ class MemoryQueryController:
                     return 0
                 items.sort(key=_demoted_key)
                 result.setdefault("query_controller", {})["v6_trust_rerank"] = True
-            query_text = str(body.get("query") or "").strip()
-            if query_text and len(query_text) >= 2:
-                try:
-                    import psycopg2
-                    pg_port = int(os.environ.get("PGPORT", "15432"))
-                    pg_db = os.environ.get("PGDATABASE", "evolving_profile")
-                    pg_user = os.environ.get("PGUSER", "evolving_profile_admin")
-                    with psycopg2.connect(port=pg_port, dbname=pg_db, user=pg_user, connect_timeout=1, options="-c statement_timeout=120") as conn:
-                        with conn.cursor() as cur:
-                            cur.execute(
-                                """
-                                SELECT entity_type, entity_key, status, left(COALESCE(summary, ''), 180), updated_at::text
-                                FROM ep_events.entity_state
-                                WHERE valid_to IS NULL
-                                  AND length(entity_key) >= 3
-                                  AND (%s ILIKE '%%' || entity_key || '%%' OR entity_key ILIKE '%%' || %s || '%%')
-                                ORDER BY updated_at DESC
-                                LIMIT 3
-                                """,
-                                (query_text, query_text[:60]),
-                            )
-                            rows = cur.fetchall()
-                            if rows:
-                                result["entity_state_hints"] = [
-                                    {"entity_type": r[0], "entity_key": r[1], "status": r[2], "summary": r[3], "updated_at": r[4]}
-                                    for r in rows
-                                ]
-
-                            # EP v6.3 Hybrid Lane 2: Deliverable/Artifact direct match on rare search terms
-                            ep_v6_code = os.environ.get("EP_CODE_ROOT") or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-                            if ep_v6_code not in sys.path and os.path.isdir(ep_v6_code):
-                                sys.path.insert(0, ep_v6_code)
-                            try:
-                                from v6.artifact_index import artifact_match_patterns, extract_rare_search_terms
-                                rare_terms = extract_rare_search_terms(query_text)
-                            except Exception:
-                                rare_terms = []
-
-                            if rare_terms:
-                                cur.execute("SELECT to_regclass('ep_events.artifacts') IS NOT NULL")
-                                art_rows = []
-
-                                def count_matches(pattern: str) -> int:
-                                    cur.execute("SELECT count(*) FROM ep_events.artifacts WHERE file_name ~* %s OR file_path ~* %s", (pattern, pattern))
-                                    return cur.fetchone()[0]
-
-                                patterns = artifact_match_patterns(query_text, count_matches) if cur.fetchone()[0] else []
-                                if patterns:
-                                    cur.execute(
-                                        """
-                                        SELECT id, file_name, file_path, ext, project_key, COALESCE(snippet, ''), mentioned_at::text
-                                        FROM ep_events.artifacts
-                                        WHERE file_name ~* ANY(%s) OR file_path ~* ANY(%s)
-                                        ORDER BY (file_name ~* ANY(%s)) DESC, mentioned_at DESC NULLS LAST
-                                        LIMIT 4
-                                        """,
-                                        (patterns, patterns, patterns),
-                                    )
-                                    art_rows = cur.fetchall()
-                                if art_rows:
-                                    result["artifact_hits"] = [
-                                        {"id": f"artifact:{r[0]}", "file_name": r[1], "file_path": r[2], "ext": r[3], "project_key": r[4], "snippet": r[5], "mentioned_at": r[6]}
-                                        for r in art_rows
-                                    ]
-                                    existing_texts = {str(x.get("text") or "") for x in (result.get("results") or []) if isinstance(x, dict)}
-                                    injected = []
-                                    for r in art_rows[:3]:
-                                        txt = f"[交付产物 · {r[3].upper()}] {r[1]} | 路径: {r[2]}" + (f" | {r[5][:140]}" if r[5] else "")
-                                        if txt not in existing_texts:
-                                            injected.append({
-                                                "id": f"artifact-{r[0]}",
-                                                "text": txt,
-                                                "type": "world",
-                                                "score": 0.99,
-                                                "mentioned_at": r[6],
-                                                "metadata": {"retrieval_lane": "artifact", "file_name": r[1], "file_path": r[2], "ext": r[3]},
-                                            })
-                                    if injected:
-                                        if not isinstance(result.get("results"), list):
-                                            result["results"] = []
-                                        result["results"] = injected + result["results"]
-                                        result.setdefault("query_controller", {})["v6_hybrid_artifact_hits"] = len(injected)
-                except Exception as exc:
-                    self._note_optional_lane_failure(result, "database_lanes", exc)
+            try:
+                entity_rows, art_rows, failure = lanes.result() if lanes is not None else self._v6_database_rows(body)
+            except Exception as exc:
+                entity_rows, art_rows, failure = [], [], exc
+            if failure is not None:
+                self._note_optional_lane_failure(result, "database_lanes", failure)
+            if entity_rows:
+                result["entity_state_hints"] = [
+                    {"entity_type": r[0], "entity_key": r[1], "status": r[2], "summary": r[3], "updated_at": r[4]}
+                    for r in entity_rows
+                ]
+            if art_rows:
+                result["artifact_hits"] = [
+                    {"id": f"artifact:{r[0]}", "file_name": r[1], "file_path": r[2], "ext": r[3], "project_key": r[4], "snippet": r[5], "mentioned_at": r[6]}
+                    for r in art_rows
+                ]
+                existing_texts = {str(x.get("text") or "") for x in (result.get("results") or []) if isinstance(x, dict)}
+                injected = []
+                for r in art_rows[:3]:
+                    txt = f"[交付产物 · {r[3].upper()}] {r[1]} | 路径: {r[2]}" + (f" | {r[5][:140]}" if r[5] else "")
+                    if txt not in existing_texts:
+                        injected.append({
+                            "id": f"artifact-{r[0]}",
+                            "text": txt,
+                            "type": "world",
+                            "score": 0.99,
+                            "mentioned_at": r[6],
+                            "metadata": {"retrieval_lane": "artifact", "file_name": r[1], "file_path": r[2], "ext": r[3]},
+                        })
+                if injected:
+                    if not isinstance(result.get("results"), list):
+                        result["results"] = []
+                    result["results"] = injected + result["results"]
+                    result.setdefault("query_controller", {})["v6_hybrid_artifact_hits"] = len(injected)
         except Exception as exc:
             self._note_optional_lane_failure(result, "trust_rerank", exc)
 
@@ -8608,7 +8362,7 @@ class MemoryQueryController:
             sidecar_body = dict(body)
             sidecar_body.update({
                 "query": sidecar_query, "budget": "low", "max_tokens": min(900, max(480, int(plan.get("max_tokens") or 1200))),
-                "types": ["observation"], "prefer_observations": True,
+                "types": ["observation"], "prefer_observations": True, "reranking": "rrf",
             })
             requests.append(("stable_guidance_observations", path, sidecar_body))
             request_meta["stable_guidance_observations"] = {
@@ -8858,6 +8612,25 @@ class MemoryQueryController:
         if bool((plan.get("graph_route") or {}).get("enabled")) and not fast_foreground_mode:
             graph_reserved_seconds = min(6.0, max(2.0, timeout * 0.30))
         initial_deadline = deadline_at - graph_reserved_seconds
+        # These lanes read nothing from the facets' results, so they run beside them; their rows
+        # still join ``responses`` at the same place as before.
+        side_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="recall-side-lanes")
+        mental_lane = evidence_lane = None
+        if guidance_enabled and bool((plan.get("guidance_sidecar") or {}).get("mental_model")):
+            mental_lane = side_pool.submit(
+                self.stable_mental_model_sidecar, urllib.parse.unquote(bank_id), semantic_query, plan, headers,
+                max(0.25, deadline_at - time.monotonic()),
+            )
+        literal_anchor = plan.get("direct_evidence_anchor")
+        if plan.get("requires_direct_evidence") and "raw" in plan.get("levels", []) and literal_anchor:
+            direct_banks = list(dict.fromkeys([
+                urllib.parse.unquote(bank_id),
+                *(name for name in (str(b or "").strip() for b in plan.get("direct_evidence_banks") or []) if name),
+            ]))
+            evidence_lane = side_pool.submit(
+                self._direct_evidence_lookups, direct_banks, str(literal_anchor), headers, deadline_at,
+            )
+        side_pool.shutdown(wait=False)
         execute_batch(requests, initial_deadline if graph_reserved_seconds else None)
 
         # A clean-room replay may set a historical cutoff. Filter immediately
@@ -8924,10 +8697,8 @@ class MemoryQueryController:
         plan["graph_route"] = {**dict(plan.get("graph_route") or {}), "receipt": graph_receipt}
 
         mental_model_receipt: dict[str, Any] = {"enabled": False, "reason": "本轮不需要稳定心智模型侧车。"}
-        if guidance_enabled and bool((plan.get("guidance_sidecar") or {}).get("mental_model")) and deadline_at > time.monotonic():
-            mental_items, mental_model_receipt = self.stable_mental_model_sidecar(
-                urllib.parse.unquote(bank_id), semantic_query, plan, headers, max(0.25, deadline_at - time.monotonic())
-            )
+        if mental_lane is not None:
+            mental_items, mental_model_receipt = mental_lane.result()
             if mental_items:
                 responses.append(("stable_guidance_mental_models", {"results": mental_items, "entities": {}}))
             facet_traces.append({
@@ -8962,13 +8733,7 @@ class MemoryQueryController:
             "lookups": [],
             "matched_items": 0,
         }
-        literal_anchor = plan.get("direct_evidence_anchor")
-        if (
-            plan.get("requires_direct_evidence")
-            and "raw" in plan.get("levels", [])
-            and literal_anchor
-            and deadline_at > time.monotonic()
-        ):
+        if evidence_lane is not None:
             direct_evidence.update({
                 "eligible": True,
                 "reason": (
@@ -8977,43 +8742,24 @@ class MemoryQueryController:
                 ),
                 "anchor": str(literal_anchor)[:DIRECT_EVIDENCE_MAX_ANCHOR_CHARS],
             })
-            direct_banks = [urllib.parse.unquote(bank_id)]
-            for evidence_bank in list(plan.get("direct_evidence_banks") or []):
-                evidence_bank = str(evidence_bank or "").strip()
-                if evidence_bank and evidence_bank not in direct_banks:
-                    direct_banks.append(evidence_bank)
-            workers = min(len(direct_banks), int(self.config.get("readParallelism", 3)))
-            with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
-                futures = {
-                    pool.submit(
-                        self.anchored_evidence_lookup,
-                        target_bank,
-                        str(literal_anchor),
-                        headers,
-                        max(0.25, deadline_at - time.monotonic()),
-                    ): target_bank
-                    for target_bank in direct_banks
-                }
-                for future in as_completed(futures):
-                    target_bank = futures[future]
-                    matches, receipt = future.result()
-                    direct_evidence["lookups"].append(receipt)
-                    facet_traces.append({
-                        "label": f"direct_evidence:{target_bank}",
-                        "path": "official_memory_list",
-                        "query_preview": str(literal_anchor)[:TRACE_PREVIEW_CHARS],
-                        "query_tokens": query_token_count(str(literal_anchor)),
-                        "before_tokens": query_token_count(str(literal_anchor)),
-                        "compacted": False,
-                        "status": receipt["status"],
-                        "elapsed_ms": receipt["elapsed_ms"],
-                        "result_count": len(matches),
-                        "error": receipt.get("error"),
-                        "reason": "仅对明确追溯请求执行的词面锚点核对。",
-                    })
-                    if matches:
-                        responses.append((f"direct_evidence:{target_bank}", {"results": matches, "entities": {}}))
-                        direct_evidence["matched_items"] += len(matches)
+            for target_bank, matches, receipt in evidence_lane.result():
+                direct_evidence["lookups"].append(receipt)
+                facet_traces.append({
+                    "label": f"direct_evidence:{target_bank}",
+                    "path": "official_memory_list",
+                    "query_preview": str(literal_anchor)[:TRACE_PREVIEW_CHARS],
+                    "query_tokens": query_token_count(str(literal_anchor)),
+                    "before_tokens": query_token_count(str(literal_anchor)),
+                    "compacted": False,
+                    "status": receipt["status"],
+                    "elapsed_ms": receipt["elapsed_ms"],
+                    "result_count": len(matches),
+                    "error": receipt.get("error"),
+                    "reason": "仅对明确追溯请求执行的词面锚点核对。",
+                })
+                if matches:
+                    responses.append((f"direct_evidence:{target_bank}", {"results": matches, "entities": {}}))
+                    direct_evidence["matched_items"] += len(matches)
             direct_evidence["lookups"].sort(key=lambda item: str(item.get("bank") or ""))
         elif plan.get("requires_direct_evidence") and not literal_anchor:
             direct_evidence["reason"] = "已走常规证据召回；原问题没有足够长且唯一的原话片段，因此未启用精确词面核对。"
@@ -9025,6 +8771,7 @@ class MemoryQueryController:
         preliminary = merge_recall_responses(
             responses, plan, ranking_deadline_at=deadline_at,
         ) if responses else {"results": []}
+        merged_response_count = len(responses)
         initial_receipt = evaluate_coverage(preliminary.get("results") or [], plan)
         retrieval_contract = dict(plan.get("retrieval_contract") or build_retrieval_contract(effective_semantic_query if 'effective_semantic_query' in locals() else query, plan, self.config))
         evidence_quality = evaluate_evidence_quality(
@@ -9072,6 +8819,7 @@ class MemoryQueryController:
                     "max_tokens": escalation_tokens,
                     "types": plan["types"],
                     "prefer_observations": plan["prefer_observations"],
+                    "reranking": "rrf",
                 })
                 label = f"escalation:{offset}"
                 metric = dict(metrics[offset]) if offset < len(metrics) else {}
@@ -9175,7 +8923,10 @@ class MemoryQueryController:
             responses = final_responses
             plan["evaluation_excluded_count"] = evaluation_excluded_count
 
-        merged = merge_recall_responses(responses, plan, ranking_deadline_at=deadline_at)
+        if evaluation_as_of or not responses or len(responses) != merged_response_count:
+            merged = merge_recall_responses(responses, plan, ranking_deadline_at=deadline_at)
+        else:  # nothing arrived since the first merge
+            merged = preliminary
         brand_kept, brand_rejected = filter_superseded_brand_constraints(
             str(plan.get("full_prompt") or query), list(merged.get("results") or [])
         )
@@ -9201,24 +8952,6 @@ class MemoryQueryController:
         # evidence and previously turned qualified, graph-supported memories
         # into an empty current-turn Packet.  Keep its complete receipt for
         # 9998 rather than overwriting it with a second, less-informed gate.
-        rejected_ids = self.project_states.rejected_ids(runtime_context)
-        if rejected_ids:
-            kept_results = []
-            rejected_now = []
-            for item in merged.get("results") or []:
-                item_id = str(item.get("id") or item.get("chunk_id") or "")
-                if item_id and item_id in rejected_ids:
-                    rejected_now.append(item_id)
-                else:
-                    kept_results.append(item)
-            if rejected_now:
-                merged["results"] = kept_results
-                merged["query_controller"]["feedback_filter"] = {
-                    "active": True,
-                    "rejected_memory_ids": rejected_now,
-                    "reason": "同一项目中用户已纠正过的旧候选仅保留审计，不再注入当前任务。",
-                }
-                merged["query_controller"]["result_count"] = len(kept_results)
         # Literal provenance matches are additional read-only receipts, not
         # model-recall facets.  Counting them as required facets made a fully
         # successful audit look incomplete (and incorrectly degraded the
@@ -9299,7 +9032,7 @@ class MemoryQueryController:
             "continuation_status": (
                 "foreground_pending"
                 if (foreground_completion and execution_complete and not coverage_complete and plan.get("coverage_required"))
-                else ("background_running" if (continuation_mode is False and execution_complete and not coverage_complete and plan.get("coverage_required")) else "not_needed")
+                else ("not_continued" if (continuation_mode is False and execution_complete and not coverage_complete and plan.get("coverage_required")) else "not_needed")
             ),
             "continuation_mode": continuation_mode,
             "foreground_completion": foreground_completion,
@@ -9358,12 +9091,10 @@ class MemoryQueryController:
                 "source_guard": plan.get("source_guard"),
                 "planner": plan.get("planner"),
                 "relation_closure": closure,
-                "feedback_filter": (merged.get("query_controller") or {}).get("feedback_filter"),
             "escalated": escalated,
             "errors": errors,
             },
         )
-        continuation_key = self._recall_key(path, body, headers, bank_id)
         self._append_audit_event({
             "at": utc_now(),
             "event": "recall",
@@ -9436,7 +9167,6 @@ class MemoryQueryController:
             "source_guard": plan.get("source_guard"),
             "authority_only_override": plan.get("authority_only_override"),
             "historical_bank_required": historical_bank_required,
-            "feedback_filter": (merged.get("query_controller") or {}).get("feedback_filter"),
             "entity_resolution": (merged.get("query_controller") or {}).get("entity_resolution"),
             # Persist the complete admission ledger in the owner execution
             # event.  The status service must not reconstruct rejected rows or
@@ -9450,14 +9180,6 @@ class MemoryQueryController:
             "errors": errors,
         })
         merged.setdefault('query_controller',{}).update(memory_needs=plan.get('memory_needs'),guidance_query=plan.get('guidance_query'),guidance_sidecar=plan.get('guidance_sidecar'))
-        if (
-            not continuation_mode
-            and not foreground_completion
-            and execution_complete
-            and not coverage_complete
-            and bool(plan.get("coverage_required"))
-        ):
-            self._schedule_continuation(continuation_key, path, body, headers, bank_id, merged.get("query_controller") or {})
         return merged
 
 
@@ -9606,23 +9328,6 @@ class ControllerHandler(BaseHTTPRequestHandler):
             except Exception as error:
                 self.send_json(500, {"schema": 1, "error": repr(error)}, headers={
                     "Access-Control-Allow-Origin": "http://127.0.0.1:9999", "Cache-Control": "no-store",
-                })
-            return
-        if parsed.path == "/ccy/backup-status":
-            try:
-                self.send_json(200, backup_status_payload(), headers={
-                    "Access-Control-Allow-Origin": "http://127.0.0.1:9999",
-                    "Cache-Control": "no-store",
-                    "Vary": "Origin",
-                })
-            except Exception as error:
-                self.send_json(500, {
-                    "schema": 1,
-                    "overall_status": "error",
-                    "error": repr(error),
-                }, headers={
-                    "Access-Control-Allow-Origin": "http://127.0.0.1:9999",
-                    "Cache-Control": "no-store",
                 })
             return
         if parsed.path == "/v1/traces":
@@ -9850,7 +9555,7 @@ class ControllerHandler(BaseHTTPRequestHandler):
         self.proxy(self.read_body())
 
     def do_OPTIONS(self) -> None:
-        if urllib.parse.urlparse(self.path).path in {"/ccy/backup-status", "/ccy/token-savings", "/ccy/observation-timeline"}:
+        if urllib.parse.urlparse(self.path).path in {"/ccy/token-savings", "/ccy/observation-timeline"}:
             self.send_bytes(204, b"", headers={
                 "Access-Control-Allow-Origin": "http://127.0.0.1:9999",
                 "Access-Control-Allow-Methods": "GET, OPTIONS",

@@ -14754,6 +14754,16 @@
             "title": "Time Budget Seconds",
             "description": "Total time the caller can wait for this recall. Query rewrite is skipped when the time already spent plus its expected cost would exceed this. Unset uses the server-side cap."
           },
+          "reranking": {
+            "type": "string",
+            "enum": [
+              "cross_encoder",
+              "rrf"
+            ],
+            "title": "Reranking",
+            "description": "`rrf` keeps the fused order and skips the local reranker. That model scores one request at a time, so a caller that sends several searches for one question should leave it to the main one.",
+            "default": "cross_encoder"
+          },
           "include_superseded": {
             "type": "boolean",
             "title": "Include Superseded",

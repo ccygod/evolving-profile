@@ -441,6 +441,11 @@ class RecallRequest(BaseModel):
         description="Total time the caller can wait for this recall. Query rewrite is skipped when the time "
         "already spent plus its expected cost would exceed this. Unset uses the server-side cap.",
     )
+    reranking: Literal["cross_encoder", "rrf"] = Field(
+        default="cross_encoder",
+        description="`rrf` keeps the fused order and skips the local reranker. That model scores one request at a "
+        "time, so a caller that sends several searches for one question should leave it to the main one.",
+    )
     include_superseded: bool = Field(
         default=False,
         description="With the memory-supersession feature on, memories replaced by a later value are hidden by "
@@ -5162,6 +5167,7 @@ def _register_routes(app: FastAPI):
                         as_of=request.as_of,
                         allow_query_rewrite=request.allow_query_rewrite,
                         time_budget_seconds=request.time_budget_seconds,
+                        reranking=request.reranking,
                     ),
                     operation="recall",
                     bank_id=bank_id,

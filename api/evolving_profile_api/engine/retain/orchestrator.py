@@ -2623,13 +2623,19 @@ async def _streaming_retain_batch(
         if not had_extracted_facts:
             # Even with 0 facts, the first batch must still run document tracking
             # (cascade-delete + insert doc row) to establish ownership and prevent
-            # concurrent requests from interleaving. Later batches can safely skip.
-            if not doc_tracking_done[0]:
-                from ..memories import get_memories
+            # concurrent requests from interleaving. Every batch stores its chunks:
+            # "nothing worth a memory" is a judgement about facts, while the chunk is
+            # the only copy of the wording that literal source search and chunk paging
+            # read. A mixed batch has always kept its 0-fact chunks; without this an
+            # all-0-fact batch left the text unfindable. A failed extraction never
+            # reaches here, it raises in the producer.
+            from ..memories import get_memories
 
-                _edge_provider = get_memories()
+            _edge_provider = get_memories()
+            _edge_store_owned = _edge_provider.store_owned_retain_for(bank_id)
+            if not doc_tracking_done[0] or (batch_chunk_meta and not _edge_store_owned):
                 _edge_txn = None
-                if _edge_provider.store_owned_retain_for(bank_id):
+                if _edge_store_owned:
                     # Store-owned 0-fact (re-)ingest: the document's bodies are already in the store
                     # (via _store_document_bodies) and there are no new memories. A re-ingest that now
                     # yields 0 facts must drop the document's PRIOR memories — ONE plain store-side
@@ -2662,8 +2668,22 @@ async def _streaming_retain_batch(
                             effective_doc_id,
                             bank_id,
                         )
-                        _assert_append_base_unchanged(existing_hash)
-                        if is_recovery:
+                        if doc_tracking_done[0]:
+                            # Later batch: same ownership check as the fact-bearing path.
+                            if existing_hash is not None and existing_hash != new_content_hash:
+                                log_buffer.append(
+                                    f"[streaming] Document {effective_doc_id} taken over by "
+                                    f"concurrent request (hash mismatch) — aborting remaining batches"
+                                )
+                                if append_base_hash is not None:
+                                    raise ConcurrentAppendConflict(
+                                        f"Document {effective_doc_id} was taken over by a concurrent "
+                                        f"retain while this append was storing its batches"
+                                    )
+                                pipeline_aborted[0] = True
+                                return
+                        elif is_recovery:
+                            _assert_append_base_unchanged(existing_hash)
                             await fact_storage.upsert_document_metadata(
                                 conn,
                                 bank_id,
@@ -2674,6 +2694,7 @@ async def _streaming_retain_batch(
                                 store_document_text=config.store_document_text,
                             )
                         else:
+                            _assert_append_base_unchanged(existing_hash)
                             # A 0-fact re-ingest still deletes the outgoing memories — tag that
                             # tombstone with a write-group so it commits atomically with the doc row.
                             _edge_txn = await _edge_provider.begin_txn(
@@ -2695,17 +2716,29 @@ async def _streaming_retain_batch(
                             # the row carries what they actually wrote. `begin_txn` recorded it
                             # before any write existed; the upsert widens rather than replaces.
                             await _edge_provider.write_txn_witness(_edge_txn, conn=conn, fq_table=fq_table)
+                        if batch_chunk_meta:
+                            await chunk_storage.store_chunks_batch(
+                                conn,
+                                bank_id,
+                                effective_doc_id,
+                                batch_chunk_meta,
+                                ops=pool.ops,
+                                store_document_text=config.store_document_text,
+                            )
                         doc_tracking_done[0] = True
                         # Memory: combined_content has been persisted; release
                         # it now so the rest of the consumer loop doesn't pin
                         # a multi-MB string. Nothing reads it after tracking.
                         combined_content = ""
-                        log_buffer.append(f"[streaming] Document {effective_doc_id} tracked (0 facts in first batch)")
+                        log_buffer.append(
+                            f"[streaming] Document {effective_doc_id} tracked, "
+                            f"{len(batch_chunk_meta)} chunks kept (0 facts)"
+                        )
                 if _edge_txn is not None:
                     await _edge_provider.decide_txn(_edge_txn, commit=True)
             log_buffer.append(
                 f"[streaming] Consumer batch {consumer_batch_idx + 1}: "
-                f"0 facts extracted from {len(batch)} chunks, skipping"
+                f"0 facts extracted from {len(batch)} chunks, no memories written"
             )
             return
 

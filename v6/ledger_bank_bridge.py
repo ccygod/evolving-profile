@@ -26,10 +26,11 @@ import contextlib
 import hashlib
 import json
 import os
+import re
 import urllib.error
 import urllib.request
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -38,7 +39,15 @@ from typing import Any
 DEFAULT_HOSTS = ("antigravity", "doubao")
 MAX_MSG_CHARS = 4000
 MAX_BATCH_CHARS = 12000
+# Short assistant lines are progress chatter. Short user lines are decisions ("方案一，开工", "200万，写吧"):
+# they are kept, and only a stretch with nothing longer than this in it is not worth a submission.
 MIN_MSG_CHARS = 8
+# Another agent can operate these apps through computer use; the app then records the text it typed as a user
+# message. The ledger also holds that agent's typing action, moments before or (batched typing) just after.
+TYPED_BEFORE = timedelta(hours=1)
+TYPED_AFTER = timedelta(minutes=5)
+TYPED_HEAD_CHARS = 24       # compared without spaces and punctuation; the ledger keeps the head of a tool input
+TYPED_HEAD_MIN = 12
 HOST_LABEL = {"antigravity": "Antigravity", "doubao": "豆包", "workbuddy": "WorkBuddy"}
 # Hosts to add to DEFAULT_HOSTS without a code change (comma separated), e.g. ``workbuddy``.
 EXTRA_HOSTS_ENV = "EP_LEDGER_BRIDGE_EXTRA_HOSTS"
@@ -55,22 +64,48 @@ def role_attribution_enabled() -> bool:
     return os.environ.get("EP_LEDGER_BRIDGE_ROLE_ATTRIBUTION", "1").strip().lower() not in ("0", "false", "off", "no")
 
 
-def build_content(src: dict[str, Any], batch: list[tuple], *, per_message_record: bool = True) -> str:
+def _letters(text: str) -> str:
+    return re.sub(r"[\W_]+", "", str(text or "").replace("\\n", ""))
+
+
+def _typed_by_agent(cur, session_id: str, rows: list[tuple]) -> frozenset[int]:
+    """The seqs of user rows that another agent's computer-use action typed into the app."""
+    heads = {seq: _letters(text)[:TYPED_HEAD_CHARS] for seq, role, _at, text, _p in rows if role == "user"}
+    heads = {seq: head for seq, head in heads.items() if len(head) >= TYPED_HEAD_MIN}
+    if not heads:
+        return frozenset()
+    times = {seq: at for seq, _r, at, _t, _p in rows if seq in heads}
+    cur.execute(
+        """SELECT occurred_at, tool->>'target' FROM ep_events.events
+           WHERE event_type = 'tool_call' AND occurred_at BETWEEN %s AND %s AND session_id <> %s
+             AND tool->>'name' ~* 'computer.?use'""",
+        (min(times.values()) - TYPED_BEFORE, max(times.values()) + TYPED_AFTER, session_id),
+    )
+    actions = [(at, _letters(target)) for at, target in cur.fetchall()]
+    return frozenset(seq for seq, head in heads.items()
+                     if any(times[seq] - TYPED_BEFORE <= at <= times[seq] + TYPED_AFTER and head in typed
+                            for at, typed in actions))
+
+
+def build_content(src: dict[str, Any], batch: list[tuple], *, per_message_record: bool = True,
+                  typed_by_agent: frozenset[int] = frozenset()) -> str:
     """The retain text of one batch: a source_record line, then one ``[role: ...]`` block per message.
 
     The block header carries the ledger seq and time (``[role: user; seq: 12; at: ...]``), which the API's
-    source parser reads as the message's own source record, so every fact can be tied to one message and its role."""
-    record = f"[source_record: {json.dumps(src, ensure_ascii=False)}]"
-    body = [record]
+    source parser reads as the message's own source record, so every fact can be tied to one message and its role.
+    A message another agent typed gets a record that marks its whole text as not the person's testimony."""
+    if not per_message_record:
+        return "\n\n".join([f"[source_record: {json.dumps(src, ensure_ascii=False)}]"]
+                           + [f"[role: {role}]\n{text}\n[{role}:end]" for _seq, role, _at, text, _p in batch])
+    body = []
     for seq, role, at, text, _p in batch:
-        if per_message_record:
-            stamp = at.astimezone(timezone.utc).isoformat() if hasattr(at, "astimezone") else str(at)
-            header = f"[role: {role}; seq: {seq}; at: {stamp}]"
-        else:
-            header = f"[role: {role}]"
-        body.append(f"{header}\n{text}\n[{role}:end]")
-    if per_message_record and len(body) > 1:
-        body[0:2] = [record + "\n" + body[1]]      # the parser takes a source_record only when it sits right above a role header
+        record = {} if body else dict(src)       # the batch record rides on the first message
+        if seq in typed_by_agent:
+            record.update(entered_by="another_agent", original_message_quoted_ranges=[[0, len(text)]])
+        stamp = at.astimezone(timezone.utc).isoformat() if hasattr(at, "astimezone") else str(at)
+        # The parser takes a source_record only when it sits right above a role header.
+        lead = f"[source_record: {json.dumps(record, ensure_ascii=False)}]\n" if record else ""
+        body.append(f"{lead}[role: {role}; seq: {seq}; at: {stamp}]\n{text}\n[{role}:end]")
     return "\n\n".join(body)
 
 
@@ -310,12 +345,14 @@ def _run(*, bank: str, hosts: tuple[str, ...], state_path: Path, api_base: str, 
                 (host, sid, int(rec["seq"])),
             )
             rows = [(s, r, t, _truncate(b.strip(), MAX_MSG_CHARS), p) for s, r, t, b, p in cur.fetchall()
-                    if b and len(b.strip()) >= MIN_MSG_CHARS]
-            if not rows:
+                    if b and b.strip() and (r == "user" or len(b.strip()) >= MIN_MSG_CHARS)]
+            if not any(len(row[3]) >= MIN_MSG_CHARS for row in rows):
                 rec["seq"] = int(max_seq)
                 continue
             summary["sessions_processed"] += 1
             project = next((p for *_x, p in rows if p), "") or ""
+            attribute = role_attribution_enabled()
+            typed = _typed_by_agent(cur, sid, rows) if attribute else frozenset()
             ok = True
             for part, batch in enumerate(_batches(rows), 1):
                 if summary["submitted"] >= max_batches:
@@ -326,8 +363,8 @@ def _run(*, bank: str, hosts: tuple[str, ...], state_path: Path, api_base: str, 
                        "recorded_at": batch[0][2].astimezone(timezone.utc).isoformat(),
                        "time_semantics": "host_recorded_time_not_claim_valid_time",
                        "capture": "ep_events ledger bridge"}
-                attribute = role_attribution_enabled()
-                content = build_content(src, batch, per_message_record=attribute)
+                content = build_content(src, batch, per_message_record=attribute, typed_by_agent=typed)
+                by_agent = [str(row[0]) for row in batch if row[0] in typed]
                 digest = hashlib.sha256(f"{host}:{sid}:{first}:{last}:{content}".encode()).hexdigest()
                 label = HOST_LABEL.get(host, host)
                 name = os.environ.get("EP_USER_DISPLAY_NAME", "").strip()
@@ -336,7 +373,9 @@ def _run(*, bank: str, hosts: tuple[str, ...], state_path: Path, api_base: str, 
                 item = {
                     "content": content,
                     "context": (f"说话者：{speaker}与 {label} 智能体在本地客户端中的会话，由 EP 事件账本桥接自动捕获，未经人工筛选。"
-                                "[role: user] 为人类发言，[role: assistant] 为智能体输出；助手自报的执行结果、状态与判断不等于用户确认。"),
+                                "[role: user] 为人类发言，[role: assistant] 为智能体输出；助手自报的执行结果、状态与判断不等于用户确认。"
+                                + (f"例外：seq 为 {'、'.join(by_agent)} 的 [role: user] 消息由另一个智能体操作电脑代为输入，"
+                                   "不是用户本人的发言，不要写成用户的要求、偏好或决定。" if by_agent else "")),
                     "timestamp": batch[0][2].astimezone().isoformat(),
                     "metadata": {"source": f"{host}-ledger-bridge", "host": host, "origin_agent": host, "project": project,
                                  "session_ids": sid, "seq_range": f"{first}-{last}", "turn_count": str(len(batch)),

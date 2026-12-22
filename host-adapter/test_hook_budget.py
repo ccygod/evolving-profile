@@ -101,3 +101,25 @@ def test_only_one_answer_is_ever_written(tmp_path):
     assert done.returncode == 0
     context = json.loads(done.stdout)['hookSpecificOutput']['additionalContext']  # 两份 JSON 会解析失败
     assert '正常结果' in context and 'ep_recall_status' not in context
+
+
+def test_entry_probes_run_beside_the_recall_and_keep_their_place(monkeypatch, capsys):
+    monkeypatch.setattr(recall, 'ENTRY_GUIDANCE_CONTEXT', '入口')
+    monkeypatch.setattr(recall, 'record_memory_route_probe', lambda *a, **k: time.sleep(0.3) or {})
+    monkeypatch.setattr(recall, 'format_memory_route_context', lambda value: '路由提示')
+    monkeypatch.setattr('lib.knowledge_plane.hook_probe', lambda *a, **k: {'text': '知识库提示'})
+    started = time.monotonic()
+    recall.start_entry_probes({}, '问题', {}, 'a' * 32, 'test_probe', 's')
+    assert time.monotonic() - started < 0.2
+    recall.emit_hook_output('召回结果')
+    context = json.loads(capsys.readouterr().out)['hookSpecificOutput']['additionalContext']
+    assert [context.index(t) for t in ('入口', '路由提示', '知识库提示', '召回结果')] == sorted(
+        context.index(t) for t in ('入口', '路由提示', '知识库提示', '召回结果'))
+
+
+def test_a_stuck_probe_does_not_hold_the_watchdog_answer(tmp_path):
+    done, elapsed = run_hook("recall.record_memory_route_probe = lambda *a, **k: time.sleep(25)\n"
+                             "recall.start_entry_probes({}, 'q', {}, 'a' * 32, 'test_probe', 's')\n"
+                             "recall.emit_hook_output('迟到')", tmp_path)
+    assert done.returncode == 0 and elapsed < 15
+    assert '本轮记忆召回超时' in json.loads(done.stdout)['hookSpecificOutput']['additionalContext']

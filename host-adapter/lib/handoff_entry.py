@@ -28,7 +28,7 @@ ENV_EVENTS_DIR = "EP_EVENTS_DIR"
 ENV_RECEIPT = "EVOLVING_PROFILE_HANDOFF_RECEIPT"
 ENV_RECEIPT_BODY = "EVOLVING_PROFILE_HANDOFF_RECEIPT_BODY"
 RECEIPT_FILE = "handoff-card-receipts.jsonl"
-CARD_COLUMNS = ("goal", "prohibitions", "constraints", "decisions", "progress", "next_steps", "rejected", "source_ids")
+CARD_COLUMNS = ("recent", "goal", "prohibitions", "constraints", "decisions", "progress", "next_steps", "rejected", "source_ids")
 TAG = "evolving_profile_handoff_card"
 _MODULE = None
 

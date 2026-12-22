@@ -134,8 +134,8 @@ def set_default_graph_retriever(retriever: GraphRetriever | None) -> None:
 
 
 # (schema, column) -> whether memory_units has that CJK-aware tsvector column. The column and its
-# trigger are created outside the Alembic chain (a 2026-09-05 additive index), so a database
-# without them must keep working: the CJK keyword path then falls back to ``search_vector``.
+# trigger come from migration c4e8a1d6b3f9; a database that has not reached it must keep
+# working: the CJK keyword path then falls back to ``search_vector``.
 _CJK_COLUMN_PRESENT: dict[tuple[str, str], bool] = {}
 
 

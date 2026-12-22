@@ -111,15 +111,17 @@ class _FakeCur:
     def fetchall(self):
         if "GROUP BY host, session_id" in self.sql:
             return [("antigravity", "sess-1", 4, BATCH[-1][2], 60.0)]
-        return [(s, r, t, b, p) for s, r, t, b, p in BATCH]
+        if "'tool_call'" in self.sql:
+            return self.owner.typed
+        return list(self.owner.rows)
 
     def fetchone(self):
         return (None,)
 
 
 class _FakeConn:
-    def __init__(self):
-        self.queries = []
+    def __init__(self, rows=BATCH, typed=()):
+        self.queries, self.rows, self.typed = [], rows, list(typed)
 
     def set_session(self, **kw):
         pass
@@ -132,8 +134,8 @@ class _FakeConn:
 
 
 class SubmissionTest(unittest.TestCase):
-    def run_bridge(self, env=None):
-        conn, sent = _FakeConn(), []
+    def run_bridge(self, env=None, rows=BATCH, typed=()):
+        conn, sent = _FakeConn(rows, typed), []
 
         def post(api, bank, item, op, timeout=45):
             sent.append(item)
@@ -158,6 +160,36 @@ class SubmissionTest(unittest.TestCase):
         _result, _conn, sent = self.run_bridge({"EP_LEDGER_BRIDGE_ROLE_ATTRIBUTION": "0"})
         self.assertNotIn("source_attribution_required", sent[0]["metadata"])
         self.assertIn("[role: assistant]\n", sent[0]["content"])
+
+    TYPED = '{"actions": [{"action": "left_click"}, {"action": "type", "text": "请把导出脚本改成\\n按月分表，结果放到'
+
+    @unittest.skipIf(attribution is None, "api package not importable")
+    def test_a_prompt_another_agent_typed_is_not_user_testimony(self):
+        at = BATCH[0][2] - dt.timedelta(seconds=20)
+        _r, _c, sent = self.run_bridge(typed=[(at, self.TYPED)])
+        item = sent[0]
+        self.assertIn("seq 为 3 的", item["context"])
+        kinds = [m["statement_kind"] for _t, _f, m in attribution.verbatim_witnesses(item["content"], item["metadata"])]
+        self.assertEqual(kinds, ["source_repetition", "assistant_statement"])
+        first = attribution.source_messages(item["content"])[0]["source_record"]
+        self.assertEqual((first["entered_by"], first["host"], first["seq"]), ("another_agent", "antigravity", "3"))
+
+    def test_the_persons_own_prompt_is_untouched(self):
+        at = BATCH[0][2]
+        plain = self.run_bridge()[2][0]
+        for typed in ([(at - dt.timedelta(hours=3), self.TYPED)], [(at, '{"text": "另一段不相干的文字，长度也足够比较"}')]):
+            item = self.run_bridge(typed=typed)[2][0]
+            self.assertEqual((item["content"], item["context"], item["document_id"]),
+                             (plain["content"], plain["context"], plain["document_id"]))
+
+    def test_short_decisions_are_kept_with_the_conversation(self):
+        at = BATCH[0][2]
+        rows = [(1, "assistant", at, "方案一是新建一页，方案二是改旧页，预算选哪个？", "/p"), (2, "user", at, "200万，写吧", "/p"),
+                (3, "assistant", at, "好的", "/p")]
+        content = self.run_bridge(rows=rows)[2][0]["content"]
+        self.assertIn("200万，写吧", content)
+        self.assertNotIn("好的", content)
+        self.assertEqual(self.run_bridge(rows=[(2, "user", at, "继续", "/p")])[2], [])
 
 
 if __name__ == "__main__":

@@ -500,10 +500,10 @@ async def test_document_persisted_with_zero_facts_async_submit(memory_real_llm, 
 
 
 @pytest.mark.asyncio
-async def test_document_stored_without_chunks_when_zero_facts(memory_no_llm_verify, request_context):
+async def test_document_keeps_its_chunks_when_zero_facts(memory_no_llm_verify, request_context):
     """
-    Regression test: when 0 facts are extracted from chunked content, the document row
-    must be stored but no chunk rows should be written.
+    When 0 facts are extracted from chunked content, the document row and its chunk rows are
+    stored: literal source search reads only ``chunks``, and a batch with one fact always kept them.
     """
     bank_id = f"test_zero_facts_no_chunks_{datetime.now(timezone.utc).timestamp()}"
     document_id = "doc-zero-facts-chunked"
@@ -534,7 +534,7 @@ async def test_document_stored_without_chunks_when_zero_facts(memory_no_llm_veri
         assert doc["id"] == document_id
         assert doc["memory_unit_count"] == 0
 
-        # No chunk rows should be stored
+        # The wording stays searchable
         pool = await memory_no_llm_verify._get_pool()
         async with pool.acquire() as conn:
             chunk_count = await conn.fetchval(
@@ -542,7 +542,7 @@ async def test_document_stored_without_chunks_when_zero_facts(memory_no_llm_veri
                 document_id,
                 bank_id,
             )
-        assert chunk_count == 0, "No chunk rows should be stored when zero facts are extracted"
+        assert chunk_count == 2, "Source chunks must be stored even when zero facts are extracted"
 
     finally:
         await memory_no_llm_verify.delete_bank(bank_id, request_context=request_context)

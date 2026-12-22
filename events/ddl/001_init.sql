@@ -16,7 +16,6 @@ CREATE TABLE events (
   CONSTRAINT tool_result_has_no_body CHECK (event_type <> 'tool_result' OR body IS NULL));
 CREATE INDEX events_session_idx ON events (host, session_id, source_kind, seq);
 CREATE INDEX events_time_idx ON events (occurred_at);
-CREATE INDEX events_project_idx ON events (project_key, occurred_at);
 CREATE TABLE sessions (
   host text, session_id text, authoritative_source text NOT NULL, sources text[] NOT NULL,
   first_at timestamptz, last_at timestamptz, project_key text, event_count integer NOT NULL DEFAULT 0,

@@ -1,5 +1,7 @@
 """Head rerank: reorders only the top of the fused list and never fails recall."""
 
+import threading
+import time
 from datetime import datetime, timezone
 from types import SimpleNamespace
 
@@ -299,3 +301,35 @@ def test_model_closed_by_the_idle_check_is_loaded_again_under_the_lock(monkeypat
     monkeypatch.setenv(head_rerank.ENV_MODE, "replace")
     results = [SimpleNamespace(candidate=SimpleNamespace(retrieval=None)) for _ in range(3)]
     assert head_rerank.score_head("q", results) == [2, 1, 0]
+
+
+def test_a_recall_waits_for_the_model_only_while_it_can_still_use_it(monkeypatch, fake_model):
+    results = [_sr("a 1", 0.9), _sr("b 3", 0.8)]
+    monkeypatch.setattr(head_rerank, "_model", None)
+    head_rerank._lock.acquire()  # another thread is loading
+
+    def loaded():
+        head_rerank._model = fake_model
+        head_rerank._lock.release()
+
+    timer = threading.Timer(0.1, loaded)
+    timer.start()
+    status = {}
+    scores = head_rerank.score_head("q", results, None, status, deadline_at=time.monotonic() + 5)
+    timer.join()
+    assert scores == [0, 1] and status == {}
+
+
+def test_load_ahead_returns_at_once_and_loads_only_an_unloaded_model(monkeypatch, fake_model):
+    loads = []
+    monkeypatch.setattr(head_rerank, "_prepare", lambda: loads.append(1))
+    monkeypatch.setattr(head_rerank, "enabled", lambda: True)
+    monkeypatch.setattr(head_rerank, "_load_failed", False)
+    head_rerank.load_ahead()
+    assert loads == []
+    monkeypatch.setattr(head_rerank, "_model", None)
+    head_rerank.load_ahead()
+    for thread in threading.enumerate():
+        if thread.name == "head-rerank-load":
+            thread.join()
+    assert loads == [1]

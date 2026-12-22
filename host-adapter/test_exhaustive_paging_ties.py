@@ -137,6 +137,13 @@ def test_like_pattern_escapes_wildcards():
     assert eq.like_pattern("a\\b") == "%a\\\\b%"
 
 
+def test_terms_with_wildcard_characters_skip_the_word_index():
+    """分词会丢掉 % 和 _，走全文索引就成了找"对象"。"""
+    for term, indexed in (("对象", True), ("对象_", False), ("100%", False)):
+        clause, _ = eq._keyword_clause(["mu.text"], [term], cjk_vector_col="mu.v")
+        assert ("tsquery" in clause) is indexed and "ILIKE" in clause, term
+
+
 def test_literal_wildcards_do_not_match_everything(tie_db):
     bank, _ = tie_db
     assert ir.sql_units_page(bank, ["%"], limit=50)["total_matched"] == 0

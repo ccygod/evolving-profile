@@ -19,7 +19,6 @@
     "host-adapter/lib/recall_relevance.py",
     "host-adapter/lib/recall_source_context.py",
     "host-adapter/lib/relevance.py",
-    "host-adapter/lib/retrieval_quality.py",
     "host-adapter/lib/admission_contract.py",
     "host-adapter/lib/instruction_entry.py",
     "guidance/memory_usage_instructions.py",

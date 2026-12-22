@@ -8,13 +8,14 @@ import threading
 import time
 from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Callable
 
 
 MAIN_LANE = "main"
+CLOCK_SLACK = 120.0  # a last run further in the future than this means the clock was set back
 WEEK = 7 * 86400.0
 
 
@@ -46,6 +47,7 @@ class SchedulerDaemon:
         self._stop_event = threading.Event()
         self._lane_threads: dict[str, threading.Thread] = {}
         self._lane_results: "queue.Queue[dict[str, Any]]" = queue.Queue()
+        self._unsaved_due: dict[str, float] = {}  # next due times the state file could not take (disk full)
         self._init_db()
         # Held open, never used: closing the last connection to a WAL database checkpoints it and deletes
         # the -wal/-shm files, so ~35 due-time checks per 5 s tick wrote about 14 MB a minute while idle.
@@ -109,6 +111,18 @@ class SchedulerDaemon:
             conn.execute(f"UPDATE job_state SET interval_seconds=0 WHERE name NOT IN ({marks})", tuple(self._jobs))
             conn.commit()
 
+    def _record(self, name: str, next_due: float, sql: str, params: tuple) -> None:
+        """Store a job's result. A state file that cannot be written must not make the job start again on
+        every tick (some of them call a model), so the due time is then kept in memory."""
+        try:
+            with self._connect() as conn:
+                conn.execute(sql, params)
+                conn.commit()
+            self._unsaved_due.pop(name, None)
+        except sqlite3.Error as error:
+            self._unsaved_due[name] = next_due
+            print(json.dumps({"at": _utc_now(), "job": name, "status": "state_not_saved", "error": str(error)[:200]}), flush=True)
+
     def run_job(self, name: str, *, force: bool = False) -> dict[str, Any]:
         job = self._jobs[name]
         lock = self._locks[name]
@@ -118,10 +132,13 @@ class SchedulerDaemon:
             now = self._clock()
             with self._connect() as conn:
                 row = conn.execute(
-                    "SELECT next_due_at, consecutive_failures FROM job_state WHERE name=?",
+                    "SELECT next_due_at, consecutive_failures, last_run_at FROM job_state WHERE name=?",
                     (name,),
                 ).fetchone()
                 next_due, failures = (row[0], row[1]) if row else (0.0, 0)
+                if row and row[2] > now + CLOCK_SLACK:  # the clock was set back: that due time means nothing now
+                    next_due = 0.0
+                next_due = max(next_due, self._unsaved_due.get(name, 0.0))
             if not force and now < next_due:
                 return {"job": name, "status": "not_due", "next_due_at": next_due}
             started = time.monotonic()
@@ -134,33 +151,31 @@ class SchedulerDaemon:
                 partials = {"partial": "consecutive_partials+1", "worker_error": "consecutive_partials+1",
                             "acknowledgement_conflict": "consecutive_partials+1",
                             "paused_budget": "consecutive_partials"}.get(status, "0")
-                with self._connect() as conn:
-                    conn.execute(
-                        f"""
-                        UPDATE job_state
-                        SET last_run_at=?, next_due_at=?, last_status=?, consecutive_failures=0,
-                            consecutive_partials={partials}, last_summary_json=?
-                        WHERE name=?
-                        """,
-                        (now, now + job.interval_seconds, status, json.dumps(summary, ensure_ascii=False), name),
-                    )
-                    conn.commit()
+                self._record(
+                    name, now + job.interval_seconds,
+                    f"""
+                    UPDATE job_state
+                    SET last_run_at=?, next_due_at=?, last_status=?, consecutive_failures=0,
+                        consecutive_partials={partials}, last_summary_json=?
+                    WHERE name=?
+                    """,
+                    (now, now + job.interval_seconds, status, json.dumps(summary, ensure_ascii=False), name),
+                )
                 return {"at": _utc_now(), "job": name, "status": status, "lane": job.lane,
                         "elapsed_seconds": round(time.monotonic() - started, 1), "summary": summary}
             except Exception as exc:
                 failures += 1
                 backoff = min(job.max_backoff_seconds, job.interval_seconds * (2 ** min(failures, 6)))
                 err = {"error": type(exc).__name__, "detail": str(exc)[:200]}
-                with self._connect() as conn:
-                    conn.execute(
-                        """
-                        UPDATE job_state
-                        SET last_run_at=?, next_due_at=?, last_status='error', consecutive_failures=?, last_summary_json=?
-                        WHERE name=?
-                        """,
-                        (now, now + backoff, failures, json.dumps(err, ensure_ascii=False), name),
-                    )
-                    conn.commit()
+                self._record(
+                    name, now + backoff,
+                    """
+                    UPDATE job_state
+                    SET last_run_at=?, next_due_at=?, last_status='error', consecutive_failures=?, last_summary_json=?
+                    WHERE name=?
+                    """,
+                    (now, now + backoff, failures, json.dumps(err, ensure_ascii=False), name),
+                )
                 return {"at": _utc_now(), "job": name, "status": "error", "lane": job.lane, "backoff_seconds": backoff,
                         "elapsed_seconds": round(time.monotonic() - started, 1), **err}
         finally:
@@ -195,7 +210,9 @@ class SchedulerDaemon:
     def _due_names(self) -> set[str]:
         """Names due now, read once per tick instead of one connection per job."""
         with self._connect() as conn:
-            rows = conn.execute("SELECT name FROM job_state WHERE next_due_at<=?", (self._clock(),)).fetchall()
+            now = self._clock()
+            rows = conn.execute("SELECT name FROM job_state WHERE next_due_at<=? OR last_run_at>?",
+                                (now, now + CLOCK_SLACK)).fetchall()
         return {row[0] for row in rows}
 
     def tick(self) -> list[dict[str, Any]]:
@@ -394,22 +411,57 @@ def _run_mechanism_review(py: str, host_adapter: Path, root: Path) -> dict[str, 
                     env={"EVOLVING_PROFILE_STATE_ROOT": str(root)}, timeout=3600)
 
 
+EVENTS_WINDOW_DAYS = 3
+EVENTS_MAX_WINDOW_DAYS = 45
+
+
+def _events_since(marks: dict[str, Any], step: str, now: datetime) -> datetime:
+    """Start of the window one sync step reads: three days, or further back to where that step last
+    got through. A fixed window forgets every session that changed during a longer outage (database
+    down, machine off, adapter failing) and has not changed since, while the job reports ok."""
+    since = now - timedelta(days=EVENTS_WINDOW_DAYS)
+    try:
+        since = min(since, datetime.fromisoformat(marks[step]) - timedelta(days=1))
+    except (KeyError, TypeError, ValueError):
+        pass
+    return max(since, now - timedelta(days=EVENTS_MAX_WINDOW_DAYS))
+
+
 def _run_events_sync_py(py: str, root: Path) -> dict[str, Any]:
     """Cross-platform pure-Python events sync (no zsh / BSD date dependency)."""
     import os
-    from datetime import timedelta
 
     ev_dir = _code_dir(root, "events", root / "events")
     if not (ev_dir / "replay.py").exists():
         return {"status": "skipped", "reason": "events_dir_missing"}
-    since = (datetime.now(timezone.utc) - timedelta(days=3)).strftime("%Y-%m-%d")
-    batch = "auto-" + datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
+    now = datetime.now(timezone.utc)
+    batch = "auto-" + now.strftime("%Y%m%d-%H%M%S")
+    marks_path = root / "state" / "events-sync-marks.json"
+    try:
+        marks = json.loads(marks_path.read_text(encoding="utf-8"))
+        marks = marks if isinstance(marks, dict) else {}
+    except (OSError, ValueError):
+        marks = {}
+    earliest = now
     errors: list[str] = []
-    for adapter in ("codex", "claude_native", "trae", "antigravity", "workbuddy", "doubao"):
+
+    def step(name: str, cmd: list[str], start: datetime, timeout: int, env: dict[str, str] | None = None) -> None:
+        # A catch-up window holds more files, so it gets proportionally more time (at most an hour).
+        room = max(timeout, min(3600, int(timeout * (now - start).days / EVENTS_WINDOW_DAYS)))
         try:
-            _run_cmd([py, str(ev_dir / "replay.py"), "--adapter", adapter, "--since", since, "--batch-id", f"{batch}-{adapter}"], timeout=300)
+            res = _run_cmd(cmd, timeout=room, env=env)
+            through = not isinstance(res, dict) or res.get("status") != "paused_budget"
         except Exception as exc:
-            errors.append(f"{adapter}:{exc}")
+            errors.append(f"{name}:{exc}")
+            through = str(exc).startswith("exit_3:")  # finished; some single file or line was bad
+        if through:
+            marks[name] = now.isoformat()
+
+    for adapter in ("codex", "claude_native", "trae", "antigravity", "workbuddy", "doubao"):
+        start = _events_since(marks, adapter, now)
+        earliest = min(earliest, start)
+        step(adapter, [py, str(ev_dir / "replay.py"), "--adapter", adapter, "--since", start.strftime("%Y-%m-%d"),
+                       "--batch-id", f"{batch}-{adapter}"], start, 300)
     # Session summaries call the model per changed session; a busy day of long
     # Antigravity sessions exceeded 600 s four times on 11-22/23, so it gets more room.
     # The hourly session summaries must use the same format as the nightly scheduler
@@ -418,19 +470,25 @@ def _run_events_sync_py(py: str, root: Path) -> dict[str, Any]:
     # those summaries came out degraded with no goal and no "do not" items.
     summarize_env = {"EP_EPISODE_SIX_COLUMN": os.environ.get("EP_EPISODE_SIX_COLUMN") or "1"}
     for script, extra, limit, env in (
-        ("ledger.py", ["--since", since], 600, None),
+        ("ledger.py", ["--since"], 600, None),
         ("entity_state.py", [], 600, None),
-        ("summarize.py", ["--level", "session", "--since", since], 2400, summarize_env),
+        ("summarize.py", ["--level", "session", "--since"], 2400, summarize_env),
     ):
         sp = ev_dir / script
         if sp.exists():
-            try:
-                _run_cmd([py, str(sp), *extra], timeout=limit, env=env)
-            except Exception as exc:
-                errors.append(f"{script}:{exc}")
+            # Sessions a catching-up adapter just brought in are older than this step's own window.
+            start = min(earliest, _events_since(marks, script, now))
+            step(script, [py, str(sp), *extra, *([start.strftime("%Y-%m-%d")] if extra else [])], start, limit, env)
+    try:
+        marks_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = marks_path.with_name(f"{marks_path.name}.{os.getpid()}.tmp")
+        tmp.write_text(json.dumps(marks, indent=1), encoding="utf-8")
+        os.replace(tmp, marks_path)
+    except OSError as exc:
+        errors.append(f"marks:{exc}")
     if errors:
         return {"status": "partial", "errors": errors[:5]}
-    return {"status": "ok", "since": since}
+    return {"status": "ok", "since": earliest.strftime("%Y-%m-%d")}
 
 
 def build_production_jobs(data_root: str | Path, *, bank_id: str | None = None) -> list[ScheduledJob]:

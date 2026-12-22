@@ -18,6 +18,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from .platform_lock import file_lock
+
 STATE_PATH = Path(
     os.environ.get(
         "HINDSIGHT_HANDOFF_STATE_PATH",
@@ -189,11 +191,12 @@ def save_handoff(
         "references": _references(clean),
         "source": "codex-stop-deterministic-handoff",
     }
-    ledger = _load()
-    records = [row for row in ledger["records"] if row.get("id") != record["id"]]
-    records.append(record)
-    ledger["records"] = sorted(records, key=lambda row: float(row.get("updated_epoch") or 0))[-MAX_RECORDS:]
-    _atomic_json(STATE_PATH, ledger)
+    with file_lock(STATE_PATH.with_name(STATE_PATH.name + ".lock")):  # several sessions stop at the same moment
+        ledger = _load()
+        records = [row for row in ledger["records"] if row.get("id") != record["id"]]
+        records.append(record)
+        ledger["records"] = sorted(records, key=lambda row: float(row.get("updated_epoch") or 0))[-MAX_RECORDS:]
+        _atomic_json(STATE_PATH, ledger)
     return record
 
 

@@ -19,6 +19,13 @@ def test_gist_is_kept_with_place_and_bounded():
     assert sa.gist_metadata(None) == {} == sa.gist_metadata("  ")
 
 
+def test_a_placeholder_is_not_a_place():
+    for empty in ("N/A", "n/a", "NA", "不适用", "无", "未提及", "未说明具体地点"[:3], "None", "N/A（线上对话）", " "):
+        assert sa.gist_metadata("标签看不清", empty)["model_gist"] == "标签看不清", empty
+    for place in ("无锡", "无锡工厂", "Nanjing", "NAS 机房", "未来科技城", "没有围墙的展厅"):
+        assert sa.gist_metadata("标签看不清", place)["model_gist"] == f"标签看不清（{place}）", place
+
+
 def test_switch_off(monkeypatch):
     monkeypatch.setenv(sa.ENV_KEEP_GIST, "0")
     assert sa.gist_metadata("x") == {}

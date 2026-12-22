@@ -23,6 +23,8 @@ class Cur:
     def fetchall(self):
         if "GROUP BY host, session_id" in self.sql:
             return [("antigravity", "sess-1", 4, AT, 60.0)]
+        if "'tool_call'" in self.sql:
+            return []
         return [r for r in ROWS if r[0] > self.params[2]]
 
     def fetchone(self):

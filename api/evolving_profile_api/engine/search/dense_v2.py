@@ -273,6 +273,14 @@ def _llama(spec: DenseArm) -> Any:
     return llm
 
 
+def load_enabled_arms() -> None:
+    """Load the enabled arms' models that are not in memory."""
+    for spec in enabled_arms():
+        if spec.arm not in _models:
+            with _gates[spec.arm].hold(PRIORITY_DOCUMENT):
+                _llama(spec)
+
+
 def _load(spec: DenseArm) -> Any:
     if os.environ.get(ENV_SLIM, "true").strip().lower() not in ("0", "false", "no", "off"):
         try:

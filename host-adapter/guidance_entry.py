@@ -352,7 +352,17 @@ def _preference_relevance(prompt: str, row: dict, *, context: str = '', task: di
         return 'weak'
 
 
-def _hard_predicate_lines(result: dict, host: str | None) -> list[str]:
+DEFAULT_EFFECT = '在适用范围内作为多维度偏好参考，不扩张执行授权。'  # 发布流程的默认值；页脚已说过不扩大授权
+
+
+def _informative(field: str, value) -> bool:
+    """每条都一样、不带信息的字段不写：只有 user_id 的作用范围、默认的行动影响。"""
+    if field == 'scope' and isinstance(value, dict):
+        return any(v for k, v in value.items() if k != 'user_id')
+    return bool(value) and not (field == 'effect_on_action' and value == DEFAULT_EFFECT)
+
+
+def _hard_predicate_lines(result: dict, host: str | None) -> list[tuple[str, str]]:
     """顶层 hard_predicates[]（用户明确的禁令与“忘掉某事”）：不参与相关度筛选，每轮都给相关宿主。"""
     from lib.recall_relevance import governance_line, governance_relevance
     lines = []
@@ -367,7 +377,8 @@ def _hard_predicate_lines(result: dict, host: str | None) -> list[str]:
             pass
         tier = row.get('prohibition_tier') if isinstance(row.get('prohibition_tier'), dict) else {}
         kind = '硬约束（动作边界）' if tier.get('tier') == 'action_bound' else '硬约束'
-        lines.append(governance_line(str(row.get('id') or ''), gov, kind, fallback_text=str(row.get('text') or '')))
+        identity = str(row.get('id') or '')
+        lines.append((identity, governance_line(identity, gov, kind, fallback_text=str(row.get('text') or ''))))
     return lines
 
 
@@ -403,7 +414,8 @@ def render_entry(result: dict, prompt: str = "", *, max_chars=None, include_inst
               ('稳定协作骨架', [x for x in result.get('stable_profile') or [] if str(x.get('id')) not in selected_ids], stable),
               ('融合心智模型', result.get('model_sections') or [], models))
     repeated, pointers, hidden = [], [], []
-    hard_lines = _hard_predicate_lines(result, host) if result.get('hard_predicates') else []
+    hard_rows = _hard_predicate_lines(result, host) if result.get('hard_predicates') else []
+    hard_ids, hard_lines = {identity for identity, _ in hard_rows}, [line for _, line in hard_rows]
     if hard_lines:
         tiers = result.get('prohibition_tiers') if isinstance(result.get('prohibition_tiers'), dict) else None
         if tiers is not None:
@@ -420,6 +432,8 @@ def render_entry(result: dict, prompt: str = "", *, max_chars=None, include_inst
         for row in rows:
             identity = row_identity(row)
             text = str(row.get('text') or row.get('content') or '')
+            if identity in hard_ids:
+                continue  # 同一条已作为硬约束全文给出，不再以候选身份重复
             if ledger is not None and text and ledger.still_delivered(row):
                 repeated.append(identity)
                 continue
@@ -449,7 +463,7 @@ def render_entry(result: dict, prompt: str = "", *, max_chars=None, include_inst
             if level and pick == 'all_relevant_with_scores':
                 body += f'（相关度={level}）'
             for field, label in (() if gov else (('scope','作用范围'),('applies_when','适用条件'),('exceptions','例外'),('effect_on_action','行动影响'))):
-                if row.get(field):
+                if _informative(field, row.get(field)):
                     body += '\n  ' + label + '：' + json.dumps(row[field], ensure_ascii=False)
             # Escape structural markup from stored content; never cut a record.
             body = body.replace('<', '&lt;')

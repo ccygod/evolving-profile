@@ -14,6 +14,8 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import threading
+import time
 import zlib
 from contextlib import closing
 from pathlib import Path
@@ -54,7 +56,51 @@ def _legacy(path: Path) -> dict[str, Any]:
     return entries if isinstance(entries, dict) else {}
 
 
+_REPAIR = threading.Lock()
+
+
+def _set_damaged_aside(path: Path) -> bool:
+    """Move an unreadable database out of the way (one copy is kept) so the next use starts a new one.
+
+    Only when SQLite itself says the file is damaged; a busy or full disk is not a reason."""
+    target = database_path(path)
+    with _REPAIR:
+        try:
+            with closing(sqlite3.connect(target, timeout=5)) as connection:
+                if connection.execute("PRAGMA quick_check(1)").fetchone()[0] == "ok":
+                    return True  # another thread has already replaced it
+        except sqlite3.OperationalError:
+            return False
+        except sqlite3.DatabaseError:
+            pass
+        try:
+            target.replace(target.with_name(target.name + ".damaged"))
+            for suffix in ("-wal", "-shm"):
+                target.with_name(target.name + suffix).unlink(missing_ok=True)
+        except OSError:
+            return False
+        return True
+
+
+def _damaged(error: sqlite3.Error) -> bool:
+    # "malformed" / "not a database" are plain DatabaseError; locked, full and read-only are OperationalError.
+    return type(error) is sqlite3.DatabaseError
+
+
 def _open(path: Path) -> sqlite3.Connection:
+    """Open the projection. Switching a new file to WAL does not wait for other connections, so when
+    several first users create it at once the losers see "locked"; they try again."""
+    deadline = time.monotonic() + 5
+    while True:
+        try:
+            return _open_once(path)
+        except sqlite3.OperationalError as error:
+            if "locked" not in str(error) or time.monotonic() >= deadline:
+                raise
+            time.sleep(0.02)
+
+
+def _open_once(path: Path) -> sqlite3.Connection:
     target = database_path(path)
     target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     connection = sqlite3.connect(target, timeout=5, isolation_level=None)
@@ -82,6 +128,15 @@ def _open(path: Path) -> sqlite3.Connection:
 
 def upsert(path: Path, key: str, update: Callable[[Any], Any], *, keep: int) -> None:
     """Replace one entry with ``update(current or None)``; keep the newest ``keep`` real and ``keep`` diagnostic ones."""
+    try:
+        _upsert(path, key, update, keep)
+    except sqlite3.DatabaseError as error:
+        if not (_damaged(error) and _set_damaged_aside(path)):
+            raise
+        _upsert(path, key, update, keep)
+
+
+def _upsert(path: Path, key: str, update: Callable[[Any], Any], keep: int) -> None:
     with closing(_open(path)) as connection:
         connection.execute("BEGIN IMMEDIATE")
         try:
@@ -94,7 +149,8 @@ def upsert(path: Path, key: str, update: Callable[[Any], Any], *, keep: int) -> 
                                    (lane, lane, max(1, int(keep))))
             connection.execute("COMMIT")
         except BaseException:
-            connection.execute("ROLLBACK")
+            if connection.in_transaction:  # a full disk makes SQLite roll back by itself
+                connection.execute("ROLLBACK")
             raise
 
 

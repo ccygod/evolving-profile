@@ -364,7 +364,6 @@ async def apply_duplicate_groups(
         chunk = todo[start : start + batch_size]
         batch_id = new_batch_id("backfill-dup")
         applied = 0
-        reviews = 0
         async with pool.acquire() as conn:
             async with conn.transaction():
                 for g in chunk:
@@ -387,16 +386,13 @@ async def apply_duplicate_groups(
                         if res.applied:
                             applied += 1
                             journal({"batch_id": batch_id, "op": "supersede_duplicate", "old": other, "new": g.keeper})
-                    reviews += len(
-                        await mark_dependents_for_review(
-                            conn, fq_table, bank_id=bank_id, superseded_ids=g.others, batch_id=batch_id
-                        )
-                    )
+                    # No review marks: the keeper says the same words, so whatever was derived from
+                    # a copy still rests on a live fact. Marking it told readers it was out of date.
         checkpoint.last_key = chunk[-1].key
-        checkpoint.batches.append({"batch_id": batch_id, "groups": len(chunk), "superseded": applied, "reviews": reviews})
+        checkpoint.batches.append({"batch_id": batch_id, "groups": len(chunk), "superseded": applied, "reviews": 0})
         checkpoint.save(checkpoint_path)
-        journal({"batch_id": batch_id, "op": "batch_done", "groups": len(chunk), "superseded": applied, "reviews": reviews})
-        logger.info("[BACKFILL] batch %s: %d groups, %d superseded, %d reviews", batch_id, len(chunk), applied, reviews)
+        journal({"batch_id": batch_id, "op": "batch_done", "groups": len(chunk), "superseded": applied, "reviews": 0})
+        logger.info("[BACKFILL] batch %s: %d groups, %d superseded", batch_id, len(chunk), applied)
         done_batches += 1
     return checkpoint
 

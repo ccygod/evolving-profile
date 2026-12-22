@@ -14,6 +14,7 @@ from __future__ import annotations
 import datetime as dt
 from urllib.parse import unquote
 import os
+import re
 import sys
 from pathlib import Path
 from typing import Any
@@ -176,7 +177,8 @@ def _keyword_clause(columns: list[str], keywords: list[str], *, cjk_vector_col: 
     params: list[Any] = []
     for kw in cleaned[:16]:
         sub_ors = []
-        if cjk_vector_col and len(kw) >= 2:
+        # 分词会丢掉 % 和 _："对象_" 会变成 "对象"，把只含"对象"的全匹配上。这类词只按字面找。
+        if cjk_vector_col and len(kw) >= 2 and not re.search(r"[%_]", kw):
             sub_ors.append(f"{cjk_vector_col} @@ plainto_tsquery('simple', %s)")
             params.append(kw)
         like = like_pattern(kw)

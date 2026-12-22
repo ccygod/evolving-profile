@@ -490,7 +490,7 @@ def confidence_header(rows: list[dict], discovered: int) -> dict:
     if not rows:
         note = "检索没有发现候选。" if not discovered else "发现的候选全部因权限、撤回或重复被排除。"
     elif not counts["high"] and not counts["medium"]:
-        note = "以下均为低置信候选：都与问题有部分关联但没有直接命中，可能不是要找的内容，请逐条核对。"
+        note = "以下均为低置信候选：与问题的用词重合不高，可能是换了说法，也可能确实没有记录。已按检索名次排列，先核对前几条。"
     elif counts["low"]:
         note = f"前 {counts['high'] + counts['medium']} 条为高/中置信；其后 {counts['low']} 条为低置信候选，已标明降级原因，按需取用。"
     else:

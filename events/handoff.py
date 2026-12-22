@@ -10,12 +10,13 @@
   found, session_key, source("episode_v1"|"legacy"), degraded(bool, 旧格式降级)
   goal            [str]  当前目标（意图不变量里 kind=goal 且 active）
   prohibitions    [str]  不许做的事（kind=prohibition 且 active；永远优先保留，不被长度上限截掉）
-  decisions       [str]  已做决定（含理由，最近更新优先）
-  progress        [str]  进行到哪（timeline 中 in_progress 优先，其后最近完成的）
+  decisions       [str]  已做决定（含理由，最近回合优先）
+  recent          [str]  纪要写成之后的新回合（直接取自工作账本，新的在前）；recent_note 说明纪要落后多少
+  progress        [str]  进行到哪（timeline 按回合从新到旧；之后已有别的事项落定的"进行中"注明记于第几轮）
   next_steps      [str]  下一步（blockers_next.kind=next 且 active）与阻塞
   rejected        [str]  已否决的路（短）
-  constraints     [str]  上限/约束（"别超过 6 个""最多 3 次"一类数量或范围限制；raw_events 回退才会填，不进"不许做"）
-  source_ids      [str]  关键来源 id（各条目锚点去重，按出现顺序）
+  constraints     [str]  上限/约束（纪要里 kind=constraint；raw_events 回退时为"别超过 6 个""最多 3 次"一类用户原话）
+  source_ids      [str]  卡上所列条目的来源 id（去重）
   chars, truncated
 长度上限：参数 max_chars，缺省取环境变量 EP_HANDOFF_MAX_CHARS，再缺省 1200。禁令不截断。
 """
@@ -60,70 +61,126 @@ def _line(it: dict, with_reason=False) -> str:
     return t
 
 
+def _turn_no(it: dict) -> int:
+    """条目最后一次有证据的回合号（取锚点里最大的）；没有回合锚点时为 0。"""
+    nums = [int(m.group(1)) for m in (re.search(r"/(\d+)$", a) for a in es.item_anchors(it)) if m]
+    return max(nums, default=0)
+
+
 def _by_recent(items):
-    return sorted(items, key=lambda x: x.get("updated_at") or "", reverse=True)
+    """按所属回合从新到旧。不能只看 updated_at：整篇生成时所有条目盖同一个时间戳，排序会退回模型的书写顺序（最旧在前）。"""
+    return sorted(items, key=lambda x: (_turn_no(x), x.get("updated_at") or ""), reverse=True)
 
 
-def build_card(doc: dict, max_chars: int | None = None) -> dict:
+_STATE_NAMES = {"in_progress": "进行中", "done": "已完成", "paused": "暂停", "abandoned": "放弃"}
+MAX_LINE_CHARS = 160
+
+
+def _progress_items(timeline, limit=4):
+    """时间线从新到旧。未关闭的"进行中"若之后又有别的事项落定，多半已过时：照给，但注明记于第几轮。"""
+    live = [i for i in timeline if i.get("status", "active") != "superseded"]
+    settled = max((_turn_no(i) for i in live if i.get("state") != "in_progress"), default=0)
+    out = []
+    for it in _by_recent(live)[:limit]:
+        label = _STATE_NAMES.get(it.get("state"), "已记")
+        if it.get("state") == "in_progress":
+            if it.get("status", "active") != "active":
+                label = "已关闭"
+            elif _turn_no(it) < settled:
+                label = "第%d轮时进行中，之后未见更新" % _turn_no(it)
+        out.append((label + "：" + _line(it), it))
+    return out
+
+
+def build_card(doc: dict, max_chars: int | None = None, tail: dict | None = None) -> dict:
+    """tail（见 fetch_tail）：纪要写成之后的新回合，直接取自工作账本；没有时卡片只反映纪要。"""
     cap = max_chars or max_chars_default()
     legacy = bool(doc.get("legacy"))
-    inv = _active(doc.get("intent_invariants", []))
-    card = {
-        "found": True, "source": "legacy" if legacy else "episode_v1", "degraded": legacy,
-        "goal": [_line(i) for i in inv if i.get("kind", "goal") == "goal"],
-        "prohibitions": [_line(i) for i in inv if i.get("kind") == "prohibition"],
-        "decisions": [_line(i, True) for i in _by_recent(_active(doc.get("decisions", [])))],
-        "constraints": [], "progress": [], "next_steps": [], "rejected": [_line(i) for i in _by_recent(_active(doc.get("rejected_paths", [])))],
-        "source_ids": [],
-    }
+    inv = _by_recent(_active(doc.get("intent_invariants", [])))
     tl = doc.get("timeline", [])
-    prog = [i for i in tl if i.get("state") == "in_progress" and i.get("status", "active") == "active"]
-    done = [i for i in tl if i.get("state") != "in_progress"]
-    card["progress"] = [("进行中：" + _line(i)) for i in _by_recent(prog)] + \
-                       [("%s：%s" % ({"done": "已完成", "paused": "暂停", "abandoned": "放弃"}.get(i.get("state"), "已记"), _line(i)))
-                        for i in (done[-3:] if legacy else _by_recent(done)[:3])]
-    bn = _active(doc.get("blockers_next", []))
-    card["next_steps"] = [("阻塞：" if i.get("kind") == "blocker" else "") + _line(i) for i in _by_recent(bn)]
-    if legacy and doc.get("legacy_points"):
+    if legacy:
+        progress = [("%s：%s" % (_STATE_NAMES.get(i.get("state"), "已记"), _line(i)), i) for i in tl[-3:]]
         # 旧格式没有分栏：不猜哪条是决定，只给最后几条要点当"进行到哪"的线索，并明说降级
-        card["progress"] += ["（旧格式纪要，未分栏）" + p["text"] for p in doc["legacy_points"][-3:]]
-    seen, ids = set(), []
-    for col in ("intent_invariants", "decisions", "blockers_next", "timeline", "rejected_paths"):
-        for it in _by_recent(_active(doc.get(col, []))):
-            for a in es.item_anchors(it):
-                if a not in seen:
-                    seen.add(a)
-                    ids.append(a)
-    for it in doc.get("evidence_anchors", []):
-        a = es.norm_anchor(it.get("anchor"))
-        if a and a not in seen:
-            seen.add(a)
-            ids.append(a)
-    card["source_ids"] = ids
-    return _fit(card, cap)
+        progress += [("（旧格式纪要，未分栏）" + p["text"], p) for p in (doc.get("legacy_points") or [])[-3:]]
+    else:
+        progress = _progress_items(tl)
+    rows = {
+        "goal": [(_line(i), i) for i in inv if i.get("kind", "goal") == "goal"],
+        "prohibitions": [(_line(i), i) for i in inv if i.get("kind") == "prohibition"],
+        "constraints": [(_line(i), i) for i in inv if i.get("kind") == "constraint"],
+        "decisions": [(_line(i, True), i) for i in _by_recent(_active(doc.get("decisions", [])))],
+        "progress": progress,
+        "next_steps": [(("阻塞：" if i.get("kind") == "blocker" else "") + _line(i), i)
+                       for i in _by_recent(_active(doc.get("blockers_next", [])))],
+        "rejected": [(_line(i), i) for i in _by_recent(_active(doc.get("rejected_paths", [])))],
+    }
+    card = {"found": True, "source": "legacy" if legacy else "episode_v1", "degraded": legacy, "recent": [], "recent_note": ""}
+    if tail and tail.get("turns"):
+        card["recent"] = [_tail_line(t, n) for n, t in enumerate(tail["turns"])]
+        card["recent_note"] = "纪要只写到第 %s 轮，其后又有 %d 轮；下面各栏的旧条目可能已完成或改变，以“最近回合”为准" % (
+            tail.get("covered_to") or "?", tail.get("total") or len(tail["turns"]))
+    return _fit(card, cap, rows)
 
 
-_ORDER = ("goal", "prohibitions", "next_steps", "progress", "decisions", "rejected", "source_ids")
-_DROP_FIRST = ("rejected", "decisions", "constraints", "progress", "next_steps", "source_ids", "goal")  # 先砍的在前；禁令不砍
+def _tail_line(turn: dict, index: int) -> str:
+    """最新一轮多给些结果正文，其余只给一句。"""
+    text = "第%s轮 用户：%s" % (turn.get("turn_seq"), _clip(turn.get("request"), 100 if index == 0 else 60))
+    if turn.get("answer"):
+        text += " ｜答复：" + _clip(turn["answer"], 220 if index == 0 else 60)
+    elif turn.get("status") in ("open", "no_answer", "aborted"):
+        text += " ｜（还没有答复）"
+    return text
+
+
+# 各栏至少保留几条；禁令不在此列，永不截掉。超长时每次从剩余条数最多的一栏去掉最旧的一条，不让任何一栏先被清空。
+_KEEP = {"rejected": 0, "decisions": 1, "constraints": 1, "progress": 1, "next_steps": 1, "goal": 1, "recent": 2}
 
 
 def _size(card):
     return len(render_card(card))
 
 
-def _fit(card, cap):
+def _fit(card, cap, rows=None):
+    rows = rows or {}
+    pairs = {k: [(t if k == "prohibitions" else _clip(t, MAX_LINE_CHARS), it) for t, it in v] for k, v in rows.items()}
+
+    def fill():
+        for key, values in pairs.items():
+            card[key] = [t for t, _ in values]
+        if pairs:  # 来源只列卡上还在的条目，不为被截掉的条目占字数
+            shown = [a for v in pairs.values() for _, it in v for a in es.item_anchors(it)]
+            card["source_ids"] = list(dict.fromkeys(shown))
+
     card["truncated"] = False
+    fill()
     while _size(card) > cap:
-        for key in _DROP_FIRST:
-            if len(card.get(key, [])) > (1 if key in ("goal", "next_steps", "progress") else 0):
-                card[key] = card[key][:-1]
-                card["truncated"] = True
-                break
+        spare = {k: len(card.get(k) or []) - keep for k, keep in _KEEP.items()}
+        key = "rejected" if spare["rejected"] > 0 else max(spare, key=spare.get)
+        if spare[key] > 0:
+            (pairs[key] if key in pairs else card[key]).pop()
+        elif card.get("source_ids") and not card.get("sources_hidden"):
+            card["sources_hidden"] = True   # 各栏都到底了才不显示来源；source_ids 字段仍在
         else:
-            break  # 只剩禁令与各栏第 1 条：不再砍，宁可略超
+            break  # 只剩禁令与各栏最少条数：不再砍，宁可略超
+        card["truncated"] = True
+        fill()
     card["chars"] = _size(card)
     _fire("handoff_card_cap", card["truncated"])
     return card
+
+
+def _render_sources(ids) -> str:
+    """同一会话的来源合写一次前缀：[T:宿主/会话/3] [T:宿主/会话/14] -> T:宿主/会话/{3,14}。"""
+    groups: dict[str, list[str]] = {}
+    for a in ids:
+        head, sep, turn = str(a).rpartition("/")
+        groups.setdefault(head if sep and turn.isdigit() else str(a), []).append(turn if sep and turn.isdigit() else "")
+    parts = []
+    for head, turns in groups.items():
+        nums = sorted({int(t) for t in turns if t})
+        parts.append("[%s]" % head if not nums else "[%s/%d]" % (head, nums[0]) if len(nums) == 1
+                     else "[%s/{%s}]" % (head, ",".join(map(str, nums))))
+    return " ".join(parts)
 
 
 def render_card(card: dict) -> str:
@@ -131,13 +188,15 @@ def render_card(card: dict) -> str:
         return ""
     note = "（无纪要，由原始事件确定性拼出，信息有限；禁令与约束只是从用户原话里规则匹配出的，请以用户原话为准）" if card.get("source") == "raw_events" else "（旧格式，信息有限）" if card.get("degraded") else ""
     lines = ["【交接卡】" + note]
-    sect = (("当前目标", "goal"), ("不许做", "prohibitions"), ("约束", "constraints"), ("已做决定", "decisions"), ("进行到哪", "progress"),
-            ("下一步", "next_steps"), ("已否决", "rejected"))
+    if card.get("recent_note"):
+        lines.append("注意：" + card["recent_note"])
+    sect = (("最近回合", "recent"), ("当前目标", "goal"), ("不许做", "prohibitions"), ("约束", "constraints"), ("已做决定", "decisions"),
+            ("进行到哪", "progress"), ("下一步", "next_steps"), ("已否决", "rejected"))
     for title, key in sect:
-        for v in card.get(key, []):
+        for v in card.get(key) or []:
             lines.append("%s：%s" % (title, v))
-    if card.get("source_ids"):
-        lines.append("来源：" + " ".join("[%s]" % a for a in card["source_ids"]))
+    if card.get("source_ids") and not card.get("sources_hidden"):
+        lines.append("来源：" + _render_sources(card["source_ids"]))
     return "\n".join(lines)
 
 
@@ -417,12 +476,50 @@ def fetch_raw_events(session_id: str, deadline_s: float = RAW_DEADLINE_S):
             pass
 
 
+def covered_to(doc: dict) -> int:
+    """纪要覆盖到的最大回合号。"""
+    return _turn_no({"anchors": doc.get("covered") or []})
+
+
+def fetch_tail(session_key: str, after_turn: int, after_time: str | None = None, limit: int = 5, deadline_s: float = RAW_DEADLINE_S):
+    """纪要之后的真实用户回合（工作账本，每小时更新，不调模型）。返回 {turns: 新的在前, total, covered_to} 或 None。
+
+    会话一直活跃时纪要不会重写（静默后才写），而压缩恰恰发生在长时间活跃的会话里：只读纪要会把十几小时前的状态说成现状。
+    after_turn 为 0（旧格式纪要没有覆盖清单）时按纪要生成时间 after_time 截取。"""
+    if not after_turn and not after_time:
+        return None
+    host, _, sid = session_key.partition(":")
+    try:
+        import envelope
+        conn = envelope.connect(connect_timeout=max(1, int(deadline_s)), statement_timeout_ms=int(deadline_s * 1000))
+    except Exception:  # noqa: BLE001 - 读路径不能因库不可用而失败
+        return None
+    try:
+        cur = conn.cursor()
+        cur.execute("SET TRANSACTION READ ONLY")
+        cond, value = ("turn_seq > %s", after_turn) if after_turn else ("started_at > %s::timestamptz", after_time)
+        cur.execute("SELECT turn_seq, left(user_request, %s), left(final_answer, %s), status FROM ep_events.work_ledger "
+                    "WHERE host = %s AND session_id = %s AND NOT is_automated AND " + cond + " ORDER BY turn_seq DESC",
+                    (RAW_BODY_CHARS, RAW_BODY_CHARS, host, sid, value))
+        rows = [{"turn_seq": n, "request": user_authored_text(q), "answer": a, "status": st} for n, q, a, st in cur.fetchall()]
+    except Exception:  # noqa: BLE001
+        return None
+    finally:
+        try:
+            conn.rollback()
+            conn.close()
+        except Exception:  # noqa: BLE001
+            pass
+    rows = [r for r in rows if r["request"]]
+    return {"turns": rows[:limit], "total": len(rows), "covered_to": after_turn or None} if rows else None
+
+
 def raw_fallback_enabled() -> bool:
     return os.environ.get("EP_HANDOFF_RAW_FALLBACK", "1").strip().lower() not in ("0", "false", "off", "no")
 
 
 def handoff_card(session_id: str, root: str | None = None, max_chars: int | None = None, path_lookup=None,
-                 events_fetch=None) -> dict:
+                 events_fetch=None, tail_fetch=None) -> dict:
     """有纪要读纪要；没有纪要时（默认根目录，或调用方给了 events_fetch）从原始事件确定性拼最小卡（source="raw_events"，
     degraded=True，不调模型，耗时 <= RAW_DEADLINE_S）。EP_HANDOFF_RAW_FALLBACK=0 可关闭回退。仍拼不出则 found=False 并带 reason。"""
     p = find_summary_file(session_id, root, path_lookup)
@@ -442,10 +539,18 @@ def handoff_card(session_id: str, root: str | None = None, max_chars: int | None
     with open(p, encoding="utf-8") as fh:
         text = fh.read()
     doc = es.load_any(text)
-    card = build_card(doc, max_chars)
-    head = text[:600]
-    card["session_key"] = next((l[5:].strip() for l in head.splitlines() if l.startswith("key: ")), session_id)
+    fm = _front_matter(text)
+    key = fm.get("key") or session_id
+    fetch = tail_fetch or (fetch_tail if root is None else None)   # 给了 root 的调用方（测试）不连库
+    tail = fetch(key, covered_to(doc), fm.get("generated_at")) if fetch else None
+    card = build_card(doc, max_chars, tail)
+    card["session_key"] = key
     return card
+
+
+def _front_matter(text: str) -> dict:
+    head = text[:1200].split("\n---", 1)[0]
+    return {k.strip(): v.strip() for k, sep, v in (l.partition(": ") for l in head.splitlines()) if sep}
 
 
 def main(argv=None):

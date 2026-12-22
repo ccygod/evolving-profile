@@ -484,6 +484,14 @@ META_GIST = "model_gist"
 GIST_MAX_CHARS = 400
 
 
+# The extractor fills the "where" field with a placeholder when there is no place; that is not a place.
+_NO_PLACE = re.compile(
+    r"(?:n\s*/?\s*a|none|null|unknown|not (?:applicable|specified|mentioned)|不适用|无|没有|未知|不详|未(?:提及|说明|指明|明确|提供|指定))"
+    r"(?:\s*[（(:：,，。].*)?",
+    re.I | re.S,
+)
+
+
 def gist_enabled():
     return os.environ.get(ENV_KEEP_GIST, "1").strip().lower() not in ("0", "false", "off", "no")
 
@@ -493,8 +501,9 @@ def gist_metadata(what, where=None):
     if not gist_enabled() or not isinstance(what, str) or not what.strip():
         return {}
     text = what.strip()
-    if isinstance(where, str) and where.strip() and where.strip() not in text:
-        text = f"{text}（{where.strip()}）"
+    place = where.strip() if isinstance(where, str) else ""
+    if place and place not in text and not _NO_PLACE.fullmatch(place):
+        text = f"{text}（{place}）"
     return {META_GIST: text[:GIST_MAX_CHARS]}
 
 

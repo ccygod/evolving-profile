@@ -35,8 +35,9 @@ def test_switch_gates_store_ordering(tmp_path, monkeypatch):
     for i, text in enumerate(["检索 说明 通用 条目一", "检索 说明 通用 条目二", "检索失败的根因是索引没有刷新，刷新后恢复"]):
         store._append({"process_memory_id": f"pm_trace_{i}", "kind": "trace", "maturity": "observed", "text": text, "failure_signature": ["x"],
                        "source_trace_ids": [f"pm_trace_{i}"], "created_at": TS, "updated_at": TS})
-    monkeypatch.delenv("EVOLVING_PROFILE_PROCESS_PRERANK", raising=False)
+    monkeypatch.setenv("EVOLVING_PROFILE_PROCESS_PRERANK", "0")
     base = [r["process_memory_id"] for r in store.search_page("检索失败的根因 索引没有刷新", include_unverified=True)["records"]]
-    monkeypatch.setenv("EVOLVING_PROFILE_PROCESS_PRERANK", "1")
+    # On without any variable: hosts that start the adapter directly (Codex) set none.
+    monkeypatch.delenv("EVOLVING_PROFILE_PROCESS_PRERANK")
     new = [r["process_memory_id"] for r in store.search_page("检索失败的根因 索引没有刷新", include_unverified=True)["records"]]
     assert sorted(base) == sorted(new) and new[0] == "pm_trace_2"

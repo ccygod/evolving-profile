@@ -4441,6 +4441,12 @@ export type RecallRequest = {
      */
     time_budget_seconds?: number | null;
     /**
+     * Reranking
+     *
+     * `rrf` keeps the fused order and skips the local reranker. That model scores one request at a time, so a caller that sends several searches for one question should leave it to the main one.
+     */
+    reranking?: 'cross_encoder' | 'rrf';
+    /**
      * Include Superseded
      *
      * With the memory-supersession feature on, memories replaced by a later value are hidden by default; set true to include them (for 'what was it before' / 'when did it change'). Each result's metadata says what it superseded or was superseded by (`ep_supersedes`, `ep_superseded_by`, `ep_superseded_at`).

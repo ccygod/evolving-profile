@@ -370,8 +370,17 @@ def _strip_leading_task_metadata(content: str) -> str:
     return value.strip()
 
 
+# Claude 桌面端点“继续”或单次放行时替用户发出的固定句子：恢复运行，不是新目标。
+_HOST_RESUME_NOTICE = re.compile(
+    r"^\s*(?:I hit my usage limit while you were working, but it has reset now\. Please continue from where you left off\.\s*$"
+    r"|Something went wrong while you were working\. Please continue from where you left off\.\s*$"
+    r"|Permission granted for this exact command only, as one whole string:)")
+
+
 def extract_task_user_request(content: str) -> str:
     """Semantic task text, with native metadata excluded at a structural seam."""
+    if _HOST_RESUME_NOTICE.match(str(content or "")):
+        return ""
     return extract_user_request(content, structural_context_only=True)
 
 

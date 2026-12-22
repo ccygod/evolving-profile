@@ -10,6 +10,7 @@ Implements hierarchical retrieval:
 import json
 import logging
 import uuid
+from collections.abc import Awaitable, Callable
 from dataclasses import replace
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
@@ -414,6 +415,59 @@ async def tool_search_observations(
         "is_stale": is_stale,
         "freshness": freshness,
     }
+
+
+#: A refresh that reads the whole bank also reads this many recent days on their own.
+RECENT_EVIDENCE_DAYS = 45
+
+
+async def with_recent_evidence(
+    search: Callable[..., Awaitable[dict[str, Any]]],
+    query: str,
+    max_tokens: int,
+    recent_since: datetime | None,
+) -> dict[str, Any]:
+    """Run ``search`` and, when ``recent_since`` is set, once more over that recent window only.
+
+    A document about how something stands is rebuilt from the best matches of all time, and the
+    best matches are the oldest, longest descriptions: the prompt says the latest statement wins,
+    but the latest statement was never retrieved. The second read is a third of the size, reports
+    only memories the first one missed, and never displaces any of them.
+    """
+    result = await search(query, max_tokens, None)
+    if recent_since is None:
+        return result
+    try:
+        recent = await search(query, max(1, max_tokens // 3), recent_since)
+    except Exception as exc:  # noqa: BLE001 - the main evidence is already in hand
+        logger.warning("recent-evidence search failed: %s", exc)
+        return result
+    for key in ("memories", "observations"):
+        if key in result:
+            seen = {str(item.get("id")) for item in result[key]}
+            # The window bounds updated_at, which maintenance also moves; the statement itself must be recent.
+            added = [
+                item
+                for item in recent.get(key) or []
+                if str(item.get("id")) not in seen and _said_since(item.get("mentioned_at"), recent_since)
+            ]
+            result[key] = [*result[key], *added]
+            if "count" in result:
+                result["count"] = len(result[key])
+    for key in ("chunks", "source_facts"):
+        if key in result:
+            result[key] = {**(recent.get(key) or {}), **result[key]}
+    return result
+
+
+def _said_since(value: Any, since: datetime) -> bool:
+    try:
+        when = value if isinstance(value, datetime) else datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=timezone.utc)
+    return when >= since
 
 
 async def tool_recall(

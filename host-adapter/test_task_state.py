@@ -55,6 +55,27 @@ class TaskStateStoreTest(unittest.TestCase):
         self.assertEqual(state["current_message"], "继续")
         self.assertIn("清理旧版", state["continuation_context"])
 
+    def test_objective_moves_on_with_a_chain_of_followups(self):
+        with tempfile.TemporaryDirectory() as root:
+            store = TaskStateStore(Path(root))
+            first = "把控制台每一页都加上引导教学，并且翻译成多种语言再发布"
+            second = "还有，整个系统的内存占用太高了，你去查清楚是哪几个进程并降下来"
+            store.record("s1", first, "t1", "h1", continuation=False)
+            state = store.record("s1", second, "t2", "h2", continuation=True)
+            self.assertEqual(state["current_objective"], first)
+            state = store.record("s1", "继续", "t3", "h3", continuation=True)
+            self.assertEqual(state["current_objective"], second)
+            state = store.record("s1", "接着做", "t4", "h4", continuation=True)
+            self.assertEqual(state["current_objective"], second)
+
+    def test_agent_set_objective_is_not_replaced_by_the_last_message(self):
+        with tempfile.TemporaryDirectory() as root:
+            store = TaskStateStore(Path(root))
+            store.record("s1", "把控制台每一页都加上引导教学，并且翻译成多种语言再发布", "t1", "h1", continuation=False)
+            store.update("s1", {"current_objective": "发布 7.0.1"})
+            state = store.record("s1", "继续", "t2", "h2", continuation=True)
+            self.assertEqual(state["current_objective"], "发布 7.0.1")
+
     def test_continuation_preserves_agent_work_projection(self):
         with tempfile.TemporaryDirectory() as root:
             store = TaskStateStore(Path(root))
@@ -149,6 +170,17 @@ class TaskStateStoreTest(unittest.TestCase):
             first = store.record("s1", "检查状态", "t1", "h1", continuation=False)
             with self.assertRaisesRegex(ValueError, "working_state_open_loops_must_be_array"):
                 store.update("s1", {"working_state": {"open_loops": "not-an-array"}}, expected_version=first["version"])
+
+    def test_host_resume_sentences_do_not_replace_the_goal(self):
+        with tempfile.TemporaryDirectory() as root:
+            store = TaskStateStore(Path(root))
+            store.record("s1", "整理发票", "t1", "h1", continuation=False)
+            for text in ("I hit my usage limit while you were working, but it has reset now. Please continue from where you left off.",
+                         "Something went wrong while you were working. Please continue from where you left off.",
+                         'Permission granted for this exact command only, as one whole string: "ls"'):
+                self.assertEqual(store.record("s1", text, "t2", "h2", continuation=False)["current_objective"], "整理发票")
+            kept = store.record("s1", "Something went wrong while exporting, fix it", "t3", "h3", continuation=False)
+            self.assertIn("exporting", kept["current_objective"])
 
 
 if __name__ == "__main__":

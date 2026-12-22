@@ -482,6 +482,11 @@ def merge_ledger(kp, limit: int = 50) -> dict:
 
 
 def merge_undo(kp, ledger_id: str, host: str = "console") -> dict:
+    with kp._write_lock():
+        return _merge_undo(kp, ledger_id, host)
+
+
+def _merge_undo(kp, ledger_id: str, host: str) -> dict:
     """一步还原一次路由：倒序 revert 它的全部提交、撤掉它补的别名。账本只追加。干净还原才算成功，冲突则原样中止。"""
     rows = ledger_rows(kp)
     applied = next((r for r in reversed(rows) if r.get("type") == "applied" and r.get("id") == ledger_id), None)

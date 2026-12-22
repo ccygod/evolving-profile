@@ -1624,17 +1624,24 @@ def source_class(item: dict[str, Any]) -> str:
 _FILLER_PHRASES = tuple(sorted(
     "现在 就是 然后 这个 那个 哪些 什么 怎么 可以 是不是 对吧 对不对 意思 一下 还有 有没有 没有 你看 看看 觉得 其实 应该 "
     "或者 以及 因为 所以 如果 的话 这些 那些 我们 你们 他们 自己 直接 已经 需要 能不能 帮我 给我 告诉 继续 开始 一个 比如 "
-    "包括 所有 全部 问题 这样 那样 这里 那里 时候 之前 之后 目前 进行 出来 起来".split(), key=len, reverse=True))
+    "包括 所有 全部 问题 这样 那样 这里 那里 时候 之前 之后 目前 进行 出来 起来 "
+    # 放行、催促和泛指：“全都按你建议的赶紧开工”说的是答应，不是主题
+    "赶紧 抓紧 马上 立刻 尽快 开工 动手 建议的 推荐的 你建议 你推荐 按你 都做 好好 尽可能 "
+    "东西 地方 内容 办法 方式 当中 具体 有些 那种 这种 这么 那么 什么样 么样 么办 另外 举个例子 我举 例子 "
+    "一般来说 正常来说 说白了 实际上 相当于 大概 比如说 整体 整个 相关的 相关 现在的 有点 我觉得 "
+    "检查一下 检查检查 说一下 讲一讲 给我讲 告诉我 回忆 多个 几个 第一个 第二个".split(), key=len, reverse=True))
 _FILLER_CHARS = frozenset(
     "的了吗呢啊吧嘛呀哦我你他她它们在是就都也还很要会能把被让给跟和与及或这那有没不对去来做说看想用开上下里中个条些只再又才先后得着过到从为之其所以而但")
 _TRANSPORT_ANCHOR = re.compile(r"pasted_content|https?:|/users/|\.evolving-profile")
 
 
 def topic_bearing(value: str) -> bool:
-    if os.environ.get("EP_ADMISSION_FILLER_ANCHORS", "0") == "1" or re.fullmatch(r"[a-z0-9_.-]+", value):
+    if os.environ.get("EP_ADMISSION_FILLER_ANCHORS", "0") == "1":
         return True
-    if _TRANSPORT_ANCHOR.search(value):
-        return False
+    if _TRANSPORT_ANCHOR.search(value) or re.fullmatch(r"(?:19|20)\d\d", value):
+        return False  # 粘贴标签、网址头和单独一个年份都不是主题
+    if re.fullmatch(r"[a-z0-9_.-]+", value):
+        return True
     for piece in re.split(r"[^\w]+", value):
         for phrase in _FILLER_PHRASES:
             piece = piece.replace(phrase, "")

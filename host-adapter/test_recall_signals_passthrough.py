@@ -33,7 +33,8 @@ def test_no_signals_from_upstream_means_no_key(tmp_path):
 def test_single_query_signals_are_passed_through(tmp_path):
     sig = {'sufficiency': {'status': 'insufficient', 'missing': ['date']}, 'cross_layer': {MID: {'label': 'consistent'}}}
     out = _search(tmp_path, sig)
-    assert out['signals']['sufficiency'] == sig['sufficiency'] and out['signals']['cross_layer'] == sig['cross_layer']
+    assert out['signals']['sufficiency'] == sig['sufficiency']
+    assert out['signals']['cross_layer'] == {'checked': 1, 'conflicts': {}}
     assert 'note' in out['signals']
     assert all('signals' not in r for r in out['facet_receipts'])  # 不在审计字段里重复一份
     page = ew.read_page('bank', out['research_id'], 0, _api(sig), tmp_path)  # 翻页同样带出
@@ -54,3 +55,14 @@ def test_facade_by_source_carries_signals():
     runs[0]['value'].pop('signals')
     value = tool_facade._assemble('ep_find', runs, preview_chars=200, check_id=None)
     assert 'signals' not in value['coverage']['by_source'][0]
+
+
+def test_only_decision_relevant_signals_reach_the_agent():
+    ok = {'embedding_model': {'status': 'match', 'current': 'm'}, 'query_rewrite': {'status': 'ok', 'variants': ['a', 'b']},
+          'cross_layer': {'x': {'label': 'conflict', 'detail': 'date@fact', 'layers': ['fact']}, 'y': {'label': 'consistent'}}}
+    out = ew.recall_signals([{'query': 'q', 'signals': ok}])
+    assert set(out) == {'cross_layer', 'note'}
+    assert out['cross_layer'] == {'checked': 2, 'conflicts': {'x': {'label': 'conflict', 'detail': 'date@fact'}}}
+    bad = {'embedding_model': {'status': 'mismatch', 'skipped_arms': ['semantic']}, 'query_rewrite': {'status': 'timeout', 'seconds': 9}}
+    out = ew.recall_signals([{'query': 'q', 'signals': bad}])
+    assert out['embedding_model'] == bad['embedding_model'] and out['query_rewrite'] == {'status': 'timeout'}

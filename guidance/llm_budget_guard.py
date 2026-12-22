@@ -22,10 +22,12 @@ the guard test in ``test_llm_single_entry.py`` fails when one does.
 from __future__ import annotations
 
 import email.utils
+import importlib.util
 import json
 import os
 import random
 import socket
+import sys
 import threading
 import time
 import urllib.error
@@ -239,8 +241,11 @@ def record_usage(scope: str, model: str | None, usage: dict | None, *, status: s
     try:
         target.parent.mkdir(parents=True, exist_ok=True)
         with _lock:
-            if target.exists() and target.stat().st_size > _MAX_LOG_BYTES:
-                _trim(target)
+            try:
+                if target.exists() and target.stat().st_size > _MAX_LOG_BYTES:
+                    _trim(target)
+            except (OSError, TimeoutError):
+                pass  # another process is trimming, or the disk is full: this call still gets its line
             fd = os.open(target, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
             try:
                 os.write(fd, line.encode("utf-8"))
@@ -251,18 +256,53 @@ def record_usage(scope: str, model: str | None, usage: dict | None, *, status: s
 
 
 def _trim(path: Path) -> None:
-    """Keep only the last two days; the API reads today's lines only."""
+    """Keep only the last two days; the API reads today's lines only.
+
+    Appenders take no lock. Whatever they add to the old file while it is being rewritten is copied over
+    afterwards, so other processes' calls stay counted. One process rewrites at a time."""
+    with _platform_lock().file_lock(path.with_name(path.name + ".lock"), timeout_seconds=0):
+        if path.stat().st_size > _MAX_LOG_BYTES:  # another process may just have done it
+            _rewrite(path)
+
+
+def _platform_lock():
+    """Loaded by path: this module is itself loaded by path from other folders."""
+    if "ep_platform_lock" not in sys.modules:
+        spec = importlib.util.spec_from_file_location("ep_platform_lock", Path(__file__).resolve().with_name("ep_platform_lock.py"))
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        sys.modules["ep_platform_lock"] = module
+    return sys.modules["ep_platform_lock"]
+
+
+def _rewrite(path: Path) -> None:
     cutoff = time.time() - 2 * 86400
     kept = []
-    for raw in path.read_text(encoding="utf-8", errors="replace").splitlines():
+    with path.open("rb") as old:
+        seen = old.read()
+        for raw in seen.decode("utf-8", errors="replace").splitlines():
+            try:
+                if datetime.fromisoformat(json.loads(raw)["at"]).timestamp() >= cutoff:
+                    kept.append(raw)
+            except Exception:
+                continue
+        tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
         try:
-            if datetime.fromisoformat(json.loads(raw)["at"]).timestamp() >= cutoff:
-                kept.append(raw)
-        except Exception:
-            continue
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text("\n".join(kept) + ("\n" if kept else ""), encoding="utf-8")
-    os.replace(tmp, path)
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                handle.write("\n".join(kept) + ("\n" if kept else ""))
+            os.replace(tmp, path)
+        finally:
+            tmp.unlink(missing_ok=True)
+        time.sleep(0.05)  # let a writer that opened the old file just before the swap finish its line
+        old.seek(len(seen))
+        late = old.read()
+    if late:
+        fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+        try:
+            os.write(fd, late)
+        finally:
+            os.close(fd)
 
 
 def _request_chars(request) -> int:

@@ -65,6 +65,20 @@ def _working_state_patch(previous: dict, patch: dict, objective: str | None = No
     return current
 
 
+#: 追问写到这个长度，本身就是一条完整的要求，不再只是"继续"。
+SUBSTANTIVE_MESSAGE_CHARS = 24
+
+
+def _carried_objective(previous: dict | None) -> str | None:
+    """续问要承接的目标：上一轮如果本身是一条完整要求，就承接它，而不是一直停在这串追问最开头的那句。"""
+    if not previous:
+        return None
+    message = str(previous.get("current_message") or "")
+    if previous.get("source") == "prior_active_task" and len(message) >= SUBSTANTIVE_MESSAGE_CHARS:
+        return message
+    return previous.get("current_objective")
+
+
 class TaskStateStore:
     def __init__(self, root: Path, max_age_seconds: int = 86400):
         self.root = Path(root)
@@ -155,7 +169,7 @@ class TaskStateStore:
             if previous:
                 prior_objective = extract_task_user_request(str(previous.get('current_objective') or ''))
                 previous = {**previous, 'current_objective': prior_objective} if prior_objective else None
-            objective = (previous or {}).get("current_objective") or current_message
+            objective = _carried_objective(previous) or current_message
             context = objective if previous and objective != current_message else None
             value = {
                 **(previous or {}),

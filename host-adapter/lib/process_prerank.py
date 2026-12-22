@@ -5,7 +5,7 @@
 在候选交给 `apply_relevance_policy` 之前，按"查询词在正文里的稀有度加权命中"重排输入顺序，
 让同分时含关键片段的记录靠前。它不过滤任何候选、不改任何分数，只改同分的先后。
 
-开关 EVOLVING_PROFILE_PROCESS_PRERANK（默认关；见报告里的 dev 验证）。
+开关 EVOLVING_PROFILE_PROCESS_PRERANK（默认开，设 0 关闭）。
 """
 from __future__ import annotations
 
@@ -20,7 +20,7 @@ _STOP_CJK = ("怎么", "什么", "为什么", "之前", "后来", "是怎么", "
 
 
 def prerank_enabled() -> bool:
-    return str(os.environ.get("EVOLVING_PROFILE_PROCESS_PRERANK", "0")).strip().casefold() in {"1", "true", "on", "yes"}
+    return str(os.environ.get("EVOLVING_PROFILE_PROCESS_PRERANK", "1")).strip().casefold() in {"1", "true", "on", "yes"}
 
 
 def query_terms(query: str) -> set[str]:
