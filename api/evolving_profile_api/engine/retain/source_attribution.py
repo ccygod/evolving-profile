@@ -475,6 +475,35 @@ def unverified_witness(raw_fact, reason):
     return None, "experience", metadata
 
 
+#: The extractor already writes one self-contained sentence per fact ("what", with names, project and
+#: dates resolved). Attribution replaces the stored text with the source quote, which often cannot be
+#: understood or found on its own ("这个字都看不清了"). The sentence is kept beside the quote: a search
+#: and reading aid, labelled as the model's paraphrase, never evidence and never the memory's text.
+ENV_KEEP_GIST = "EVOLVING_PROFILE_API_RETAIN_KEEP_GIST"
+META_GIST = "model_gist"
+GIST_MAX_CHARS = 400
+
+
+def gist_enabled():
+    return os.environ.get(ENV_KEEP_GIST, "1").strip().lower() not in ("0", "false", "off", "no")
+
+
+def gist_metadata(what, where=None):
+    """``{model_gist: ...}`` for a verified quote, or ``{}`` when the model wrote nothing usable."""
+    if not gist_enabled() or not isinstance(what, str) or not what.strip():
+        return {}
+    text = what.strip()
+    if isinstance(where, str) and where.strip() and where.strip() not in text:
+        text = f"{text}（{where.strip()}）"
+    return {META_GIST: text[:GIST_MAX_CHARS]}
+
+
+def with_gist(text, metadata):
+    """The text search indexes are built from: the stored text plus its gist, unchanged without one."""
+    gist = (metadata or {}).get(META_GIST)
+    return f"{text}\n{gist}" if gist else text
+
+
 def verify_attribution(chunk, raw_fact, metadata):
     """Return canonical text/type/metadata, or reject an unproved source alias."""
     if not requires_attribution(metadata):

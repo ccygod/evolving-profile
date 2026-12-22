@@ -359,6 +359,8 @@ def build_text_signals(fact) -> str | None:
             parts.append(stamp.strftime("%B %d %Y").lstrip("0").replace(" 0", " "))
         except (ValueError, AttributeError):
             pass
+    if (getattr(fact, "metadata", None) or {}).get("model_gist"):
+        parts.append(fact.metadata["model_gist"])
     return " ".join(parts) if parts else None
 
 

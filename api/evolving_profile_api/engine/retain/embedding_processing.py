@@ -25,8 +25,11 @@ def augment_texts_with_dates(facts: list[ExtractedFact], format_date_fn) -> list
     Returns:
         List of augmented text strings (same length as facts)
     """
+    from .source_attribution import with_gist
+
     augmented_texts = []
     for fact in facts:
+        fact_text = with_gist(fact.fact_text, fact.metadata)
         # Use occurred_start as the representative date, fall back to mentioned_at
         fact_date = fact.occurred_start or fact.mentioned_at
         # Augment text with date and entity names for embedding (but store original text in DB)
@@ -35,11 +38,11 @@ def augment_texts_with_dates(facts: list[ExtractedFact], format_date_fn) -> list
             readable_date = format_date_fn(fact_date)
             if fact.occurred_end and fact.occurred_end != fact.occurred_start:
                 readable_end = format_date_fn(fact.occurred_end)
-                augmented_text = f"{fact.fact_text} (happened from {readable_date} to {readable_end})"
+                augmented_text = f"{fact_text} (happened from {readable_date} to {readable_end})"
             else:
-                augmented_text = f"{fact.fact_text} (happened in {readable_date})"
+                augmented_text = f"{fact_text} (happened in {readable_date})"
         else:
-            augmented_text = fact.fact_text
+            augmented_text = fact_text
         if fact.entities:
             augmented_text = f"{augmented_text} [{', '.join(fact.entities)}]"
         augmented_texts.append(augmented_text)

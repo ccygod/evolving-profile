@@ -123,6 +123,8 @@ async def insert_facts(
                 signal_parts.append(fact.occurred_end.strftime("%B %d %Y").lstrip("0").replace(" 0", " "))
             except (ValueError, AttributeError):
                 pass
+        if (fact.metadata or {}).get("model_gist"):  # the extractor's self-contained sentence, for keyword search
+            signal_parts.append(fact.metadata["model_gist"])
         text_signals_list.append(" ".join(signal_parts) if signal_parts else None)
 
     # Batch insert all facts — delegates to DataAccessOps which handles

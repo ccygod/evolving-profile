@@ -33,6 +33,7 @@ from .source_attribution import (
 )
 from .source_attribution import (
     attribution_schema,
+    gist_metadata,
     fragment_source_message,
     is_source_message,
     iter_source_fragments,
@@ -1923,7 +1924,9 @@ async def _extract_facts_from_chunk(
                         fact_type = witness[1]
                         fact_data["metadata"] = witness[2]
                     elif witness is not None:
-                        combined_text, fact_type, fact_data["metadata"] = witness
+                        gist = gist_metadata(what, _coerce_fact_text(get_value("where")))
+                        combined_text, fact_type = witness[0], witness[1]
+                        fact_data["metadata"] = {**witness[2], **gist}
                     fact = Fact(fact=combined_text, fact_type=fact_type, **fact_data)
                     chunk_facts.append(fact)
                 except Exception as e:
@@ -2837,7 +2840,9 @@ async def extract_facts_from_contents_batch_api(
                     fact_type = witness[1]
                     fact_data["metadata"] = witness[2]
                 elif witness is not None:
-                    combined_text, fact_type, fact_data["metadata"] = witness
+                    gist = {} if what == witness[0] else gist_metadata(what, _coerce_fact_text(get_value("where")))
+                    combined_text, fact_type = witness[0], witness[1]
+                    fact_data["metadata"] = {**witness[2], **gist}
                 fact = Fact(fact=combined_text, fact_type=fact_type, **fact_data)
                 chunk_facts.append(fact)
             except Exception as e:

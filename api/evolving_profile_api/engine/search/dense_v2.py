@@ -464,7 +464,10 @@ async def sync_once(pool, batch: int = SYNC_BATCH, max_batches: int | None = Non
 
     table = spec.table
     mid = spec.model_id()
-    sha_sql = "left(encode(sha256(convert_to(u.text, 'UTF8')), 'hex'), 16)"
+    # The quote plus the extractor's self-contained sentence, when the fact has one. Rows without a gist
+    # keep the exact text (and hash) they had, so nothing existing is re-embedded.
+    text_sql = "(u.text || COALESCE(E'\\n' || NULLIF(u.metadata->>'model_gist', ''), ''))"
+    sha_sql = f"left(encode(sha256(convert_to({text_sql}, 'UTF8')), 'hex'), 16)"
     done = failed = rounds = 0
     # Units moved to the warm tier since (their E5 vector left memory_units) drop out of this arm too;
     # the query already skips them, this only keeps the side table and its indexes small.
@@ -482,7 +485,7 @@ async def sync_once(pool, batch: int = SYNC_BATCH, max_batches: int | None = Non
         rounds += 1
         async with acquire_with_retry(pool) as conn:
             rows = await conn.fetch(
-                f"""SELECT u.id, u.bank_id, u.fact_type, u.text
+                f"""SELECT u.id, u.bank_id, u.fact_type, {text_sql} AS text
                     FROM {fq_table("memory_units")} u
                     LEFT JOIN {fq_table(table)} v ON v.unit_id = u.id
                     WHERE u.embedding IS NOT NULL {since_clause}

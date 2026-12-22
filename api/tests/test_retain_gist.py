@@ -1,0 +1,38 @@
+"""The extractor's self-contained sentence survives source attribution as a labelled search aid."""
+import json
+from types import SimpleNamespace
+
+from evolving_profile_api.engine.memories.base import build_text_signals
+from evolving_profile_api.engine.retain import source_attribution as sa
+from evolving_profile_api.engine.retain.embedding_processing import augment_texts_with_dates
+
+
+def _fact(meta):
+    return SimpleNamespace(fact_text="这个字都看不清了", metadata=meta, occurred_start=None, occurred_end=None,
+                           mentioned_at=None, entities=[])
+
+
+def test_gist_is_kept_with_place_and_bounded():
+    assert sa.gist_metadata("周报卡片的重量标签看不清", "周报卡片")["model_gist"] == "周报卡片的重量标签看不清"
+    assert sa.gist_metadata("标签看不清", "周报卡片")["model_gist"] == "标签看不清（周报卡片）"
+    assert len(sa.gist_metadata("长" * 2000)["model_gist"]) == sa.GIST_MAX_CHARS
+    assert sa.gist_metadata(None) == {} == sa.gist_metadata("  ")
+
+
+def test_switch_off(monkeypatch):
+    monkeypatch.setenv(sa.ENV_KEEP_GIST, "0")
+    assert sa.gist_metadata("x") == {}
+
+
+def test_search_text_uses_gist_and_is_unchanged_without_one():
+    assert augment_texts_with_dates([_fact({})], str) == ["这个字都看不清了"]
+    assert "周报卡片" in augment_texts_with_dates([_fact({"model_gist": "周报卡片重量标签看不清"})], str)[0]
+    assert build_text_signals(_fact({})) is None
+    assert "周报卡片" in build_text_signals(_fact({"model_gist": "周报卡片重量标签看不清"}))
+
+
+def test_quote_stays_the_stored_text():
+    chunk = json.dumps([{"role": "user", "content": "这个字都看不清了", "source_record": {}}], ensure_ascii=False)
+    raw = {"source_role": "user", "source_message_index": 0, "source_quote": "这个字都看不清了", "what": "周报卡片重量标签看不清"}
+    text, kind, meta = sa.verify_attribution(chunk, raw, {"source_attribution_required": "role_quote_v1"})
+    assert (text, kind) == ("这个字都看不清了", "world") and "model_gist" not in meta
