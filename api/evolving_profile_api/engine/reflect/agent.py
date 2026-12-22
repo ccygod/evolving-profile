@@ -788,14 +788,17 @@ async def _run_reflect_agent_inner(
         nonlocal total_input_tokens, total_output_tokens, total_cached_tokens, total_thoughts_tokens
         _raise_if_retrieval_unavailable()
         final_system = build_final_system_prompt(bank_profile.get("mission"), llm_output_language, directives)
-        chunks = split_context_history(context_history, max_context_tokens)
+        # These render and tokenize the whole retrieved history, so they run in a thread: on a long
+        # history they take seconds and would stall every other request on the event loop.
+        chunks = await asyncio.to_thread(split_context_history, context_history, max_context_tokens)
         # Every call below uses the transport-level cap, never the caller's
         # max_tokens: that is a visible-length target carried as a prompt
         # directive (#3365), and capping the transport with it would truncate
         # thinking models mid-word — or, on the map calls, starve the evidence
         # extraction.
         if len(chunks) <= 1:
-            prompt = build_final_prompt(
+            prompt = await asyncio.to_thread(
+                build_final_prompt,
                 query,
                 context_history,
                 bank_profile,
@@ -924,7 +927,7 @@ async def _run_reflect_agent_inner(
 
         # Proactive context-window guard: if accumulated messages would exceed the
         # configured token budget, bail out early and synthesize from what we have.
-        estimated_tokens = _count_messages_tokens(messages)
+        estimated_tokens = await asyncio.to_thread(_count_messages_tokens, messages)
         if estimated_tokens >= max_context_tokens and (
             bool(available_memory_ids) or bool(available_mental_model_ids) or bool(available_observation_ids)
         ):

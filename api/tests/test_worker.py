@@ -5149,6 +5149,10 @@ class TestWorkerLeases:
                 self.execute_calls.append((query, args))
                 return []
 
+            async def execute(self, query, *args):
+                done = await super().execute(query, *args)
+                return "UPDATE 0" if "finalize_only_attempt" in query else done
+
         conn = ReclaimConn("UPDATE 1")
         poller = WorkerPoller(backend=_CompletionBackend(conn), worker_id="w-new", executor=AsyncMock())
 

@@ -32,8 +32,11 @@ async def _warm_row(conn, unit_id, reason="low_value"):
 async def test_migration_created_table_and_fk(memory):
     async with acquire_with_retry(await memory._get_backend()) as conn:
         assert await conn.fetchval("SELECT to_regclass('memory_unit_warm') IS NOT NULL")
+        # Scoped to this schema's table: other tests migrate tenant schemas in the same database,
+        # and a constraint name is only unique per table.
         assert await conn.fetchval(
-            "SELECT count(*) FROM pg_constraint WHERE conname = 'memory_unit_warm_unit_fk'"
+            "SELECT count(*) FROM pg_constraint WHERE conname = 'memory_unit_warm_unit_fk' "
+            "AND conrelid = to_regclass('memory_unit_warm')"
         ) == 1
 
 

@@ -41,6 +41,11 @@ class _StubConnection:
         self._recorder.statements.append(query)
         return []
 
+    async def fetchrow(self, query: str, *args, **kwargs):
+        # The claim stamps a lease on every claimed row, inside the claim transaction.
+        self._recorder.statements.append(query)
+        return {"claim_version": 1}
+
 
 class _StubOps:
     def __init__(self, recorder: "_StubBackend") -> None:

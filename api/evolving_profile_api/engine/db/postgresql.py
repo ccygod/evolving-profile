@@ -8,6 +8,7 @@ avoiding Python-level wrapping overhead (~570K __getitem__ calls per
 """
 
 import logging
+import os
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from typing import Any
@@ -150,6 +151,23 @@ def application_name_from_dsn(dsn: str) -> str | None:
     return values[-1] or None
 
 
+def _local_ssl_kwargs(dsn: str) -> dict[str, Any]:
+    """``{"ssl": False}`` for a server on this machine, else ``{}`` (asyncpg's default, "prefer").
+
+    "prefer" sends an SSL request and waits for the refusal on every new connection, which is
+    wasted on loopback. An explicit ``sslmode`` (DSN or ``PGSSLMODE``) always wins.
+    """
+    try:
+        parsed = urlparse(dsn)
+        host = parsed.hostname
+        explicit = "sslmode" in parse_qs(parsed.query) or bool(os.environ.get("PGSSLMODE"))
+    except ValueError:
+        return {}
+    if explicit or host not in ("127.0.0.1", "localhost", "::1"):
+        return {}
+    return {"ssl": False}
+
+
 def _application_name_setup(app_name: str, init_callback: Any | None) -> Callable[[Any], Awaitable[None]]:
     """Wrap ``init_callback`` so every acquire re-asserts ``application_name``.
 
@@ -263,6 +281,7 @@ class PostgreSQLBackend(DatabaseBackend):
             timeout=acquire_timeout,
             init=pool_init,
             setup=pool_setup,
+            **_local_ssl_kwargs(dsn),
         )
         logger.info(
             f"PostgreSQL pool created (min={min_size}, max={max_size}, "

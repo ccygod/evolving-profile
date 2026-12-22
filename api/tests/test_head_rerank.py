@@ -32,6 +32,12 @@ def fake_model(monkeypatch):
     return model
 
 
+@pytest.fixture(autouse=True)
+def closed_breaker(monkeypatch):
+    monkeypatch.setattr(head_rerank, "_consecutive_skips", 0)
+    monkeypatch.setattr(head_rerank, "_breaker_until", 0.0)
+
+
 def test_switch_is_off_by_default(monkeypatch):
     monkeypatch.delenv(head_rerank.ENV_SWITCH, raising=False)
     assert head_rerank.enabled() is False
@@ -111,3 +117,121 @@ def test_half_precision_only_on_gpu_and_switchable(monkeypatch):
     assert head_rerank.half_precision("cpu") is False
     monkeypatch.setenv(head_rerank.ENV_FP16, "false")
     assert head_rerank.half_precision("mps") is False
+
+
+def test_skip_reason_is_reported_to_the_caller(monkeypatch, fake_model):
+    results = [_sr("a 1", 0.9), _sr("b 3", 0.8)]
+    status = {}
+    assert head_rerank.score_head("q", results, None, status) == [0, 1]
+    assert status == {}
+    with head_rerank._predict_lock:
+        assert head_rerank.score_head("q", results, 0.01, status) is None
+    assert status == {"reason": "busy"}
+    monkeypatch.setattr(head_rerank, "_model", None)
+    with head_rerank._lock:  # another thread is loading: do not queue behind it
+        assert head_rerank.score_head("q", results, 0.01, status) is None
+    assert status == {"reason": "loading"}
+    status = {}
+    assert head_rerank.score_head("q", results[:1], None, status) is None
+    assert status == {}  # one result: nothing to rerank, not a skip
+
+
+def test_outcome_log_lines_match_what_the_health_watch_parses(caplog):
+    with caplog.at_level("INFO", logger=head_rerank.logger.name):
+        head_rerank.record_outcome(None, 0.8)
+        head_rerank.record_outcome("timeout", 1.5)
+    assert [(r.levelname, r.getMessage()) for r in caplog.records] == [
+        ("INFO", "head rerank outcome=applied seconds=0.800"),
+        ("WARNING", "head rerank outcome=skipped reason=timeout seconds=1.500"),
+    ]
+
+
+@pytest.fixture
+def idle_clock(monkeypatch, fake_model):
+    scheduled = []
+    monkeypatch.setattr(head_rerank, "_idle_timer", None)
+    monkeypatch.setattr(head_rerank, "_last_used", 0.0)
+
+    def schedule(delay):
+        scheduled.append(delay)
+        monkeypatch.setattr(head_rerank, "_idle_timer", object())
+
+    monkeypatch.setattr(head_rerank, "_schedule_idle_check", schedule)
+    now = [1000.0]
+    monkeypatch.setattr(head_rerank.time, "monotonic", lambda: now[0])
+    return now, scheduled
+
+
+def test_model_stays_loaded_by_default(monkeypatch, idle_clock):
+    monkeypatch.delenv(head_rerank.ENV_IDLE_UNLOAD_MINUTES, raising=False)
+    head_rerank.score_head("q", [_sr("a 1", 0.9), _sr("b 3", 0.8)])
+    assert idle_clock[1] == []
+
+
+def test_model_is_unloaded_only_after_the_idle_time(monkeypatch, idle_clock):
+    now, scheduled = idle_clock
+    monkeypatch.setenv(head_rerank.ENV_IDLE_UNLOAD_MINUTES, "15")
+    results = [_sr("a 1", 0.9), _sr("b 3", 0.8)]
+    head_rerank.score_head("q", results)
+    assert scheduled == [900.0]
+    now[0] += 600
+    head_rerank.score_head("q", results)  # used again: one timer is enough
+    assert scheduled == [900.0]
+    now[0] += 300
+    head_rerank._idle_check()  # 5 minutes idle: look again in 10
+    assert head_rerank._model is not None and scheduled[-1] == 600.0
+    now[0] += 600
+    with head_rerank._predict_lock:  # in use right now: never unloaded under a running inference
+        head_rerank._idle_check()
+    assert head_rerank._model is not None
+    head_rerank._idle_check()
+    assert head_rerank._model is None and head_rerank._idle_timer is None
+    assert head_rerank._load_failed is False  # the next use may load it again
+
+
+def test_inference_is_not_started_when_the_caller_is_about_to_give_up(monkeypatch, fake_model):
+    results = [_sr("a 1", 0.9), _sr("b 3", 0.8)]
+    now = [100.0]
+    monkeypatch.setattr(head_rerank.time, "monotonic", lambda: now[0])
+
+    class SlowLock:
+        released = 0
+
+        def acquire(self, timeout=None):
+            assert timeout == pytest.approx(0.75)  # keeps half of the 1.5 s for the inference
+            now[0] += 1.0
+            return True
+
+        def release(self):
+            self.released += 1
+
+    lock = SlowLock()
+    monkeypatch.setattr(head_rerank, "_predict_lock", lock)
+    status = {}
+    assert head_rerank.score_head("q", results, None, status, deadline_at=101.5) is None
+    assert status == {"reason": "no_time_left"} and fake_model.calls == [] and lock.released == 1
+
+
+def test_enough_time_left_still_reranks(fake_model):
+    results = [_sr("a 1", 0.9), _sr("b 3", 0.8)]
+    assert head_rerank.score_head("q", results, None, {}, deadline_at=head_rerank.time.monotonic() + 1.5) == [0, 1]
+
+
+def test_breaker_opens_after_three_skips_in_a_row_and_closes_by_itself(monkeypatch, fake_model, caplog):
+    now = [100.0]
+    monkeypatch.setattr(head_rerank.time, "monotonic", lambda: now[0])
+    results = [_sr("a 1", 0.9), _sr("b 3", 0.8)]
+    head_rerank.record_outcome("timeout", 1.5)
+    head_rerank.record_outcome("busy", 1.5)
+    head_rerank.record_outcome(None, 0.5)  # a success in between starts the count again
+    for reason in ("timeout", "busy"):
+        head_rerank.record_outcome(reason, 1.5)
+    assert not head_rerank.breaker_open()
+    head_rerank.record_outcome("no_time_left", 0.7)
+    status = {}
+    assert head_rerank.score_head("q", results, None, status) is None
+    assert status == {"reason": "breaker_open"} and fake_model.calls == []
+    assert "breaker open" in caplog.text
+    head_rerank.record_outcome("breaker_open", 0.0)  # skips while open must not extend it
+    now[0] += head_rerank.BREAKER_SECONDS + 1
+    assert head_rerank.score_head("q", results) == [0, 1]

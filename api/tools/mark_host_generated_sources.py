@@ -36,6 +36,12 @@ Selections (--selection):
          never touched. The report gives each tier's count, how many the read path already judges as an assistant's
          own statement (so marking only stores the value), and sample unit ids (no text).
 
+         --bridge-source NAME (repeatable) looks at documents of exactly these sources instead of every "*-ledger-bridge",
+         e.g. workbuddy-session-bridge, whose units also carry no role. --include-user-only additionally files the units
+         of documents that hold user blocks and no assistant block as the user's (ep_source_authority "user_confirmed",
+         the level the reader gives a bare source_role=user); they get no ep_host_generated_source mark. Left alone there:
+         documents where a user block opens with host text, and units that open in an assistant's voice.
+
 The summary rule mirrors the converter (``claude-code/desktop_rollout.py``): a message is a compaction summary
 when it carries ``isCompactSummary: true``; an explicit false denies it; without the field the usual opening
 sentence counts only right after a ``compact_boundary`` record. ``check_converter`` refuses a converter that has
@@ -60,6 +66,8 @@ Usage::
 
     # bridge units without a role
     python tools/mark_host_generated_sources.py --selection bridge_role [--include-voice-prefix]
+    python tools/mark_host_generated_sources.py --selection bridge_role --bridge-source workbuddy-session-bridge \\
+        --include-voice-prefix --include-user-only
 
 The database URL comes from ``--dsn`` or ``EVOLVING_PROFILE_API_DATABASE_URL``. Every unit is
 re-checked right before it is written: it must still exist and still belong to the listed document.
@@ -88,6 +96,7 @@ from evolving_profile_api.engine.memories.source_authority import (  # noqa: E40
     AUTHORITY_RANK,
     META_SOURCE_AUTHORITY,
     META_SOURCE_AUTHORITY_BASIS,
+    USER_CONFIRMED,
     classify_source_authority,
 )
 
@@ -111,6 +120,10 @@ SELECTIONS = ("list", "trace", "union", "bridge_role")
 BRIDGE_SOURCE_LIKE = "%-ledger-bridge"
 BRIDGE_USER_BLOCK = re.compile(r"^\[role:\s*user", re.M)
 BRIDGE_ASSISTANT_BLOCK = re.compile(r"^\[role:\s*assistant", re.M)
+#: A "user" block that opens with text the host wrote (recaps, notices, injected context): not evidence of the user.
+BRIDGE_HOST_TEXT = re.compile(
+    r"^\[role:\s*user[^\]\n]*\]\s*(?:<(?:cb_summary|conversation_history_summary|task-notification|teammate-message|agent-message|"
+    r"system-reminder|relevant_memories|ep_|evolving_profile)|This session is being continued from a previous conversation)", re.M | re.I)
 #: Text opens in an assistant's voice (tier b of the bridge selection). Same words as the estimate behind the
 #: tier; ``source_authority`` reads only the first two at read time (not the agent word).
 BRIDGE_VOICE_PREFIX = re.compile(r"^\s*(?:助手|智能体|assistant\b)", re.I)
@@ -145,6 +158,21 @@ def default_batch_id(unit_ids: list[str], selection: str, kind: str = KIND) -> s
     return f"hgs-{selection}-{digest}"
 
 
+def plan_user_patch(row: dict, batch_id: str, basis: str) -> tuple[dict, dict]:
+    """``(patch, prior)`` for a unit whose document holds only the user's words. Not a host-generated mark."""
+    meta = meta_dict(row["metadata"])
+    patch = {META_BATCH: batch_id, META_KIND: "bridge_user", META_BASIS: basis, META_SOURCE_AUTHORITY: USER_CONFIRMED,
+             META_SOURCE_AUTHORITY_BASIS: "bridge_user_only_document",
+             META_PRIOR: {k: meta.get(k) for k in (META_SOURCE_AUTHORITY, META_SOURCE_AUTHORITY_BASIS)}}
+    return patch, {k: {"present": k in meta, "value": meta.get(k)} for k in WRITTEN_KEYS}
+
+
+def plan_candidate(row: dict, batch_id: str, cand: dict, kind: str) -> tuple[dict, dict]:
+    if cand.get("kind") == "bridge_user":
+        return plan_user_patch(row, batch_id, cand["basis"])
+    return plan_patch(row, batch_id, cand["basis"], kind, cand.get("authority_basis"))
+
+
 def plan_patch(row: dict, batch_id: str, basis: str, kind: str = KIND, authority_basis: str | None = None) -> tuple[dict, dict]:
     """``(patch, prior)`` for one row. ``prior`` maps each written key to ``{present, value}``.
 
@@ -166,9 +194,11 @@ def plan_patch(row: dict, batch_id: str, basis: str, kind: str = KIND, authority
     return patch, prior
 
 
-def migration_label(row: dict) -> tuple[str, str]:
+def migration_label(row: dict, cand: dict | None = None) -> tuple[str, str]:
     """(current level, level after marking) — the current level is the stored one, else the derived one."""
     level, _ = classify_source_authority(row.get("text"), meta_dict(row["metadata"]), row.get("fact_type"))
+    if (cand or {}).get("kind") == "bridge_user":
+        return level, USER_CONFIRMED
     target = ASSISTANT_UNCONFIRMED if AUTHORITY_RANK.get(level, 0) >= AUTHORITY_RANK[ASSISTANT_UNCONFIRMED] else level
     return level, target
 
@@ -407,14 +437,19 @@ async def bridge_candidates(conn, args) -> tuple[list[dict], dict]:
     Units that already store a role or an authority, or carry a mark, are left out of all tiers.
     """
     docs = await conn.fetch(
-        "SELECT id, original_text FROM documents WHERE retain_params->'metadata'->>'source' LIKE $1 AND ($2::text IS NULL OR bank_id = $2)",
-        BRIDGE_SOURCE_LIKE,
+        "SELECT id, original_text FROM documents WHERE CASE WHEN $1::text[] IS NULL THEN retain_params->'metadata'->>'source' LIKE $3 "
+        "ELSE retain_params->'metadata'->>'source' = ANY($1::text[]) END AND ($2::text IS NULL OR bank_id = $2)",
+        args.bridge_source,
         args.bank_id,
+        BRIDGE_SOURCE_LIKE,
     )
     doc_shape: dict[str, str] = {}
     for d in docs:
         text = d["original_text"] or ""
         has_user, has_assistant = bool(BRIDGE_USER_BLOCK.search(text)), bool(BRIDGE_ASSISTANT_BLOCK.search(text))
+        if has_user and not has_assistant and args.include_user_only:
+            doc_shape[d["id"]] = "user_block_with_host_text" if BRIDGE_HOST_TEXT.search(text) else "user_blocks_only"
+            continue
         doc_shape[d["id"]] = "has_user_block" if has_user else ("no_user_block" if has_assistant else "no_role_blocks")
     rows = await conn.fetch(
         "SELECT id::text AS id, document_id, text, fact_type, metadata FROM memory_units "
@@ -423,7 +458,8 @@ async def bridge_candidates(conn, args) -> tuple[list[dict], dict]:
         args.bank_id,
     )
     skipped: Counter = Counter()
-    tiers: dict[str, dict[str, Any]] = {t: {"ids": [], "read_time": Counter()} for t in ("a_no_user_block", "b_voice_prefix", "c_mixed_untouched", "d_document_without_role_blocks")}
+    tiers: dict[str, dict[str, Any]] = {t: {"ids": [], "read_time": Counter()} for t in ("a_no_user_block", "b_voice_prefix", "c_mixed_untouched", "d_document_without_role_blocks",
+                                                                                                   "u_user_only", "u_conflict_untouched")}
     for r in rows:
         meta = meta_dict(r["metadata"])
         if meta.get(META_MARK) == "true":
@@ -440,6 +476,10 @@ async def bridge_candidates(conn, args) -> tuple[list[dict], dict]:
             tier = "a_no_user_block"
         elif shape == "no_role_blocks":
             tier = "d_document_without_role_blocks"
+        elif shape == "user_blocks_only":
+            tier = "u_conflict_untouched" if BRIDGE_VOICE_PREFIX.match(r["text"] or "") or r["fact_type"] == "observation" else "u_user_only"
+        elif shape == "user_block_with_host_text":
+            tier = "u_conflict_untouched"
         elif BRIDGE_VOICE_PREFIX.match(r["text"] or ""):
             tier = "b_voice_prefix"
         else:
@@ -447,9 +487,13 @@ async def bridge_candidates(conn, args) -> tuple[list[dict], dict]:
         level, basis = classify_source_authority(r["text"], meta, r["fact_type"])
         tiers[tier]["ids"].append((str(r["id"]), r["document_id"]))
         tiers[tier]["read_time"][f"{level} ({basis})"] += 1
+    if not args.include_user_only:
+        tiers = {t: info for t, info in tiers.items() if not t.startswith("u_")}
     selected_tiers = {"a_no_user_block": ("no_user_block", "bridge_no_user_block")}
     if args.include_voice_prefix:
         selected_tiers["b_voice_prefix"] = ("text_prefix", "text_prefix")
+    if args.include_user_only:
+        selected_tiers["u_user_only"] = ("user_blocks_only", "bridge_user_only_document")
     candidates: list[dict] = []
     tier_report: dict[str, Any] = {}
     for tier, info in tiers.items():
@@ -465,11 +509,14 @@ async def bridge_candidates(conn, args) -> tuple[list[dict], dict]:
         }
         if tier in selected_tiers:
             basis, auth_basis = selected_tiers[tier]
-            candidates.extend({"unit_id": uid, "document_id": doc, "basis": basis, "authority_basis": auth_basis} for uid, doc in info["ids"])
+            candidates.extend({"unit_id": uid, "document_id": doc, "basis": basis, "authority_basis": auth_basis,
+                               **({"kind": "bridge_user"} if tier == "u_user_only" else {})} for uid, doc in info["ids"])
     candidates.sort(key=lambda c: c["unit_id"])
     report = {
         "selection": "bridge_role",
         "include_voice_prefix": bool(args.include_voice_prefix),
+        **({"include_user_only": True} if args.include_user_only else {}),
+        **({"bridge_sources": args.bridge_source} if args.bridge_source else {}),
         "bridge": {
             "documents": len(doc_shape),
             "documents_by_shape": dict(Counter(doc_shape.values())),
@@ -537,9 +584,9 @@ async def dry_run(conn, args, candidates: list[dict], report: dict, batch_id: st
     superseded = stored_writes = lowered_rank = 0
     for cand in ok:
         row = current[cand["unit_id"]]
-        before, after = migration_label(row)
+        before, after = migration_label(row, cand)
         migration[f"{before} -> {after}"] += 1
-        stored_writes += META_SOURCE_AUTHORITY in plan_patch(row, batch_id, cand["basis"], args.kind, cand.get("authority_basis"))[0]
+        stored_writes += META_SOURCE_AUTHORITY in plan_candidate(row, batch_id, cand, args.kind)[0]
         lowered_rank += AUTHORITY_RANK.get(after, 0) < AUTHORITY_RANK.get(before, 0)
         kinds[row["fact_type"]] += 1
         superseded += bool(row["superseded"])
@@ -587,11 +634,11 @@ async def apply_marks(conn, args, candidates: list[dict], report: dict, batch_id
             lines, updates = [], []
             for cand in ok:
                 row = current[cand["unit_id"]]
-                patch, prior = plan_patch(row, batch_id, cand["basis"], args.kind, cand.get("authority_basis"))
-                before, after = migration_label(row)
+                patch, prior = plan_candidate(row, batch_id, cand, args.kind)
+                before, after = migration_label(row, cand)
                 migration[f"{before} -> {after}"] += 1
                 lines.append({"type": "unit", "unit_id": cand["unit_id"], "bank_id": row["bank_id"], "document_id": row["document_id"],
-                              "batch_id": batch_id, "basis": cand["basis"], "kind": args.kind, "prior": prior})
+                              "batch_id": batch_id, "basis": cand["basis"], "kind": cand.get("kind") or args.kind, "prior": prior})
                 updates.append((cand["unit_id"], json.dumps(patch, ensure_ascii=False)))
             _append_manifest(manifest, lines)  # priors reach disk before the commit
             if updates:
@@ -715,6 +762,10 @@ def parse_args(argv=None) -> argparse.Namespace:
                    help="What the mark means (written to ep_host_generated_kind). Default: compact_summary; bridge_assistant for bridge_role.")
     p.add_argument("--include-voice-prefix", action="store_true",
                    help="bridge_role: also select tier b, units in mixed documents whose text opens in an assistant's voice.")
+    p.add_argument("--bridge-source", action="append", metavar="NAME",
+                   help="bridge_role: documents of exactly this source (repeatable) instead of every *-ledger-bridge.")
+    p.add_argument("--include-user-only", action="store_true",
+                   help="bridge_role: also file units of documents that hold only user blocks as the user's.")
     p.add_argument("--sample", type=int, default=5, help="Sample unit ids shown per group in the report (ids only).")
     p.add_argument("--compare-manifest", type=Path, default=None, metavar="MANIFEST",
                    help="dry-run: list the units of an earlier batch that today's selection would not pick.")
@@ -741,6 +792,8 @@ def parse_args(argv=None) -> argparse.Namespace:
         p.error("--selection trace|union only finds compaction summaries (--kind compact_summary)")
     if args.include_voice_prefix and args.selection != "bridge_role":
         p.error("--include-voice-prefix is a bridge_role option")
+    if (args.include_user_only or args.bridge_source) and args.selection != "bridge_role":
+        p.error("--bridge-source and --include-user-only are bridge_role options")
     if args.only_units and not args.rollback:
         p.error("--only-units goes with --rollback")
     return args

@@ -503,3 +503,47 @@ async def test_compare_manifest_and_partial_rollback_by_unit_list(world, pg0_db_
     # the full rollback afterwards restores the four that are left and ignores the two already undone
     rest = await tool.run(args(pg0_db_url, None, tmp_path, "--rollback", str(manifest), "--apply", "--expect-db", db))
     assert rest["restored"] == 4 and rest["not_marked_by_this_batch"] == 2
+
+
+@pytest.mark.asyncio
+async def test_named_bridge_source_files_pure_documents_by_speaker_and_rolls_back(bridge, pg0_db_url, tmp_path):
+    conn, old = bridge
+    src = "workbuddy-session-bridge"
+    await _bridge_doc(conn, "wb-asst", _bridge_text("assistant"), source=src)
+    await _bridge_doc(conn, "wb-user", _bridge_text("user", "user"), source=src)
+    await _bridge_doc(conn, "wb-recap", "[role: user]\n<cb_summary>回顾</cb_summary>\n[user:end]\n", source=src)
+    await _bridge_doc(conn, "wb-mixed", _bridge_text("user", "assistant"), source=src)
+    m = {"source": src}
+    ids = {
+        "asst": await unit(conn, "wb-asst", "已导出报表", m),
+        "user": await unit(conn, "wb-user", "报表每月五号前交", m),
+        "user_role": await unit(conn, "wb-user", "已有角色", {**m, "source_role": "user"}),
+        "user_voice": await unit(conn, "wb-user", "助手需要先备份", m),
+        "recap": await unit(conn, "wb-recap", "回顾里的事实", m),
+        "mixed": await unit(conn, "wb-mixed", "报表用表格格式", m),
+        "mixed_voice": await unit(conn, "wb-mixed", "助手报告导出完成", m),
+    }
+    db = await conn.fetchval("select current_database()")
+    everything = [*ids.values(), *old.values()]
+    before = await snapshot(conn, everything)
+    opts = ("--selection", "bridge_role", "--bridge-source", src, "--include-voice-prefix", "--include-user-only")
+    rep = await tool.run(args(pg0_db_url, None, tmp_path, *opts))
+    assert {k: v["units"] for k, v in rep["bridge"]["tiers"].items()} == {
+        "a_no_user_block": 1, "b_voice_prefix": 1, "c_mixed_untouched": 1, "d_document_without_role_blocks": 0,
+        "u_user_only": 1, "u_conflict_untouched": 2}
+    assert rep["authority_migration"] == {"assistant_unconfirmed -> assistant_unconfirmed": 1,
+                                          "unknown_legacy -> assistant_unconfirmed": 1, "unknown_legacy -> user_confirmed": 1}
+    assert await snapshot(conn, everything) == before
+    manifest = tmp_path / "wb.jsonl"
+    done = await tool.run(args(pg0_db_url, None, tmp_path, *opts, "--apply", "--expect-db", db, "--manifest", str(manifest)))
+    assert done["units_marked_this_run"] == 3
+    after = await snapshot(conn, everything)
+    said = {k: after[u]["metadata"].get("ep_source_authority") for k, u in ids.items()}
+    assert said == {"asst": "assistant_unconfirmed", "mixed_voice": "assistant_unconfirmed", "user": "user_confirmed",
+                    "user_role": None, "user_voice": None, "recap": None, "mixed": None}
+    assert "ep_host_generated_source" not in after[ids["user"]]["metadata"]          # the user's words are not host text
+    assert all(after[u] == before[u] for u in old.values())                          # other bridges are out of scope
+    again = await tool.run(args(pg0_db_url, None, tmp_path, *opts))
+    assert again["units_would_mark"] == 0
+    undone = await tool.run(args(pg0_db_url, None, tmp_path, "--rollback", str(manifest), "--apply", "--expect-db", db))
+    assert undone["restored"] == 3 and await snapshot(conn, everything) == before

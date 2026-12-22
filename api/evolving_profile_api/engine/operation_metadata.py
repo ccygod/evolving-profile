@@ -5,6 +5,7 @@ These dataclasses define the structure of result_metadata for different operatio
 The metadata is exposed in the API for debugging purposes and may change without notice.
 """
 
+import contextvars
 import hashlib
 from dataclasses import asdict, dataclass, field
 from typing import TYPE_CHECKING, Any, Mapping
@@ -168,6 +169,58 @@ class RetainExtractionErrors:
 
 
 @dataclass
+class SourceAttributionCounts:
+    """What source validation did to the extracted facts of one retain operation.
+
+    ``rejected`` facts were dropped, ``unverified`` ones were kept with the lowest-authority label.
+    Until now both were visible in the worker log only.
+    """
+
+    checked: bool = False
+    rejected: int = 0
+    unverified: int = 0
+
+    def add(self, *, rejected: int, unverified: int) -> None:
+        self.checked = True
+        self.rejected += rejected
+        self.unverified += unverified
+
+    def merge_metadata(self, metadata: Mapping[str, Any]) -> None:
+        if "facts_rejected_count" in metadata or "facts_unverified_count" in metadata:
+            self.add(
+                rejected=int(metadata.get("facts_rejected_count") or 0),
+                unverified=int(metadata.get("facts_unverified_count") or 0),
+            )
+
+    def to_dict(self) -> dict[str, Any]:
+        """Empty when no fact went through source validation: absent means not checked, 0 means none."""
+        if not self.checked:
+            return {}
+        return {"facts_rejected_count": self.rejected, "facts_unverified_count": self.unverified}
+
+
+# Extraction runs in child tasks far below the code that owns the operation row. Child tasks copy the
+# context, so they all add to the one object set at the start of the retain.
+_source_attribution_counts: contextvars.ContextVar[SourceAttributionCounts | None] = contextvars.ContextVar(
+    "source_attribution_counts", default=None
+)
+
+
+def start_source_attribution_counts() -> SourceAttributionCounts:
+    """Begin counting for one retain operation in the current context."""
+    counts = SourceAttributionCounts()
+    _source_attribution_counts.set(counts)
+    return counts
+
+
+def note_source_attribution(*, rejected: int, unverified: int) -> None:
+    """Add one chunk's final extraction result (a no-op outside a retain operation)."""
+    counts = _source_attribution_counts.get()
+    if counts is not None:
+        counts.add(rejected=rejected, unverified=unverified)
+
+
+@dataclass
 class RetainOutcomeMetadata:
     """Machine-readable outcome metadata for a completed retain operation."""
 
@@ -175,6 +228,7 @@ class RetainOutcomeMetadata:
     extraction_errors_count: int = 0
     extraction_errors_sample: list[str] = field(default_factory=list)
     extraction_error_records: list[dict[str, Any]] = field(default_factory=list)
+    source_attribution: SourceAttributionCounts = field(default_factory=SourceAttributionCounts)
 
     def to_dict(self) -> dict[str, Any]:
         """Convert to dict for JSON serialization, omitting empty optional samples."""
@@ -186,6 +240,7 @@ class RetainOutcomeMetadata:
             data["extraction_errors_sample"] = self.extraction_errors_sample[:MAX_EXTRACTION_ERROR_SAMPLES]
         if self.extraction_error_records:
             data["extraction_error_records"] = self.extraction_error_records[:MAX_EXTRACTION_ERROR_RECORDS]
+        data.update(self.source_attribution.to_dict())
         return data
 
 
@@ -195,11 +250,13 @@ class RetainOutcomeAggregate:
 
     unit_ids_count: int = 0
     extraction_errors: RetainExtractionErrors = field(default_factory=RetainExtractionErrors)
+    source_attribution: SourceAttributionCounts = field(default_factory=SourceAttributionCounts)
 
     def add_metadata(self, metadata: Mapping[str, Any]) -> None:
         """Fold one child operation's result_metadata into the aggregate."""
         self.unit_ids_count += int(metadata.get("unit_ids_count") or 0)
         self.extraction_errors.merge_metadata(metadata)
+        self.source_attribution.merge_metadata(metadata)
 
     def to_outcome_metadata(self) -> RetainOutcomeMetadata:
         """Return the aggregate in the public result_metadata field shape."""
@@ -208,6 +265,7 @@ class RetainOutcomeAggregate:
             extraction_errors_count=self.extraction_errors.count,
             extraction_errors_sample=self.extraction_errors.sample,
             extraction_error_records=self.extraction_errors.records,
+            source_attribution=self.source_attribution,
         )
 
 

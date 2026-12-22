@@ -2589,12 +2589,12 @@ async def _process_memory_batch(
     # "consolidation_dedup" (routes through the consolidation concurrency bucket via llm_wrapper's
     # "consolidation" prefix; recorded distinctly in llm_requests).
     dedup_enabled = _dedup_active(config)
-    dedup_provider = getattr(memory_engine, "_local_4b_llm_config", None) or memory_engine._consolidation_llm_config
-    dedup_llm_config = (
-        dedup_provider.with_config(config, bank_id=bank_id, operation="consolidation_dedup")
-        if dedup_enabled
-        else None
-    )
+    dedup_llm_config = None
+    if dedup_enabled:
+        dedup_provider = (
+            getattr(memory_engine, "_local_4b_llm_config", None) or memory_engine._consolidation_llm_config
+        )
+        dedup_llm_config = dedup_provider.with_config(config, bank_id=bank_id, operation="consolidation_dedup")
 
     # Execute deletes first to free observation slots before creates consume them. Each delete
     # is a single fast statement, so the whole loop shares one short-lived connection.

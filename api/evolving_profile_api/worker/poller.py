@@ -1423,6 +1423,43 @@ class WorkerPoller:
             except Exception:
                 logger.exception(f"Could not reconcile task {operation_id}; it stays 'processing'")
 
+    async def _grant_finalize_attempt(self, conn, table: str, claimed_where: str, args: list) -> int:
+        """Give a row that would now be failed one last run when all its facts are already stored.
+
+        Retain stamps ``facts_committed`` once every fact of the operation is written; a re-run then skips
+        extraction and only does the closing link pass. Failing such a row over a lost lease reports a
+        retain as failed although its memories exist, and skips that last pass. The grant is recorded as
+        ``finalize_only_attempt`` in result_metadata, so it happens once: the next loss of the lease fails
+        the row as before. ``args`` must bind the claim condition, with the retry budget as its last value.
+        """
+        try:
+            result = await conn.execute(
+                f"""
+                UPDATE {table}
+                SET status = 'pending', worker_id = NULL, claimed_at = NULL,
+                    lease_id = NULL, lease_expires_at = NULL, heartbeat_at = NULL,
+                    result_metadata = result_metadata || '{{"finalize_only_attempt": true}}'::jsonb,
+                    updated_at = now()
+                WHERE status = 'processing' AND {claimed_where}
+                  AND task_payload IS NOT NULL
+                  AND result_metadata->>'batch_id' IS NULL
+                  AND COALESCE(retry_count, 0) >= ${len(args)}
+                  AND result_metadata->>'facts_committed' = 'true'
+                  AND COALESCE(result_metadata->'document_ids', '[]'::jsonb)
+                      <@ COALESCE(result_metadata->'facts_committed_document_ids', '[]'::jsonb)
+                  AND result_metadata->>'finalize_only_attempt' IS NULL
+                """,
+                *args,
+            )
+        except Exception:
+            # The grant is an extra: without it the row takes the ordinary path below.
+            logger.warning("Worker %s could not grant a finalize-only attempt", self._worker_id, exc_info=True)
+            return 0
+        granted = _updated_row_count(result)
+        if granted:
+            logger.warning("Worker %s granted %s finalize-only attempt(s)", self._worker_id, granted)
+        return granted
+
     async def reclaim_expired_tasks(self, schema: str | None) -> int:
         """Return processing rows whose lease expired to the pending queue.
 
@@ -1449,6 +1486,7 @@ class WorkerPoller:
                 legacy_cutoff,
                 max_retries,
             )
+            granted = await self._grant_finalize_attempt(conn, table, stale_clause, [legacy_cutoff, max_retries])
             failed_rows = await conn.fetch(
                 f"""
                 UPDATE {table}
@@ -1468,7 +1506,7 @@ class WorkerPoller:
             async with self._backend.acquire() as conn:
                 async with conn.transaction():
                     await self._maybe_update_parent_operation(str(row["operation_id"]), schema, conn)
-        return _updated_row_count(result)
+        return _updated_row_count(result) + granted
 
     async def _reclaim_expired_if_due(self, *, now: float | None = None) -> int:
         """Sweep expired leases at a low frequency while the worker is alive."""
@@ -1517,9 +1555,10 @@ class WorkerPoller:
         """
         table = fq_table("async_operations", schema)
         max_retries = self._max_retries
-        # Two separate UPDATEs so their row counts are meaningful:
+        # Separate UPDATEs so their row counts are meaningful:
         #   1. Rows under the limit → increment retry_count, reset to pending
-        #   2. Rows at/over the limit → move to failed with a clear reason
+        #   2. Rows at/over the limit whose facts are all stored → pending once more, to finish only
+        #   3. Rows at/over the limit → move to failed with a clear reason
         op_filter = "AND operation_id = $3" if operation_id is not None else ""
         op_args = [operation_id] if operation_id is not None else []
         async with self._backend.acquire() as conn:
@@ -1538,6 +1577,12 @@ class WorkerPoller:
                 self._worker_id,
                 max_retries,
                 *op_args,
+            )
+            granted = await self._grant_finalize_attempt(
+                conn,
+                table,
+                "worker_id = $1" + (" AND operation_id = $2" if op_args else ""),
+                [self._worker_id, *op_args, max_retries],
             )
             # Rows that exceeded the limit: move to failed. RETURNING gives us
             # the ids so their parent aggregators can be rolled up below — a
@@ -1580,7 +1625,7 @@ class WorkerPoller:
                 f"Worker {self._worker_id} moved {len(failed_rows)} tasks to 'failed' "
                 f"(exceeded {max_retries} recovery attempts in schema {schema_display})"
             )
-        return _updated_row_count(result)
+        return _updated_row_count(result) + granted
 
     async def _reclaim_unowned_processing_tasks(self, schema: str | None) -> int:
         """Reconcile 'processing' rows that no worker owns.
@@ -1623,6 +1668,7 @@ class WorkerPoller:
                 """,
                 max_retries,
             )
+            granted = await self._grant_finalize_attempt(conn, table, "worker_id IS NULL", [max_retries])
             failed_rows = await conn.fetch(
                 f"""
                 UPDATE {table}
@@ -1652,7 +1698,7 @@ class WorkerPoller:
                 f"Worker {self._worker_id} reconciled {len(failed_no_payload) + len(failed_rows)} "
                 f"unowned processing row(s) to 'failed' in schema {schema_display}"
             )
-        return _updated_row_count(result)
+        return _updated_row_count(result) + granted
 
     async def recover_own_tasks(self) -> int:
         """

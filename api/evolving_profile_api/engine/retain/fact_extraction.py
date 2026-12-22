@@ -17,7 +17,7 @@ from pydantic import BaseModel, ConfigDict, Field, create_model, field_validator
 
 from ..llm_interface import ProviderContentPolicyError, ProviderRateLimitResetError
 from ..llm_wrapper import LLMConfig, OutputTooLongError, parse_llm_json, sanitize_llm_output
-from ..operation_metadata import RetainExtractionErrors
+from ..operation_metadata import RetainExtractionErrors, note_source_attribution
 from ..response_models import TokenUsage
 from ..structured_output import strict_json_schema
 from .entity_labels import (
@@ -1978,6 +1978,10 @@ async def _extract_facts_from_chunk(
                     f"EVOLVING_PROFILE_API_LLM_STRICT_SCHEMA_RETAIN or using a model with strict schema support."
                 )
 
+            if requires_attribution(metadata):
+                note_source_attribution(
+                    rejected=len(source_attribution_errors) - unverified_kept, unverified=unverified_kept
+                )
             return chunk_facts, usage
 
         except BadRequestError as e:
@@ -2647,8 +2651,10 @@ async def extract_facts_from_contents_batch_api(
             if requires_attribution(contents[content_index].metadata):
                 try:
                     witness = verify_attribution(chunk_content, llm_fact, contents[content_index].metadata)
+                    note_source_attribution(rejected=0, unverified=0)
                 except (RuntimeError, ValueError) as exc:
                     witness = unverified_witness(llm_fact, exc)
+                    note_source_attribution(rejected=int(witness is None), unverified=int(witness is not None))
                     if witness is None:
                         message = f"{custom_id}: invalid source attribution for fact {i}: {exc}"
                         logger.error(message)

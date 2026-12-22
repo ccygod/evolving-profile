@@ -7,6 +7,7 @@ import os
 import socket
 import uuid
 from datetime import datetime, timezone
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -14,8 +15,13 @@ _INSTANCE_ID = os.getenv("EVOLVING_PROFILE_INSTANCE_ID") or f"{socket.gethostnam
 _STARTED_AT = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
 
 
+@lru_cache(maxsize=1)
 def _source_build_sha() -> str:
-    """Derive a local source fingerprint when a release injects no build SHA."""
+    """Derive a local source fingerprint when a release injects no build SHA.
+
+    Computed once per process: it reads every source file, and the process keeps
+    running the code it loaded even when the files change later.
+    """
     root = Path(__file__).resolve().parent
     digest = hashlib.sha256()
     try:

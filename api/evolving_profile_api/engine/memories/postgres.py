@@ -213,7 +213,12 @@ class PostgresMemories(MemoriesExtension):
         for _spec in _dense.enabled_arms():
 
             async def _run_dense(spec=_spec) -> dict[str, list]:
+                if not fact_types or limit <= 0 or not (query_text or "").strip():
+                    return {}
                 try:
+                    # Encode first: the model can take seconds on a busy machine, and a pooled
+                    # connection must not sit idle meanwhile.
+                    query_vector = await asyncio.to_thread(_dense.encode_query, query_text, spec)
                     async with acquire_with_retry(pool) as d_conn:
                         return await _dense.retrieve_dense_sql(
                             spec,
@@ -227,6 +232,7 @@ class PostgresMemories(MemoriesExtension):
                             tag_groups=tag_groups,
                             created_after=created_after,
                             created_before=created_before,
+                            query_vector=query_vector,
                         )
                 except Exception:
                     import logging

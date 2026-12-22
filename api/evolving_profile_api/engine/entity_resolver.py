@@ -19,6 +19,7 @@ from difflib import SequenceMatcher
 from typing import Any, Final, cast
 
 from .db_utils import acquire_with_retry
+from .entity_name_key import entity_name_key
 from .memory_engine import fq_table
 from .retain.entity_labels import (
     build_labels_lookup as _build_labels_lookup_from_config,
@@ -349,6 +350,25 @@ def _cheap_rank_key(entity_text_lower: str, candidate: tuple[Any, str, Any, date
     )
 
 
+def _same_name_candidate(entity_text: str, candidates: list[tuple]) -> tuple | None:
+    """The candidate that is this very name, spelled the same or only spelled differently.
+
+    Runs before scoring: "codex_bridge" / "CodexBridge" differ enough by trigram and sequence ratio to
+    miss the threshold without shared history, and an identically spelled row must not lose a tie to a
+    decorated one (".docx" and "docx" have the same trigrams). The identical spelling wins; among other
+    spellings the most mentioned one does, then the lowest id, so the choice does not depend on row order.
+    """
+    text_lower = entity_text.lower()
+    key = entity_name_key(entity_text)
+    variants = []
+    for candidate in candidates:
+        if candidate[1].lower() == text_lower:
+            return candidate
+        if key is not None and entity_name_key(candidate[1]) == key:
+            variants.append(candidate)
+    return min(variants, key=lambda c: (-(c[4] or 0), str(c[0])), default=None)
+
+
 class EntityResolver:
     """
     Resolves entities to canonical IDs with disambiguation.
@@ -668,10 +688,12 @@ class EntityResolver:
         # Build candidate map for each entity text
         all_candidates = {}  # Maps entity_text -> list of candidates
         entity_texts = list(set(e["text"] for e in entities_data))
+        name_keys = {row["id"]: entity_name_key(row["canonical_name"]) for row in all_entities}
 
         for entity_text in entity_texts:
             matching = []
             entity_text_lower = entity_text.lower()
+            entity_key = entity_name_key(entity_text)
             for row in all_entities:
                 canonical_name = row["canonical_name"]
                 ent_id = row["id"]
@@ -679,11 +701,12 @@ class EntityResolver:
                 last_seen = row["last_seen"]
                 mention_count = row["mention_count"]
                 canonical_lower = canonical_name.lower()
-                # Match if exact or substring match
+                # Match if exact, substring, or the same name in another spelling
                 if (
                     entity_text_lower == canonical_lower
                     or entity_text_lower in canonical_lower
                     or canonical_lower in entity_text_lower
+                    or (entity_key is not None and entity_key == name_keys[ent_id])
                 ):
                     matching.append((ent_id, canonical_name, metadata, last_seen, mention_count))
             all_candidates[entity_text] = matching
@@ -998,6 +1021,13 @@ class EntityResolver:
 
         if len(rep_by_lower) < 2:
             return {}  # nothing to compare
+        # Spellings of one name join whatever their trigram similarity ("CodexBridge" / "codex bridge").
+        first_by_key: dict[str, str] = {}
+        pairs: list[_SimilarNamePair] = []
+        for name in rep_by_lower.values():
+            key = entity_name_key(name)
+            if key is not None and first_by_key.setdefault(key, name) != name:
+                pairs.append(_SimilarNamePair(name_a=first_by_key[key], name_b=name))
         if len(rep_by_lower) > _INTRABATCH_MAX_NAMES:
             logger.warning(
                 "Skipping in-batch entity dedup: %d unique new names exceeds the %d cap "
@@ -1005,8 +1035,8 @@ class EntityResolver:
                 len(rep_by_lower),
                 _INTRABATCH_MAX_NAMES,
             )
-            return {}
-        pairs = _find_intrabatch_similar_pairs(list(rep_by_lower.values()), self._intrabatch_merge_similarity)
+        else:
+            pairs += _find_intrabatch_similar_pairs(list(rep_by_lower.values()), self._intrabatch_merge_similarity)
         if not pairs:
             return {}
         return _cluster_new_entity_names(rep_by_lower, count_by_lower, pairs)
@@ -1108,6 +1138,18 @@ class EntityResolver:
                     entities_to_create.append(
                         _EntityToCreate(idx=idx, name=entity_text, event_date=entity_event_date, is_label=True)
                     )
+                continue
+
+            # The same name in another spelling needs no scoring. Label rows are never a target (#1558).
+            same_name = _same_name_candidate(
+                entity_text,
+                [c for c in candidates if not _is_label_entity(c[1], labels_cfg, taxonomy_lookup or set())]
+                if labels_cfg
+                else candidates,
+            )
+            if same_name is not None:
+                resolved[idx] = ResolvedEntity(entity_id=same_name[0], canonical_name=same_name[1])
+                entities_to_update.append(_EntityStat(entity_id=same_name[0], event_date=entity_event_date))
                 continue
 
             # Score candidates

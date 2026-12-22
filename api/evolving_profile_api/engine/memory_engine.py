@@ -81,6 +81,8 @@ from .operation_metadata import (
     RetainExtractionErrors,
     RetainOutcomeAggregate,
     RetainOutcomeMetadata,
+    SourceAttributionCounts,
+    start_source_attribution_counts,
 )
 from .sql import SQLDialect, create_sql_dialect
 from .sql.postgresql import knowledge_bm25_arm
@@ -206,6 +208,22 @@ def _bind_bank_id(
         return wrapper
 
     return decorate
+
+
+# Below this a tokenization takes a few milliseconds and the thread hop is not worth it.
+_ENCODE_OFF_LOOP_CHARS = 20_000
+
+
+async def _encode_off_loop(encoding: Any, text: str) -> list[int]:
+    """Tokenize ``text`` without stalling the event loop when it is large."""
+    if len(text) < _ENCODE_OFF_LOOP_CHARS:
+        return encoding.encode(text)
+    return await asyncio.to_thread(encoding.encode, text)
+
+
+def _batch_tokens(items: "list[Any]") -> int:
+    """Token total of a retain batch. Call it in a thread: a large body takes seconds."""
+    return sum(count_tokens_windowed(item.get("content", "")) for item in items)
 
 
 def count_tokens(text: str) -> int:
@@ -3896,7 +3914,12 @@ class MemoryEngine(MemoryEngineInterface):
         except Exception as e:
             logger.error(f"Failed to mark operation as completed {operation_id}: {e}")
 
-    async def _write_retain_outcome_metadata(self, operation_id: str | None, unit_ids: list[list[str]]) -> None:
+    async def _write_retain_outcome_metadata(
+        self,
+        operation_id: str | None,
+        unit_ids: list[list[str]],
+        source_attribution: SourceAttributionCounts | None = None,
+    ) -> None:
         """Persist completed retain outcome fields before the operation is marked completed."""
         if not operation_id:
             return
@@ -3920,6 +3943,7 @@ class MemoryEngine(MemoryEngineInterface):
                     extraction_errors_count=extraction_errors.count,
                     extraction_errors_sample=extraction_errors.sample,
                     extraction_error_records=extraction_errors.records,
+                    source_attribution=source_attribution or SourceAttributionCounts(),
                 )
 
                 await conn.execute(
@@ -5060,6 +5084,7 @@ class MemoryEngine(MemoryEngineInterface):
             # Returns: [["unit-id-1"], ["unit-id-2"]]
         """
         start_time = time.time()
+        source_attribution = start_source_attribution_counts()
 
         if not contents:
             if return_usage:
@@ -5240,7 +5265,7 @@ class MemoryEngine(MemoryEngineInterface):
                 return result, total_usage
             return result
 
-        await self._write_retain_outcome_metadata(operation_id, result)
+        await self._write_retain_outcome_metadata(operation_id, result, source_attribution)
 
         # Call post-operation hook if validator is configured
         if self._operation_validator:
@@ -5478,7 +5503,8 @@ class MemoryEngine(MemoryEngineInterface):
 
         # Auto-chunk large batches by token count to avoid timeouts and memory issues
         # Calculate total token count
-        total_tokens = sum(count_tokens_windowed(item.get("content", "")) for item in contents)
+        # In a thread: a large body takes seconds to tokenize and would stall every other request.
+        total_tokens = await asyncio.to_thread(_batch_tokens, contents)
         total_usage = TokenUsage()
         # Aggregate "content tokens that actually went through extraction after
         # chunk-level dedup" across sub-batches. ``None`` in any sub-batch
@@ -5589,7 +5615,7 @@ class MemoryEngine(MemoryEngineInterface):
                     break
 
                 sub_batches_run = i
-                sub_batch_tokens = sum(count_tokens(item.get("content", "")) for item in sub_batch)
+                sub_batch_tokens = await asyncio.to_thread(_batch_tokens, sub_batch)
                 # No "i of N": N is not known until the stream ends, and computing it up
                 # front would mean splitting the document twice. Operators follow a long
                 # retain through the chunk-level "storing N/total" progress the streaming
@@ -7344,29 +7370,45 @@ class MemoryEngine(MemoryEngineInterface):
                         request_context.raise_if_cancelled()
                     head_start = time.time()
                     report = None
+                    head_status: dict[str, str] = {}
                     try:
                         # score_head never mutates scored_results, so when the deadline
                         # passes the late answer is simply dropped and the fused order stands.
                         new_order = await asyncio.wait_for(
                             asyncio.get_running_loop().run_in_executor(
-                                None, head_rerank.score_head, query, scored_results
+                                None,
+                                head_rerank.score_head,
+                                query,
+                                scored_results,
+                                None,
+                                head_status,
+                                time.monotonic() + head_rerank.timeout_seconds(),
                             ),
                             timeout=head_rerank.timeout_seconds(),
                         )
                         if new_order is not None:
                             report = head_rerank.apply_order(scored_results, new_order)
+                        skip_reason = None if report else head_status.get("reason")
                     except asyncio.TimeoutError:
-                        logger.info("head rerank skipped: over %.1fs deadline", head_rerank.timeout_seconds())
+                        skip_reason = "timeout"
                     except Exception as exc:  # noqa: BLE001 - advisory step, never fail recall
-                        logger.warning("head rerank skipped: %s", exc)
+                        logger.warning("head rerank failed: %s", exc)
+                        skip_reason = "error"
                     head_seconds = time.time() - head_start
+                    if report or skip_reason:  # neither: fewer than two results, nothing to rerank
+                        head_rerank.record_outcome(skip_reason, head_seconds)
+                    if skip_reason:
+                        m3_signals["head_rerank"] = {"skipped": True, "reason": skip_reason}
+                        log_buffer.append(f"  [4.8] Head rerank skipped ({skip_reason}) after {head_seconds:.3f}s")
                     if report:
                         log_buffer.append(
                             f"  [4.8] Head rerank ({report['mode']}): top {report['head']}, "
                             f"{report['moved']} moved in {head_seconds:.3f}s"
                         )
                     if tracer:
-                        tracer.add_phase_metric("head_rerank", head_seconds, report or {"skipped": True})
+                        tracer.add_phase_metric(
+                            "head_rerank", head_seconds, report or {"skipped": True, "reason": skip_reason}
+                        )
 
             # Step 4.9: post-query min_scores filters (reranker + final). The
             # semantic/text floors are applied earlier inside the SQL arms (see
@@ -7689,12 +7731,13 @@ class MemoryEngine(MemoryEngineInterface):
 
                         row = chunks_lookup[chunk_id]
                         chunk_text = row["chunk_text"]
-                        chunk_tokens = len(encoding.encode(chunk_text))
+                        chunk_token_ids = await _encode_off_loop(encoding, chunk_text)
+                        chunk_tokens = len(chunk_token_ids)
 
                         if total_chunk_tokens + chunk_tokens > max_chunk_tokens:
                             remaining_tokens = max_chunk_tokens - total_chunk_tokens
                             if remaining_tokens > 0:
-                                truncated_text = encoding.decode(encoding.encode(chunk_text)[:remaining_tokens])
+                                truncated_text = encoding.decode(chunk_token_ids[:remaining_tokens])
                                 chunks_dict[chunk_id] = ChunkInfo(
                                     chunk_text=truncated_text, chunk_index=row["chunk_index"], truncated=True
                                 )
@@ -14691,7 +14734,7 @@ class MemoryEngine(MemoryEngineInterface):
             # live in the JSONB ``content`` blob.
             rows = await conn.fetch(
                 f"""
-                SELECT content, changed_at
+                SELECT id, content, changed_at
                 FROM {fq_table("mental_model_history")}
                 WHERE mental_model_id = $1 AND bank_id = $2
                 ORDER BY changed_at DESC, id DESC
@@ -14699,12 +14742,11 @@ class MemoryEngine(MemoryEngineInterface):
                 mental_model_id,
                 bank_id,
             )
+            from .mental_model_history import restore_contents
+
+            contents = restore_contents([(r["id"], r["content"]) for r in rows])
             result: list[dict] = []
-            for r in rows:
-                content = r["content"]
-                if isinstance(content, str):
-                    content = json.loads(content) if content else {}
-                content = content or {}
+            for r, content in zip(rows, contents, strict=True):
                 changed_at = r["changed_at"]
                 result.append(
                     {
@@ -15581,8 +15623,9 @@ class MemoryEngine(MemoryEngineInterface):
                 # stale content; truncating here would delete knowledge instead.
                 from .reflect.tokenization import count_cl100k_tokens
 
-                document_tokens = count_cl100k_tokens(current_content)
-                user_prompt = build_structured_delta_prompt(
+                document_tokens = await asyncio.to_thread(count_cl100k_tokens, current_content)
+                user_prompt = await asyncio.to_thread(  # counts and cuts the whole document
+                    build_structured_delta_prompt,
                     current_document_json=_mm_document_json(
                         current_doc, " ".join(str(f.get("text") or "") for f in supporting_facts)
                     ),
@@ -15665,7 +15708,7 @@ class MemoryEngine(MemoryEngineInterface):
                         # Surfaced rather than enforced: a page that keeps growing past
                         # its budget is a page whose content needs a decision, and that
                         # is visible here instead of only in the byte count.
-                        final_tokens = count_cl100k_tokens(final_content)
+                        final_tokens = await asyncio.to_thread(count_cl100k_tokens, final_content)
                         reflect_response_payload["document_tokens"] = final_tokens
                         reflect_response_payload["document_budget"] = doc_max_tokens
                         if final_tokens > doc_max_tokens:
@@ -16382,20 +16425,46 @@ class MemoryEngine(MemoryEngineInterface):
     ) -> None:
         """Insert one refresh snapshot into mental_model_history, then delete the
         oldest rows beyond ``max_entries`` for this model. The snapshot is stored
-        as a single JSONB ``content`` blob (per-row, so it stays small); bounding
-        by row count keeps per-model history from growing without bound."""
-        content = json.dumps(
-            {"previous_content": previous_content, "previous_reflect_response": previous_reflect_response}
-        )
-        await conn.execute(
-            f"""
+        as a single JSONB ``content`` blob; bounding by row count keeps per-model
+        history from growing without bound. Only the newest snapshot keeps its
+        ``based_on`` in full: the one before it is rewritten as a difference
+        against this one (see ``mental_model_history``)."""
+        from .mental_model_history import FULL_MARKER, as_difference, full_content
+
+        content = full_content(previous_content, previous_reflect_response)
+        store_difference = content.get(FULL_MARKER) is True and get_config().database_backend != "oracle"
+        older = None
+        if store_difference:
+            older = await conn.fetchrow(
+                f"""
+                SELECT id, content FROM {fq_table("mental_model_history")}
+                WHERE mental_model_id = $1 AND bank_id = $2
+                ORDER BY changed_at DESC, id DESC
+                LIMIT 1
+                """,
+                mental_model_id,
+                bank_id,
+            )
+        insert_sql = f"""
             INSERT INTO {fq_table("mental_model_history")} (mental_model_id, bank_id, content, changed_at)
             VALUES ($1, $2, $3::jsonb, now())
-            """,
-            mental_model_id,
-            bank_id,
-            content,
-        )
+            """
+        insert_args = (mental_model_id, bank_id, json.dumps(content))
+        if older is None:
+            await conn.execute(insert_sql, *insert_args)
+        else:
+            new_id = await conn.fetchval(insert_sql + " RETURNING id", *insert_args)
+            difference = as_difference(older["content"], previous_reflect_response["based_on"], new_id)
+            if difference is not None:
+                # The marker check makes a concurrent refresh that got here first win.
+                await conn.execute(
+                    f"""
+                    UPDATE {fq_table("mental_model_history")} SET content = $2::jsonb
+                    WHERE id = $1 AND content->>'{FULL_MARKER}' = 'true'
+                    """,
+                    older["id"],
+                    json.dumps(difference),
+                )
         if max_entries and max_entries > 0:
             await conn.execute(
                 f"""
@@ -19462,7 +19531,8 @@ class MemoryEngine(MemoryEngineInterface):
             )
 
         # Calculate total token count and determine if we need to split
-        total_tokens = sum(count_tokens_windowed(item.get("content", "")) for item in contents)
+        # In a thread: a large body takes seconds to tokenize and would stall every other request.
+        total_tokens = await asyncio.to_thread(_batch_tokens, contents)
         config = get_config()
         tokens_per_batch = config.retain_batch_tokens
 
@@ -19473,7 +19543,9 @@ class MemoryEngine(MemoryEngineInterface):
         # on the same document_id and trigger FK violations in the final
         # ANN pass (issue #1795). The worker's in-process splitter
         # handles intra-document chunking sequentially.
-        sub_batches = _split_contents_into_async_children(cast(list[RetainContentDict], contents), tokens_per_batch)
+        sub_batches = await asyncio.to_thread(
+            _split_contents_into_async_children, cast(list[RetainContentDict], contents), tokens_per_batch
+        )
 
         # Log splitting info if we actually split
         if len(sub_batches) > 1:
@@ -19557,7 +19629,7 @@ class MemoryEngine(MemoryEngineInterface):
 
                     for i, sub_batch in enumerate(sub_batches, 1):
                         if len(sub_batches) > 1:
-                            sub_batch_tokens = sum(count_tokens(item.get("content", "")) for item in sub_batch)
+                            sub_batch_tokens = await asyncio.to_thread(_batch_tokens, sub_batch)
                             logger.info(
                                 f"Submitting child {i}/{len(sub_batches)}: {len(sub_batch)} items, {sub_batch_tokens:,} tokens"
                             )

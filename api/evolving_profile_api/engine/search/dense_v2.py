@@ -14,8 +14,8 @@ adds votes to fusion.
 Pieces:
 
 * ``encode_query`` / ``encode_documents`` — llama.cpp in process, model loaded once per process
-  (the API is one long-lived process; ~330 MB), serialised by a lock (a llama context is not
-  thread-safe). EmbeddingGemma's prompt format is fixed: ``task: search result | query: …`` for
+  (the API is one long-lived process; ~330 MB), serialised by a gate that lets queries go before the sync's
+  documents (a llama context is not thread-safe). EmbeddingGemma's prompt format is fixed: ``task: search result | query: …`` for
   queries, ``title: none | text: …`` for documents.
 * ``retrieve_dense_v2_sql`` — exact cosine scan of the side table ``memory_unit_dense_v2`` joined
   to ``memory_units``, per fact type, under the same visibility filters as the E5 arm (bank, hot
@@ -39,6 +39,8 @@ import hashlib
 import logging
 import os
 import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -142,8 +144,39 @@ def text_sha(text: str | None) -> str:
     return hashlib.sha256((text or "").encode("utf-8")).hexdigest()[:16]
 
 
-# One model and one lock per arm (a llama context is not thread-safe; two models may run side by side).
-_locks: dict[str, threading.Lock] = {a.arm: threading.Lock() for a in ARMS}
+class _ModelGate:
+    """One holder at a time (a llama context is not thread-safe); waiting queries go before documents.
+
+    A plain lock is not enough: the background sync takes it again right after releasing it, and a
+    recall query can lose that race many times in a row."""
+
+    def __init__(self) -> None:
+        self._cond = threading.Condition()
+        self._busy = False
+        self._queries_waiting = 0
+
+    @contextmanager
+    def hold(self, *, query: bool) -> Iterator[None]:
+        with self._cond:
+            if query:
+                self._queries_waiting += 1
+                try:
+                    self._cond.wait_for(lambda: not self._busy)
+                finally:
+                    self._queries_waiting -= 1
+            else:
+                self._cond.wait_for(lambda: not self._busy and not self._queries_waiting)
+            self._busy = True
+        try:
+            yield
+        finally:
+            with self._cond:
+                self._busy = False
+                self._cond.notify_all()
+
+
+# One model and one gate per arm (two models may run side by side).
+_gates: dict[str, _ModelGate] = {a.arm: _ModelGate() for a in ARMS}
 _models: dict[str, Any] = {}
 
 
@@ -170,14 +203,17 @@ def _llama(spec: DenseArm) -> Any:
     return llm
 
 
-def _embed(texts: list[str], spec: DenseArm = GEMMA) -> list[list[float]]:
-    with _locks[spec.arm]:
-        llm = _llama(spec)
-        return [list(llm.embed(t, normalize=True)) for t in texts]
+def _embed(texts: list[str], spec: DenseArm = GEMMA, *, query: bool = False) -> list[list[float]]:
+    """Embed one text per turn at the model, so a query waits for one document, never for a sync batch."""
+    out: list[list[float]] = []
+    for text in texts:
+        with _gates[spec.arm].hold(query=query):
+            out.append(list(_llama(spec).embed(text, normalize=True)))
+    return out
 
 
 def encode_query(text: str, spec: DenseArm = GEMMA) -> list[float]:
-    return _embed([spec.query_prefix + (text or "")[:MAX_CHARS]], spec)[0]
+    return _embed([spec.query_prefix + (text or "")[:MAX_CHARS]], spec, query=True)[0]
 
 
 def encode_documents(texts: list[str], spec: DenseArm = GEMMA) -> list[list[float]]:

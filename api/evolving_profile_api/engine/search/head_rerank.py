@@ -21,13 +21,22 @@ Environment:
     EVOLVING_PROFILE_API_RECALL_HEAD_RERANK_TOP_N        head size (default 10)
     EVOLVING_PROFILE_API_RECALL_HEAD_RERANK_MAX_LENGTH   tokens per pair (default 256)
     EVOLVING_PROFILE_API_RECALL_HEAD_RERANK_MODE         fuse | replace (default fuse)
+    EVOLVING_PROFILE_API_RECALL_HEAD_RERANK_IDLE_UNLOAD_MINUTES
+        free the model (about 3 GB) after this many idle minutes, load it again on the next use;
+        0 = keep it loaded (default). 15 is a sensible value. The recalls that arrive while it
+        loads keep their fused order.
+
+Every attempt writes one log line, ``head rerank outcome=applied`` or ``head rerank
+outcome=skipped reason=...``; ep-health-watch.py reads the skip rate from them.
 """
 
 from __future__ import annotations
 
+import gc
 import logging
 import os
 import threading
+import time
 from typing import Any
 
 logger = logging.getLogger(__name__)
@@ -39,6 +48,7 @@ ENV_MAX_LENGTH = "EVOLVING_PROFILE_API_RECALL_HEAD_RERANK_MAX_LENGTH"
 ENV_MODE = "EVOLVING_PROFILE_API_RECALL_HEAD_RERANK_MODE"
 ENV_TIMEOUT_MS = "EVOLVING_PROFILE_API_RECALL_HEAD_RERANK_TIMEOUT_MS"
 ENV_FP16 = "EVOLVING_PROFILE_API_RECALL_HEAD_RERANK_FP16"
+ENV_IDLE_UNLOAD_MINUTES = "EVOLVING_PROFILE_API_RECALL_HEAD_RERANK_IDLE_UNLOAD_MINUTES"
 
 DEFAULT_MODEL_PATH = "~/.evolving-profile/models/bge-reranker-v2-m3"
 DEFAULT_TOP_N = 10
@@ -49,10 +59,22 @@ DOC_CHAR_LIMIT = 1000
 # order instead of making the hook wait (12-21: busy machine pushed it to 26 s).
 DEFAULT_TIMEOUT_MS = 1500
 
+# With less than this left after the lock wait, the answer would arrive past the caller's deadline:
+# the inference is wasted and the next query queues behind it.
+MIN_PREDICT_SECONDS = 0.8
+# A busy machine skips many times in a row. Stop trying for a while instead of charging every recall the wait.
+BREAKER_SKIPS = 3
+BREAKER_SECONDS = 300.0
+BREAKER_REASONS = ("timeout", "busy", "no_time_left", "error")
+
 _model: Any = None
 _load_failed = False
+_consecutive_skips = 0
+_breaker_until = 0.0
 _lock = threading.Lock()
 _predict_lock = threading.Lock()
+_last_used = 0.0
+_idle_timer: threading.Timer | None = None
 
 
 def enabled() -> bool:
@@ -91,6 +113,75 @@ def half_precision(device: str) -> bool:
     return os.getenv(ENV_FP16, "true").strip().lower() not in ("0", "false", "no", "off")
 
 
+def idle_unload_seconds() -> float:
+    """Idle time after which the model is freed; 0 keeps it loaded."""
+    return _int_env(ENV_IDLE_UNLOAD_MINUTES, 0) * 60.0
+
+
+def record_outcome(skip_reason: str | None, seconds: float) -> None:
+    """Log one rerank attempt. The wording is parsed by ep-health-watch.py; keep both in step."""
+    global _consecutive_skips, _breaker_until
+    if skip_reason is None:
+        _consecutive_skips = 0
+        logger.info("head rerank outcome=applied seconds=%.3f", seconds)
+        return
+    logger.warning("head rerank outcome=skipped reason=%s seconds=%.3f", skip_reason, seconds)
+    if skip_reason not in BREAKER_REASONS:
+        return
+    _consecutive_skips += 1
+    if _consecutive_skips >= BREAKER_SKIPS:
+        _consecutive_skips = 0
+        _breaker_until = time.monotonic() + BREAKER_SECONDS
+        logger.warning("head rerank breaker open for %.0fs after %d skips in a row", BREAKER_SECONDS, BREAKER_SKIPS)
+
+
+def breaker_open() -> bool:
+    return time.monotonic() < _breaker_until
+
+
+def _mark_used() -> None:
+    """Note a use and make sure an idle check is scheduled (only when idle unload is on)."""
+    global _last_used, _idle_timer
+    _last_used = time.monotonic()
+    idle = idle_unload_seconds()
+    if idle and _idle_timer is None:
+        _schedule_idle_check(idle)
+
+
+def _schedule_idle_check(delay: float) -> None:
+    global _idle_timer
+    _idle_timer = threading.Timer(delay, _idle_check)
+    _idle_timer.daemon = True
+    _idle_timer.start()
+
+
+def _idle_check() -> None:
+    """Free the model once it has been idle long enough, else look again when it could be."""
+    global _model, _idle_timer
+    idle = idle_unload_seconds()
+    if not idle or _model is None:
+        _idle_timer = None
+        return
+    remaining = _last_used + idle - time.monotonic()
+    if remaining <= 0 and _predict_lock.acquire(blocking=False):
+        try:
+            _model = None
+            _idle_timer = None
+            gc.collect()
+            try:
+                import torch
+
+                if torch.backends.mps.is_available():
+                    torch.mps.empty_cache()
+            except Exception as exc:  # noqa: BLE001 - freeing the cache is best effort
+                logger.debug("head rerank cache not emptied: %s", exc)
+        finally:
+            _predict_lock.release()
+        logger.info("head rerank model unloaded after %.0f idle minutes", idle / 60)
+        return
+    _schedule_idle_check(max(remaining, 1.0))
+
+
 def _load():
     """Load the cross-encoder once; a failed load is remembered, not retried per query."""
     global _model, _load_failed
@@ -126,6 +217,7 @@ def warm_up() -> None:
     try:
         with _predict_lock:
             model.predict([("warm up", "warm up")], show_progress_bar=False)
+            _mark_used()
     except Exception as exc:  # noqa: BLE001 - advisory step
         logger.warning("head rerank warm-up failed: %s", exc)
 
@@ -152,28 +244,54 @@ def reorder(order: list[int], scores: list[float], how: str) -> list[int]:
     return [order[i] for i in sorted(range(len(order)), key=lambda i: (-fused[i], i))]
 
 
-def score_head(query: str, scored_results: list, lock_wait: float | None = None) -> list[int] | None:
+def score_head(
+    query: str,
+    scored_results: list,
+    lock_wait: float | None = None,
+    status: dict[str, str] | None = None,
+    deadline_at: float | None = None,
+) -> list[int] | None:
     """Return the new order of the first ``top_n()`` results, or None when skipped.
 
     Pure: never touches ``scored_results``, so a caller that stopped waiting can
     drop the answer safely. Skips (None) when another query holds the model longer
-    than ``lock_wait`` seconds instead of queueing behind it.
+    than ``lock_wait`` seconds instead of queueing behind it, or is still loading it.
+    ``deadline_at`` (``time.monotonic``) is when the caller stops waiting: an inference
+    that cannot finish by then is not started.
+    ``status["reason"]`` tells the caller why a step that should have run was skipped.
     """
+    status = {} if status is None else status
     n = min(top_n(), len(scored_results))
     if n < 2:
         return None
+    if breaker_open():
+        status["reason"] = "breaker_open"
+        return None
+    if _model is None and _lock.locked():
+        status["reason"] = "loading"
+        return None
     model = _load()
     if model is None:
+        status["reason"] = "model_unavailable"
         return None
     pairs = [(query, document_text(sr.candidate.retrieval)) for sr in scored_results[:n]]
     wait = timeout_seconds() if lock_wait is None else lock_wait
+    needed = min(MIN_PREDICT_SECONDS, timeout_seconds() / 2)
+    if deadline_at is not None:
+        wait = min(wait, deadline_at - needed - time.monotonic())
     # Parallel facet requests share one model; one inference at a time keeps the
     # device from thrashing and the model's tokenizer state thread-safe.
     if not _predict_lock.acquire(timeout=max(0.0, wait)):
+        status["reason"] = "busy"
+        return None
+    if deadline_at is not None and deadline_at - time.monotonic() < needed:
+        _predict_lock.release()
+        status["reason"] = "no_time_left"
         return None
     try:
         scores = [float(s) for s in model.predict(pairs, batch_size=32, show_progress_bar=False)]
     finally:
+        _mark_used()
         _predict_lock.release()
     return reorder(list(range(n)), scores, mode())
 

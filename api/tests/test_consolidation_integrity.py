@@ -42,9 +42,16 @@ def test_batch_bound_id_alias_recovers_without_mutating_provider_payload(action)
         {"observation_id": ["obs-a"]},
     ],
 )
-def test_ambiguous_or_foreign_delete_rejects_entire_response(item):
-    with pytest.raises(ValidationError):
-        _model().model_validate({"deletes": [item]})
+def test_ambiguous_or_foreign_delete_is_dropped_without_losing_the_valid_actions(item):
+    """Since 6.2.4 a delete outside the batch is dropped; it never becomes a write and never sinks the batch."""
+    result = _model().model_validate(
+        {
+            "creates": [{"text": "new", "source_fact_ids": ["fact-a"]}],
+            "deletes": [item, {"observation_id": "obs-b"}],
+        }
+    )
+    assert [d.observation_id for d in result.deletes] == ["obs-b"]
+    assert [c.text for c in result.creates] == ["new"]
 
 
 def test_canonical_and_matching_alias_keep_canonical_schema():
@@ -127,10 +134,12 @@ def test_update_requires_the_targets_own_recalled_source_relation():
         source_fact_ids={"fact-a", "fact-b"},
         observation_source_ids={"obs-a": {"fact-a"}, "obs-b": {"fact-b"}},
     )
-    with pytest.raises(ValidationError):
-        model.model_validate(
-            {"updates": [{"observation_id": "obs-b", "text": "wrong pairing", "source_fact_ids": ["fact-a"]}]}
-        )
+    # A context-only target is never rewritten: the supported text is kept as a new observation instead.
+    downgraded = model.model_validate(
+        {"updates": [{"observation_id": "obs-b", "text": "wrong pairing", "source_fact_ids": ["fact-a"]}]}
+    )
+    assert downgraded.updates == []
+    assert [(c.text, c.source_fact_ids) for c in downgraded.creates] == [("wrong pairing", ["fact-a"])]
     result = model.model_validate(
         {"updates": [{"observation_id": "obs-b", "text": "supported", "source_fact_ids": ["fact-b"]}]}
     )
@@ -203,14 +212,18 @@ async def test_pending_source_fetch_does_not_discard_authority_metadata():
 
 
 @pytest.mark.asyncio
-async def test_source_relation_error_gets_one_changed_correction_and_retains_context():
+async def test_context_only_update_is_downgraded_in_one_call_and_keeps_context():
     prompts = []
 
     async def call(**kwargs):
         prompts.append(deepcopy(kwargs["messages"]))
-        target = "obs-b" if len(prompts) == 1 else "obs-a"
         return kwargs["response_format"].model_validate(
-            {"updates": [{"observation_id": target, "text": "supported", "source_fact_ids": ["fact-a"]}]}
+            {
+                "updates": [
+                    {"observation_id": "obs-b", "text": "mispaired", "source_fact_ids": ["fact-a"]},
+                    {"observation_id": "obs-a", "text": "supported", "source_fact_ids": ["fact-a"]},
+                ]
+            }
         )
 
     result = await _consolidate_batch_with_llm(
@@ -240,13 +253,15 @@ async def test_source_relation_error_gets_one_changed_correction_and_retains_con
         _config(),
         observation_source_ids={"obs-a": {"fact-a"}, "obs-b": set()},
     )
-    assert not result.failed and result.updates[0].observation_id == "obs-a"
-    assert len(prompts) == 2 and prompts[0] != prompts[1]
-    assert all("original evidence" in p[1]["content"] and "parent-only" in p[1]["content"] for p in prompts)
+    assert not result.failed
+    assert [u.observation_id for u in result.updates] == ["obs-a"]
+    assert [(c.text, c.source_fact_ids) for c in result.creates] == [("mispaired", ["fact-a"])]
+    assert len(prompts) == 1
+    assert "original evidence" in prompts[0][1]["content"] and "parent-only" in prompts[0][1]["content"]
 
 
 @pytest.mark.asyncio
-async def test_repeated_source_relation_error_is_bounded_without_a_write():
+async def test_update_with_only_a_context_target_never_writes_that_target():
     calls = []
 
     async def call(**kwargs):
@@ -273,7 +288,9 @@ async def test_repeated_source_relation_error_is_bounded_without_a_write():
         _config(),
         observation_source_ids={"obs-b": set()},
     )
-    assert result.failed and not result.updates and len(calls) == 2
+    assert not result.failed and len(calls) == 1
+    assert result.updates == []
+    assert [(c.text, c.source_fact_ids) for c in result.creates] == [("wrong pairing", ["fact-a"])]
 
 
 @pytest.mark.asyncio
