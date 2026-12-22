@@ -9,6 +9,7 @@ import math
 from hashlib import sha256
 import json
 import os
+import tempfile
 from pathlib import Path
 import urllib.error
 import urllib.request
@@ -16,6 +17,10 @@ import urllib.request
 
 def _unit_text(unit: dict) -> str:
     return " ".join([str(unit.get("text") or ""), *(unit.get("applies_when") or [])])
+
+
+# One request must finish inside the client's short timeout.
+EMBED_BATCH = 8
 
 
 class SemanticVectorCache:
@@ -41,14 +46,22 @@ class SemanticVectorCache:
             return value
         vector = list(self.embed_many([text])[0])
         self._values[key] = vector
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        temporary = self.path.with_suffix(self.path.suffix + ".tmp")
-        temporary.write_text(json.dumps(self._values, separators=(",", ":")))
-        temporary.replace(self.path)
+        self._save()
         return vector
 
+    def _save(self) -> None:
+        # Several hosts read and fill this cache at once: a shared temp name would collide.
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile("w", dir=self.path.parent, prefix=self.path.name, suffix=".tmp", delete=False) as handle:
+            handle.write(json.dumps(self._values, separators=(",", ":")))
+        os.replace(handle.name, self.path)
+
+    def cached_vector(self, unit: dict) -> list[float] | None:
+        digest = sha256(_unit_text(unit).encode()).hexdigest()
+        return self._values.get(f"{unit['id']}:{unit['revision']}:{digest}")
+
     def document_vectors(self, units: list[dict]) -> list[list[float]]:
-        """Fill all missing revisions with one bounded batch request."""
+        """Fill missing revisions in small batches; finished batches survive a later timeout."""
         keys=[]; missing=[]
         for unit in units:
             text=_unit_text(unit)
@@ -57,16 +70,18 @@ class SemanticVectorCache:
             keys.append(key)
             if key not in self._values:
                 missing.append((key,text))
-        if missing:
-            vectors=self.embed_many([text for _,text in missing])
-            if len(vectors)!=len(missing):
-                raise RuntimeError('semantic_embedding_batch_mismatch')
-            for (key,_),vector in zip(missing,vectors):
-                self._values[key]=list(vector)
-            self.path.parent.mkdir(parents=True,exist_ok=True)
-            temporary=self.path.with_suffix(self.path.suffix+'.tmp')
-            temporary.write_text(json.dumps(self._values,separators=(',',':')))
-            temporary.replace(self.path)
+        filled=False
+        try:
+            for start in range(0,len(missing),EMBED_BATCH):
+                batch=missing[start:start+EMBED_BATCH]
+                vectors=self.embed_many([text for _,text in batch])
+                if len(vectors)!=len(batch):
+                    raise RuntimeError('semantic_embedding_batch_mismatch')
+                for (key,_),vector in zip(batch,vectors):
+                    self._values[key]=list(vector)
+                filled=True
+        finally:
+            if filled:self._save()
         return [self._values[key] for key in keys]
 
 
@@ -120,7 +135,15 @@ class SemanticRecallService:
         if not query or len(eligible) < CENTERING_MIN_DOCUMENTS:
             return {}
         query_vector=self.client.embed_many([query],'query')[0]
-        scores=centered_cosines(query_vector,self.cache.document_vectors(eligible))
+        try:
+            vectors=self.cache.document_vectors(eligible)
+        except RuntimeError:
+            # A few new units still lack a vector: score the rest instead of
+            # losing semantics for every preference.
+            eligible=[unit for unit in eligible if self.cache.cached_vector(unit) is not None]
+            if len(eligible)<CENTERING_MIN_DOCUMENTS:raise
+            vectors=[self.cache.cached_vector(unit) for unit in eligible]
+        scores=centered_cosines(query_vector,vectors)
         return {unit['id']:score for unit,score in zip(eligible,scores)}
 
 

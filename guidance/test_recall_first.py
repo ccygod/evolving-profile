@@ -19,7 +19,7 @@ def request(text,context=''):
 
 class RecallFirstTests(unittest.TestCase):
     def _local(self,uid,text,condition):
-        return {**unit(uid,text,condition),'scope_level':'task_local','inject_default':False,'enforcement':'hard_guardrail'}
+        return {**unit(uid,text,condition),'scope_level':'task_local','inject_default':False,'scope':{'session_ids':['other-session']},'enforcement':'hard_guardrail'}
 
     def test_one_matching_task_local_unit_is_offered_behind_general_ones(self):
         rows=[unit(f'g{i}',f'制作汇报型PPT时先定提纲 {i}','制作汇报型PPT') for i in range(3)]

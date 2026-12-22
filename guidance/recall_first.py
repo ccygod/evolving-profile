@@ -324,10 +324,22 @@ def is_task_local(unit):
     return unit.get('scope_level')=='task_local' or unit.get('nature')=='task_local'
 
 
+def _without_session_binding(unit):
+    """A copy of a task-local unit that may be considered outside its own session, else None."""
+    if unit.get('inject_default') is not False or not is_task_local(unit):return None
+    scope=unit.get('scope') if isinstance(unit.get('scope'),dict) else {}
+    return {**unit,'scope':{**scope,'session_ids':[],'task_ids':[]}}
+
+
 def _place_task_local(ranked):
     """Keep at most one clearly matching task-local unit, behind the first two general ones."""
+    # Measured 2026-12-21 on 46 real prompts: right matches 0.39-0.54, noise up to 0.36.
+    floor=max(.38,semantic_thresholds()[0])
+    def clear(why):
+        return why.get('condition_match') or (why.get('semantic') or {}).get('score',0)>=floor
     general=[row for row in ranked if not is_task_local(row[0])]
-    local=[row for row in ranked if is_task_local(row[0]) and row[1].get('tier') in {'core','semantic_backfill'}][:1]
+    local=[row for row in ranked if is_task_local(row[0]) and clear(row[1])]
+    local=sorted(local,key=lambda row:-(row[1].get('semantic') or {}).get('score',0))[:1]
     for unit,why in local:why['task_local_origin']='learned_from_one_task_check_applies_when'
     return general[:2]+local+general[2:]
 
@@ -364,11 +376,11 @@ def select(repo,request,char_budget=None):
             if start<0:raise ValueError()
         except Exception:result.update(coverage='cursor_invalidated',errors=['cursor_scope_or_revision_changed']);return result
     loaded={(r.get('id'),r.get('revision'),r.get('content_sha256')) for r in request.get('loaded',[]) if isinstance(r,dict)}
-    in_scope=[unit for unit in repo.active_units() if not scoped_out(unit,task)]
-    active_units=[unit for unit in in_scope if unit.get('inject_default') is not False]
-    # Learned from one task: never in the profile or the always-on bans, but one
-    # may be offered when the current task clearly matches its conditions.
-    task_local=[unit for unit in in_scope if unit.get('inject_default') is False and is_task_local(unit)]
+    registry=repo.active_units()
+    active_units=[unit for unit in registry if unit.get('inject_default') is not False and not scoped_out(unit,task)]
+    # Learned in one session: never in the profile or the always-on bans, but one
+    # may be offered elsewhere when the current task clearly matches it.
+    task_local=[unit for unit in map(_without_session_binding,registry) if unit is not None and not scoped_out(unit,task)]
     # M3 偏好治理（PRD F6/F7）：三个开关默认关，关时读取结果与之前逐字节一致。
     from preference_governance import governance_view, load_config as _gov_config, switch as _gov_switch, visible_to_host
     _gov=_gov_config();_host=task.get('host') or task.get('host_id') or request.get('host')

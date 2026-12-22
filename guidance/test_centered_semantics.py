@@ -34,6 +34,23 @@ class CenteredCosineTests(unittest.TestCase):
         self.assertEqual(semantic_recall.centered_cosines([1.0, 0.0], documents), [1.0, 0.0])
 
 
+class VectorCacheTests(unittest.TestCase):
+    def test_a_timeout_keeps_finished_batches_and_scores_what_is_cached(self):
+        import tempfile
+        units = [_unit(f'u{i}', f'文本{i}') for i in range(30)]
+        class Client:
+            calls = 0
+            def embed_many(self, texts, kind='document'):
+                if kind == 'query': return [[1.0, 0.0]]
+                Client.calls += 1
+                if Client.calls > 3: raise RuntimeError('semantic_embedding_unavailable')
+                return [[1.0, float(i)] for i, _ in enumerate(texts)]
+        with tempfile.TemporaryDirectory() as root:
+            service = semantic_recall.SemanticRecallService(Client(), Path(root) / 'v.json')
+            self.assertEqual(len(service.centered_scores(units, {'objective': 'x'})), 24)
+            self.assertEqual([p.name for p in Path(root).iterdir()], ['v.json'])
+
+
 class SemanticGateTests(unittest.TestCase):
     def setUp(self):
         self.units = [_unit('core', '核心'), _unit('weak-ok', '弱但语义支持'), _unit('weak-bad', '弱且语义不支持'),
