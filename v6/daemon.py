@@ -372,6 +372,14 @@ def _code_dir(root: Path, name: str, legacy: Path) -> Path:
     return code_root / name
 
 
+def _run_mechanism_review(py: str, host_adapter: Path, root: Path) -> dict[str, Any]:
+    script = host_adapter / "mechanism-review.py"
+    if not script.exists():  # this file runs from the source tree, host-adapter from the installed copy: it may lag behind
+        return {"status": "skipped", "reason": "script_not_installed"}
+    return _run_cmd([py, str(script), "--state-root", str(root), "tick"], cwd=host_adapter,
+                    env={"EVOLVING_PROFILE_STATE_ROOT": str(root)}, timeout=3600)
+
+
 def _run_events_sync_py(py: str, root: Path) -> dict[str, Any]:
     """Cross-platform pure-Python events sync (no zsh / BSD date dependency)."""
     import os
@@ -550,6 +558,11 @@ def build_production_jobs(data_root: str | Path, *, bank_id: str | None = None) 
         ScheduledJob("utility-nightly", 600.0, lambda: _run_cmd(
             [py, str(host_adapter / "utility-nightly.py"), "--state-root", str(root)],
             cwd=host_adapter, env={"EVOLVING_PROFILE_STATE_ROOT": str(root)}, timeout=5400), lane="utility"),
+        # Crutch retirement: each night a few real turns are answered with one mechanism on and off,
+        # and a mechanism that demonstrably no longer helps strong models is switched off for them
+        # (reversible with one command, restored automatically if things get worse). Same night
+        # window and lane as K1, so the two never run together. EP_MECHANISM_ABLATION=0 disables.
+        ScheduledJob("mechanism-review", 600.0, lambda: _run_mechanism_review(py, host_adapter, root), lane="utility"),
         # Features that wait for enough samples (utility replay pairs, shadow decisions, labels...) are
         # tracked here so nobody has to remember to come back and ask: one row of counts per day, a
         # snapshot for the console, and a local notification the first time a gate is reached or when

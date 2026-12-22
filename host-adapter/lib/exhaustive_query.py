@@ -106,11 +106,22 @@ def _size(obj: Any) -> int:
     return len(json.dumps(obj, ensure_ascii=False, default=str))
 
 
+def _fire(mechanism_id, changed=None, **kw):
+    """触发计数（见 mechanism_fires）；拿不到模块就什么都不做。"""
+    try:
+        from lib.mechanism_fires import fire
+        fire(mechanism_id, changed, **kw)
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def _fit_budget(result: dict[str, Any], offset: int, max_chars: int) -> dict[str, Any]:
     """Trim items (largest section first), then groups, until the payload fits."""
     trimmed: dict[str, int] = {}
     if _size(result) <= max_chars:
+        _fire("exhaustive_output_cap", False)
         return result
+    _fire("exhaustive_output_cap", True)
     while _size(result) > max_chars:
         candidates = [(sec, _size(result[sec]["items"])) for sec in SECTIONS if result[sec].get("items")]
         if not candidates:

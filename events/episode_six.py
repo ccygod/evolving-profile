@@ -21,6 +21,11 @@ from datetime import datetime
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import episode_schema as es  # noqa: E402
 import summarize as sm  # noqa: E402
+try:  # 机制触发计数（只记账）；桥没装到位时照常工作
+    from mechanism_fire_bridge import fire as _fire
+except ImportError:
+    def _fire(*_args, **_kwargs):
+        return None
 
 PROMPT_VERSION = "M4-six-v1"
 REBUILD_AFTER_MERGES = 10
@@ -76,6 +81,7 @@ def full_pass(items, llm, system, now, ref, stats, user_lines=None):
         v2 = es.validate_doc(parse_json_text(raw2), allowed)
         if v2["ok"] or v2["valid"] >= v["valid"]:
             raw, v = raw2, v2
+    _fire("episode_six_column_validation", retried or bool(v["bad_items"]), host="background")
     doc = es.normalize(v["kept"], now, ref)
     return doc, v, raw, retried
 

@@ -412,6 +412,11 @@ Counting convention: the number of registry entries is what `host-adapter/mechan
 | `flywheel.judge_checkup_schedule` | knowledge-plane config | off | Weekly judge checkup |
 | `flywheel.judge_checkup_gate` | knowledge-plane config | off | Pause new automatic revisions and re-test when the judge fails or the checkup is stale |
 | `EVOLVING_PROFILE_MECHANISM_FIRE_LOG` | environment | on | Mechanism fire log, record only |
+| `EVOLVING_PROFILE_CONTEXT_INDEX_STORE` | environment | follow the store | Where session summaries live: `sqlite` or `json`. Unset follows what the store records; the first write migrates. Roll back with `host-adapter/context-index-store.py rollback` |
+| `EP_MECHANISM_ABLATION` | environment | on | Nightly one-mechanism-off comparison (`ep mechanisms report`; budget in `config/utility.json` → `mechanism_ablation`). `0` stops measuring |
+| `EP_MECHANISM_AUTO_RETIRE` | environment | on | Switch a mechanism off for strong models once the evidence says it no longer helps. `0` = suggestions only |
+| `EP_MECHANISM_RETIRE` | environment | on | Honour retired mechanisms. `0` restores all of them at once; `ep mechanisms restore <id>` restores one |
+| `EP_ENTRY_PREF_RELEVANCE` | environment | on | Expand only the candidate preferences related to this turn. `0` = expand them all |
 | `revisions.revision_lineage_cleanup` | knowledge-plane config | off | Clean up descendants when a revision is undone |
 | `revisions.revision_watch` | knowledge-plane config | `off` | Watch a revision after it takes effect; `shadow` records only |
 | `EP_EVAL_EQUIVALENTS` | environment | `auto` | Sidecar file of equivalent sources for the eval; `off` disables |

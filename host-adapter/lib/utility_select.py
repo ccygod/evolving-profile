@@ -272,6 +272,8 @@ def build_task(turn: dict, selection: dict, cfg: dict) -> dict:
 
 def render_arm_prompt(task: dict, arm: dict) -> str:
     """一个臂实际发给模型的用户消息：保留的记忆块（如有）+ 原提问。两臂只差记忆块。"""
+    if "context" in arm:  # 机制对照臂（lib/mechanism_ablation.py）：整段注入已按开关渲染好，原样发
+        return f"{arm['context']}\n\n用户的提问：\n{task['prompt']}" if arm["context"] else str(task["prompt"])
     drop = set(arm.get("drop") or [])
     kept = [m for m in task["memories"] if m["id"] not in drop and m.get("text")]
     if not kept:

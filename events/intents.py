@@ -26,6 +26,11 @@ from datetime import datetime, timedelta, timezone
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import timeparse  # noqa: E402
+try:  # 机制触发计数（只记账）；桥没装到位时照常工作
+    from mechanism_fire_bridge import fire as _fire
+except ImportError:
+    def _fire(*_args, **_kwargs):
+        return None
 
 STATUSES = ("open", "done", "cancelled", "superseded")
 
@@ -492,6 +497,8 @@ def after_session(ctx: dict, store, llm=None, root: str | None = None) -> dict:
         out["llm"] = r.get("inserted", 0)
         out["inserted"] += r.get("inserted", 0)
         out["retired"] += r.get("retired", 0)
+        _fire("forward_intents_llm_extract", bool(r.get("inserted") or r.get("retired")), host="background")
+    _fire("forward_intents", bool(out["inserted"] or out["retired"]), host="background")
     return out
 
 

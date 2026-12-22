@@ -48,6 +48,15 @@ def classify_source(claim: dict[str, Any]) -> str:
     return _SOURCE_TYPE_TO_CLASS.get(str(claim.get("source_type") or "").casefold(), "background")
 
 
+def _fire(mechanism_id, changed=None, **kw):
+    """触发计数（见 mechanism_fires）；拿不到模块就什么都不做。"""
+    try:
+        from lib.mechanism_fires import fire
+        fire(mechanism_id, changed, **kw)
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def resolve_conflicts(claims: Iterable[dict[str, Any]]) -> dict[str, Any]:
     """claims: [{"id", "key", "value", "source_type"|"source_class", "at"?, "action"?, "targets"?}]
 
@@ -97,6 +106,8 @@ def resolve_conflicts(claims: Iterable[dict[str, Any]]) -> dict[str, Any]:
         winner = top[0]
         resolutions[key] = {"winner": _public(winner), "rule": rule,
                             "overridden": [_public(g, by=winner["id"]) for g in group if g is not winner]}
+    if items:
+        _fire("process_conflict_order", bool(suppressed) or any(r.get("rule") != "single_source" for r in resolutions.values()))
     return {"resolutions": resolutions, "suppressed": list(suppressed.values()), "order": list(ORDER)}
 
 

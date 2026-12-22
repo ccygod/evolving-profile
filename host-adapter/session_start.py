@@ -114,6 +114,16 @@ def _session_budget(hook_input):
     return HookBudget(budget_seconds(resolve_host_id('session_start', hook_input), 'session'), started=_STARTED)
 
 
+def _count_mechanism(mechanism_id, changed, hook_input):
+    """机制触发计数：只记账，进程退出时写一行。"""
+    try:
+        from lib.mechanism_fires import fire, set_context
+        set_context(host=resolve_host_id('session_start', hook_input), model=hook_input.get('model'))
+        fire(mechanism_id, changed)
+    except Exception:
+        pass
+
+
 def _memory_text(response):
     values = []
     for result in (response or {}).get("results", [])[:5]:
@@ -190,6 +200,7 @@ def main():
             try:
                 from lib.handoff_entry import card_block
                 card, _card_receipt = card_block(session_id)
+                _count_mechanism("post_compact_handoff", bool(card), hook_input)
                 if card:
                     context = card + ("\n" + context if context else "")
             except Exception:

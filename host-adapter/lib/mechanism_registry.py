@@ -128,6 +128,11 @@ def list_rows(registry: dict | None = None, *, root=None, today=None) -> list[di
     registry = registry or load_registry()
     state = verification_state(root)
     dormant = dormant_state(root)
+    try:
+        from .mechanism_retire import load as _retired
+        retired = _retired()
+    except Exception:  # noqa: BLE001
+        retired = {}
     rows = []
     for m in registry["mechanisms"]:
         exp = expiry_date(m, registry, state)
@@ -137,7 +142,7 @@ def list_rows(registry: dict | None = None, *, root=None, today=None) -> list[di
                      "expires": exp.isoformat() if exp else None, "expires_at": exp.isoformat() if exp else None,
                      "last_verified_at": effective_verification(m, state)["last_verified"],
                      "status": status_of(m, registry, root=root, today=today, state=state),
-                     "expired": bool(exp and exp < _today(today)), "dormant": m["id"] in dormant,
+                     "expired": bool(exp and exp < _today(today)), "dormant": m["id"] in dormant, "retired_on_strong": m["id"] in retired,
                      "files": [loc["file"] for loc in m.get("locations", [])]})
     return rows
 

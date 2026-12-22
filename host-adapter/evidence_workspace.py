@@ -462,6 +462,15 @@ def recall_signals(receipts):
             'note':'检索侧标注，按分面给出；不是事实核实'}
 
 
+def _fire(mechanism_id, changed=None, **kw):
+    """触发计数（见 mechanism_fires）；拿不到模块就什么都不做。"""
+    try:
+        from lib.mechanism_fires import fire
+        fire(mechanism_id, changed, **kw)
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def read_page(bank,research_id,offset,api,root=None,page_size=8,relevance_policy=None):
     root=Path(root) if root else research_root()
     try:rid=str(uuid.UUID(str(research_id)))
@@ -642,6 +651,7 @@ def read_page(bank,research_id,offset,api,root=None,page_size=8,relevance_policy
         latest['candidate_audit']=list(merged.values())
         latest['evidence_chain']=chain
         _save(path,latest)
+    _fire('result_count_cap' if offset==0 else 'evidence_page_caps',pagination_end<pagination_length)
     result={'research_id':rid,'mode':'official_discovery_evidence_only','query':state['query'],
         'discovered_reference_count':len(ids),'raw_discovered_reference_count':len(state.get('raw_memory_ids',ids)),'offset':offset,'next_offset':pagination_end if pagination_end<pagination_length else None,
         'memories':memories,'unavailable':unavailable,'filtered':filtered,'invalid_reference_ids':state['invalid_reference_ids'],

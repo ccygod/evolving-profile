@@ -381,6 +381,15 @@ def _hit_window(text: str, terms: list[str], limit: int) -> str:
     return ("…" if start else "") + text[start:start + limit]
 
 
+def _fire(mechanism_id, changed=None, **kw):
+    """触发计数（见 mechanism_fires）；拿不到模块就什么都不做。"""
+    try:
+        from lib.mechanism_fires import fire
+        fire(mechanism_id, changed, **kw)
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def key_sentence_excerpt(text: str, query: str, limit: int, *, lead: bool = True) -> tuple[str, bool]:
     """超长正文压到 limit 字以内，保持原顺序。
 
@@ -470,6 +479,8 @@ def fit_budget(rows: list[dict], query: str, *, char_budget: int, preview_chars:
         text, cut = key_sentence_excerpt(full(row), query, limit(row, per_item), lead=not low)
         row["text"] = text
         row["text_truncated"] = cut
+    if rows:
+        _fire("per_item_preview_cut", any(r["text_truncated"] for r in rows))
     return rows
 
 
@@ -558,6 +569,7 @@ def annotate_utility(rows: list, *, host: str | None = None, env=None, lookup=No
             hint = None
         if hint:
             row["utility_hint"] = f"{hint['label_zh']}（n={hint['n']}，仅供参考）"
+    _fire("utility_annotate_read", any(isinstance(r, dict) and r.get("utility_hint") for r in rows))
     return rows
 
 

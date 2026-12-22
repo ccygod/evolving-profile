@@ -102,6 +102,15 @@ def resolve_min_relevance(runtime_settings: dict[str, Any] | None = None, plane:
     return {"effective_level": effective, "policy_version": manifest["policy_version"], "plane": plane, "configured_level": configured, "configuration_source": configuration_source, "global_level": global_level, "plane_setting": plane_setting, "requested_level": requested, "requested_applied": applied, "reasons": reasons, "advanced": copy.deepcopy(advanced)}
 
 
+def _fire(mechanism_id, changed=None, **kw):
+    """触发计数（见 mechanism_fires）；拿不到模块就什么都不做。"""
+    try:
+        from lib.mechanism_fires import fire
+        fire(mechanism_id, changed, **kw)
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def adaptive_recall_hint(policy: dict[str, Any], arguments: dict[str, Any], *, provider_status: str = "ok") -> dict[str, Any]:
     """Permitted paths only. The answering Agent must establish an evidence gap."""
     levels = policy_manifest()["levels"]
@@ -111,6 +120,7 @@ def adaptive_recall_hint(policy: dict[str, Any], arguments: dict[str, Any], *, p
     expansion = levels[levels.index(current) + 1:levels.index(floor) + 1]
     advanced = normalize_advanced_policy(policy.get("advanced", {}))
     enabled = advanced["adaptive_enabled"] and provider_status == "ok"
+    _fire("adaptive_recall_hint", bool(enabled and expansion))
     # Only documented retrieval inputs are public; credentials/unknown inputs
     # cannot be echoed. Preserve every hard constraint in an expansion path.
     fields = {"query", "facets", "bank_alias", "budget", "max_tokens", "types", "temporal_window", "prefer_observations", "max_results", "force_deep", "model_family", "model_version", "capability_fingerprint", "toolchain", "task_archetype", "primary_context", "kind", "include_unverified", "check_id", "workspace_id", "limit", "include_superseded", "as_of"}
@@ -755,6 +765,8 @@ def apply_relevance_policy(query: str, records: list[dict[str, Any]], policy: An
             kept.append({**record, **{key: relation[key] for key in ("relationship", "scope_status", "temporal_role", "truth_status", "evidence_role", "execution_eligible", "candidate_role")}, "relevance_level": level, "relevance_score": relation["score"], "relevance_reasons": relation["reasons"], "relevance_match_signals": relation["match_signals"], "recall_strength": "navigation" if navigation else "direct" if level == "strong" else "weak_background"})
     wants_cases = bool(re.search(r'故障|修复|经验|实际|案例|复盘|failure|repair|fix|incident|case|retrospective', str(main_query or query), re.I))
     kept.sort(key=lambda record: (({'execution_case': 0, 'source_claim': 1, 'mechanism_discussion': 2}.get(record['candidate_role'], 1) if wants_cases else 0), -record["relevance_score"]))
+    if records:
+        _fire("lexical_relevance_gate", len(kept) < len(records))
     return kept, {**resolved, "reason": "explained_content_relation_before_pagination", "level_counts": counts, "kept_count": len(kept), "excluded_count": len(records) - len(kept), "exclusion_reasons": exclusion_reasons, "decisions": decisions, "score_semantics": "ordinal_content_relation_not_vector_probability"}
 
 

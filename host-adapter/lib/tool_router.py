@@ -104,6 +104,15 @@ def _router_mode(env=None) -> str:
     return value if value in {"auto", "all"} else "auto"
 
 
+def _fire(mechanism_id, changed=None, **kw):
+    """触发计数（见 mechanism_fires）；拿不到模块就什么都不做。"""
+    try:
+        from lib.mechanism_fires import fire
+        fire(mechanism_id, changed, **kw)
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def route(query: str = "", *, kinds=None, mode: str | None = None, exhaustive: bool | None = None,
           time_range: dict | None = None, terms: list | None = None, scope=None,
           signals: dict | None = None, env=None) -> dict[str, Any]:
@@ -205,6 +214,8 @@ def route(query: str = "", *, kinds=None, mode: str | None = None, exhaustive: b
     # 回退字面检索用钩子已抽好的焦点词（不另造分词），最多 4 个
     fallback_terms = [str(t) for t in (plan.get("focus_terms") or []) if str(t).strip()][:4]
     ordered = [kind for kind in ALL_KINDS if kind in reasons]
+    if explicit_kinds is None:  # 调用方没指定来源时才是路由在做判断；没收窄（主来源全查）就算没改变
+        _fire("tool_router", not set(MAIN_KINDS) <= set(ordered))
     return {
         "router": ROUTER_VERSION, "router_mode": router_mode, "kinds": ordered, "depth": depth,
         "fact_modes": list(dict.fromkeys(fact_modes)), "process_mode": process_mode,

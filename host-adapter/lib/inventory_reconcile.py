@@ -333,6 +333,15 @@ def build_coverage(*, terms: list[str], categories: list[str], semantic_returned
     }
 
 
+def _fire(mechanism_id, changed=None, **kw):
+    """触发计数（见 mechanism_fires）；拿不到模块就什么都不做。"""
+    try:
+        from lib.mechanism_fires import fire
+        fire(mechanism_id, changed, **kw)
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def reconcile_value(question: str, value: dict, *, bank_id: str, include_superseded: bool = False,
                     units_fn: Callable[..., dict] | None = None, entity_fn: Callable[..., dict] | None = None,
                     superseded_fn: Callable[[list[str]], set[str]] | None = None,
@@ -423,6 +432,7 @@ def reconcile_value(question: str, value: dict, *, bank_id: str, include_superse
         include_superseded=include_superseded, page_limit=PAGE_WITH_LIMIT, supersede_error=supersede_error,
         semantic_compacted=sum(1 for m in memories if len(" ".join(_row_text(m).split())) > SEMANTIC_COMPACT_CHARS))
     value["inventory_reconcile"] = True
+    _fire("research_inventory_reconcile", bool(added or (entities or {}).get("names")))
     return value
 
 

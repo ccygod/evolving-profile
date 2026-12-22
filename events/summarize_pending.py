@@ -37,6 +37,11 @@ if __name__ == "__main__":  # EP 自有开关文件（<状态根>/config/switche
     except Exception:
         pass
 import summarize as sm  # noqa: E402
+try:  # 机制触发计数（只记账）；桥没装到位时照常工作
+    from mechanism_fire_bridge import fire as _fire
+except ImportError:
+    def _fire(*_args, **_kwargs):
+        return None
 
 CHARS_PER_TOKEN = 1.5      # 中文为主的材料，与既有估算口径一致
 OUTPUT_TOKENS = 700        # 每次调用的输出估算
@@ -390,6 +395,7 @@ def chain_rollup(written_keys, *, now, conn_factory, enabled=None) -> dict:
                 except Exception:  # noqa: BLE001 - 汇总失败不影响已写出的会话纪要
                     out["errors"] += 1
         out["affected"] = {"day": len(days), "week": len(weeks), "project": len(projects)}
+        _fire("episode_rollup", bool(out["day"] or out["week"] or out["project"]), host="background")
         return out
     finally:
         conn.close()

@@ -312,6 +312,9 @@ def main():
                     pass
                 json.dump(decision,sys.stdout,ensure_ascii=False);sys.stdout.flush()
                 return  # Do not retain a provisional answer as a completed turn.
+            from lib.mechanism_fires import fire as _count, set_context as _context
+            _context(host=resolve_host_id('retain', hook_input), model=hook_input.get('model'))
+            _count('completion_gate', False)  # 看过、没拦：否则改变率永远是 100%
         except Exception as error:
             print('[Evolving Profile] completion check unavailable: '+type(error).__name__,file=sys.stderr)
     ham_emit("Stop", hook_input, "assistant", "turn", "")

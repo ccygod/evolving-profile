@@ -37,6 +37,15 @@ from . import process_distill_gate as _gate
 from . import process_layers as _layers
 
 
+def _fire(mechanism_id, changed=None, **kw):
+    """触发计数（见 mechanism_fires）；拿不到模块就什么都不做。"""
+    try:
+        from lib.mechanism_fires import fire
+        fire(mechanism_id, changed, **kw)
+    except Exception:  # noqa: BLE001
+        pass
+
+
 _MUTATION_LOCKS = {}
 _MUTATION_LOCKS_GUARD = threading.Lock()
 _MUTATION_DEPTH = threading.local()
@@ -647,7 +656,9 @@ class ProcessMemoryStore:
         if interval > 0:
             last = _AUTO_PROMOTE_LAST_RUN.get(key)
             if last is not None and 0 <= now - last < interval:
+                _fire("process_auto_promote_rate_limit", True)
                 return {"episodes": 0, "patterns": 0, "skipped": "rate_limited"}
+        _fire("process_auto_promote_rate_limit", False)
         result = self.auto_promote_verified_process(limit=limit)
         _AUTO_PROMOTE_LAST_RUN[key] = now
         return result

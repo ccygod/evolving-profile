@@ -118,6 +118,12 @@ def memoized_classification() -> Iterator[None]:
         try:
             yield
         finally:
+            if cache:  # 只省时间、不改结果：恒记未改变
+                try:
+                    from lib.mechanism_fires import fire
+                    fire("process_relevance_memo", False)
+                except Exception:  # noqa: BLE001
+                    pass
             _rr.classify_candidate = original
             for name, fn in originals.items():
                 setattr(_rr, name, fn)

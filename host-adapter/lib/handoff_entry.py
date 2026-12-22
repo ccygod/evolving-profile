@@ -134,6 +134,10 @@ def write_receipt(session_id: str, receipt: dict, card: dict | None, text: str, 
             os.write(fd, (json.dumps(row, ensure_ascii=False) + "\n").encode("utf-8"))
         finally:
             os.close(fd)
+        from lib.mechanism_fires import fire
+        fire("handoff_receipt", False)  # 只留档，不改输出
+        if "body" in row:
+            fire("handoff_receipt_body", False)
         return True
     except Exception:  # noqa: BLE001
         return False

@@ -14,6 +14,11 @@ import json
 import preference_promotion_rules as rules_mod
 from preference_governance import coerce_list, load_config, switch
 from preference_write_guards import independence, signals_from_locators
+try:  # 机制触发计数（只记账）；桥没装到位时照常工作
+    from mechanism_fire_bridge import fire as _fire
+except ImportError:
+    def _fire(*_args, **_kwargs):
+        return None
 
 PROMOTABLE_BASES = {"write_guard", "single_source_project", "legacy_project_scoped"}
 
@@ -78,6 +83,11 @@ def plan_promotions(units: list[dict], *, extra_signals: dict[str, list[dict]] |
         if rules is not None:
             row["rules"] = rules["record"]
             row["potential_conflict"] = rules["potential_conflict"]
+            blocked = bool(rules["missing"] and row["promote"])
+            if independent_on:
+                _fire("pref_promotion_independent_evidence", blocked, host="background")
+            if slot_on:
+                _fire("pref_promotion_same_slot_check", blocked or bool(rules["potential_conflict"]), host="background")
             if rules["missing"]:
                 row["promote"] = False
                 row["held_back"] = row["held_back"] or ("rules:" + rules["missing"][0])

@@ -40,7 +40,7 @@ CREATE TABLE IF NOT EXISTS pair_meta (
   sampling_json TEXT, judge_json TEXT, batch_id TEXT, at TEXT, revoked_at TEXT);
 CREATE INDEX IF NOT EXISTS pm_queue ON pair_meta(queue);
 """
-EXTRA_TABLES = ("debug_pair_results", "pair_meta")
+EXTRA_TABLES = ("debug_pair_results", "pair_meta", "mechanism_pairs")  # 末项由 lib/mechanism_ablation.py 建
 QUEUE_DEBUG = "debug"
 
 

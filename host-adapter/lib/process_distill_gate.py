@@ -181,6 +181,15 @@ def surprise_required(env: dict[str, str] | None = None) -> bool:
     return str((os.environ if env is None else env).get("EVOLVING_PROFILE_PROCESS_DISTILL_SURPRISE", "required")).strip().casefold() not in {"off", "0", "false", "no", "skip"}
 
 
+def _fire(mechanism_id, changed=None, **kw):
+    """触发计数（见 mechanism_fires）；拿不到模块就什么都不做。"""
+    try:
+        from lib.mechanism_fires import fire
+        fire(mechanism_id, changed, **kw)
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def gate_for_skill_promotion(all_records: list[dict[str, Any]], pattern_records: list[dict[str, Any]], *, judge: SurpriseJudge | None = None,
                              tiers: Iterable[str] | None = None) -> GateVerdict:
     """裁决"把这些 pattern 提升为技能"能不能进技能层。
@@ -205,8 +214,10 @@ def gate_for_skill_promotion(all_records: list[dict[str, Any]], pattern_records:
     related = [r for r in all_records if isinstance(r, dict) and pairs.session_of(r) in scope]
     events = members + events_from_pair_list(pairs.build_pairs(related, tiers=wanted), wanted)
     instances = [{"primary_context": {"session_id": sid}} for sid in sessions]
-    return evaluate_distillation({"process_memory_ids": [r.get("process_memory_id") for r in pattern_records]}, instances, events=events,
+    verdict = evaluate_distillation({"process_memory_ids": [r.get("process_memory_id") for r in pattern_records]}, instances, events=events,
                                  judge=judge, require_surprise=surprise_required())
+    _fire("process_distill_gate", verdict.layer != "skill")  # 没放进技能层就是这道门槛改变了结果
+    return verdict
 
 
 def events_from_pair_list(found: list[dict[str, Any]], tiers: Iterable[str]) -> list[dict[str, Any]]:

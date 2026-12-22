@@ -28,6 +28,11 @@ from preference_write_guards import HOLD_TEMPORARY, REJECT_ONE_OFF, guard_candid
 import preference_conflicts as conflicts
 from preference_promotion_rules import downgrade_if_one_off
 import preference_signals as outcome
+try:  # 机制触发计数（只记账）；桥没装到位时照常工作
+    from mechanism_fire_bridge import fire as _fire
+except ImportError:
+    def _fire(*_args, **_kwargs):
+        return None
 
 API = os.environ.get(
     "EVOLVING_PROFILE_SOURCE_API_URL", "http://127.0.0.1:12088"
@@ -435,6 +440,7 @@ def main(
             if payload is None or "precheck" not in payload:
                 payload = scored_payload(candidate)
             result = scored.verdict(review, payload["precheck"], governance)
+            _fire("pref_review_mode_scored", result["status"] != scored.PASSED, host="background")
             state["reviews"][review["id"]] = {**review, "verdict": result}
             if result["status"] != scored.PASSED:
                 state["held"][review["id"]] = {"reason": "scored_review_not_passed", "verdict": result}
@@ -494,6 +500,9 @@ def main(
                 guard_signals += outcome.signals_for_guard(outcome.read_signals(session_ids))
             guard = guard_candidate(explicit=explicit, quotes=[item["quote"] for item in selected],
                                     signals=guard_signals, config=governance)
+            _fire("pref_write_guards", guard["action"] in {REJECT_ONE_OFF, HOLD_TEMPORARY}, host="background")
+            if signal_merge_on and signal_promotion_on:
+                _fire("pref_signal_affects_promotion", None, host="background")
             if guard["action"] in {REJECT_ONE_OFF, HOLD_TEMPORARY}:
                 state["held"][review["id"]] = {"reason": "write_guard:" + guard["action"], "guard": guard}
                 recheck[review["id"]] = scored.queue_entry(candidate, {"status": guard["action"], "reasons": guard["reasons"], "missing": []},
@@ -501,6 +510,7 @@ def main(
                 return
         if one_off_scan_on:  # WP-806：临时性指示词扫描；提取结果被标成长期/跨项目时降为仅本次/本会话（默认关）
             downgraded = downgrade_if_one_off(candidate, guard, [item["quote"] for item in selected], governance)
+            _fire("pref_one_off_marker_scan", bool(downgraded), host="background")
             if downgraded:
                 state["held"][review["id"]] = {"reason": "one_off_marker_scan:" + downgraded["scope"], "guard": downgraded}
                 recheck[review["id"]] = scored.queue_entry(candidate, {"status": downgraded["action"], "reasons": downgraded["reasons"], "missing": []},
@@ -529,6 +539,7 @@ def main(
                 except Exception:
                     merged_proposal, signal_block = proposal, None
                 proposal = merged_proposal
+                _fire("pref_signal_evidence_merge", bool(signal_block), host="background")
                 if signal_block:
                     state.setdefault("outcome_signals", {})[review["id"]] = {
                         k: signal_block[k] for k in ("strongest", "strongest_weight", "total_weight", "silent_sessions")}
@@ -554,6 +565,9 @@ def main(
                                     "missing": []}, keys.get(review["id"]))
                     return
                 conflict_plans = checked["plans"]
+                _fire("pref_conflict_pairing", bool(conflict_plans), host="background")
+                if switch("conflict_auto_supersede", governance):
+                    _fire("pref_conflict_auto_supersede", any(p.get("action") == "supersede" for p in conflict_plans), host="background")
                 if conflict_plans:
                     proposal = conflicts.apply_to_new_proposal(proposal, conflict_plans)
             prepared = prepare_publication(
@@ -717,6 +731,7 @@ def main(
         save_review_cache(cache_path, cache_entries, touched)
     if queue_path is not None and (recheck or resolved):
         save_review_queue(queue_path, recheck, resolved)
+        _fire("pref_review_recheck_queue", bool(recheck), host="background")
     progress()
     if paused is not None or (out_of_time and queue):
         state["status"] = "paused_budget" if paused is not None else "partial_time_budget"

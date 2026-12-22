@@ -443,6 +443,15 @@ def _timed_call(backend: Backend, tool: str, args: dict):
     return value, error, int((time.perf_counter() - started) * 1000)
 
 
+def _fire(mechanism_id, changed=None, **kw):
+    """触发计数（见 mechanism_fires）；拿不到模块就什么都不做。"""
+    try:
+        from lib.mechanism_fires import fire
+        fire(mechanism_id, changed, **kw)
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def _run_parallel(backend: Backend, calls: list[dict], *, limits: list[float] | None = None) -> list[dict]:
     """并行跑各通道；limits[i] 是第 i 路的时限（秒，0/None=不限，从开始计）。
 
@@ -468,6 +477,8 @@ def _run_parallel(backend: Backend, calls: list[dict], *, limits: list[float] | 
             except _FutureTimeout:
                 out.append({**call, "value": None, "error": "timeout", "timed_out": True,
                             "ms": int((time.perf_counter() - started) * 1000), "limit_s": limit})
+        if any(limits):
+            _fire("facade_channel_timeouts", any(r.get("timed_out") for r in out))
         return out
     finally:
         pool.shutdown(wait=False, cancel_futures=True)
@@ -649,6 +660,8 @@ def dedupe_across_channels(items: list[dict]) -> tuple[list[dict], int]:
 def _channel_log(runs: list[dict]) -> list[dict]:
     """活动日志子记录用：每路通道一条（名字、耗时、条数、是否超时；参数只记名字/类型/长度）。"""
     out = []
+    if runs:
+        _fire("facade_channel_log", False)  # 只留档
     for run in runs:
         out.append({"channel_tool": run["tool"], "channel_kind": run.get("kind"), "latency_ms": run.get("ms"),
                     "returned_count": run.get("returned", 0), "timed_out": bool(run.get("timed_out")),
@@ -733,6 +746,8 @@ def _assemble(entry: str, runs: list[dict], *, preview_chars: int, check_id, ext
     items.sort(key=_rank)
     if ctx.get("dedupe"):
         items, deduped = dedupe_across_channels(items)
+        if items:
+            _fire("facade_channel_hygiene", bool(deduped or history or any(lifecycle_stats.get(k) for k in ("hidden_superseded", "after_as_of"))))
     for n, row in enumerate(items, 1):
         row["n"] = n
     queried = list(dict.fromkeys(r.get("kind") for r in runs if r.get("kind")))

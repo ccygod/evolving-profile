@@ -302,6 +302,15 @@ ANNOTATE_MIN_CANDIDATES = 12
 POINTER_CHARS = 36
 
 
+def entry_relevance_enabled(environ=None) -> bool:
+    """按本轮相关度挑候选偏好（EP_ENTRY_PREF_RELEVANCE，默认开）。
+
+    只关“挑选”这一步：候选全部展开，排布、去重、候选数都不变。injection.mode=legacy 会把它们一起关掉，
+    没法单独比较这一步还有没有用，所以另设这个窄开关（机制退役也只动它）。"""
+    value = str((os.environ if environ is None else environ).get('EP_ENTRY_PREF_RELEVANCE', '1')).strip().casefold()
+    return value not in {'0', 'off', 'false', 'no'}
+
+
 def _preference_relevance(prompt: str, row: dict, *, context: str = '', task: dict | None = None, host: str | None = None) -> str:
     """与主动检索共用的相关度判定（lib/recall_relevance.classify_candidate，PRD C3），
     再补偏好自带作用范围（applies_when / scope）与提问、任务目标的匹配：任一命中就算相关。
@@ -613,7 +622,7 @@ def prepare_agent_owned_entry(hook_input: dict, prompt: str, *, memory_policy: s
             goal=str((task_state or {}).get('current_objective') or '')
             tier_injection=_tier_injection(hook_input)
             guidance_context,guidance_rendered=render_entry(guidance_result,prompt,max_chars=remaining,include_instruction=False,ledger=ledger,
-                relevance=relevance,context=goal if goal!=prompt else '',task=dict(request.get('task') or {},cwd=hook_input.get('cwd')) if isinstance(hook_input,dict) and hook_input.get('cwd') else request.get('task'),
+                relevance=relevance and entry_relevance_enabled(),context=goal if goal!=prompt else '',task=dict(request.get('task') or {},cwd=hook_input.get('cwd')) if isinstance(hook_input,dict) and hook_input.get('cwd') else request.get('task'),
                 expand_limit=tier_injection.get('preference_expand_limit') if relevance else None,
                 pick=tier_injection.get('preference_pick') if relevance else None,
                 host=_entry_host(hook_input))

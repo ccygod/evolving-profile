@@ -46,6 +46,19 @@
     "followup_rounds": 1,
     "evidence_target_pairs": 200
   },
+  "mechanism_ablation": {
+    "note": "逐个关掉机制的夜间对比（host-adapter/mechanism-review.py，v6 守护进程 mechanism-review 任务）。时间窗同上；EP_MECHANISM_ABLATION=0 停测，EP_MECHANISM_AUTO_RETIRE=0 只给建议。门槛说明见 lib/mechanism_ablation.py 文件头。",
+    "nightly_max_tokens": 120000,
+    "nightly_max_pairs": 6,
+    "nightly_max_scan": 200,
+    "margin": 0.25,
+    "alpha": 0.05,
+    "look_every": 40,
+    "min_clusters": 20,
+    "watch_days": 14,
+    "cooldown_days": 60,
+    "auto_retire": true
+  },
   "judge": {
     "require_different_family": true,
     "swap_positions": true

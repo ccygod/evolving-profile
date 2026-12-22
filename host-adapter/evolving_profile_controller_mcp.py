@@ -1716,6 +1716,11 @@ def _record_client_info(params):
     global CLIENT_INFO
     info = (params or {}).get('clientInfo') if isinstance(params, dict) else None
     CLIENT_INFO = {k: str(v)[:80] for k, v in (info or {}).items() if k in ('name', 'version', 'title')} if isinstance(info, dict) else {}
+    try:
+        from lib.mechanism_fires import set_context
+        set_context(host=_resolve_host_id())  # otherwise mechanism counts from this process have no host
+    except Exception:
+        pass
     return CLIENT_INFO
 
 

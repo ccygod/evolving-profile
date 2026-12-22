@@ -51,6 +51,8 @@ def attribution_request_headers(entry: str = "api_client", hook_input: dict | No
     try:
         from lib.host_identity import attribution_headers
         headers.update(attribution_headers(entry, hook_input, env))
+        from lib.mechanism_fires import fire
+        fire("mcp_attribution_headers", False)  # 只标来源，不改请求结果
     except Exception:  # noqa: BLE001
         pass
     try:

@@ -12,6 +12,12 @@ import os
 import re
 from pathlib import Path
 
+try:  # 机制触发计数（只记账）；桥没装到位时照常工作
+    from mechanism_fire_bridge import fire as _fire
+except ImportError:
+    def _fire(*_args, **_kwargs):
+        return None
+
 VERSION='recall-first.v2-20260922'
 HOST_VISIBLE_FIELDS = ('id','revision','content_sha256','text','applies_when','exceptions','effect_on_action')
 DEFAULT_CANDIDATE_LIMIT = 6
@@ -389,8 +395,10 @@ def select(repo,request,char_budget=None):
         if unit['id'] not in _views:_views[unit['id']]=governance_view(unit,_gov)
         return _views[unit['id']]
     if _gov_switch('assistant_compensation_filter',_gov):
+        _before=len(active_units)+len(task_local)
         active_units=[unit for unit in active_units if visible_to_host(_view(unit),_host,_gov)]
         task_local=[unit for unit in task_local if visible_to_host(_view(unit),_host,_gov)]
+        _fire('pref_assistant_compensation_filter',len(active_units)+len(task_local)<_before)
     from profile_projection import stable_profile
     result['stable_profile']=stable_profile(active_units)
     rankable=active_units+task_local
@@ -412,7 +420,9 @@ def select(repo,request,char_budget=None):
     centered=semantic_service is not None and not callable(semantic_embed_many) and os.getenv('EVOLVING_PROFILE_GUIDANCE_SEMANTIC_MODE','centered')!='raw'
     if centered:
         try:
+            _order=[unit['id'] for unit,_ in ranked]
             ranked,gate=_apply_centered_semantics(ranked,rankable,task,semantic_service)
+            _fire('guidance_semantic_centering',[unit['id'] for unit,_ in ranked]!=_order)
             result['semantic_gate']=gate
             semantic_status='available'
         except Exception as exc:

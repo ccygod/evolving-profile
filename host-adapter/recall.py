@@ -377,6 +377,15 @@ def _fit(text: str, limit, *, ledger=None, unit: str = "chars"):
     return fitted, report
 
 
+def _observe(stage: str, *args, **kwargs) -> None:
+    """机制触发观测（lib/mechanism_observe.py）：只计数，进程退出时合成一行；任何失败都不影响注入。"""
+    try:
+        from lib import mechanism_observe
+        getattr(mechanism_observe, stage)(*args, **kwargs)
+    except Exception:  # noqa: BLE001
+        pass
+
+
 _ARRANGED: dict = {}
 
 
@@ -424,6 +433,7 @@ def _arranged_entry(combined: str, binding: str, *, record: bool, end: str = "")
     body, stats, ledger, fit = _ARRANGED[key]
     if record:
         ledger.save()
+        _observe("arranged", body, stats, fit)
         if fit and (fit["steps"] or not fit["fits"]):
             _record_host_fit(fit)
     return (binding + "\n" if binding else "") + body + ("\n" + end if end else "")
@@ -453,6 +463,8 @@ def _with_entry_guidance(context: str = "", *, record: bool = False) -> str:
         from lib.host_fit import size
         limit, unit = _host_inline_limit(), _host_limit_unit()
         combined, fit = _fit(combined, limit - size(prefix, unit) if limit else None, unit=unit)
+        if record:
+            _observe("host_fit", fit)
         # Receipts re-derive the delivered text; only the real emission is logged.
         if record and (fit["steps"] or not fit["fits"]):
             _record_host_fit(fit)
@@ -497,8 +509,11 @@ def failure_state(error) -> str:
 def emit_deadline_fallback() -> bool:
     """看门狗到点时的输出：已经准备好的入口指引、硬约束与交接卡照发，外加"本轮没查成"的告知。"""
     if _EMITTED:
+        _observe("flush")  # the watchdog leaves through os._exit, which skips atexit
         return False
     wrote = emit_hook_output(recall_status_notice("timeout"))
+    _observe("fire", "hook_budget", wrote)
+    _observe("flush")
     if wrote:
         try:
             target = _ep_paths.audit_root() / "hook-deadline.jsonl"
@@ -1877,6 +1892,7 @@ def format_memory_route_context(value: dict) -> str:
              'catalog_status':probe.get('status'),'catalog_coverage':probe.get('catalog_coverage'),'matched_entities':entities,'catalog_hints':hints,'agent_may_override':True,
              'catalog_miss_does_not_prove_bank_absence':True}
     coverage=None
+    _route_aligned=None
     try:
         from lib.coverage_intent import detect as _coverage_detect
         coverage=_coverage_detect(str(value.get('raw_prompt') or value.get('query') or ''))
@@ -1893,7 +1909,7 @@ def format_memory_route_context(value: dict) -> str:
         payload['recommended_route']=route='exhaustive'
         payload['coverage_contract']={k:coverage.get(k) for k in ('window','inventory','time_zone')}
     elif route in ('recall','research'):
-        aligned=_aligned_route(_own_text(value))
+        aligned=_route_aligned=_aligned_route(_own_text(value))
         if aligned:
             payload['probe_route']=route
             payload['recommended_route']=route=aligned
@@ -1964,6 +1980,9 @@ def format_memory_route_context(value: dict) -> str:
         except Exception:
             pass
         route_instruction, tail_rule = line, ''
+    _observe("route", route, probe_route=str(payload.get('probe_route') or value.get('recommended_route') or 'unknown'),
+             aligned=bool(_route_aligned), coverage=coverage, weak=bool(weak_coverage),
+             enforcement='advisory' if payload.get('route_enforcement') == 'advisory' else 'required', slim=bool(slim))
     return ('<evolving_profile_memory_route check_id="'+check_id+'">\n'
             '本轮已执行低成本目录探针：'+json.dumps(payload,ensure_ascii=False)+'\n'
             + route_instruction + tail_rule +
@@ -3156,6 +3175,7 @@ def main():
     HOOK_BUDGET = HookBudget(budget_seconds(resolve_host_id("recall", CURRENT_HOOK_INPUT or {})) if _RUN_AS_HOOK else None,
                              started=_PROCESS_STARTED)
     HOOK_BUDGET.watch(emit_deadline_fallback)
+    _observe("turn_start", CURRENT_HOOK_INPUT)
 
     debug_log(config, f"Hook input keys: {list(hook_input.keys())}")
 
@@ -3194,6 +3214,7 @@ def main():
     from lib.content import is_relayed_agent_message, skip_relayed_agent_messages
     from lib.handoff_entry import post_compact_signal as _post_compact_signal
     if skip_relayed_agent_messages() and is_relayed_agent_message(raw_prompt):
+        _observe("fire", "relayed_agent_message_skip", True)
         if not is_shadow_replay():
             _relay_origin = 'test_probe' if hook_input.get('memory_prompt_origin') == 'test_probe' else 'agent_generated'
             record_prompt_ingress(config, raw_prompt, str(hook_input.get("session_id") or "unknown"), str(hook_input.get('cwd') or ''),
@@ -3253,6 +3274,7 @@ def main():
         from lib.handoff_entry import post_compact_signal, on_post_compact
         if post_compact_signal(hook_input, source=""):
             handoff_context, _handoff_receipt = on_post_compact(session_id, hook_input)
+            _observe("fire", "post_compact_handoff", bool(handoff_context))
     except Exception:
         handoff_context = ""
     try:
@@ -3260,6 +3282,7 @@ def main():
             hook_input,prompt,memory_policy=memory_policy["guidance_memory_policy"])
         ENTRY_GUIDANCE_CONTEXT = entry.get("context") or ""
         ENTRY_GUIDANCE_RECEIPT = entry.get("receipt") or {}
+        _observe("entry", ENTRY_GUIDANCE_RECEIPT)
         if handoff_context:
             ENTRY_GUIDANCE_CONTEXT = (ENTRY_GUIDANCE_CONTEXT + "\n" if ENTRY_GUIDANCE_CONTEXT else "") + handoff_context
     except Exception as entry_error:
@@ -4761,6 +4784,7 @@ def main():
     try:
         from lib.recall_delivery import fold_same_text_for_hook as fold_same_text, fold_same_text_enabled
         if fold_same_text_enabled():
+            hook_relevance_summary["folded_from"] = len(results) + len(evidence_results)
             results, _folded_a = fold_same_text(results)
             evidence_results, _folded_b = fold_same_text(evidence_results)
             hook_relevance_summary["same_text_folded"] = len(_folded_a) + len(_folded_b)
@@ -4880,6 +4904,7 @@ def main():
         **pack_switch_kwargs(config),
         **hedged_args,
     }, config)
+    _observe("packet", memory_packet, relevance=hook_relevance_summary, contract=contract_enforcement, hedged=hedged_format)
 
     append_recall_audit(config, {
         "profile": recall_settings["profile"], "budget": recall_settings["budget"],

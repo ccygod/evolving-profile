@@ -336,6 +336,15 @@ def strict_enabled() -> bool:
     return str(os.environ.get(STRICT_ENV, "1")).strip().casefold() not in {"0", "off", "false", "no"}
 
 
+def _fire(mechanism_id, changed=None, **kw):
+    """触发计数（见 mechanism_fires）；拿不到模块就什么都不做。"""
+    try:
+        from lib.mechanism_fires import fire
+        fire(mechanism_id, changed, **kw)
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def _detect(t: str, now: dt.datetime | None) -> dict[str, Any] | None:
     loose = _detect_loose(t, now)
     if not strict_enabled():
@@ -348,7 +357,10 @@ def _detect(t: str, now: dt.datetime | None) -> dict[str, Any] | None:
         contract["strict_kind"] = kind
         if window and not contract.get("window"):
             contract["window"] = window
+        _fire("coverage_route_strict", not loose)
         return contract
+    if loose:  # 只有旧门槛命中、新门槛不命中的才是这道收紧真正改变的
+        _fire("coverage_route_strict", True)
     # 旧门槛命中、新门槛不命中：降为弱提示（建议而非必须）
     return dict(loose, strength="weak", weak_source="loose") if loose else None
 

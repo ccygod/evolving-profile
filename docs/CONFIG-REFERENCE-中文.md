@@ -410,6 +410,11 @@ ep switch unset EP_FORWARD_INTENTS
 | `flywheel.judge_checkup_schedule` | 知识平面配置 | 关 | 每周裁判体检 |
 | `flywheel.judge_checkup_gate` | 知识平面配置 | 关 | 体检不过或过期时暂停新的自动修订并重测 |
 | `EVOLVING_PROFILE_MECHANISM_FIRE_LOG` | 环境变量 | 开 | 机制触发日志，只记录 |
+| `EVOLVING_PROFILE_CONTEXT_INDEX_STORE` | 环境变量 | 跟随库内记录 | 会话纪要目录存在哪里：`sqlite` 或 `json`。不设则跟随库里记录的状态，首次写入自动迁移；回退用 `host-adapter/context-index-store.py rollback` |
+| `EP_MECHANISM_ABLATION` | 环境变量 | 开 | 每晚逐个关掉机制做对比（看结果：`ep mechanisms report`；预算在 `config/utility.json` 的 `mechanism_ablation`）。`0` 停测 |
+| `EP_MECHANISM_AUTO_RETIRE` | 环境变量 | 开 | 证据表明某机制对强档已无帮助时自动对强档关掉。`0` 只给建议 |
+| `EP_MECHANISM_RETIRE` | 环境变量 | 开 | 已退役的机制是否生效。`0` 立即全部恢复；恢复单个用 `ep mechanisms restore <id>` |
+| `EP_ENTRY_PREF_RELEVANCE` | 环境变量 | 开 | 只展开与本轮相关的候选偏好。`0` 全部展开 |
 | `revisions.revision_lineage_cleanup` | 知识平面配置 | 关 | 撤销修订时清理依赖它的后代 |
 | `revisions.revision_watch` | 知识平面配置 | `off` | 修订生效后盯梢；`shadow` 只记录 |
 | `EP_EVAL_EQUIVALENTS` | 环境变量 | `auto` | 评测等价出处旁挂文件；`off` 关闭 |

@@ -25,6 +25,9 @@ BACKUP_FILES = (
     # J 机制登记的验证与休眠状态
     "mechanisms/verification.json",
     "mechanisms/dormant.json",
+    # 机制退役：已对强档关掉的机制与变更记录（撤销与追查的依据）
+    "mechanisms/retired.json",
+    "mechanisms/changes.jsonl",
     # I 知识库治理层新增账本（合并/取代账本、提案检查、复核记录、矛盾扫描）
     "knowledge-plane/merge-ledger.jsonl",
     "knowledge-plane/proposal-checks.jsonl",
@@ -64,6 +67,7 @@ BACKED_UP_ELSEWHERE = (
 BACKUP_TREES = {
     "summaries": {".md"},                                      # 会话、日、周、项目纪要正文（库里只有路径和哈希）
     "eval/utility/nightly": {".json", ".jsonl"},               # 夜间对照的运行记录与状态
+    "eval/utility/mechanisms": {".json", ".jsonl"},            # 逐个关掉机制的夜间对比：运行记录与状态
     "eval/memory-golden/results": {".json", ".jsonl"},        # 评测结果，保留全部
     "eval/utility/replay": {".json", ".jsonl"},                # 配对重放结果
     "audit/turn-traces": {".jsonl", ".gz"},                    # 只追加的轮次轨迹（含压缩归档）

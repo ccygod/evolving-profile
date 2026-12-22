@@ -34,7 +34,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 PASSTHROUGH = {
     "kb": ("kb-governance.py", "知识库治理报告（report/deps/drift/zero/signals/cadence/ledger/contradictions/ack/undo）"),
-    "mechanisms": ("mechanism-registry.py", "机制登记（list/check/sunset/renew/export-delivery）"),
+    "mechanisms": ("mechanism-registry.py", "机制登记与退役（list/check/fires/report/retire/restore/…）"),
     "tiers": ("model-tiers.py", "模型分档（tier/normalize/section/calibrate/review/monthly…）"),
     "eval": ("memory-eval.py", "记忆侧评测（validate/run/noise/compare）"),
     "utility": ("utility-report.py", "效用报告"),

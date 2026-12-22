@@ -10,6 +10,7 @@
   mechanism-registry.py classes [--json] [--rules] [--kb-root DIR] 三分类汇总（wall/fuse/crutch 数量、每类清单、默认归类）；
                                                                   --rules 另读主库元认知文档的常驻规则只读分类（不改知识库）
   mechanism-registry.py fires [--days 30] [--json]                触发日志汇总：近 N 天每项触发次数，及从未触发的登记项
+  mechanism-registry.py report | retire | restore | changes | dry-run   机制退役（见 mechanism-review.py）
 
 只读登记表与源码；状态写 <状态根>/mechanisms/。
 """
@@ -48,7 +49,14 @@ def _rule_classes(args) -> dict:
     return out
 
 
+REVIEW = ("report", "retire", "restore", "changes", "dry-run")  # 退役相关的子命令在 mechanism-review.py
+
+
 def main(argv=None) -> int:
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if argv and argv[0] in REVIEW:
+        import runpy
+        return runpy.run_path(str(HERE / "mechanism-review.py"))["main"](argv)
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--registry")
     ap.add_argument("--state-root")
@@ -133,7 +141,8 @@ def main(argv=None) -> int:
         else:
             print(f"近 {out['days']} 天触发 {out['total']} 次")
             for mid, row in out["by_id"].items():
-                print(f"  {mid:40} {row['fires']:6} 次（改变输出 {row['changed']}，未改变 {row['unchanged']}，未知 {row['unknown']}）")
+                tiers = ",".join(f"{t}:{c['fires']}" for t, c in sorted(row["tiers"].items()))
+                print(f"  {mid:40} {row['fires']:6} 次（改变输出 {row['changed']}，未改变 {row['unchanged']}，未知 {row['unknown']}；档 {tiers}）")
             print(f"从未触发的登记项 {len(out['never_fired'])} 个：{', '.join(out['never_fired'])}")
         return 0
     if args.cmd == "export-delivery":

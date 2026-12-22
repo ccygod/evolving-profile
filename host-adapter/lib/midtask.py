@@ -617,6 +617,11 @@ def _journal_text_from_events(events: list) -> str:
     else:
         own = [item for item in events if not _is_subagent_event(item)]
         delegated = [item for item in events if _is_subagent_event(item)]
+    try:
+        from .mechanism_fires import fire
+        fire("midtask_subagent_scope", bool(delegated))
+    except Exception:  # noqa: BLE001  counting must never break the journal
+        pass
     lines = ["<evolving_profile_midtask_journal>", "工具过程摘要（已脱敏，仅供恢复任务上下文）："]
     lines.extend(f"- {item.get('kind', '事件')}｜{item.get('tool', 'tool')}｜{item.get('summary', '')}" for item in own)
     if delegated:

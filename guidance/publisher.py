@@ -4,6 +4,12 @@ from __future__ import annotations
 from repository import GuidanceRepository
 from schemas import review_contract_accepts, validate_proposal
 
+try:  # 机制触发计数（只记账）；桥没装到位时照常工作
+    from mechanism_fire_bridge import fire as _fire
+except ImportError:
+    def _fire(*_args, **_kwargs):
+        return None
+
 
 class PublicationError(RuntimeError):
     def __init__(self, code: str):
@@ -22,7 +28,9 @@ def prepare_publication(repo: GuidanceRepository, proposal: dict, review: dict, 
     if checked["status"] != "supported":
         repo.record_job("publication", checked["status"], {"proposal": proposal, "reason": checked["reason"]})
         raise PublicationError(checked["reason"])
-    if not review_contract_accepts(review):
+    accepted = review_contract_accepts(review)
+    _fire("guidance_review_publish_contract", not accepted)
+    if not accepted:
         repo.record_job("publication", "held", {"proposal": proposal, "reason": "review_contract_rejected"})
         raise PublicationError("review_contract_rejected")
     return repo.prepare(proposal, review, checked["proposal_sha256"], owner_token)

@@ -30,6 +30,20 @@ def guard_with_retry(hook, attempts=2, delay_seconds=0.08):
         return reason.replace("回执暂缺", "回执暂缺，已自动重试 1 次")
     return reason
 
+def _count_guard(hook, blocked):
+    """本地记忆门控的触发计数。没拦的占绝大多数，20 次记 1 次；失败不影响放行判断。"""
+    try:
+        if str(hook.get('tool_name') or '').casefold() not in {'bash','exec','commandexecution','functions.exec'}:
+            return
+        import random
+        if not blocked and random.randrange(20):
+            return
+        from lib.host_identity import resolve_host_id
+        from lib.mechanism_fires import fire
+        fire('local_memory_access_guard', blocked, host=resolve_host_id('pre_tool_use', hook), weight=1 if blocked else 20)
+    except Exception:
+        pass
+
 def main():
     hook=json.load(sys.stdin);config=load_config()
     try:
@@ -45,7 +59,9 @@ def main():
     if reason:
         json.dump({'hookSpecificOutput':{'hookEventName':'PreToolUse','permissionDecision':'deny','permissionDecisionReason':reason}},sys.stdout,ensure_ascii=False)
         sys.stdout.flush()
+        _count_guard(hook, True)
         return
+    _count_guard(hook, False)
     if hook.get('session_id') not in config.get('nativeDelegationSessions',[]):return
     from native_delegation import observe
     from memory_turn_check import retrieval_preflight,pending_context

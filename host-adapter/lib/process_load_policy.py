@@ -75,6 +75,15 @@ def match_fault(record: dict[str, Any], error_text: str) -> dict[str, Any]:
     return {"match": "none", "hits": hits}
 
 
+def _fire(mechanism_id, changed=None, **kw):
+    """触发计数（见 mechanism_fires）；拿不到模块就什么都不做。"""
+    try:
+        from lib.mechanism_fires import fire
+        fire(mechanism_id, changed, **kw)
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def select_for_load(records: Iterable[dict[str, Any]], *, moment: str, error_text: str = "", enabled: bool | None = None) -> list[dict[str, Any]]:
     """按时机挑选。每条返回 {**record, "load_class": ..., "fault_match": ...}，不改原记录。"""
     rows = list(records)
@@ -95,4 +104,6 @@ def select_for_load(records: Iterable[dict[str, Any]], *, moment: str, error_tex
                 found = match_fault(record, error_text)
                 if found["match"] != "none":
                     out.append({**record, "load_class": cls, "fault_match": found})
+    if rows:
+        _fire("process_load_policy", len(out) < len(rows))
     return out

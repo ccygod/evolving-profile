@@ -155,6 +155,10 @@
         "compensates": "弱模型会被字面上不相关的候选带偏、把背景当答案",
         "kind": "替模型做判断",
         "switch": "delivery.mode=legacy 时生效为拒绝；annotate 时只产出 confidence 与 downgrade_reason"
+      },
+      "fire_point": {
+        "wired": true,
+        "file": "host-adapter/lib/recall_relevance.py"
       }
     },
     {
@@ -197,6 +201,10 @@
         "compensates": "弱模型上下文短、长列表里抓不住重点",
         "kind": "限制",
         "switch": "delivery.annotate.max_results / char_budget"
+      },
+      "fire_point": {
+        "wired": true,
+        "file": "host-adapter/evidence_workspace.py"
       }
     },
     {
@@ -237,6 +245,10 @@
         "compensates": "上下文预算",
         "kind": "限制",
         "switch": "delivery.annotate.preview_chars；超长时保留关键句而不是只截开头"
+      },
+      "fire_point": {
+        "wired": true,
+        "file": "host-adapter/lib/recall_delivery.py"
       }
     },
     {
@@ -245,8 +257,12 @@
       "category": "注入路径",
       "locations": [
         {
-          "file": "host-adapter/lib/injection_layout.py",
-          "symbol": "arrange"
+          "file": "host-adapter/guidance_entry.py",
+          "symbol": "entry_relevance_enabled"
+        },
+        {
+          "file": "host-adapter/guidance_entry.py",
+          "symbol": "_preference_relevance"
         },
         {
           "file": "host-adapter/lib/injection_layout.py",
@@ -260,13 +276,13 @@
       "class_basis": "rule:model_workaround",
       "judgement": "替模型做判断",
       "switch": {
-        "type": "config",
-        "file": "config/recall-policy.json",
-        "key": "delivery.injection.mode",
-        "off": "legacy",
+        "type": "env",
+        "key": "EP_ENTRY_PREF_RELEVANCE",
+        "off": "0：候选偏好全部展开，不按相关度挑",
         "aliases": [
           "EVOLVING_PROFILE_INJECTION_MODE"
-        ]
+        ],
+        "note": "原登记的 delivery.injection.mode=legacy 会把排布、固定块去重、路由精简一起关掉，不能单独关这一步；它仍可作为整体回退"
       },
       "default_on_tiers": [
         "medium",
@@ -274,13 +290,31 @@
       ],
       "tier_note": "strong 档把 preference_pick 改为 all_relevant_with_scores：整批带相关度分给，由模型自己取舍",
       "origin": "PRD D1/M2",
-      "last_verified": "2026-12-17",
-      "verified_basis": "初次盘点",
+      "last_verified": "2026-12-21",
+      "verified_basis": "2026-12-21 新增窄开关并在真实轮次上验证两臂确有差异",
       "legacy_delivery": {
         "compensates": "每轮注入与本轮无关的偏好会稀释注意力",
         "kind": "替模型做判断",
         "switch": "delivery.injection.mode=legacy 关闭",
         "signals": "词面相关度（classify_candidate）或作用范围信号（偏好 scope 的 domains/media/project_ids 与任务交集，或 applies_when 条件实词出现在提问/任务目标里，命中≥2 且≥条件实词的 25%）任一命中即展开；已知短板：同义、语义相关的条件仍会漏判（真实样本人工复核约 1/4 漏判），留给语义判定统一解决。"
+      },
+      "ablation": {
+        "on": {
+          "EP_ENTRY_PREF_RELEVANCE": "1"
+        },
+        "off": {
+          "EP_ENTRY_PREF_RELEVANCE": "0"
+        },
+        "auto_retire": true,
+        "requires": {
+          "module": "guidance_entry",
+          "attr": "entry_relevance_enabled"
+        },
+        "note": "关掉后候选偏好全部展开，不再只列编号；固定块排布与去重不变"
+      },
+      "fire_point": {
+        "wired": true,
+        "file": "host-adapter/lib/mechanism_observe.py"
       }
     },
     {
@@ -318,7 +352,11 @@
       "tier_note": "强档可降为 shadow（只记录、不改 Packet）；需调度者接线",
       "origin": "admission-contract.v1（Hindsight 时期的准入合同）",
       "last_verified": "2026-12-17",
-      "verified_basis": "初次盘点"
+      "verified_basis": "初次盘点",
+      "fire_point": {
+        "wired": true,
+        "file": "host-adapter/lib/mechanism_observe.py"
+      }
     },
     {
       "id": "forced_memory_route",
@@ -354,7 +392,11 @@
       "tier_note": "strong 档改成 advisory：只给目录探针与建议路线，不写'必须'",
       "origin": "路由护栏与 check_id 绑定（memory-use v2.x）；T2 内部路由器将沿用本登记",
       "last_verified": "2026-12-17",
-      "verified_basis": "C 统一接线登记"
+      "verified_basis": "C 统一接线登记",
+      "fire_point": {
+        "wired": true,
+        "file": "host-adapter/lib/mechanism_observe.py"
+      }
     },
     {
       "id": "fixed_usage_instruction",
@@ -390,7 +432,11 @@
       "tier_note": "strong 档用一两句简版",
       "origin": "memory-use 指令版本（见 MCP 服务器说明里的版本戳）",
       "last_verified": "2026-12-17",
-      "verified_basis": "C 统一接线登记"
+      "verified_basis": "C 统一接线登记",
+      "fire_point": {
+        "wired": true,
+        "file": "host-adapter/lib/mechanism_observe.py"
+      }
     },
     {
       "id": "guidance_candidate_selection",
@@ -426,7 +472,11 @@
       "tier_note": "J15 的 preference_expand_limit 8/5/3 对应这里的展开条数",
       "origin": "guidance 选择器（M0 起）",
       "last_verified": "2026-12-17",
-      "verified_basis": "初次盘点"
+      "verified_basis": "初次盘点",
+      "fire_point": {
+        "wired": true,
+        "file": "host-adapter/lib/mechanism_observe.py"
+      }
     },
     {
       "id": "entry_context_cap",
@@ -448,7 +498,8 @@
         "type": "code",
         "file": "host-adapter/guidance_entry.py",
         "marker": "MAX_CONTEXT_CHARS",
-        "off": "改常量"
+        "off": "改常量",
+        "note": "智能体入口（prepare_agent_owned_entry）用的总上限是同文件的 AGENT_ENTRY_MAX_CONTEXT_CHARS=12000；MAX_CONTEXT_CHARS=6500 只在 render_entry 没传 max_chars 时生效，并用于给底稿留位"
       },
       "default_on_tiers": [
         "strong",
@@ -456,8 +507,12 @@
         "weak"
       ],
       "origin": "guidance_entry 初版",
-      "last_verified": "2026-12-17",
-      "verified_basis": "初次盘点"
+      "last_verified": "2026-12-21",
+      "verified_basis": "2026-12-21 对照代码",
+      "fire_point": {
+        "wired": true,
+        "file": "host-adapter/lib/mechanism_observe.py"
+      }
     },
     {
       "id": "session_redelivery_dedupe",
@@ -479,7 +534,8 @@
         "type": "code",
         "file": "host-adapter/guidance_entry.py",
         "marker": "REDELIVER_AFTER_PROMPTS",
-        "off": "把 REDELIVER_AFTER_PROMPTS 设为 1"
+        "off": "把 REDELIVER_AFTER_PROMPTS 设为 1",
+        "note": "同名常量有两处且各管各的：guidance_entry.py 管偏好条目，lib/injection_layout.py 管固定块；要整体关需两处都改"
       },
       "default_on_tiers": [
         "strong",
@@ -487,8 +543,12 @@
         "weak"
       ],
       "origin": "guidance_entry SessionDeliveryLedger 注释",
-      "last_verified": "2026-12-17",
-      "verified_basis": "初次盘点"
+      "last_verified": "2026-12-21",
+      "verified_basis": "2026-12-21 对照代码",
+      "fire_point": {
+        "wired": true,
+        "file": "host-adapter/lib/mechanism_observe.py"
+      }
     },
     {
       "id": "short_followup_inherit",
@@ -519,7 +579,11 @@
       ],
       "origin": "guidance_entry 注释（'加重试''修配置和残留'类追问）",
       "last_verified": "2026-12-17",
-      "verified_basis": "初次盘点"
+      "verified_basis": "初次盘点",
+      "fire_point": {
+        "wired": true,
+        "file": "host-adapter/lib/mechanism_observe.py"
+      }
     },
     {
       "id": "memory_policy_classifier",
@@ -581,7 +645,11 @@
       ],
       "origin": "M4 覆盖意图（coverage_intent）",
       "last_verified": "2026-12-17",
-      "verified_basis": "初次盘点"
+      "verified_basis": "初次盘点",
+      "fire_point": {
+        "wired": true,
+        "file": "host-adapter/lib/mechanism_observe.py"
+      }
     },
     {
       "id": "adaptive_recall_hint",
@@ -611,7 +679,11 @@
       ],
       "origin": "recall-policy.v1",
       "last_verified": "2026-12-17",
-      "verified_basis": "初次盘点"
+      "verified_basis": "初次盘点",
+      "fire_point": {
+        "wired": true,
+        "file": "host-adapter/lib/recall_relevance.py"
+      }
     },
     {
       "id": "verbatim_dedupe_and_hard_filters",
@@ -739,7 +811,11 @@
       "tier_note": "针对 API 侧刷新模型的输出上限，与宿主模型档无关",
       "origin": "M2 E4/E8",
       "last_verified": "2026-12-17",
-      "verified_basis": "初次盘点"
+      "verified_basis": "初次盘点",
+      "fire_point": {
+        "wired": false,
+        "why": "在 API 进程的 reflect 引擎里，API 目录由别的任务在改；默认关"
+      }
     },
     {
       "id": "episode_six_column_validation",
@@ -774,7 +850,11 @@
       "tier_note": "作用对象是纪要生成模型而不是宿主模型，按纪要模型换代时复验",
       "origin": "M4 G1/G2",
       "last_verified": "2026-12-17",
-      "verified_basis": "初次盘点"
+      "verified_basis": "初次盘点",
+      "fire_point": {
+        "wired": true,
+        "file": "events/episode_six.py"
+      }
     },
     {
       "id": "proactive_four_tier",
@@ -814,6 +894,10 @@
         "status": "wired",
         "effect_of_flipping": "钩子侧 recall.py 在注入前调 lib/forward_entry.due_block（due_for / decide_turn），打开后到期意图作为独立小块注入；shadow 模式只记决策不注入",
         "note": "已接线（读路径调用点在 host-adapter/lib/forward_entry.py）。生效的前提：钩子进程自己的环境里要有 EP_PROACTIVE_MODE；线上目前只在纪要调度的 LaunchAgent 里设了 EP_FORWARD_INTENTS，钩子进程里没有，所以现在对注入没有影响；events 模块要在运行副本能找到（~/.evolving-profile/events）。"
+      },
+      "fire_point": {
+        "wired": true,
+        "file": "events/proactive.py"
       }
     },
     {
@@ -845,6 +929,10 @@
         "status": "wired",
         "effect_of_flipping": "钩子侧 recall.py 在注入前调 lib/forward_entry.due_block（due_for / decide_turn），打开后到期意图作为独立小块注入；shadow 模式只记决策不注入",
         "note": "已接线（读路径调用点在 host-adapter/lib/forward_entry.py）。生效的前提：钩子进程自己的环境里要有 EP_FORWARD_INTENTS；线上目前只在纪要调度的 LaunchAgent 里设了 EP_FORWARD_INTENTS，钩子进程里没有，所以现在对注入没有影响；events 模块要在运行副本能找到（~/.evolving-profile/events）。"
+      },
+      "fire_point": {
+        "wired": true,
+        "file": "events/intents.py"
       }
     },
     {
@@ -875,7 +963,11 @@
       ],
       "origin": "M4 G6",
       "last_verified": "2026-12-17",
-      "verified_basis": "初次盘点"
+      "verified_basis": "初次盘点",
+      "fire_point": {
+        "wired": true,
+        "file": "events/handoff.py"
+      }
     },
     {
       "id": "completion_gate",
@@ -909,7 +1001,11 @@
       ],
       "origin": "memory_turn_check 文件内说明：'此检查最多提醒一次，不得无限循环'",
       "last_verified": "2026-12-17",
-      "verified_basis": "初次盘点"
+      "verified_basis": "初次盘点",
+      "fire_point": {
+        "wired": true,
+        "file": "host-adapter/retain.py"
+      }
     },
     {
       "id": "local_memory_access_guard",
@@ -937,7 +1033,11 @@
       ],
       "origin": "'不用本地摘要冒充 EP 检索'（memory-use 指令）",
       "last_verified": "2026-12-17",
-      "verified_basis": "初次盘点"
+      "verified_basis": "初次盘点",
+      "fire_point": {
+        "wired": true,
+        "file": "host-adapter/pre_tool_use.py"
+      }
     },
     {
       "id": "guidance_review_publish_contract",
@@ -970,7 +1070,11 @@
       ],
       "origin": "PRD 设计原则 4",
       "last_verified": "2026-12-17",
-      "verified_basis": "初次盘点"
+      "verified_basis": "初次盘点",
+      "fire_point": {
+        "wired": true,
+        "file": "guidance/publisher.py"
+      }
     },
     {
       "id": "preference_quality_scoring",
@@ -994,7 +1098,7 @@
       "judgement": "替模型做判断",
       "switch": {
         "type": "none",
-        "note": "纯函数，由发布流程调用，不提供关闭开关"
+        "note": "没有调用方：原登记写“由发布流程调用”不属实，发布流程走 publisher.prepare_publication 与 schemas.review_contract_accepts"
       },
       "default_on_tiers": [
         "strong",
@@ -1002,8 +1106,17 @@
         "weak"
       ],
       "origin": "guidance 偏好质量文件头：'intentionally not an LLM score'",
-      "last_verified": "2026-12-17",
-      "verified_basis": "初次盘点"
+      "last_verified": "2026-12-21",
+      "verified_basis": "2026-12-21 全仓搜索：evidence_confidence / lifecycle_state 只被同文件的 should_activate 调用，should_activate 没有调用方",
+      "wiring": {
+        "status": "unwired",
+        "effect_of_flipping": "无：代码在，但没有任何流程调用",
+        "note": "保留文件不删；要用时从发布流程接入"
+      },
+      "fire_point": {
+        "wired": false,
+        "why": "代码没有调用方，永远不会触发"
+      }
     },
     {
       "id": "exhaustive_output_cap",
@@ -1034,7 +1147,11 @@
       ],
       "origin": "M4 覆盖查询",
       "last_verified": "2026-12-17",
-      "verified_basis": "初次盘点"
+      "verified_basis": "初次盘点",
+      "fire_point": {
+        "wired": true,
+        "file": "host-adapter/lib/exhaustive_query.py"
+      }
     },
     {
       "id": "evidence_page_caps",
@@ -1046,11 +1163,11 @@
           "symbol": "MAX_PAGE_SIZE"
         },
         {
-          "file": "host-adapter/hindsight_controller_mcp.py",
+          "file": "host-adapter/evolving_profile_controller_mcp.py",
           "symbol": "next_cursor"
         }
       ],
-      "does": "证据页每页最多 60 条；回读来源每页 1..20 段，要更多须翻页（next_cursor）",
+      "does": "证据页每页默认 60 条（强档 80），硬上限 100，legacy 档 20；回读来源每页 1..20 段，要更多须翻页（next_offset / next_cursor）",
       "compensates": "防一次吞入过长来源撑爆上下文",
       "kind": "resource_limit",
       "class": "crutch",
@@ -1068,8 +1185,12 @@
         "weak"
       ],
       "origin": "evidence_workspace 初版",
-      "last_verified": "2026-12-17",
-      "verified_basis": "初次盘点"
+      "last_verified": "2026-12-21",
+      "verified_basis": "2026-12-21 对照代码改正条数与文件",
+      "fire_point": {
+        "wired": true,
+        "file": "host-adapter/evidence_workspace.py"
+      }
     },
     {
       "id": "offledger_llm_budget_guard",
@@ -1133,7 +1254,11 @@
       ],
       "origin": "guidance/recall_first.py",
       "last_verified": "2026-12-17",
-      "verified_basis": "初次盘点"
+      "verified_basis": "初次盘点",
+      "fire_point": {
+        "wired": true,
+        "file": "guidance/recall_first.py"
+      }
     },
     {
       "id": "host_access_read_only",
@@ -1228,7 +1353,11 @@
         ]
       },
       "default_on_tiers": [],
-      "origin": "PRD 工作流 F（M3 偏好治理）"
+      "origin": "PRD 工作流 F（M3 偏好治理）",
+      "fire_point": {
+        "wired": true,
+        "file": "guidance/publish_observation_guidance.py"
+      }
     },
     {
       "last_verified": "2026-12-17",
@@ -1262,7 +1391,11 @@
         "medium",
         "weak"
       ],
-      "origin": "PRD 工作流 F（M3 偏好治理）"
+      "origin": "PRD 工作流 F（M3 偏好治理）",
+      "fire_point": {
+        "wired": true,
+        "file": "guidance/publish_observation_guidance.py"
+      }
     },
     {
       "last_verified": "2026-12-17",
@@ -1297,7 +1430,11 @@
         "medium",
         "weak"
       ],
-      "origin": "PRD 工作流 F（M3 偏好治理）"
+      "origin": "PRD 工作流 F（M3 偏好治理）",
+      "fire_point": {
+        "wired": true,
+        "file": "guidance/publish_observation_guidance.py"
+      }
     },
     {
       "last_verified": "2026-12-17",
@@ -1327,7 +1464,11 @@
         ]
       },
       "default_on_tiers": [],
-      "origin": "PRD 工作流 F（M3 偏好治理）"
+      "origin": "PRD 工作流 F（M3 偏好治理）",
+      "fire_point": {
+        "wired": true,
+        "file": "guidance/publish_observation_guidance.py"
+      }
     },
     {
       "last_verified": "2026-12-17",
@@ -1357,7 +1498,11 @@
         ]
       },
       "default_on_tiers": [],
-      "origin": "PRD 工作流 F（M3 偏好治理）"
+      "origin": "PRD 工作流 F（M3 偏好治理）",
+      "fire_point": {
+        "wired": true,
+        "file": "host-adapter/lib/mechanism_observe.py"
+      }
     },
     {
       "last_verified": "2026-12-17",
@@ -1457,7 +1602,11 @@
         ]
       },
       "default_on_tiers": [],
-      "origin": "PRD 工作流 F（M3 偏好治理）"
+      "origin": "PRD 工作流 F（M3 偏好治理）",
+      "fire_point": {
+        "wired": true,
+        "file": "guidance/recall_first.py"
+      }
     },
     {
       "last_verified": "2026-12-17",
@@ -1485,7 +1634,11 @@
         "off": "保持 false（默认）"
       },
       "default_on_tiers": [],
-      "origin": "PRD 工作流 I（知识库治理）"
+      "origin": "PRD 工作流 I（知识库治理）",
+      "fire_point": {
+        "wired": false,
+        "why": "知识库文件归别的任务改，接线点见任务报告；知识库自带 audit 账本"
+      }
     },
     {
       "last_verified": "2026-12-17",
@@ -1513,7 +1666,11 @@
         "off": "保持 false（默认）"
       },
       "default_on_tiers": [],
-      "origin": "PRD 工作流 I（知识库治理）"
+      "origin": "PRD 工作流 I（知识库治理）",
+      "fire_point": {
+        "wired": false,
+        "why": "知识库文件归别的任务改，接线点见任务报告；知识库自带 audit 账本"
+      }
     },
     {
       "last_verified": "2026-12-17",
@@ -1545,7 +1702,11 @@
         "medium",
         "weak"
       ],
-      "origin": "PRD 工作流 I（知识库治理）"
+      "origin": "PRD 工作流 I（知识库治理）",
+      "fire_point": {
+        "wired": false,
+        "why": "知识库文件归别的任务改，接线点见任务报告；知识库自带 audit 账本"
+      }
     },
     {
       "last_verified": "2026-12-17",
@@ -1577,7 +1738,11 @@
         "medium",
         "weak"
       ],
-      "origin": "PRD 工作流 I（知识库治理）"
+      "origin": "PRD 工作流 I（知识库治理）",
+      "fire_point": {
+        "wired": false,
+        "why": "知识库文件归别的任务改，接线点见任务报告；知识库自带 audit 账本"
+      }
     },
     {
       "last_verified": "2026-12-17",
@@ -1610,6 +1775,10 @@
         "status": "unwired",
         "effect_of_flipping": "无",
         "note": "review_cadence 不判 governance.cadence_enabled，复核节奏清单总是照出；翻了无效。配置里写了这个键会在启动时提示一次（kb_governance._notice_unwired）"
+      },
+      "fire_point": {
+        "wired": false,
+        "why": "开关没有读取方"
       }
     },
     {
@@ -1638,7 +1807,11 @@
         "off": "保持 false（默认）"
       },
       "default_on_tiers": [],
-      "origin": "PRD 工作流 I（知识库治理）"
+      "origin": "PRD 工作流 I（知识库治理）",
+      "fire_point": {
+        "wired": false,
+        "why": "知识库文件归别的任务改，接线点见任务报告；知识库自带 audit 账本"
+      }
     },
     {
       "last_verified": "2026-12-18",
@@ -1689,6 +1862,10 @@
         "status": "wired",
         "effect_of_flipping": "关掉后 inbox_autoapply 不再检查门槛、不起后台进程、不调模型；控制台显示“自动复盘已关闭”，人主动复盘照常",
         "note": "触发复用已有入口：inbox_autoapply 在 host=auto（检索前的新鲜度检查、控制台每分钟的角标轮询）与 host=schedule（主库每晚的刷新脚本）时调 kb_auto_reflect.maybe_trigger，到点起脱离父进程的 kb-auto-reflect.py run；没有新装定时任务。模型调用经 llm_entry.call_model（调用方 kb_auto_reflect.draft / kb_auto_reflect.review）。"
+      },
+      "fire_point": {
+        "wired": false,
+        "why": "知识库文件归别的任务改，接线点见任务报告；知识库自带 audit 账本"
       }
     },
     {
@@ -1748,6 +1925,10 @@
         "status": "wired",
         "effect_of_flipping": "设 0 后守护进程的 utility-nightly 任务每次都直接返回 idle，不选样、不调模型、不写信用库",
         "note": "执行模型默认取运行设置主供应商（无则 API 环境文件主模型），裁判取第一个不同家族的已配置供应商；EP_UTILITY_REPLAY_* / EP_UTILITY_JUDGE_* 三项齐全时优先。找不到异家族裁判、护栏暂停、探活失败都记为当晚 skipped。上限 12 轮 / 40 万词元（执行+裁判+探活合计），只能调小。降级（K6 demotion.apply_enabled）不在此执行。状态：<状态根>/eval/utility/nightly/state.json 与 runs.jsonl。"
+      },
+      "fire_point": {
+        "wired": false,
+        "why": "后台定时任务，运行记录在 nightly-runs.jsonl"
       }
     },
     {
@@ -1786,11 +1967,15 @@
         "status": "unwired",
         "effect_of_flipping": "无",
         "note": "召回排序没有调用 utility_policies.ThompsonRanker；翻了无效。打开时 load_config 会提示一次（utility_config.notice_unwired）"
+      },
+      "fire_point": {
+        "wired": false,
+        "why": "开关没有读取方"
       }
     },
     {
-      "last_verified": "2026-12-17",
-      "verified_basis": "M5 并入后补登（确认位置与开关存在）",
+      "last_verified": "2026-12-21",
+      "verified_basis": "2026-12-21 全仓搜索：apply_enabled 只在 utility-replay.py 的清单里原样打印，没有执行降级的代码",
       "id": "utility_k6",
       "name": "效用闭环 K6",
       "category": "效用闭环",
@@ -1819,6 +2004,15 @@
         "fills": "补变质记忆一直占用注入位的短板",
         "off_switch": "demotion.apply_enabled=false（默认只出清单）",
         "data_gate": "n >= demotion.min_samples 且累计分 <= 阈值且区间分离"
+      },
+      "wiring": {
+        "status": "unwired",
+        "effect_of_flipping": "无：demotion.apply_enabled 没有行为读取方，只有建议清单（suggest_enabled）会产出",
+        "note": "降级要真正生效需另接召回排序"
+      },
+      "fire_point": {
+        "wired": false,
+        "why": "开关没有行为读取方"
       }
     },
     {
@@ -1857,6 +2051,10 @@
         "status": "unwired",
         "effect_of_flipping": "无",
         "note": "注入路径没有调用 PolicyRouter；翻了无效。打开时 load_config 会提示一次"
+      },
+      "fire_point": {
+        "wired": false,
+        "why": "开关没有读取方"
       }
     },
     {
@@ -1895,6 +2093,10 @@
         "status": "unwired",
         "effect_of_flipping": "无",
         "note": "没有训练实现，只有标签导出；翻了无效。打开时 load_config 会提示一次"
+      },
+      "fire_point": {
+        "wired": false,
+        "why": "开关没有读取方"
       }
     },
     {
@@ -1930,7 +2132,11 @@
       "tier_note": "strong 档可直接传 kinds 绕开；路由器只是默认值",
       "origin": "PRD T2；复用 system_probe.plan_history（钩子 memory_route 本体）、process_memory_route_hint、coverage_intent",
       "last_verified": "2026-12-17",
-      "verified_basis": "初次登记；dev 对照见 log/M6-工具收敛报告.md"
+      "verified_basis": "初次登记；dev 对照见 log/M6-工具收敛报告.md",
+      "fire_point": {
+        "wired": true,
+        "file": "host-adapter/lib/tool_router.py"
+      }
     },
     {
       "id": "tool_surface",
@@ -1964,7 +2170,11 @@
       "tier_note": "按宿主配置，不按模型档",
       "origin": "PRD T5/T6",
       "last_verified": "2026-12-17",
-      "verified_basis": "初次登记"
+      "verified_basis": "初次登记",
+      "fire_point": {
+        "wired": false,
+        "why": "启动时一次性决定工具清单，不是逐轮机制；当前方式在 ep_status 里"
+      }
     },
     {
       "id": "facade_channel_hygiene",
@@ -2006,7 +2216,11 @@
       "tier_note": "只在暴露方式 both/facade 下经 ep_find 生效",
       "origin": "T 第二轮（四入口阻塞问题）",
       "last_verified": "2026-12-17",
-      "verified_basis": "初次登记；dev 对照见 log/T-四入口第二轮报告.md"
+      "verified_basis": "初次登记；dev 对照见 log/T-四入口第二轮报告.md",
+      "fire_point": {
+        "wired": true,
+        "file": "host-adapter/lib/tool_facade.py"
+      }
     },
     {
       "id": "facade_channel_timeouts",
@@ -2041,7 +2255,11 @@
       "tier_note": "只在暴露方式 both/facade 下经 ep_find 生效",
       "origin": "T 第二轮",
       "last_verified": "2026-12-17",
-      "verified_basis": "初次登记"
+      "verified_basis": "初次登记",
+      "fire_point": {
+        "wired": true,
+        "file": "host-adapter/lib/tool_facade.py"
+      }
     },
     {
       "id": "facade_channel_log",
@@ -2072,7 +2290,11 @@
       "tier_note": "审计记录，不按模型档",
       "origin": "T 第二轮",
       "last_verified": "2026-12-17",
-      "verified_basis": "初次登记"
+      "verified_basis": "初次登记",
+      "fire_point": {
+        "wired": true,
+        "file": "host-adapter/lib/tool_facade.py"
+      }
     },
     {
       "id": "host_fit_degrade",
@@ -2110,7 +2332,11 @@
       "tier_note": "上限按宿主不按档",
       "origin": "PRD C 统一接线第 1 项",
       "last_verified": "2026-12-17",
-      "verified_basis": "C 统一接线登记"
+      "verified_basis": "C 统一接线登记",
+      "fire_point": {
+        "wired": true,
+        "file": "host-adapter/lib/mechanism_observe.py"
+      }
     },
     {
       "id": "model_tier_delivery",
@@ -2149,7 +2375,11 @@
       "tier_note": "中档与现行 annotate 等价",
       "origin": "PRD J15",
       "last_verified": "2026-12-17",
-      "verified_basis": "C 统一接线登记"
+      "verified_basis": "C 统一接线登记",
+      "fire_point": {
+        "wired": true,
+        "file": "host-adapter/lib/mechanism_observe.py"
+      }
     },
     {
       "id": "post_compact_handoff",
@@ -2187,7 +2417,11 @@
       "tier_note": "各档都给；卡片长度由 EP_HANDOFF_MAX_CHARS 管",
       "origin": "PRD C5",
       "last_verified": "2026-12-17",
-      "verified_basis": "C 统一接线登记"
+      "verified_basis": "C 统一接线登记",
+      "fire_point": {
+        "wired": true,
+        "file": "host-adapter/recall.py"
+      }
     },
     {
       "id": "handoff_receipt",
@@ -2223,6 +2457,10 @@
         "status": "wired",
         "effect_of_flipping": "关掉后不再写回执，交接卡本身不变",
         "note": "recall.py 与 session_start.py 两处生成交接卡都经 card_block，回执在 card_block 内统一落盘"
+      },
+      "fire_point": {
+        "wired": true,
+        "file": "host-adapter/lib/handoff_entry.py"
       }
     },
     {
@@ -2255,6 +2493,10 @@
         "status": "wired",
         "effect_of_flipping": "打开后回执多存卡片正文，文件会变大",
         "note": "recall.py 与 session_start.py 两处生成交接卡都经 card_block，回执在 card_block 内统一落盘"
+      },
+      "fire_point": {
+        "wired": true,
+        "file": "host-adapter/lib/handoff_entry.py"
       }
     },
     {
@@ -2280,13 +2522,18 @@
       "switch": {
         "type": "env",
         "key": "EVOLVING_PROFILE_MCP_CLIENTINFO_HOST",
-        "off": "默认关：clientInfo 只记录不用于推宿主"
+        "off": "默认关：clientInfo 只记录不用于推宿主",
+        "note": "这个键只控制“是否用 clientInfo 推断宿主”；归因头本身（client.attribution_request_headers）没有单独开关，恒带"
       },
       "default_on_tiers": [],
       "tier_note": "与模型档无关",
       "origin": "PRD A6",
-      "last_verified": "2026-12-17",
-      "verified_basis": "C 统一接线登记"
+      "last_verified": "2026-12-21",
+      "verified_basis": "2026-12-21 对照代码",
+      "fire_point": {
+        "wired": true,
+        "file": "host-adapter/lib/client.py"
+      }
     },
     {
       "id": "utility_annotate_read",
@@ -2321,7 +2568,11 @@
       "tier_note": "只标注，各档一样",
       "origin": "PRD K4",
       "last_verified": "2026-12-17",
-      "verified_basis": "C 统一接线登记"
+      "verified_basis": "C 统一接线登记",
+      "fire_point": {
+        "wired": true,
+        "file": "host-adapter/lib/recall_delivery.py"
+      }
     },
     {
       "id": "process_load_policy",
@@ -2352,7 +2603,11 @@
       "tier_note": "默认关，待分档对照",
       "origin": "PRD H3",
       "last_verified": "2026-12-17",
-      "verified_basis": "C 统一接线登记"
+      "verified_basis": "C 统一接线登记",
+      "fire_point": {
+        "wired": true,
+        "file": "host-adapter/lib/process_load_policy.py"
+      }
     },
     {
       "id": "process_conflict_order",
@@ -2392,6 +2647,10 @@
         "status": "wired",
         "effect_of_flipping": "prepare_agent_process_context 的提示每条标 source_class、回包附裁决顺序；调用方带 claims 时真裁决：落败或被遗忘压制的提示标 conflict_status/overridden_by（不删），回包多 conflict_resolution 计数",
         "note": "裁决只在调用方显式带 claims 时发生（提示本身之间没有天然的同一话题键，键取 conflict_key 或 process_memory_id）；不带 claims 时与原来一样只有标签"
+      },
+      "fire_point": {
+        "wired": true,
+        "file": "host-adapter/lib/process_conflict.py"
       }
     },
     {
@@ -2431,6 +2690,10 @@
         "status": "partial",
         "effect_of_flipping": "promote_skill 先过门槛；没过时工具回 status=held_by_distill_gate 并带 decision/reasons/layer（不新建技能，来源原样保留）；EVOLVING_PROFILE_PROCESS_LAYER_FIELDS=1 时新技能带谱系与版本号，manage_agent_process_rollout(action=rollback, to_version=N) 可按版本回滚",
         "note": "意外度判定者（store.surprise_judge）没有接：需要模型调用与预算，未设时门槛保守地把候选留在整理层（hold_for_surprise），所以打开后在接判定者之前不会有技能入层"
+      },
+      "fire_point": {
+        "wired": true,
+        "file": "host-adapter/lib/process_distill_gate.py"
       }
     },
     {
@@ -2462,7 +2725,11 @@
       "tier_note": "性能类，各档一样",
       "origin": "过程记忆读路径",
       "last_verified": "2026-12-17",
-      "verified_basis": "C 统一接线登记"
+      "verified_basis": "C 统一接线登记",
+      "fire_point": {
+        "wired": true,
+        "file": "host-adapter/lib/process_relevance_memo.py"
+      }
     },
     {
       "id": "status_projection_text",
@@ -2492,7 +2759,11 @@
       "tier_note": "不进模型上下文",
       "origin": "状态面板",
       "last_verified": "2026-12-17",
-      "verified_basis": "C 统一接线登记"
+      "verified_basis": "C 统一接线登记",
+      "fire_point": {
+        "wired": false,
+        "why": "只影响控制台页面显示文字，不影响模型看到的内容"
+      }
     },
     {
       "id": "api_recall_retrieval_switches",
@@ -2530,7 +2801,11 @@
       "tier_note": "检索质量类，不随宿主模型档",
       "origin": "PRD M3",
       "last_verified": "2026-12-17",
-      "verified_basis": "C 统一接线登记"
+      "verified_basis": "C 统一接线登记",
+      "fire_point": {
+        "wired": false,
+        "why": "在 API 检索引擎里（不归本任务改）；默认关"
+      }
     },
     {
       "id": "hook_route_align",
@@ -2560,7 +2835,11 @@
       "tier_note": "强档路由措辞本身是 advisory；点名内容各档一致",
       "origin": "PRD C9",
       "last_verified": "2026-12-17",
-      "verified_basis": "C 统一接线登记"
+      "verified_basis": "C 统一接线登记",
+      "fire_point": {
+        "wired": true,
+        "file": "host-adapter/lib/mechanism_observe.py"
+      }
     },
     {
       "id": "prefix_turn_split",
@@ -2591,7 +2870,11 @@
       "tier_note": "缓存类，各档一样",
       "origin": "PRD C8/C1",
       "last_verified": "2026-12-17",
-      "verified_basis": "C 统一接线登记"
+      "verified_basis": "C 统一接线登记",
+      "fire_point": {
+        "wired": true,
+        "file": "host-adapter/lib/mechanism_observe.py"
+      }
     },
     {
       "last_verified": "2026-12-18",
@@ -2625,7 +2908,11 @@
         "medium",
         "weak"
       ],
-      "origin": "F 偏好第二轮"
+      "origin": "F 偏好第二轮",
+      "fire_point": {
+        "wired": true,
+        "file": "guidance/publish_observation_guidance.py"
+      }
     },
     {
       "last_verified": "2026-12-18",
@@ -2659,7 +2946,11 @@
         "medium",
         "weak"
       ],
-      "origin": "F 偏好第二轮"
+      "origin": "F 偏好第二轮",
+      "fire_point": {
+        "wired": true,
+        "file": "guidance/publish_observation_guidance.py"
+      }
     },
     {
       "last_verified": "2026-12-18",
@@ -2693,7 +2984,11 @@
         "medium",
         "weak"
       ],
-      "origin": "F 偏好第二轮"
+      "origin": "F 偏好第二轮",
+      "fire_point": {
+        "wired": true,
+        "file": "guidance/publish_observation_guidance.py"
+      }
     },
     {
       "id": "episode_rollup",
@@ -2727,7 +3022,11 @@
       "tier_note": "作用对象是纪要生成模型而不是宿主模型，按纪要模型换代时复验",
       "origin": "G 纪要分层",
       "last_verified": "2026-12-18",
-      "verified_basis": "初次盘点"
+      "verified_basis": "初次盘点",
+      "fire_point": {
+        "wired": true,
+        "file": "events/summarize_pending.py"
+      }
     },
     {
       "id": "forward_intents_llm_extract",
@@ -2758,7 +3057,11 @@
       "tier_note": "作用对象是纪要生成模型而不是宿主模型，按纪要模型换代时复验",
       "origin": "G 纪要调度与主动记忆",
       "last_verified": "2026-12-18",
-      "verified_basis": "初次盘点"
+      "verified_basis": "初次盘点",
+      "fire_point": {
+        "wired": true,
+        "file": "events/intents.py"
+      }
     },
     {
       "id": "handoff_raw_fallback",
@@ -2789,7 +3092,11 @@
       "tier_note": "作用对象是纪要生成模型而不是宿主模型，按纪要模型换代时复验",
       "origin": "G 纪要调度与主动记忆",
       "last_verified": "2026-12-18",
-      "verified_basis": "初次盘点"
+      "verified_basis": "初次盘点",
+      "fire_point": {
+        "wired": true,
+        "file": "events/handoff.py"
+      }
     },
     {
       "id": "strip_reminder_requires_delivery",
@@ -2820,7 +3127,11 @@
       "tier_note": "与模型能力无关，随宿主行为变化复验",
       "origin": "7.0 独立评审 A5",
       "last_verified": "2026-12-18",
-      "verified_basis": "初次盘点"
+      "verified_basis": "初次盘点",
+      "fire_point": {
+        "wired": false,
+        "why": "默认关；剥离条数已有自己的统计（_record_strip_stats），且该文件被 events/ 按路径单独加载、不能带导入"
+      }
     },
     {
       "last_verified": "2026-12-18",
@@ -2853,7 +3164,11 @@
         "note": "两个开关都没有行为读取方；配置里打开会在启动时提示一次（flywheel_common.notice_unwired）"
       },
       "default_on_tiers": [],
-      "origin": "PRD 工作流 J（J11）"
+      "origin": "PRD 工作流 J（J11）",
+      "fire_point": {
+        "wired": false,
+        "why": "开关没有读取方"
+      }
     },
     {
       "category": "检索管线",
@@ -2893,6 +3208,10 @@
         "status": "partial",
         "effect_of_flipping": "API 回包带 signals.sufficiency；MCP 的 user_recall / user_research / read_research 返回顶层多一个 signals（多分面时按分面列出），ep_find 在 coverage.by_source 对应通道里带出；钩子注入（recall.py）仍不读",
         "note": "MCP 侧已接（evidence_workspace.recall_signals）；钩子侧 recall.py 的消费点不在本线范围。开关保持关，按评测决定再开"
+      },
+      "fire_point": {
+        "wired": false,
+        "why": "在 API 检索引擎里（不归本任务改）；默认关"
       }
     },
     {
@@ -2929,6 +3248,10 @@
         "status": "partial",
         "effect_of_flipping": "API 每次召回多一次 SQL，回包带 signals.cross_layer（按记忆 id 的跨层一致性标注）；MCP 工具返回顶层 signals.cross_layer 原样带出；钩子注入仍不读",
         "note": "MCP 侧已接；逐条标注没有并进 memories 行（宿主投影只留固定字段，投影模块不在本线范围），模型按 id 对照顶层 signals.cross_layer。钩子侧 recall.py 不在本线范围"
+      },
+      "fire_point": {
+        "wired": false,
+        "why": "在 API 检索引擎里（不归本任务改）；默认关"
       }
     },
     {
@@ -3048,6 +3371,10 @@
         "status": "wired",
         "effect_of_flipping": "设 0：user_research 与 ep_find 的事实查全通道回到只走语义检索（盘点 20 题命中 97/129 → 76/129，宿主可见体积 p50 约 2.4 万 → 1.8 万字）",
         "note": "MCP user_research（非翻页）与 ep_find 走同一实现；评测运行器外层再包时靠 research._inventory_wrapped 跳过第二层。改动只在新适配器进程里生效，宿主需重连 MCP"
+      },
+      "fire_point": {
+        "wired": true,
+        "file": "host-adapter/lib/inventory_reconcile.py"
       }
     },
     {
@@ -3087,6 +3414,10 @@
         "status": "wired",
         "effect_of_flipping": "设 before_reply 回到每次工具调用回复前同步写过程记忆",
         "note": "只改写入时机，不改写入内容；要让单次写入本身变快另需 EVOLVING_PROFILE_PROCESS_JOURNAL=1"
+      },
+      "fire_point": {
+        "wired": false,
+        "why": "只改时机或速度，不改内容，对比评测看不到差别"
       }
     },
     {
@@ -3123,6 +3454,10 @@
         "status": "wired",
         "effect_of_flipping": "设 0 后每次工具调用后都跑一次完整自动提炼（现在在回复之后，不影响回复时延）",
         "note": "刚满足条件的 episode 最多延迟一个间隔才自动提炼"
+      },
+      "fire_point": {
+        "wired": true,
+        "file": "host-adapter/lib/process_memory.py"
       }
     },
     {
@@ -3162,6 +3497,10 @@
         "status": "wired",
         "effect_of_flipping": "打开后适配器进程用过一次就常驻约 1 GB（空闲 5 分钟释放，Python 不一定还给系统），每次过程检索省约 0.7 秒",
         "note": "默认关的理由：每个会话（含短命子智能体）各起一个适配器进程，开了会按进程数叠加 1 GB；索引文件频繁重写时缓存也频繁失效。调用方 agent_process_scenario_followup 只读不改索引"
+      },
+      "fire_point": {
+        "wired": false,
+        "why": "只改时机或速度，不改内容，对比评测看不到差别"
       }
     },
     {
@@ -3198,6 +3537,10 @@
         "status": "wired",
         "effect_of_flipping": "设 1 后检查点重新逐条列出子智能体操作",
         "note": "旧事件没有来源标记，升级前写入的子智能体事件仍会被当作主会话的，随 80 条上限自然滚出；Codex 等不带 agent_id 的宿主行为不变"
+      },
+      "fire_point": {
+        "wired": true,
+        "file": "host-adapter/lib/midtask.py"
       }
     },
     {
@@ -3228,7 +3571,11 @@
       ],
       "origin": "路由与准入第二轮 1",
       "last_verified": "2026-12-18",
-      "verified_basis": "近 30 天真实提问回执重放，强路由 151 到 17，人工抽样精度见报告"
+      "verified_basis": "近 30 天真实提问回执重放，强路由 151 到 17，人工抽样精度见报告",
+      "fire_point": {
+        "wired": true,
+        "file": "host-adapter/lib/coverage_intent.py"
+      }
     },
     {
       "id": "hook_relevance_annotate",
@@ -3262,7 +3609,21 @@
       ],
       "origin": "路由与准入第二轮 2",
       "last_verified": "2026-12-18",
-      "verified_basis": "近期钩子回执重放，见报告"
+      "verified_basis": "近期钩子回执重放，见报告",
+      "ablation": {
+        "on": {
+          "EVOLVING_PROFILE_HOOK_RELEVANCE": "demote"
+        },
+        "off": {
+          "EVOLVING_PROFILE_HOOK_RELEVANCE": "off"
+        },
+        "auto_retire": true,
+        "note": "关掉后这些候选照原文、原顺序给出，只多不少"
+      },
+      "fire_point": {
+        "wired": true,
+        "file": "host-adapter/lib/mechanism_observe.py"
+      }
     },
     {
       "id": "fold_same_text",
@@ -3298,6 +3659,20 @@
         "status": "wired",
         "effect_of_flipping": "关掉后同文副本各占一条",
         "note": "钩子注入与主动检索两侧都生效"
+      },
+      "ablation": {
+        "on": {
+          "EVOLVING_PROFILE_FOLD_SAME_TEXT": "1"
+        },
+        "off": {
+          "EVOLVING_PROFILE_FOLD_SAME_TEXT": "0"
+        },
+        "auto_retire": true,
+        "note": "关掉后同文副本各自列出，只多不少；只影响钩子注入，MCP 主动检索不受退役影响"
+      },
+      "fire_point": {
+        "wired": true,
+        "file": "host-adapter/lib/mechanism_observe.py"
       }
     },
     {
@@ -3338,6 +3713,10 @@
         "status": "wired",
         "effect_of_flipping": "关掉后子代理报告重新被当用户提问检索",
         "note": "只影响 UserPromptSubmit 钩子"
+      },
+      "fire_point": {
+        "wired": true,
+        "file": "host-adapter/recall.py"
       }
     },
     {
@@ -3415,6 +3794,10 @@
         "status": "wired",
         "effect_of_flipping": "设 0 后备用成员每次轮到都会被尝试，与此前行为相同",
         "note": "地址筛查在启动时只写日志并跳过该成员，随开关一并关闭需另行改配置"
+      },
+      "fire_point": {
+        "wired": false,
+        "why": "在 API 模型调用层，不经过注入；看 API 日志"
       }
     },
     {
@@ -3448,7 +3831,11 @@
       ],
       "origin": "7.0 发布前：知识库开箱即用（kb-fresh-install）",
       "last_verified": "2026-12-18",
-      "verified_basis": "新增时登记；test_kb_fresh_install.py 从零走通"
+      "verified_basis": "新增时登记；test_kb_fresh_install.py 从零走通",
+      "fire_point": {
+        "wired": false,
+        "why": "知识库文件归别的任务改，接线点见任务报告；知识库自带 audit 账本"
+      }
     },
     {
       "id": "api_usage_estimate_missing",
@@ -3484,7 +3871,11 @@
       ],
       "last_verified": "2026-12-18",
       "verified_basis": "主备模型 token 用量功能新增，api/tests/test_member_usage_ledger.py 覆盖开与关",
-      "origin": "2026-12-18 用户要求主、备用模型分别显示 token 用量；部分供应商应答不带用量，账上记空会让两边都少算"
+      "origin": "2026-12-18 用户要求主、备用模型分别显示 token 用量；部分供应商应答不带用量，账上记空会让两边都少算",
+      "fire_point": {
+        "wired": false,
+        "why": "在 API 用量记账里；已有 estimated_calls 计数"
+      }
     },
     {
       "id": "ep_switch_file",
@@ -3538,7 +3929,11 @@
       ],
       "last_verified": "2026-12-18",
       "verified_basis": "新增机制：host-adapter/test_ep_switch_file.py、events/tests/test_ep_switch_loader.py、v6/tests/test_daemon_run_cmd.py、status/test_ep7_projection.py 覆盖",
-      "origin": "2026-12-18 盘点发现多项已做好的钩子侧功能因开关只能由宿主配置设置而一直关着，宿主配置文件又不允许 EP 改，需要一层 EP 自己能管的开关"
+      "origin": "2026-12-18 盘点发现多项已做好的钩子侧功能因开关只能由宿主配置设置而一直关着，宿主配置文件又不允许 EP 改，需要一层 EP 自己能管的开关",
+      "fire_point": {
+        "wired": false,
+        "why": "配置加载层，每个进程都用，计次没有意义"
+      }
     },
     {
       "id": "sample_gates_watch",
@@ -3582,7 +3977,11 @@
       ],
       "last_verified": "2026-12-18",
       "verified_basis": "新增时登记：status/test_sample_gates.py 与 scripts/test_ep_sample_gates_watch.py 覆盖到线/未到线/无数据/无增长/ETA、只通知一次与卡住提醒频率",
-      "origin": "2026-12-18 用户：样本不够或要等时间的功能，不应该靠用户记着回来问，系统要自己盯进度、到线通知"
+      "origin": "2026-12-18 用户：样本不够或要等时间的功能，不应该靠用户记着回来问，系统要自己盯进度、到线通知",
+      "fire_point": {
+        "wired": false,
+        "why": "后台定时任务，运行记录在守护进程任务状态里"
+      }
     },
     {
       "id": "pref_promotion_independent_evidence",
@@ -3618,7 +4017,11 @@
       "tier_note": "默认关；可下线条件：模型在提炼时自带可靠的来源/会话/项目字段且回放里‘同链重复被升级’为 0 连续一个评测周期后，可降为只记录不拦截",
       "origin": "WP-806（7.0 后 R2 调研：偏好提炼与作用域）",
       "last_verified": "2026-12-18",
-      "verified_basis": "WP-806 新增，仅单元测试，未经线上评测"
+      "verified_basis": "WP-806 新增，仅单元测试，未经线上评测",
+      "fire_point": {
+        "wired": true,
+        "file": "guidance/preference_promotion.py"
+      }
     },
     {
       "id": "pref_promotion_same_slot_check",
@@ -3654,7 +4057,11 @@
       "tier_note": "默认关；可下线条件：提炼阶段已为每条证据输出槽位对象与方向，且模型自检的极性翻转漏判在评测中为 0",
       "origin": "WP-806（7.0 后 R2 调研：偏好提炼与作用域）",
       "last_verified": "2026-12-18",
-      "verified_basis": "WP-806 新增，仅单元测试，未经线上评测"
+      "verified_basis": "WP-806 新增，仅单元测试，未经线上评测",
+      "fire_point": {
+        "wired": true,
+        "file": "guidance/preference_promotion.py"
+      }
     },
     {
       "id": "pref_one_off_marker_scan",
@@ -3690,7 +4097,11 @@
       "tier_note": "默认关；可下线条件：新样本评测里模型自己对临时/长期的判定与词表扫描的一致率持续 ≥95% 且无漏判时下线",
       "origin": "WP-806（7.0 后 R2 调研：偏好提炼与作用域）",
       "last_verified": "2026-12-18",
-      "verified_basis": "WP-806 新增，仅单元测试，未经线上评测"
+      "verified_basis": "WP-806 新增，仅单元测试，未经线上评测",
+      "fire_point": {
+        "wired": true,
+        "file": "guidance/publish_observation_guidance.py"
+      }
     },
     {
       "last_verified": "2026-12-18",
@@ -3722,7 +4133,21 @@
       },
       "default_on_tiers": [],
       "tier_note": "默认关；先用评测在开/关下对比再决定哪档默认开。模型上下文变长、不再因预算挤掉前列条目时可下线",
-      "origin": "WP-805；调研 R6 第 2 节第 8 条、第 3 节第 3 条"
+      "origin": "WP-805；调研 R6 第 2 节第 8 条、第 3 节第 3 条",
+      "ablation": {
+        "on": {
+          "EVOLVING_PROFILE_PACK_NEAR_DUP_FOLD_ENABLED": "1"
+        },
+        "off": {
+          "EVOLVING_PROFILE_PACK_NEAR_DUP_FOLD_ENABLED": "0"
+        },
+        "auto_retire": false,
+        "note": "资源限制类：重放看不到它省下的篇幅，只给建议"
+      },
+      "fire_point": {
+        "wired": true,
+        "file": "host-adapter/lib/mechanism_observe.py"
+      }
     },
     {
       "last_verified": "2026-12-18",
@@ -3754,7 +4179,21 @@
       },
       "default_on_tiers": [],
       "tier_note": "默认关；先用评测在开/关下对比再决定哪档默认开。模型上下文变长、不再因预算挤掉前列条目时可下线",
-      "origin": "WP-805；调研 R6 第 2 节第 8 条、第 3 节第 3 条"
+      "origin": "WP-805；调研 R6 第 2 节第 8 条、第 3 节第 3 条",
+      "ablation": {
+        "on": {
+          "EVOLVING_PROFILE_PACK_ITEM_QUOTA_ENABLED": "1"
+        },
+        "off": {
+          "EVOLVING_PROFILE_PACK_ITEM_QUOTA_ENABLED": "0"
+        },
+        "auto_retire": false,
+        "note": "资源限制类：只给建议"
+      },
+      "fire_point": {
+        "wired": true,
+        "file": "host-adapter/lib/mechanism_observe.py"
+      }
     },
     {
       "id": "memory_packet_hedged_format",
@@ -3800,7 +4239,11 @@
       "sunset": "若模型换代后在“误用与漏用”对照里，旧排版（标签式）与本排版的误用率差异落在噪声内（配对 McNemar 不显著），说明模型已能自己读懂标签，本排版可下线；反之若句内表态在新模型上仍显著降低误用，则保留并考虑默认打开",
       "origin": "2026-12-18 R5 调研（低置信记忆注入与测评）与 C1/C3/D1 现状：493/504 候选标低置信、65% 正确答案只在低档",
       "last_verified": "2026-12-18",
-      "verified_basis": "新增机制：host-adapter/test_memory_packet_hedged.py 覆盖开关关时逐字节一致、开时无分数与档位标签、日期与回读编号保留、低档句内表态、中英各一例、按宿主开关"
+      "verified_basis": "新增机制：host-adapter/test_memory_packet_hedged.py 覆盖开关关时逐字节一致、开时无分数与档位标签、日期与回读编号保留、低档句内表态、中英各一例、按宿主开关",
+      "fire_point": {
+        "wired": true,
+        "file": "host-adapter/lib/mechanism_observe.py"
+      }
     },
     {
       "category": "效用闭环",
@@ -3844,7 +4287,11 @@
         "note": "顺序互换沿用 judge.swap_positions；裁判调用次数与旧裁判相同（旧裁判本来就互换两次），每次输入多约 1400 词元"
       },
       "tier_note": "测量机制，与宿主模型档无关；裁判模型的位置偏差在重判中稳定小于 0.05 分、且 A/B 两次判定一致率 ≥95% 时，可把 swap_positions 关掉省一半裁判调用",
-      "verified_basis": "新增：host-adapter/test_utility_scale_split.py 覆盖开关关闭逐字节一致、偏位置假裁判被抵消、差值换算旧标签"
+      "verified_basis": "新增：host-adapter/test_utility_scale_split.py 覆盖开关关闭逐字节一致、偏位置假裁判被抵消、差值换算旧标签",
+      "fire_point": {
+        "wired": false,
+        "why": "评测工具，结果在效用账本"
+      }
     },
     {
       "category": "效用闭环",
@@ -3888,7 +4335,11 @@
         "note": "已重放判断同时看两个表；旧样本（stratum=high_leverage/control）留在 pair_results，按旧口径计数"
       },
       "tier_note": "测量机制，与宿主模型档无关；不随模型变强下线。整体队列攒够、类别级归因上线后可再议 debug_share",
-      "verified_basis": "新增：host-adapter/test_utility_scale_split.py 覆盖整体队列不看事后信号、排错队列不进 pair_results 与整体统计"
+      "verified_basis": "新增：host-adapter/test_utility_scale_split.py 覆盖整体队列不看事后信号、排错队列不进 pair_results 与整体统计",
+      "fire_point": {
+        "wired": false,
+        "why": "评测工具，结果在效用账本"
+      }
     },
     {
       "id": "eval_equivalent_source_pool",
@@ -3928,6 +4379,10 @@
         "status": "wired",
         "effect_of_flipping": "设 off：不读旁挂文件，判分回到只认题库原出处；旁挂文件放进题库目录（auto）后 memory-eval.py run 与 eval-gate.py run 都按它判分",
         "note": "旁挂文件由用户决定是否启用（放进 <状态根>/eval/memory-golden/）；评测结果 meta.equivalents 记文件名与哈希，config_hash 随之变化"
+      },
+      "fire_point": {
+        "wired": false,
+        "why": "评测工具，不在线上路径"
       }
     },
     {
@@ -3985,15 +4440,19 @@
       "locations": [
         {
           "file": "host-adapter/lib/mechanism_fires.py",
-          "symbol": "def record"
+          "symbol": "def fire"
         },
         {
-          "file": "host-adapter/recall.py",
-          "symbol": "memory_policy_classifier"
+          "file": "host-adapter/lib/mechanism_observe.py",
+          "symbol": "def turn_start"
         },
         {
-          "file": "host-adapter/retain.py",
-          "symbol": "completion_gate"
+          "file": "events/mechanism_fire_bridge.py",
+          "symbol": "def fire"
+        },
+        {
+          "file": "guidance/mechanism_fire_bridge.py",
+          "symbol": "def fire"
         }
       ],
       "does": "登记在册的机制在某一轮实际起作用（被注入、被命中、拦了什么）时，往 audit/mechanism-fires/YYYY-MM-DD.jsonl 追加一行：时间、标识、宿主、是否改变了输出（拿不到记未知）。只记录不改行为；mechanism-registry.py fires 汇总近 N 天各项触发次数",
@@ -4014,13 +4473,74 @@
       ],
       "tier_note": "测量机制，与宿主模型档无关",
       "origin": "WP-812（7.0 后 R7 第 6 条：先建触发命中日志）",
-      "last_verified": "2026-12-19",
-      "verified_basis": "单元测试：开关关时不写文件、写入失败不抛错、按日滚动、汇总与 never_fired",
+      "last_verified": "2026-12-21",
+      "verified_basis": "2026-12-21 接线扩展到绝大多数 crutch；聚合写盘与开销有实测",
       "sunset": "退场条件：J10 的分歧区配对重放改为直接读回执轨迹（turn-traces）就能判断机制是否起作用时，本日志可停",
       "wiring": {
-        "status": "partial",
-        "effect_of_flipping": "设 0：三处接入点不再写日志",
-        "note": "已接入 memory_policy_classifier、hook_relevance_annotate、completion_gate；其余机制待接（见 WP-812 报告）"
+        "status": "wired",
+        "effect_of_flipping": "设 0：所有接入点都不写日志，机制汇总停在关闭之前",
+        "note": "每个机制有没有触发记录点看各自的 fire_point；钩子每次运行合成一行，常驻进程每分钟最多一行"
+      },
+      "fire_point": {
+        "wired": false,
+        "why": "就是触发日志本身"
+      }
+    },
+    {
+      "id": "mechanism_review",
+      "name": "机制退役：关掉对比、裁决与撤销",
+      "category": "效用闭环",
+      "locations": [
+        {
+          "file": "host-adapter/mechanism-review.py",
+          "symbol": "def main"
+        },
+        {
+          "file": "host-adapter/lib/mechanism_ablation.py",
+          "symbol": "def tick"
+        },
+        {
+          "file": "host-adapter/lib/mechanism_retire.py",
+          "symbol": "def apply"
+        },
+        {
+          "file": "v6/daemon.py",
+          "symbol": "mechanism-review"
+        }
+      ],
+      "does": "每晚挑真实轮次，同一轮在“某个机制开/关”两种注入下各答一次、异家族裁判盲评；证据表明关掉不更差时，只对强档自动关掉该机制，记变更、可一条命令撤销，变差自动撤回",
+      "compensates": "无：测量与收尾机制。补的是“为弥补模型不足而加的规则只会增加、没人知道哪些该撤”",
+      "kind": "product_feature",
+      "class": "crutch",
+      "class_basis": "default",
+      "judgement": "固定流程",
+      "switch": {
+        "type": "env",
+        "key": "EP_MECHANISM_ABLATION",
+        "off": "0：停止夜间测量（默认开）",
+        "related": [
+          "EP_MECHANISM_AUTO_RETIRE",
+          "EP_MECHANISM_RETIRE"
+        ],
+        "note": "EP_MECHANISM_AUTO_RETIRE=0 只给建议；EP_MECHANISM_RETIRE=0 已退役的立即全部不生效（总回退）"
+      },
+      "default_on_tiers": [
+        "strong",
+        "medium",
+        "weak"
+      ],
+      "tier_note": "测量与宿主档位无关；退役只作用于 strong 档",
+      "origin": "2026-12-21 机制登记表 104 个 crutch 缺退役流程",
+      "last_verified": "2026-12-21",
+      "verified_basis": "test_mechanism_retire.py、test_mechanism_ablation.py；真实轮次两臂渲染干跑",
+      "wiring": {
+        "status": "wired",
+        "effect_of_flipping": "设 0 后守护进程的 mechanism-review 任务每次直接返回 idle",
+        "note": "预算在 config/utility.json 的 mechanism_ablation 段；与 K1 共用同一条任务线，不会同时跑"
+      },
+      "fire_point": {
+        "wired": false,
+        "why": "后台定时任务，运行记录在 eval/utility/mechanisms/runs.jsonl"
       }
     },
     {
@@ -4068,7 +4588,11 @@
         "note": "重建队列（rebuild-queue.jsonl）目前只排队与降权，没有自动重建执行器；待复核条目进入 dependency_review，与 I4 上游变更的待复核同一通道"
       },
       "class": "crutch",
-      "class_basis": "default"
+      "class_basis": "default",
+      "fire_point": {
+        "wired": false,
+        "why": "知识库文件归别的任务；自带血缘账本"
+      }
     },
     {
       "last_verified": "2026-12-19",
@@ -4187,7 +4711,11 @@
         "note": "已接入 5 个事件源（知识库自动复盘、偏好新提炼与升级、夜间对照、知识库取代账本、偏好自动去重）；“延迟回看”读自动复盘批次＋机制触发日志＋知识库检索命中；Postgres 记忆的取代/冷存档与效用降级真正生效处尚未接，留了入队函数 enqueue_retired_in_use；裁判体检人机分歧、注入记忆抽样等仍未接"
       },
       "class": "crutch",
-      "class_basis": "default"
+      "class_basis": "default",
+      "fire_point": {
+        "wired": false,
+        "why": "自带队列与计数"
+      }
     },
     {
       "id": "eval_sealed_set",
@@ -4231,7 +4759,11 @@
         "note": "题目与账本在 <状态根>/eval/memory-golden/；首跑由调度者执行并计入账本"
       },
       "class": "crutch",
-      "class_basis": "default"
+      "class_basis": "default",
+      "fire_point": {
+        "wired": false,
+        "why": "评测工具，不在线上路径"
+      }
     },
     {
       "id": "error_fix_pairs",
@@ -4276,7 +4808,11 @@
       },
       "note": "Trae 钩子不留工具输出，无法回放；Codex 代码模式内层退出码常不打印，只收录能看出失败的调用",
       "class": "crutch",
-      "class_basis": "default"
+      "class_basis": "default",
+      "fire_point": {
+        "wired": true,
+        "file": "host-adapter/post_tool_use.py"
+      }
     },
     {
       "id": "head_rerank_fp16",
@@ -4308,7 +4844,11 @@
         "note": "只在头部重排开启（EVOLVING_PROFILE_API_RECALL_HEAD_RERANK）时生效"
       },
       "class": "crutch",
-      "class_basis": "default"
+      "class_basis": "default",
+      "fire_point": {
+        "wired": false,
+        "why": "只改数值精度，在 API 检索引擎里（不归本任务改）"
+      }
     },
     {
       "id": "head_rerank_mode",
@@ -4340,7 +4880,11 @@
         "note": "超过 1.5 秒时放弃重排、保留原顺序"
       },
       "class": "crutch",
-      "class_basis": "default"
+      "class_basis": "default",
+      "fire_point": {
+        "wired": false,
+        "why": "在 API 检索引擎里（不归本任务改）；效果由检索金标评测判断"
+      }
     },
     {
       "id": "injection_slim",
@@ -4384,6 +4928,20 @@
         "status": "wired",
         "effect_of_flipping": "关掉后注入里重新出现 evolving_profile_navigation_counts 块和长路由说明",
         "note": "三处共用 lib/injection_layout.slim_enabled 一个判断；只在注入编排为 annotate 时影响排布，路由与任务状态精简对所有编排生效"
+      },
+      "ablation": {
+        "on": {
+          "EVOLVING_PROFILE_INJECTION_SLIM": "1"
+        },
+        "off": {
+          "EVOLVING_PROFILE_INJECTION_SLIM": "0"
+        },
+        "auto_retire": false,
+        "note": "资源限制类；重放只覆盖任务状态那一部分，导航计数与路由说明不在重放里，只给建议"
+      },
+      "fire_point": {
+        "wired": true,
+        "file": "host-adapter/lib/mechanism_observe.py"
       }
     },
     {
@@ -4430,5 +4988,7 @@
         "note": "看门狗只在作为钩子脚本运行时启动，测试和回放直接调用 main 时不启动"
       }
     }
-  ]
+  ],
+  "fire_point_note": "fire_point：这个 crutch 有没有触发记录点（mechanism_fires）。wired=true 时 file 是记录点所在文件；false 时 why 写明原因，汇总里显示“没有触发记录点”而不是“从未触发”。",
+  "ablation_note": "ablation：可以“开/关各渲染一次”做对比的机制，on/off 是两组环境变量；auto_retire=true 才允许在证据达标后对强档自动关掉，false 只给建议；requires 是开关所在代码，不存在时不测（否则两臂一样会被误记成没区别）。"
 }

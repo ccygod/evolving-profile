@@ -21,6 +21,12 @@ import json
 import os
 from datetime import datetime, timedelta
 
+try:  # 机制触发计数（只记账）；桥没装到位时照常工作
+    from mechanism_fire_bridge import fire as _fire
+except ImportError:
+    def _fire(*_args, **_kwargs):
+        return None
+
 TIERS = ("silent", "preload", "brief", "interrupt")
 BRIEF_CAP = 3
 DEFAULT_LOG = "~/.evolving-profile/proactive/decisions.jsonl"  # 仅作文档；实际默认路径跟随 EVOLVING_PROFILE_STATE_ROOT
@@ -73,7 +79,7 @@ def classify(c: dict, now: datetime) -> tuple[str, str]:
 
 
 def _tier_rows(candidates: list[dict], now: datetime, recent: list[dict], m: str) -> list[dict]:
-    """逐条定档 + 冷却 + 简报条数上限，返回决策行（未落盘）。纯函数。"""
+    """逐条定档 + 冷却 + 简报条数上限，返回决策行（未落盘）。除机制触发计数外无副作用。"""
     cd = cooldown()
     decisions = []
     for c in candidates:
@@ -100,6 +106,8 @@ def _tier_rows(candidates: list[dict], now: datetime, recent: list[dict], m: str
                      "delivered": bool(d["spoken"] and m == "live"), "reason": d["reason"],
                      "downgraded_from": d["downgraded_from"], "kind": c.get("kind"), "dedupe_key": c.get("dedupe_key"),
                      "confidence": c.get("confidence"), "source_ids": c.get("source_ids") or [], "_text": c.get("text")})
+    if rows:  # shadow 只记账不送达，所以“改变输出”恒为否
+        _fire("proactive_four_tier", any(r["delivered"] for r in rows))
     return rows
 
 

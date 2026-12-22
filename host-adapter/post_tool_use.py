@@ -120,6 +120,9 @@ def main():
             pairs = error_fix.lookup(error_fix._error_text(hook_input), str(hook_input.get('tool_name') or ''),
                                      error_fix._command(hook_input))
             pairs = error_fix.unseen(str(hook_input.get('session_id') or 'unknown'), pairs)
+            from lib.mechanism_fires import fire, set_context
+            set_context(host=resolve_host_id('post_tool_use', hook_input), model=hook_input.get('model'))
+            fire('error_fix_pairs', bool(pairs))
             if pairs:
                 fixes = bound_additional_context(
                     "<evolving_profile_past_fixes>\n以前遇到相似报错时，后来这样修好了：\n"

@@ -30,6 +30,11 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import episode_schema as es  # noqa: E402
+try:  # 机制触发计数（只记账）；桥没装到位时照常工作
+    from mechanism_fire_bridge import fire as _fire
+except ImportError:
+    def _fire(*_args, **_kwargs):
+        return None
 
 DEFAULT_MAX_CHARS = 1200
 SUMMARY_ROOT = os.path.expanduser(os.environ.get("EP_SUMMARY_ROOT") or "~/.evolving-profile/summaries")
@@ -117,6 +122,7 @@ def _fit(card, cap):
         else:
             break  # 只剩禁令与各栏第 1 条：不再砍，宁可略超
     card["chars"] = _size(card)
+    _fire("handoff_card_cap", card["truncated"])
     return card
 
 
@@ -429,7 +435,9 @@ def handoff_card(session_id: str, root: str | None = None, max_chars: int | None
         except Exception as e:  # noqa: BLE001
             return dict(miss, reason="fetch_failed:" + type(e).__name__)
         if not got or not got.get("events"):
+            _fire("handoff_raw_fallback", False)
             return dict(miss, reason=why or "no_events")
+        _fire("handoff_raw_fallback", True)
         return build_raw_card(got["events"], got.get("key") or session_id, max_chars)
     with open(p, encoding="utf-8") as fh:
         text = fh.read()
