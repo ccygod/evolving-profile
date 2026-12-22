@@ -7,6 +7,7 @@ import os
 import shutil
 import subprocess
 import tempfile
+import time
 import uuid
 from pathlib import Path
 
@@ -58,6 +59,12 @@ def _cache_limit(cache: Path, total: int) -> int:
 
 def _evict(cache: Path, keep: Path | None):
     entries = []
+    for part in cache.glob('.decode-*.part'):   # left by a decode whose process was killed
+        try:
+            if time.time() - part.stat().st_mtime > 2 * DECODE_TIMEOUT_SECONDS:
+                part.unlink()
+        except OSError:
+            pass
     for item in cache.glob('*.jsonl'):
         try:
             stat = item.stat()
@@ -112,6 +119,9 @@ def materialized_source(path) -> Path:
         if done.returncode != 0:
             raise OSError('zstd_decode_failed')
         os.chmod(tmp, 0o600)
+        # zstd gives its output the source's (months old) mtime; eviction goes by mtime, so without
+        # this the file decoded last was the first one thrown away.
+        os.utime(tmp)
         os.replace(tmp, target)
     except BaseException:
         try:
@@ -121,6 +131,28 @@ def materialized_source(path) -> Path:
         raise
     _evict(cache, target)
     return target
+
+
+def read_first_line(path, limit: int) -> bytes:
+    """At most `limit` bytes of a rollout's first line. A compressed rollout is decoded only that far:
+    the background scan reads every header, and unpacking whole files for it wrote gigabytes per pass."""
+    path = Path(path)
+    if not is_compressed(path):
+        with path.open('rb') as stream:
+            return stream.readline(limit)
+    decoder = zstd_decoder()
+    if decoder is None:
+        raise OSError('zstd_decoder_unavailable')
+    path.stat()
+    with subprocess.Popen([decoder, '-d', '-q', '-c', '--', str(path)], stdout=subprocess.PIPE,
+                          stderr=subprocess.DEVNULL) as process:
+        raw = process.stdout.readline(limit)
+        if len(raw) < limit and not raw.endswith(b'\n'):   # the stream ended: a short file or a failed decode
+            if process.wait() != 0:
+                raise OSError('zstd_decode_failed')
+        else:
+            process.kill()
+    return raw
 
 
 def _plain_continues(plain, packed, chunk=1024*1024):

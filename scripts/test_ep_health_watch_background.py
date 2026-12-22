@@ -299,3 +299,48 @@ def test_api_log_that_stopped_is_reported_only_while_the_probe_runs(tmp_path):
     assert ids(hw.check_api_log(log, probe, NOW)) == []
     os.utime(log, (NOW - 7200, NOW - 7200)), os.utime(probe, (NOW - 7200, NOW - 7200))
     assert ids(hw.check_api_log(log, probe, NOW)) == []
+
+
+# ------------------------------------------------------------------ services and notifications
+class _Answer:
+    def __enter__(self): return self
+    def __exit__(self, *_): return False
+    def read(self, _n): return b"{"
+
+
+def test_silent_service_alerts_from_the_second_run():
+    def opener(url):
+        if "worker" in url:
+            raise ConnectionRefusedError()
+        return _Answer()
+    urls = {"api": "http://x/api", "worker": "http://x/worker"}
+    first = hw.check_services({}, urls, opener)
+    assert ids(first) == [] and first["details"]["down"] == {"worker": 1}
+    second = hw.check_services(earlier("services", first["details"]), urls, opener)
+    assert ids(second) == ["services:down:worker"] and second["status"] == "critical"
+    assert ids(hw.check_services(earlier("services", first["details"], minutes=1), urls, opener)) == []
+    assert hw.check_services(earlier("services", second["details"]), urls, lambda _u: _Answer())["details"]["down"] == {}
+
+
+def test_notification_timeout_is_reported_not_raised(monkeypatch):
+    def slow(*_a, **_k):
+        raise hw.subprocess.TimeoutExpired("osascript", 15)
+    monkeypatch.setattr(hw.subprocess, "run", slow)
+    assert hw.notify("t", "m") is False
+
+
+def test_run_with_a_failed_notification_is_saved_and_notifies_again(tmp_path, monkeypatch):
+    for name in [n for n in dir(hw) if n.startswith("check_")]:
+        monkeypatch.setattr(hw, name, lambda *_a, **_k: hw.result())
+    monkeypatch.setattr(hw, "check_backup", lambda: hw.result("critical", [hw.alert("backup:stale", "critical", "x")]))
+    monkeypatch.setattr(hw, "db_env", lambda: {})
+    monkeypatch.setattr(hw, "OUT", tmp_path / "out.json")
+    monkeypatch.setattr(hw, "LOG", tmp_path / "log.txt")
+    monkeypatch.setattr(sys, "argv", ["ep-health-watch.py"])
+    sent = []
+    monkeypatch.setattr(hw, "notify", lambda *a: bool(sent.append(a)) or len(sent) > 1)
+    states = []
+    for _ in range(3):
+        assert hw.main() == 0
+        states.append(json.loads((tmp_path / "out.json").read_text())["notification"]["notified_this_run"])
+    assert states == [False, True, False] and len(sent) == 2

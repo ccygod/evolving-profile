@@ -54,3 +54,36 @@ def test_catchup_proceeds_when_the_last_complete_set_is_old(tmp_path):
 
 def test_unknown_mode_is_still_rejected(tmp_path):
     assert _run(_state(tmp_path, None), "nonsense").returncode == 2
+
+
+def _lock(state, pid=None, age_minutes=0):
+    lock = state / "codex/state/backup-daily.lock"
+    lock.mkdir(parents=True)
+    if pid is not None:
+        (lock / "pid").write_text(f"{pid}\n")
+    old = time.time() - age_minutes * 60
+    os.utime(lock, (old, old))
+    return lock
+
+
+@pytest.mark.parametrize("pid,age", [(999999, 0), (os.getpid(), 0), (None, 24 * 60)])
+def test_lock_left_by_a_dead_run_is_taken_over_and_released(tmp_path, pid, age):
+    # os.getpid(): the number was given to another program after a restart
+    state = _state(tmp_path, marker_age_minutes=24 * 60)
+    lock = _lock(state, pid, age)
+    done = _run(state, "catchup")
+    assert "already-running" not in done.stdout and "taking over" in done.stderr
+    assert (state / "logs/backup-run-receipts.jsonl").exists() and not lock.exists()
+
+
+def test_running_backup_keeps_its_lock(tmp_path):
+    state = _state(tmp_path, marker_age_minutes=24 * 60)
+    holder = subprocess.Popen(["zsh", "-c", "sleep 20; true", "evolving-profile-backup"])
+    try:
+        lock = _lock(state, holder.pid)
+        assert "already-running" in _run(state, "catchup").stdout and lock.exists()
+        (lock / "pid").unlink()   # a run of the previous script version, which wrote no pid
+        assert "already-running" in _run(state, "catchup").stdout and lock.exists()
+    finally:
+        holder.kill()
+        holder.wait()

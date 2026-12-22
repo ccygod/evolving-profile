@@ -58,7 +58,18 @@ target="$BACKUP_ROOT/${MODE}"
 lock_dir="$STATE_ROOT/codex/state/backup-$MODE.lock"
 mkdir -p "$target" "${lock_dir:h}"
 chmod 700 "$BACKUP_ROOT" "$target"
-if ! mkdir "$lock_dir" 2>/dev/null; then print -r -- '{"status":"already-running"}'; exit 0; fi
+if ! mkdir "$lock_dir" 2>/dev/null; then
+  # After a power cut or kill -9 the lock stays behind; without this every later run would stop here for good.
+  lock_owner=$(cat "$lock_dir/pid" 2>/dev/null || true)
+  if [[ -n "$lock_owner" ]] && ! ps -p "$lock_owner" -o command= 2>/dev/null | grep -q 'evolving-profile-backup'; then
+    print -u2 "taking over the lock of backup process $lock_owner, which is gone"
+  elif [[ -z "$lock_owner" ]] && find "$lock_dir" -maxdepth 0 -mmin +360 -print | grep -q .; then
+    print -u2 "taking over a backup lock without an owner"
+  else
+    print -r -- '{"status":"already-running"}'; exit 0
+  fi
+fi
+print -r -- $$ > "$lock_dir/pid"
 key_file=""
 cleanup() {
   [[ -z "$key_file" ]] || rm -f "$key_file"
@@ -66,7 +77,7 @@ cleanup() {
     [[ -z "$scratch" ]] || rm -f "$scratch"
   done
   [[ -z "${core_stage:-}" ]] || rm -rf "$core_stage"
-  rmdir "$lock_dir" 2>/dev/null || true
+  rm -f "$lock_dir/pid"; rmdir "$lock_dir" 2>/dev/null || true
 }
 backup_receipt() {
   local code=$?

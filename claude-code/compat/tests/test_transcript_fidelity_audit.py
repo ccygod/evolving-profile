@@ -85,6 +85,10 @@ class FidelityAuditTest(unittest.TestCase):
         self.write([entry('user', summary), entry('assistant', [{'type': 'text', 'text': '好'}])])
         self.assertEqual(len(list(audit.candidates(self.projects / f'{SID}.jsonl'))), 1)
 
+    def test_tool_loaded_line_beside_other_text_is_host_text(self):
+        self.assertEqual(audit.residue_lines('Tool loaded.\n请把这段改短'), ['请把这段改短'])
+        self.assertEqual(audit.residue_lines('他说 Tool loaded. 是什么意思'), ['他说 Tool loaded. 是什么意思'])
+
     def test_stored_compact_summary_row_does_not_block_rewrite(self):
         self.write([entry('user', '帮我整理'), entry('assistant', [{'type': 'text', 'text': '好'}])])
         self.run_audit()

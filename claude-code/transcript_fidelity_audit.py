@@ -35,7 +35,7 @@ HOST_TEXT = re.compile('|'.join([
     r'The user sent a new message while you were working:?', r'This is how Claude Code surfaces[^\n]*',
     r'Base directory for this skill:[^\n]*', r'<artifact-content-authored-by-others/>',
     # 宿主 isMeta 提示在 API 重放里丢了标记：额度告警与其解除通知
-    r'\[Usage limit reached;[^\]]*\]', r'\[Earlier usage-limit notes no longer apply[^\]]*\]', r'^\s*Tool loaded\.\s*$',
+    r'\[Usage limit reached;[^\]]*\]', r'\[Earlier usage-limit notes no longer apply[^\]]*\]', r'(?m:^[ \t]*Tool loaded\.[ \t]*$)',
     # whole lines only: an unclosed reminder, another session's notice, a slash-command record
     r'(?m:^[ \t]*</?system-reminder[^>]*>[ \t]*$)', r'(?m:^Another Claude session sent a message[^\n]*$)',
     r'(?m:^This came from another Claude session[^\n]*$)', r'(?m:^That "other Claude session"[^\n]*$)',

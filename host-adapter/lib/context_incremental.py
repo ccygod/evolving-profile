@@ -41,9 +41,8 @@ def _read_session_header(path, *, max_bytes=MAX_HEADER_BYTES):
     never persisted in the index or diagnostic receipt.
     """
     try:
-        from .session_paths import open_source_file
-        with open_source_file(path) as stream:
-            raw = stream.readline(max_bytes + 1)
+        from .session_paths import read_first_line
+        raw = read_first_line(path, max_bytes + 1)
     except OSError:
         return {'status':'unreadable_headers'}
     if len(raw) > max_bytes:
@@ -1081,6 +1080,10 @@ class ContextIncremental:
                 except (OSError, ValueError, TypeError):
                     errors['unreadable_headers'] += 1
                     continue
+                old = db.execute('SELECT * FROM jobs WHERE session_id=?', (sid,)).fetchone()
+                if old and old['revision'] == revision and indexed.get(sid) == revision:
+                    valid_headers += 1   # same inode, size and mtime as when its header was accepted
+                    continue
                 read = _read_session_header(paths[0])
                 if read['status'] != 'ok':
                     errors[read['status']] += 1
@@ -1093,7 +1096,6 @@ class ContextIncremental:
                     errors['identity_mismatch_headers'] += 1
                     continue
                 valid_headers += 1
-                old = db.execute('SELECT * FROM jobs WHERE session_id=?', (sid,)).fetchone()
                 if self.new_after is not None and not old and sid not in self.session_ids:
                     try:created = datetime.fromisoformat(str(meta.get('timestamp') or header.get('timestamp')).replace('Z','+00:00')).timestamp()
                     except (ValueError,TypeError):continue

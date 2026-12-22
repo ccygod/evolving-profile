@@ -19,6 +19,7 @@ Checks (each yields ok/warn/critical plus details):
                    (growth is shown in the console only, it never triggers a notification)
   v6_jobs          state/v6-scheduler.sqlite3: jobs failing or partial 3+ times in a row, jobs that stopped running
   memory_pressure  macOS memory pressure critical, or swap nearly full, for 3 runs in a row
+  services         API, controller, worker and scheduler answer /health, 2 runs in a row
   rerank           share of head-rerank attempts skipped in the last hour (from the API log), 2 runs in a row
   host_capture     host transcripts newer than the event ledger for 2+ h, and findings of v6/host_capture_check.py
   event_loop       "EVENT LOOP BLOCKED" lines of the API and the worker in the last hour
@@ -931,6 +932,33 @@ def check_event_loop(logs=None, now=None):
     return result(worst(alerts), alerts, blocked_1h=counts)
 
 
+SERVICES = {"api": "http://127.0.0.1:12088/health", "controller": "http://127.0.0.1:12079/health",
+            "worker": "http://127.0.0.1:12089/health", "scheduler": "http://127.0.0.1:12096/health"}
+SERVICE_RUNS = 2                   # one missed answer is a restart or a busy moment
+
+
+def check_services(previous, services=None, opener=None):
+    """Each long-running EP service answers. Without the worker nothing fails, memories just stop arriving."""
+    import urllib.request
+    open_url = opener or (lambda url: urllib.request.urlopen(url, timeout=8))
+    before = ((previous.get("checks") or {}).get("services") or {}).get("details", {}).get("down") or {}
+    at = parse_ts(previous.get("generated_at"))
+    repeat = bool(at) and (now_utc() - at).total_seconds() < MIN_RUN_SPACING_S
+    down, alerts = {}, []
+    for name, url in (services or SERVICES).items():
+        try:
+            with open_url(url) as resp:
+                resp.read(1)
+            continue
+        except Exception as exc:
+            runs = before.get(name, 0)
+            down[name] = runs if runs and repeat else runs + 1
+            if down[name] >= SERVICE_RUNS:
+                alerts.append(alert(f"services:down:{name}", "critical", f"EP {name} has not answered for {down[name]} checks "
+                                    f"in a row ({type(exc).__name__})"))
+    return result(worst(alerts), alerts, down=down)
+
+
 def check_api_log(log=None, probe=None, now=None):
     """The rerank and event-loop checks read the API log, so a log that stopped makes them pass blindly
     (12-21: a model load left the process writing to /dev/null). The injection probe recalls every few
@@ -1001,10 +1029,15 @@ def run_check(name, fn, *args):
         return result("warn", [alert(f"{name}:check_error", "warn", f"health check '{name}' itself failed: {msg}")], error=msg)
 
 
-def notify(title, message):
+def notify(title, message) -> bool:
+    """False when macOS did not take the notification; a busy machine must not cost the whole health run."""
     esc = lambda s: s.replace("\\", " ").replace('"', "'")[:230]
-    subprocess.run(["osascript", "-e", f'display notification "{esc(message)}" with title "{esc(title)}"'],
-                   capture_output=True, timeout=15)
+    try:
+        done = subprocess.run(["osascript", "-e", f'display notification "{esc(message)}" with title "{esc(title)}"'],
+                              capture_output=True, timeout=15)
+        return done.returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
 
 
 def check_backup():
@@ -1152,6 +1185,7 @@ def main() -> int:
     checks["rerank"] = run_check("rerank", check_rerank, previous)
     checks["host_capture"] = run_check("host_capture", check_host_capture, env, previous)
     checks["event_loop"] = run_check("event_loop", check_event_loop)
+    checks["services"] = run_check("services", check_services, previous)
     checks["api_log"] = run_check("api_log", check_api_log)
 
     alerts = [a for c in checks.values() for a in c["alerts"]]
@@ -1168,11 +1202,12 @@ def main() -> int:
     if (changed and (notify_status != "ok" or prev.get("status", "ok") != "ok")) or due:
         if not args.no_notify:
             if notify_status == "ok":
-                notify("EP health: recovered", "All EP health checks are ok again.")
+                notified = notify("EP health: recovered", "All EP health checks are ok again.") is not False
             else:
                 top = sorted(notifiable, key=lambda a: -LEVEL[a["level"]])[:3]
-                notify(f"EP health: {notify_status} ({len(notifiable)} alerts)", " | ".join(a["message"] for a in top))
-            notified = True
+                notified = notify(f"EP health: {notify_status} ({len(notifiable)} alerts)", " | ".join(a["message"] for a in top)) is not False
+        if not notified and not args.no_notify:
+            fingerprint = prev.get("fingerprint")   # not shown: try again next run
     notification = {"status": notify_status, "fingerprint": fingerprint,
                     "last_notified_ts": now if notified else prev.get("last_notified_ts", 0),
                     "last_notified_at": dt.datetime.fromtimestamp(now if notified else prev.get("last_notified_ts", 0), dt.timezone.utc).isoformat() if (notified or prev.get("last_notified_ts")) else None,
