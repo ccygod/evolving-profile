@@ -137,7 +137,7 @@ def load_state(kp) -> dict:
 def save_state(kp, state: dict) -> None:
     f = _p(kp, STATE_FILE)
     f.parent.mkdir(parents=True, exist_ok=True)
-    tmp = f.with_suffix(".tmp")
+    tmp = f.with_suffix(f".{os.getpid()}.tmp")  # two hosts may save at once
     tmp.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
     tmp.replace(f)
 

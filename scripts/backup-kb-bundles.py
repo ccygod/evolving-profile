@@ -2,11 +2,11 @@
 """Pack every knowledge-plane mount (a local git repo) into a git bundle so the daily backup carries it.
 
 Writes <state-root>/knowledge-plane/bundles/<safe-id>.bundle (temp file, `git bundle verify`, atomic replace;
-a failed run never replaces an older good bundle) and <state-root>/knowledge-plane/bundle-status.json, which
+a failed run never replaces an older good bundle), <safe-id>.uncommitted.tar.gz with files not yet committed, and <state-root>/knowledge-plane/bundle-status.json, which
 ep-health-watch's backup check reads. One failing repo never fails the others; exit code is 0 unless
 --strict is given."""
 from __future__ import annotations
-import argparse, hashlib, json, os, re, subprocess, sys, time
+import argparse, hashlib, json, os, re, subprocess, sys, tarfile, time
 from pathlib import Path
 
 SCHEMA = "evolving-profile.kb-bundles.v1"
@@ -26,6 +26,25 @@ def load_mounts(state_root: Path) -> list[dict]:
 
 def _git(repo: Path, *args: str) -> subprocess.CompletedProcess:
     return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, timeout=600)
+
+
+def pack_uncommitted(repo: Path, target: Path) -> dict:
+    """A bundle only carries commits; pack edited and untracked files next to it."""
+    listed = _git(repo, "status", "--porcelain", "-z", "--untracked-files=all", "--no-renames")
+    if listed.returncode != 0:
+        raise RuntimeError("git_status_failed: " + listed.stderr.strip()[:200])
+    names = [row[3:] for row in listed.stdout.split("\0") if row]
+    present = [name for name in names if (repo / name).is_file()]
+    if present:
+        tmp = target.with_name(f".{target.name}.{os.getpid()}.tmp")
+        try:
+            with tarfile.open(tmp, "w:gz") as pack:
+                for name in present:
+                    pack.add(repo / name, arcname=name)
+            os.replace(tmp, target)
+        finally:
+            tmp.unlink(missing_ok=True)
+    return {"uncommitted": len(names), **({"uncommitted_pack": target.name} if present else {})}
 
 
 def bundle_one(mount: dict, out_dir: Path) -> dict:
@@ -51,6 +70,7 @@ def bundle_one(mount: dict, out_dir: Path) -> dict:
             raise RuntimeError("bundle_verify_failed")
         os.replace(tmp, final)
         entry["bytes"] = final.stat().st_size
+        entry.update(pack_uncommitted(repo, out_dir / f"{safe_name(mount_id)}.uncommitted.tar.gz"))
     except Exception as exc:
         entry["status"] = "failed"
         entry["error"] = f"{type(exc).__name__}: {exc}"[:240]

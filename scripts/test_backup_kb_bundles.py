@@ -170,3 +170,20 @@ def test_protected_paths_fall_back_when_config_missing(tmp_path):
     cfg.mkdir(parents=True)
     (cfg / "config.json").write_text("{broken")
     assert _check(home, manifest)["status"] == "ok"
+
+
+def test_uncommitted_and_untracked_files_are_packed_beside_the_bundle(tmp_path):
+    import tarfile
+    a = make_repo(tmp_path / "a")
+    root = make_state(tmp_path, [{"id": "kb-a", "path": str(a)}])
+    run(root)
+    assert status(root)["mounts"][0]["uncommitted"] == 0
+    (a / "n.md").write_text("改过")
+    (a / "新目录").mkdir()
+    (a / "新目录" / "笔 记.md").write_text("未跟踪")
+    assert run(root) == 0
+    entry = status(root)["mounts"][0]
+    assert entry["uncommitted"] == 2
+    with tarfile.open(root / "knowledge-plane" / "bundles" / entry["uncommitted_pack"]) as pack:
+        assert sorted(pack.getnames()) == ["n.md", "新目录/笔 记.md"]
+        assert pack.extractfile("n.md").read().decode() == "改过"
