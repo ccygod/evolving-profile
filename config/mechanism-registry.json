@@ -94,6 +94,10 @@
         "reason": "意图存储后端选择（file 或 db），属部署配置不是机制开关"
       },
       {
+        "pattern": "^EP_KB_ENCODER_URL$",
+        "reason": "知识库请检索服务代算向量的地址，不是机制开关"
+      },
+      {
         "pattern": "^EP_SCHEDULE_STATE_DIR$",
         "reason": "纪要调度状态目录的路径键"
       },
