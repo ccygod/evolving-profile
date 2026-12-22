@@ -142,53 +142,11 @@ class PostgresMemories(MemoriesExtension):
             # Resolving the retriever can lazily construct one, so only do it when the arm is on.
             retriever = get_default_graph_retriever()
 
-        # Semantic + BM25 (+ temporal) share ONE connection, exactly as before: the dense/keyword
-        # UNION runs first, then the temporal query on the same connection, which is then released
-        # before the graph arm opens its own connections.
-        async with acquire_with_retry(pool) as db_conn:
-            started = time.perf_counter()
-            semantic_bm25 = await self.search(
-                conn=db_conn,
-                bank_id=bank_id,
-                fact_types=fact_types,
-                query_embedding=query_embedding,
-                query_text=query_text,
-                limit=limit,
-                tags=tags,
-                tags_match=tags_match,
-                tag_groups=tag_groups,
-                created_after=created_after,
-                created_before=created_before,
-                min_semantic=min_semantic,
-                min_keyword=min_keyword,
-                graph_seed_min_similarity=graph_seed_min_similarity,
-            )
-            # One UNION query answers both arms, so both report its time.
-            timings["semantic"] = timings["bm25"] = time.perf_counter() - started
-
-            temporal_by_ft: dict[str, list] = {}
-            if temporal_window is not None:
-                start_date, end_date = temporal_window
-                started = time.perf_counter()
-                temporal_by_ft = await self.temporal_search(
-                    conn=db_conn,
-                    bank_id=bank_id,
-                    fact_types=fact_types,
-                    query_embedding=query_embedding,
-                    start_date=start_date,
-                    end_date=end_date,
-                    limit=limit,
-                    semantic_threshold=temporal_semantic_threshold,
-                    tags=tags,
-                    tags_match=tags_match,
-                    tag_groups=tag_groups,
-                    created_after=created_after,
-                    created_before=created_before,
-                )
-                timings["temporal"] = time.perf_counter() - started
-
+        # The arms that need nothing from the dense+BM25 query start before it (12-21: they used to
+        # wait for it, so their time was added to its time instead of overlapping it).
+        #
         # Typed-value arm (D4, off by default): its own connection, run concurrently with the
-        # graph arm below. A failure only drops this arm — recall must not fail because of it.
+        # other arms. A failure only drops this arm — recall must not fail because of it.
         value_task = None
         from ...config import get_config as _get_config
 
@@ -220,7 +178,7 @@ class PostgresMemories(MemoriesExtension):
             value_task = asyncio.ensure_future(_timed("value", _run_value()))
 
         # Extra dense arms (dense_v2: EmbeddingGemma, dense_v3: Qwen3; off by default): each on its own
-        # connection, concurrent with the graph arm. A failure (model file missing, side table absent)
+        # connection, concurrent with the other arms. A failure (model file missing, side table absent)
         # only drops that arm.
         from ..search import dense_v2 as _dense
 
@@ -233,7 +191,9 @@ class PostgresMemories(MemoriesExtension):
                 try:
                     # Encode first: the model can take seconds on a busy machine, and a pooled
                     # connection must not sit idle meanwhile.
-                    query_vector = await asyncio.to_thread(_dense.encode_query, query_text, spec)
+                    query_vector = await _timed(
+                        f"{spec.arm}_encode", asyncio.to_thread(_dense.encode_query, query_text, spec)
+                    )
                     async with acquire_with_retry(pool) as d_conn:
                         return await _dense.retrieve_dense_sql(
                             spec,
@@ -257,32 +217,84 @@ class PostgresMemories(MemoriesExtension):
 
             dense_tasks[_spec.arm] = asyncio.ensure_future(_timed(_spec.arm, _run_dense()))
 
-        # Graph per fact_type in parallel, on the pool, after the dense connection is released —
-        # seeded by the dense results (preselected_semantic_seeds), matching the prior path.
-        graph_by_ft: dict[str, list] = {ft: [] for ft in fact_types}
-        if enable_graph:
-            assert retriever is not None  # only resolved when the arm is on
-
-            async def _run_graph(ft: str) -> list:
-                results, _timing = await retriever.retrieve(
-                    pool=pool,
-                    query_embedding_str=query_embedding,
+        try:
+            # Semantic + BM25 (+ temporal) share ONE connection, exactly as before: the dense/keyword
+            # UNION runs first, then the temporal query on the same connection, which is then released
+            # before the graph arm opens its own connections.
+            async with acquire_with_retry(pool) as db_conn:
+                started = time.perf_counter()
+                semantic_bm25 = await self.search(
+                    conn=db_conn,
                     bank_id=bank_id,
-                    fact_type=ft,
-                    budget=limit,
+                    fact_types=fact_types,
+                    query_embedding=query_embedding,
                     query_text=query_text,
+                    limit=limit,
                     tags=tags,
                     tags_match=tags_match,
                     tag_groups=tag_groups,
                     created_after=created_after,
                     created_before=created_before,
-                    preselected_semantic_seeds=semantic_bm25[ft].graph_seeds,
+                    min_semantic=min_semantic,
+                    min_keyword=min_keyword,
+                    graph_seed_min_similarity=graph_seed_min_similarity,
                 )
-                return results
+                # One UNION query answers both arms, so both report its time.
+                timings["semantic"] = timings["bm25"] = time.perf_counter() - started
 
-            # gather preserves input order, so zip back onto fact_types positionally.
-            graph_lists = await asyncio.gather(*[_timed("graph", _run_graph(ft)) for ft in fact_types])
-            graph_by_ft = dict(zip(fact_types, graph_lists))
+                temporal_by_ft: dict[str, list] = {}
+                if temporal_window is not None:
+                    start_date, end_date = temporal_window
+                    started = time.perf_counter()
+                    temporal_by_ft = await self.temporal_search(
+                        conn=db_conn,
+                        bank_id=bank_id,
+                        fact_types=fact_types,
+                        query_embedding=query_embedding,
+                        start_date=start_date,
+                        end_date=end_date,
+                        limit=limit,
+                        semantic_threshold=temporal_semantic_threshold,
+                        tags=tags,
+                        tags_match=tags_match,
+                        tag_groups=tag_groups,
+                        created_after=created_after,
+                        created_before=created_before,
+                    )
+                    timings["temporal"] = time.perf_counter() - started
+
+            # Graph per fact_type in parallel, on the pool, after the dense connection is released —
+            # seeded by the dense results (preselected_semantic_seeds), matching the prior path.
+            graph_by_ft: dict[str, list] = {ft: [] for ft in fact_types}
+            if enable_graph:
+                assert retriever is not None  # only resolved when the arm is on
+
+                async def _run_graph(ft: str) -> list:
+                    results, _timing = await retriever.retrieve(
+                        pool=pool,
+                        query_embedding_str=query_embedding,
+                        bank_id=bank_id,
+                        fact_type=ft,
+                        budget=limit,
+                        query_text=query_text,
+                        tags=tags,
+                        tags_match=tags_match,
+                        tag_groups=tag_groups,
+                        created_after=created_after,
+                        created_before=created_before,
+                        preselected_semantic_seeds=semantic_bm25[ft].graph_seeds,
+                    )
+                    return results
+
+                # gather preserves input order, so zip back onto fact_types positionally.
+                graph_lists = await asyncio.gather(*[_timed("graph", _run_graph(ft)) for ft in fact_types])
+                graph_by_ft = dict(zip(fact_types, graph_lists))
+        except BaseException:
+            # Recall is failing or was cancelled: do not leave the side arms running unobserved.
+            for task in (value_task, *dense_tasks.values()):
+                if task is not None:
+                    task.cancel()
+            raise
 
         value_by_ft: dict[str, list] = await value_task if value_task is not None else {}
         dense_by_arm: dict[str, dict[str, list]] = {arm: await t for arm, t in dense_tasks.items()}

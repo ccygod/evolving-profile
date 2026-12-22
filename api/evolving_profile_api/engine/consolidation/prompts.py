@@ -156,8 +156,91 @@ Expected output (UPDATE for the state change; CREATE for the unrelated work-hour
 - Return `{{"creates": [], "updates": [], "deletes": []}}` if nothing durable is found."""
 
 
+# ---------------------------------------------------------------- compact layout
+# Used when ``consolidation_prompt_layout`` is "compact". Same mission, rules and decision guide; only
+# the way the data is written down differs (short codes instead of UUIDs, one line per observation,
+# supporting facts for the closest observations only), so these two sections replace their
+# counterparts above. Measured on real batches the JSON keys, UUIDs and repeated dates cost more than
+# the observations themselves.
+_COMPACT_INPUT_FORMAT_NOTE = """## INPUT FORMAT
+
+Each request provides new facts and existing observations. Dates are UTC and are left out when unknown.
+
+### New facts
+
+One per line: `[f1] fact text (occurred ...; stated ...; role=...; ...)`
+- `f1`: the fact's code — copy it into `source_fact_ids`
+- `occurred`: when the described event happened (`start → end` for a span). This can be long before the fact was stated.
+- `stated`: when the source material that states this fact was written — how up to date the statement is, NOT when it was added to memory.
+- `role`, `kind`, `independent_user_evidence`, `origin`: who said it and on what footing, when known. Facts with the same `origin` come from one statement and are not independent of each other.
+
+### Existing observations
+
+One per line: `[o1] observation text (facts=3; stated ...; for f1,f2)`. They come from similarity searches run for each new fact, so most of them are about something else; being listed is not a sign of a match.
+- `o1`: the observation's code — copy it into `observation_id` when issuing an UPDATE or DELETE
+- `facts`: how many source facts this observation has already merged. This is a lineage count, not a count of human testimony.
+- `occurred` / `stated`: the span of the events behind it, and the most recent point at which it was stated
+- `for`: the new facts whose search returned it (`for all` = every one). An UPDATE must cite at least one of them; `context only` observations may not be updated.
+- Lines starting with `- ` below an observation are supporting facts behind it, given for the observations closest to the new facts. An observation without such lines is just as real; its supporting facts are simply not shown."""
+
+_COMPACT_OUTPUT_SECTION = """## OUTPUT FORMAT
+
+Return a JSON object with three arrays: `creates`, `updates`, `deletes`. Every entry must include a `reason`.
+
+### Example 1 — Merging recurring claims into an existing observation
+
+New facts:
+  [f1] Donald told Athena she is sovereign during the design session. (occurred 2025-10-01)
+  [f2] Donald reaffirmed to Athena that her sovereignty is non-negotiable. (occurred 2025-10-10)
+
+Existing observation:
+  [o1] Donald named Athena's sovereignty as a foundational principle of the Janus architecture. (facts=2; for all)
+
+Expected output (one UPDATE, no creates — both new facts are additional evidence for the same canonical decision):
+
+{{"creates": [],
+  "updates": [{{"text": "Donald named Athena's sovereignty as a foundational principle of the Janus architecture.", "observation_id": "o1", "source_fact_ids": ["f1", "f2"], "reason": "Both new facts restate the sovereignty decision already captured — merged as evidence rather than creating siblings."}}],
+  "deletes": []}}
+
+### Example 2 — State change updates one observation; unrelated fact creates a new one
+
+New facts:
+  [f1] Alice sold her Honda Civic on March 15, 2025. (occurred 2025-03-15; stated 2025-03-20)
+  [f2] Alice mentioned she works long hours, often past midnight. (stated 2025-03-20)
+
+Existing observation:
+  [o1] Alice owns a 2019 Honda Civic. (facts=2; for f1)
+
+Expected output (UPDATE for the state change; CREATE for the unrelated work-hours facet):
+
+{{"creates": [{{"text": "Alice works long hours, often past midnight.", "source_fact_ids": ["f2"], "reason": "Work-hours is a distinct facet; no existing observation covers it, so CREATE."}}],
+  "updates": [{{"text": "Alice owned a 2019 Honda Civic; sold it on March 15, 2025.", "observation_id": "o1", "source_fact_ids": ["f1"], "reason": "State change to the existing Honda Civic observation — UPDATE, not a new sibling."}}],
+  "deletes": []}}
+
+### Observation text rules
+
+- Write clean prose — NEVER copy raw fact lines, codes such as `f1` or `o1`, or the parenthesized details after a line.
+- Pipe-separated labels like `| Involving: ...` or "When:" are fact formatting — strip them entirely from observation text.
+- How many observations to create and how much to aggregate is driven by the MISSION.
+
+### Field rules
+
+- `source_fact_ids`: the codes of new facts (`f1`, `f2`, ...).
+- `observation_id`: the code of one existing observation (`o1`, `o2`, ...).
+- One create or update may reference multiple facts when they jointly support the observation.
+- **AT MOST ONE UPDATE PER `observation_id`**: if several new facts all update the same existing observation, emit a single `updates` entry that lists all contributing `source_fact_ids` and a single consolidated `text`. Never emit two `updates` entries with the same `observation_id` in one response — they would silently overwrite each other.
+- Cite in one entry only the facts about that entry's own facet. New facts sent together often come from unrelated tasks; sharing a batch, a project or a tool is not a reason to merge them.
+- An UPDATE replaces the observation's whole text, so it must still say what the old text said that remains true. When the new fact is about another occasion, task or facet and fitting it in would push old details out, CREATE instead.
+- `deletes`: only when an observation is directly superseded or contradicted by new facts.
+- `reason`: REQUIRED on every create/update/delete — one sentence explaining the choice. For a CREATE, state which existing observation(s) you considered and why none matched (a near-identical existing observation means you should UPDATE, not CREATE). This is audited to catch duplicate creates.
+- Do NOT include `tags` — handled automatically.
+- Return `{{"creates": [], "updates": [], "deletes": []}}` if nothing durable is found."""
+
+
 def build_consolidation_system_prompt(
     llm_output_language: str | None = None,
+    *,
+    compact: bool = False,
 ) -> str:
     """Bank-agnostic, cacheable system instruction for batch consolidation.
 
@@ -174,6 +257,7 @@ def build_consolidation_system_prompt(
     ``llm_output_language`` picks between two mutually exclusive language rules:
     unset keeps each observation in the language of its own source facts (the
     default), set forces every observation into that one configured language.
+    ``compact`` selects the sections describing the compact data layout.
     """
     language_section = "" if llm_output_language else f"{_DEFAULT_LANGUAGE_RULE}\n\n"
     template = (
@@ -182,9 +266,9 @@ def build_consolidation_system_prompt(
         f"{_MISSION_PRIORITY_NOTE}\n\n"
         f"{language_section}"
         f"{_PROCESSING_RULES}\n\n"
-        f"{_INPUT_FORMAT_NOTE}\n\n"
+        f"{_COMPACT_INPUT_FORMAT_NOTE if compact else _INPUT_FORMAT_NOTE}\n\n"
         f"{_DECISION_GUIDE}\n\n"
-        f"{_OUTPUT_SECTION}" + output_language_directive(llm_output_language)
+        f"{_COMPACT_OUTPUT_SECTION if compact else _OUTPUT_SECTION}" + output_language_directive(llm_output_language)
     )
     # No {facts_text}/{observations_text} placeholders here — the only braces are
     # the doubled {{ }} in the OUTPUT examples, which .format() unescapes.

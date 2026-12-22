@@ -270,9 +270,29 @@ class PostgreSQLDialect(SQLDialect):
         # HNSW walk. ``tie_break`` only applies to that exact form — adding a second sort key
         # to the index form would also defeat the index.
         if exact:
-            order_by = f"(embedding <=> {embedding_param}::vector) + 0" + (", id" if tie_break else "")
-        else:
-            order_by = f"embedding <=> {embedding_param}::vector"
+            # The distance is computed once per row, not once for the floor and again for the sort:
+            # reading a stored-out-of-line vector is most of this scan's cost. Applying the floor after
+            # the LIMIT gives the same rows, because it only drops a tail of the distance order.
+            order_by = "distance" + (", id" if tie_break else "")
+            return (
+                f"(SELECT {cols},"
+                f"        1 - distance AS similarity,"
+                f"        NULL::float AS bm25_score,"
+                f"        'semantic' AS source"
+                f" FROM (SELECT {cols}, (embedding <=> {embedding_param}::vector) + 0 AS distance"
+                f"       FROM {table}"
+                f"       WHERE bank_id = {bank_id_param}"
+                f"         AND fact_type = '{fact_type}'"
+                f"         AND embedding IS NOT NULL"
+                f"         {tags_clause}"
+                f"         {groups_clause}"
+                f"         {extra_where}"
+                f"       ORDER BY {order_by}"
+                f"       LIMIT {fetch_limit}) nearest"
+                f" WHERE (1 - distance) >= {min_similarity}"
+                f" ORDER BY {order_by})"
+            )
+        order_by = f"embedding <=> {embedding_param}::vector"
         return (
             f"(SELECT {cols},"
             f"        1 - (embedding <=> {embedding_param}::vector) AS similarity,"

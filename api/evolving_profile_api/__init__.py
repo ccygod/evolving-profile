@@ -26,6 +26,7 @@ load time, so it has to run before anything pulls in numpy/torch/onnxruntime. La
 that guarantee stronger, not weaker — those libraries now load later than they used to.
 """
 
+import os
 from typing import TYPE_CHECKING
 
 # Cap native ML thread pools (OpenBLAS/OpenMP/MKL) before any import pulls in
@@ -34,6 +35,9 @@ from typing import TYPE_CHECKING
 from ._thread_limits import apply_default_thread_limits
 
 apply_default_thread_limits()
+
+# onnxruntime 1.29 carries a usage uploader (mobile.events.data.microsoft.com); it reads this when it loads.
+os.environ.setdefault("ORT_DISABLE_TELEMETRY", "1")
 
 __version__ = "0.9.2"
 

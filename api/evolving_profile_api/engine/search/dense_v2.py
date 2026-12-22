@@ -17,10 +17,11 @@ Pieces:
   (the API is one long-lived process; ~330 MB), serialised by a gate that lets queries go before the sync's
   documents (a llama context is not thread-safe). EmbeddingGemma's prompt format is fixed: ``task: search result | query: …`` for
   queries, ``title: none | text: …`` for documents.
-* ``retrieve_dense_v2_sql`` — exact cosine scan of the side table ``memory_unit_dense_v2`` joined
+* ``retrieve_dense_v2_sql`` — nearest rows of the side table ``memory_unit_dense_v2`` joined
   to ``memory_units``, per fact type, under the same visibility filters as the E5 arm (bank, hot
   tier, tags, tag groups, update window, lifecycle view). Scores go to ``similarity_v2``, never to
-  ``similarity``: nothing downstream may compare them with E5 cosines.
+  ``similarity``: nothing downstream may compare them with E5 cosines. The planner picks the HNSW
+  index or a full scan by cost; ``arm_limit`` keeps the row count where the index wins.
 * ``sync_once`` / ``sync_loop`` — keep the side table current: embed hot units with no row, with a
   row from another model, or whose text changed since (``text_sha``). Runs inside the API on a
   timer while the switch is on; a failure only delays the next round.
@@ -39,6 +40,7 @@ import hashlib
 import logging
 import os
 import threading
+from collections import OrderedDict
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -121,6 +123,35 @@ MAX_CHARS = 1500  # same cut as the knowledge plane's GGUF encoder; ~512 tokens 
 QUERY_PREFIX = GEMMA.query_prefix
 DOC_PREFIX = GEMMA.doc_prefix
 SYNC_BATCH = 64
+
+#: Rows per fact type each extra arm returns, whatever the recall budget. These arms only vote by rank
+#: and the fused pool is cut to 100, so what they rank below a few hundred hardly matters (12-21, 323
+#: golden questions replayed: no hit entered or left the top 1, 5 or 10), while asking for 1000 can
+#: make PostgreSQL read every stored vector (hundreds of MB that may have been paged out).
+#: 0 = follow the recall budget, as before.
+ENV_LIMIT = "EVOLVING_PROFILE_API_RECALL_DENSE_EXTRA_LIMIT"
+DEFAULT_LIMIT = 300
+#: HNSW candidate list for these arms: wider than the row cap, so the approximate walk
+#: rarely misses a neighbour the exact scan would have returned. 0 = the connection's own setting.
+ENV_EF_SEARCH = "EVOLVING_PROFILE_API_RECALL_DENSE_EXTRA_EF_SEARCH"
+DEFAULT_EF_SEARCH = 800
+QUERY_CACHE_SIZE = 64
+
+
+def _int_env(name: str, default: int) -> int:
+    try:
+        return max(0, int(os.environ.get(name, "").strip() or default))
+    except ValueError:
+        return default
+
+
+def arm_limit(limit: int) -> int:
+    cap = _int_env(ENV_LIMIT, DEFAULT_LIMIT)
+    return min(int(limit), cap) if cap else int(limit)
+
+
+def ef_search() -> int:
+    return min(1000, _int_env(ENV_EF_SEARCH, DEFAULT_EF_SEARCH))  # 1000 is pgvector's maximum
 
 
 def enabled() -> bool:
@@ -212,8 +243,24 @@ def _embed(texts: list[str], spec: DenseArm = GEMMA, *, query: bool = False) -> 
     return out
 
 
+# One prompt starts several recalls at once (facts, observations, facets) with the same text.
+_query_cache: OrderedDict[tuple[str, str, str], list[float]] = OrderedDict()
+_query_cache_lock = threading.Lock()
+
+
 def encode_query(text: str, spec: DenseArm = GEMMA) -> list[float]:
-    return _embed([spec.query_prefix + (text or "")[:MAX_CHARS]], spec, query=True)[0]
+    framed = spec.query_prefix + (text or "")[:MAX_CHARS]
+    key = (spec.arm, spec.model_id(), framed)
+    with _query_cache_lock:
+        if key in _query_cache:
+            _query_cache.move_to_end(key)
+            return _query_cache[key]
+    vec = _embed([framed], spec, query=True)[0]
+    with _query_cache_lock:
+        _query_cache[key] = vec
+        while len(_query_cache) > QUERY_CACHE_SIZE:
+            _query_cache.popitem(last=False)
+    return vec
 
 
 def encode_documents(texts: list[str], spec: DenseArm = GEMMA) -> list[list[float]]:
@@ -289,12 +336,18 @@ async def retrieve_dense_sql(
                  ORDER BY v.embedding <=> $2::vector, u.id
                  LIMIT $4)"""
         )
-    params: list[Any] = [bank_id, vector_literal(vec), spec.model_id(), int(limit)]
+    params: list[Any] = [bank_id, vector_literal(vec), spec.model_id(), arm_limit(limit)]
     if tags:
         params.append(tags)
     params.extend(groups_params)
     params.extend(window_params)
-    rows = await conn.fetch(" UNION ALL ".join(arms), *params)
+    ef = ef_search()
+    if ef:
+        async with conn.transaction():
+            await conn.execute(f"SET LOCAL hnsw.ef_search = {ef}")
+            rows = await conn.fetch(" UNION ALL ".join(arms), *params)
+    else:
+        rows = await conn.fetch(" UNION ALL ".join(arms), *params)
     for row in rows:
         data = dict(row)
         ft = data.get("fact_type")

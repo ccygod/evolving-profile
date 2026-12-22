@@ -63,10 +63,12 @@ async def test_length_finish_rejects_even_parseable_prefix_without_identical_ret
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("finish_reason", [None, "stop"])
-async def test_consolidation_at_token_cap_is_held_before_parsing(finish_reason):
+@pytest.mark.parametrize(
+    ("finish_reason", "content"), [(None, '{"ok": true}'), ("stop", '{"ok":'), ("stop", '{"ok": true}\n{"ok":')]
+)
+async def test_consolidation_at_token_cap_is_held_unless_provably_complete(finish_reason, content):
     llm = _llm()
-    response = _response()
+    response = _response(content=content)
     response.choices[0].finish_reason = finish_reason
     response.usage = SimpleNamespace(prompt_tokens=20, completion_tokens=4096, total_tokens=4116)
     llm._client.chat.completions.create = AsyncMock(return_value=response)
@@ -78,6 +80,22 @@ async def test_consolidation_at_token_cap_is_held_before_parsing(finish_reason):
             max_completion_tokens=4096,
             max_retries=0,
         )
+
+
+@pytest.mark.asyncio
+async def test_consolidation_keeps_a_complete_answer_when_only_reasoning_passed_the_cap():
+    llm = _llm()
+    response = _response()
+    response.usage = SimpleNamespace(prompt_tokens=20, completion_tokens=6500, total_tokens=6520)
+    llm._client.chat.completions.create = AsyncMock(return_value=response)
+    result = await llm.call(
+        messages=[{"role": "user", "content": "json"}],
+        response_format=SimpleJsonResponse,
+        scope="consolidation",
+        max_completion_tokens=4096,
+        max_retries=0,
+    )
+    assert result.ok is True
 
 
 @pytest.mark.asyncio

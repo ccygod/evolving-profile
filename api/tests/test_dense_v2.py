@@ -3,6 +3,7 @@
 import asyncio
 import hashlib
 import uuid
+from contextlib import asynccontextmanager
 
 import pytest
 
@@ -19,10 +20,18 @@ class _FakeConn:
     def __init__(self, rows):
         self.rows = rows
         self.calls = []
+        self.settings = []
 
     async def fetch(self, query, *params):
         self.calls.append((query, params))
         return self.rows
+
+    @asynccontextmanager
+    async def transaction(self):
+        yield self
+
+    async def execute(self, query, *params):
+        self.settings.append(query)
 
 
 def _row(ft, sim, text="t"):
@@ -158,3 +167,22 @@ def test_fusion_weight_and_containers_accept_third_dense_arm():
     assert _parse_fusion_weights("semantic_v2:0.6,semantic_v3:0.6") == {"semantic_v2": 0.6, "semantic_v3": 0.6}
     assert RecallArms().semantic_v3 == []
     assert ParallelRetrievalResult(semantic=[], bm25=[], graph=[], temporal=None).semantic_v3 == []
+
+
+def test_extra_arms_return_a_few_hundred_rows_whatever_the_budget(monkeypatch):
+    def run(limit):
+        conn = _FakeConn([])
+        asyncio.run(dense_v2.retrieve_dense_v2_sql(conn, "q", "b", ["world"], limit, query_vector=[0.0] * 768))
+        return conn.calls[0][1][3], conn.settings
+
+    monkeypatch.delenv(dense_v2.ENV_LIMIT, raising=False)
+    monkeypatch.delenv(dense_v2.ENV_EF_SEARCH, raising=False)
+    assert run(1000) == (dense_v2.DEFAULT_LIMIT, [f"SET LOCAL hnsw.ef_search = {dense_v2.DEFAULT_EF_SEARCH}"])
+    assert run(100)[0] == 100
+    # 0 restores the earlier behaviour: follow the budget, keep the connection's own search width.
+    monkeypatch.setenv(dense_v2.ENV_LIMIT, "0")
+    monkeypatch.setenv(dense_v2.ENV_EF_SEARCH, "0")
+    assert run(1000) == (1000, [])
+    monkeypatch.setenv(dense_v2.ENV_LIMIT, "many")  # a typo keeps the default instead of failing recall
+    monkeypatch.setenv(dense_v2.ENV_EF_SEARCH, "5000")
+    assert run(1000) == (dense_v2.DEFAULT_LIMIT, ["SET LOCAL hnsw.ef_search = 1000"])

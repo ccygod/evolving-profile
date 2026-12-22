@@ -49,6 +49,7 @@ from ..llm_trace import (
 from ..llm_wrapper import sanitize_llm_output
 from ..memories import FactRecord, get_memories
 from ..memory_engine import Budget, fq_table
+from ..multi_llm import _is_timeout
 from ..retain import embedding_utils
 from ..memories import warm_tier as _warm_tier
 
@@ -1083,6 +1084,7 @@ def _build_response_model(
     observation_ids: set[str] | None = None,
     source_fact_ids: set[str] | None = None,
     observation_source_ids: dict[str, set[str]] | None = None,
+    codes: "_PromptCodes | None" = None,
 ) -> type[_ConsolidationBatchResponse]:
     """Build a response model, optionally constraining creates via JSON schema.
 
@@ -1105,6 +1107,8 @@ def _build_response_model(
             def bind_identifiers(cls, value: Any) -> Any:
                 if not isinstance(value, dict):
                     return value
+                if codes is not None:
+                    value = codes.decode(value)
                 normalized = dict(value)
                 downgraded_creates: list[dict[str, Any]] = []
                 for action in ("creates", "updates", "deletes"):
@@ -2476,6 +2480,15 @@ async def _process_memory_batch(
                 f"({current_count}/{max_obs}), only updates/deletes allowed"
             )
 
+    # Compact layout: supporting facts only for the observations that ranked near the top for one of
+    # THIS call's facts. After a failed batch is halved, the other half's observations are still
+    # listed (one line each) but no longer bring all their supporting facts along, so a retry is
+    # smaller than the call that failed.
+    detail_ids: set[str] | None = None
+    detail_top_n = getattr(config, "consolidation_source_detail_top_n", -1)
+    if isinstance(detail_top_n, int) and detail_top_n >= 0:
+        detail_ids = {str(obs.id) for r in per_fact_recalls for obs in r.results[:detail_top_n]}
+
     # 3. Single LLM call
     t0 = time.time()
     llm_result = await _consolidate_batch_with_llm(
@@ -2490,6 +2503,7 @@ async def _process_memory_batch(
             str(obs.id): {fid for fid, obs_ids in per_fact_obs_ids.items() if str(obs.id) in obs_ids}
             for obs in union_observations
         },
+        detail_observation_ids=detail_ids,
     )
     if perf:
         perf.record_timing("llm", time.time() - t0)
@@ -3386,6 +3400,148 @@ def _compact_observations_json(obs_list: list[dict[str, Any]]) -> str:
     return text
 
 
+@dataclass(frozen=True)
+class _PromptCodes:
+    """Short codes standing in for UUIDs in the compact prompt (``f1`` new facts, ``o1`` observations).
+
+    A UUID costs about 23 tokens each time it is written and a model copying a long list of them now
+    and then mangles one, which used to reject the whole batch.
+    """
+
+    facts: dict[str, str]  # uuid -> code
+    observations: dict[str, str]
+
+    @classmethod
+    def of(cls, memories: list[dict[str, Any]], observations: "list[MemoryFact]") -> "_PromptCodes":
+        return cls(
+            facts={str(m["id"]): f"f{i}" for i, m in enumerate(memories, 1)},
+            observations={str(o.id): f"o{i}" for i, o in enumerate(observations, 1)},
+        )
+
+    def decode(self, response: dict[str, Any]) -> dict[str, Any]:
+        """Put the UUIDs back. Anything that is not a known code passes through for the caller's checks."""
+        fact_ids = {code: uid for uid, code in self.facts.items()}
+        observation_ids = {code: uid for uid, code in self.observations.items()}
+
+        def _one(value: Any, table: dict[str, str]) -> Any:
+            return table.get(value.strip().strip("[]`").lower(), value) if isinstance(value, str) else value
+
+        decoded = dict(response)
+        for action in ("creates", "updates", "deletes"):
+            items = response.get(action)
+            if not isinstance(items, list):
+                continue
+            decoded[action] = copied = []
+            for item in items:
+                if isinstance(item, dict):
+                    item = dict(item)
+                    sources = item.get("source_fact_ids")
+                    if isinstance(sources, str):
+                        sources = [sources]
+                    if isinstance(sources, list):
+                        item["source_fact_ids"] = [_one(s, fact_ids) for s in sources]
+                    for key in ("observation_id", "id"):
+                        if key in item:
+                            item[key] = _one(item[key], observation_ids)
+                copied.append(item)
+        return decoded
+
+
+def _minute(value: Any) -> str:
+    """``2026-12-22 02:56`` from a datetime or an ISO string; midnight means only the day is known."""
+    moment = _as_dt(value)
+    if moment is None:
+        return ""
+    if moment.tzinfo is not None:
+        moment = moment.astimezone(timezone.utc)
+    return moment.strftime("%Y-%m-%d") if (moment.hour, moment.minute) == (0, 0) else moment.strftime("%Y-%m-%d %H:%M")
+
+
+def _one_line(text: str) -> str:
+    """Pasted blocks keep every word but not their line breaks, which here separate records."""
+    return " ".join(text.split())
+
+
+def _when(start: Any, end: Any, stated: Any) -> list[str]:
+    """Date notes for one line. An event stated the moment it happened needs its date once."""
+    begin, finish, said = _minute(start), _minute(end), _minute(stated)
+    notes = []
+    occurred = f"{begin} → {finish}" if begin and finish and finish != begin else begin or finish
+    if occurred and occurred != said:
+        notes.append(f"occurred {occurred}")
+    if said:
+        notes.append(f"stated {said}")
+    return notes
+
+
+def _compact_facts_text(memories: list[dict[str, Any]], codes: _PromptCodes) -> str:
+    """New facts, one per line, with who-said-it notes that the full layout lists in a separate block."""
+    origins: dict[str, str] = {}
+    lines = []
+    for memory, source in zip(memories, _source_authority_for_llm(memories)["sources"], strict=True):
+        notes = _when(memory.get("occurred_start"), memory.get("occurred_end"), memory.get("mentioned_at"))
+        for key, label in (
+            ("source_role", "role"),
+            ("statement_kind", "kind"),
+            ("independent_user_evidence", "independent_user_evidence"),
+        ):
+            if source.get(key) not in (None, ""):
+                notes.append(f"{label}={str(source[key]).lower()}")
+        if source.get("evidence_group_id"):
+            group = str(source["evidence_group_id"])
+            notes.append(f"origin={origins.setdefault(group, f'g{len(origins) + 1}')}")
+        line = f"[{codes.facts[str(memory['id'])]}] {_one_line(memory['text'])}"
+        lines.append(f"{line} ({'; '.join(notes)})" if notes else line)
+    return "\n".join(lines)
+
+
+def _compact_observations_text(
+    observations: "list[MemoryFact]",
+    source_facts: "dict[str, MemoryFact]",
+    codes: _PromptCodes,
+    observation_source_ids: dict[str, set[str]] | None,
+    detail_ids: set[str] | None,
+) -> str:
+    """Every observation, one line each; supporting facts only below those in ``detail_ids``.
+
+    No observation is left out: its text is the cheap part, and one that is missing here comes back
+    as a duplicate. ``detail_ids=None`` shows the supporting facts of all of them.
+    """
+    if not observations:
+        return "(none)"
+    contexts: dict[str, str] = {}
+    printed: set[str] = set()
+    lines = []
+    for obs in observations:
+        notes = [f"facts={len(obs.source_fact_ids or []) or 1}"]
+        notes += _when(obs.occurred_start, obs.occurred_end, obs.mentioned_at)
+        if observation_source_ids is not None:
+            eligible = observation_source_ids.get(str(obs.id), set())
+            if not eligible:
+                notes.append("context only")
+            elif len(eligible) == len(codes.facts):
+                notes.append("for all")
+            else:
+                notes.append("for " + ",".join(code for uid, code in codes.facts.items() if uid in eligible))
+        lines.append(f"[{codes.observations[str(obs.id)]}] {_one_line(obs.text)} ({'; '.join(notes)})")
+        if detail_ids is not None and str(obs.id) not in detail_ids:
+            continue
+        for sid in obs.source_fact_ids or []:
+            source = source_facts.get(sid)
+            # A fact behind two observations is spelled out below the first one only.
+            if source is None or sid in printed:
+                continue
+            printed.add(sid)
+            source_notes = _when(source.occurred_start, source.occurred_end, source.mentioned_at)
+            if source.context and len(source.context) > 24:  # shorter ones only name the host app
+                source_notes.append(contexts.setdefault(source.context, f"ctx{len(contexts) + 1}"))
+            lines.append(f"- {_one_line(source.text)}" + (f" ({'; '.join(source_notes)})" if source_notes else ""))
+    if contexts:
+        lines.append("\nWhere supporting facts were captured:")
+        lines += [f"{key}: {text}" for text, key in contexts.items()]
+    return "\n".join(lines)
+
+
 def _build_observations_for_llm(
     observations: "list[MemoryFact]",
     source_facts: "dict[str, MemoryFact]",
@@ -3618,11 +3774,22 @@ async def _consolidate_batch_with_llm(
     remaining_observation_slots: int | None = None,
     max_observations_per_scope: int = -1,
     observation_source_ids: dict[str, set[str]] | None = None,
+    detail_observation_ids: set[str] | None = None,
 ) -> _BatchLLMResult:
-    """Single LLM call for a batch of facts against a pooled set of observations."""
+    """Single LLM call for a batch of facts against a pooled set of observations.
+
+    ``detail_observation_ids`` (compact layout only) names the observations whose supporting facts are
+    spelled out; ``None`` means all of them.
+    """
     if config is None:
         raise ValueError("config is required for _consolidate_batch_with_llm")
-    if union_observations:
+    compact = getattr(config, "consolidation_prompt_layout", "full") == "compact"
+    codes = _PromptCodes.of(memories, union_observations) if compact else None
+    if codes is not None:
+        observations_text = _compact_observations_text(
+            union_observations, union_source_facts, codes, observation_source_ids, detail_observation_ids
+        )
+    elif union_observations:
         obs_list = _build_observations_for_llm(union_observations, union_source_facts)
         if observation_source_ids is not None:
             for obs in obs_list:
@@ -3645,7 +3812,9 @@ async def _consolidate_batch_with_llm(
             text += f" ({', '.join(temporal_parts)})"
         return text
 
-    facts_lines = "\n".join(_fact_line(m) for m in memories)
+    facts_lines = (
+        _compact_facts_text(memories, codes) if codes is not None else "\n".join(_fact_line(m) for m in memories)
+    )
 
     # Build capacity note for the prompt when observation limit is configured
     observation_capacity_note: str | None = None
@@ -3671,6 +3840,7 @@ async def _consolidate_batch_with_llm(
     # cached prefix so one cache serves all and it never busts within a run.
     system_prompt = build_consolidation_system_prompt(
         llm_output_language=config.llm_output_language if config is not None else None,
+        compact=compact,
     )
     user_content = build_consolidation_input(
         facts_text=facts_lines,
@@ -3679,7 +3849,11 @@ async def _consolidate_batch_with_llm(
         observation_capacity_note=observation_capacity_note,
     )
     user_content += (
-        "\nSOURCE AUTHORITY (preserve authorship and origin groups):\n"
+        "\n\nSOURCE AUTHORITY: assistant proposals and recalled repetitions are source claims, not new user "
+        "confirmations. Do not turn them into confirmed user rules or independent votes; unknown authorship is not "
+        "confirmed user testimony. Preserve uncertainty and author attribution."
+        if compact
+        else "\nSOURCE AUTHORITY (preserve authorship and origin groups):\n"
         + json.dumps(_source_authority_for_llm(memories), ensure_ascii=False)
         + "\nAssistant proposals and recalled repetitions are source claims, not new user confirmations. "
         "Do not turn them into confirmed user rules or independent votes. Preserve uncertainty and author attribution. "
@@ -3709,6 +3883,7 @@ async def _consolidate_batch_with_llm(
         observation_ids={str(obs.id) for obs in union_observations},
         source_fact_ids={str(m["id"]) for m in memories},
         observation_source_ids=observation_source_ids,
+        codes=codes,
     )
 
     max_attempts = config.consolidation_max_attempts
@@ -3770,6 +3945,9 @@ async def _consolidate_batch_with_llm(
             if cached_prefix_name is not None:
                 call_kwargs["cached_prefix"] = cached_prefix_name
             response: _ConsolidationBatchResponse = await llm_config.call(**call_kwargs)
+            if codes is not None and not isinstance(response, response_model):
+                # Answers built without our schema skipped the validator that puts the UUIDs back.
+                response = type(response).model_validate(codes.decode(response.model_dump()))
             # Defensive truncation: some LLM providers may not enforce JSON schema max_length
             creates = response.creates
             if remaining_observation_slots is not None and remaining_observation_slots >= 0:
@@ -3813,7 +3991,12 @@ async def _consolidate_batch_with_llm(
                     schema_correction = (
                         (
                             "The previous response paired an UPDATE with a context-only observation for its cited sources. "
-                            "Use only the eligible_source_fact_ids listed on that observation. Parent-only observations "
+                            + (
+                                "Use only the facts listed after `for` on that observation. "
+                                if compact
+                                else "Use only the eligible_source_fact_ids listed on that observation. "
+                            )
+                            + "Parent-only observations "
                             "remain read-only context; do not invent a source relationship. "
                             if mismatched_relation
                             else "The previous response omitted observation_id in an UPDATE or DELETE. "
@@ -3839,6 +4022,10 @@ async def _consolidate_batch_with_llm(
                 )
                 continue
             failure_class = _classify_batch_failure(exc)
+            if compact and len(memories) > 1 and _is_timeout(exc):
+                # A gateway cuts long calls off after about two minutes. Sending the same batch again
+                # asks the same slow question; half the batch is a smaller one.
+                failure_class = _BatchFailureClass.FAIL_FAST
             if failure_class is _BatchFailureClass.PROPAGATE:
                 logger.warning(
                     f"[CONSOLIDATION] LLM batch call for {batch_label} raised a non-batch failure "

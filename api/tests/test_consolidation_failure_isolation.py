@@ -141,8 +141,9 @@ def _mock_llm_one_obs_per_fact():
         if scope != "consolidation":
             return _ConsolidationBatchResponse()
         prompt = "\n".join(m.get("content", "") for m in messages if m.get("role") == "user")
-        fact_ids = re.findall(r"\[([0-9a-f-]{36})\]", prompt)
-        creates = [_CreateAction(text=f"Observation about fact {fid[:8]}", source_fact_ids=[fid]) for fid in fact_ids]
+        # A fact is "[uuid] text" or, in the compact layout, "[f1] text"; codes repeat across calls, the text does not.
+        facts = re.findall(r"^\[([0-9a-f-]{36}|f\d+)\] (.+)$", prompt, flags=re.MULTILINE)
+        creates = [_CreateAction(text=f"Observation about {text}", source_fact_ids=[fid]) for fid, text in facts]
         return _ConsolidationBatchResponse(creates=creates)
 
     mock_llm.set_response_callback(callback)

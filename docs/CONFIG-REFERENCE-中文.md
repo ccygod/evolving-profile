@@ -38,6 +38,8 @@ python3 host-adapter/mechanism-registry.py check     # 找"有开关没登记 / 
 | `RECALL_DENSE_V2_SYNC_SECONDS` | 300 | 副表同步的间隔秒数；某一轮失败只会推迟到下一轮 | — |
 | `RECALL_DENSE_V3` | 关 | 第三路语义检索（EP 7.1.1）：Qwen3-Embedding-0.6B 向量（1024 维、取最后一个 token、本机 llama.cpp），副表 `memory_unit_dense_v3`，分数写入 `similarity_v3`。规则同第二路，由同一个同步循环按同一间隔（`RECALL_DENSE_V2_SYNC_SECONDS`）补编码。打开时在 `RECALL_FUSION_WEIGHTS` 里加 `semantic_v3:0.6` | — |
 | `RECALL_DENSE_V3_MODEL_PATH` | `~/.evolving-profile/models/Qwen3-Embedding-0.6B-Q8_0.gguf` | 第三路语义的 GGUF 模型文件（约 640 MB，每个进程加载一次） | — |
+| `RECALL_DENSE_EXTRA_LIMIT` | 300 | 第二、三路语义每类最多取多少条，不随召回预算变；取得太多会让 PostgreSQL 把全部向量读一遍 | `0`：跟随召回预算 |
+| `RECALL_DENSE_EXTRA_EF_SEARCH` | 800 | 这两路查近似索引时的候选范围（上限 1000） | `0`：用连接原来的设置 |
 | `RECALL_HEAD_RERANK` | `false` | 面向用户的检索里，用本地交叉编码器只重排融合结果的前几名（默认参数下 M4 每个请求约 0.4 秒）。只在 `RERANKER_PROVIDER=rrf` 时生效；出错时保留融合顺序。耗时按每个检索请求计，多个请求在同一个模型上排队：宿主把一个问题拆成 4 个子查询时约多 1.5 秒。dev 组实测：重排前 10 条答对数持平 279/301，MRR 0.465 → 0.481；重排前 30 条时延迟中位数 3.3 秒 → 8.6 秒并出现 40 秒超时 | — |
 | `RECALL_HEAD_RERANK_MODEL_PATH` | `~/.evolving-profile/models/bge-reranker-v2-m3` | 头部重排用的本地模型目录（sentence-transformers CrossEncoder，约 2.1 GB） | — |
 | `RECALL_HEAD_RERANK_TOP_N` | `10` | 重排融合结果的前多少条，其余保持原顺序 | — |
@@ -56,6 +58,8 @@ python3 host-adapter/mechanism-registry.py check     # 找"有开关没登记 / 
 | `REFLECT_MM_PAGED` | 关 | 心智模型超过一页时，反思工具 `search_mental_models` 返回目录（每页一行摘要）加最匹配的页，模型再按页请求；`full=true` 仍可取整篇。无前提；与 `MENTAL_MODEL_ENTRIES` 一起用最有意义 | 返回整篇 |
 | `WARM_KEEP_COLD` | **开** | 暖层缺陷修复：归并更新一个暖层观察时，不再把新向量写回主表（那会让它变回热层而暖层记录还留着），新向量写进暖层副本。对非暖层单元没有影响。与迁移 `b8d2e4f6a1c3` 配合，后者的外键清除孤儿暖层记录 | 旧行为（残留向量） |
 | `LLM_SAMPLING_TABLE`、`LLM_NO_TEMPERATURE_MODELS` | 开；`*claude-haiku-5*` | 按模型的采样参数表：模型 id 匹配逗号分隔的 glob 之一时调用**不带** `temperature`（曾有一个模型家族拒绝该参数，导致整轮归并失败）。模式列表为空即关闭该表；`LLM_SAMPLING_TABLE=0` 关闭整个机制 | 参数发给所有模型 |
+| `CONSOLIDATION_PROMPT_LAYOUT` | `compact` | 整理记忆的请求怎么写数据。`compact`：短代号代替 UUID，一条观察一行，只给最相关的观察附来源事实；召回到的每条观察正文仍全部给出。多条事实的批次超时后直接对半拆，不再原样重发。填其他值会在启动时报错 | `full`：UUID、JSON 对象、每条观察都附来源事实，输入约为两倍 |
+| `CONSOLIDATION_SOURCE_DETAIL_TOP_N` | 5 | 仅 `compact` 有效：每条新事实排名最前的几条观察附来源事实；`-1` 为全部，`0` 为不附 | — |
 | `SUPERSESSION_CHAIN` | 开 | 仅在取代链开启时有意义。新值要取代的记录本身已被取代时，沿链走到当前末端，而不是另挂一支 | 旧的单步行为 |
 | `SUPERSESSION_HONEST_ACTION` | 开 | 仅在取代链开启时有意义。模型判"取代"但实际没写入（被某道保护拒绝）时，裁决记录写实际发生的事，而不是重复意图 | 记录里写意图裁决 |
 | `HOST_ATTRIBUTION` | 开 | 读请求头 `X-EP-Host`、`X-EP-Host-Model`（只留字母数字与 `._:/@+-`，最长 120），写入 `llm_requests.metadata` 的 `host_id` / `host_model_id`；异步任务带着触发它的请求的来源（没有请求来源的标 `background:<任务类型>`）；新增只读接口 `GET …/llm-requests/by-host`。前提：调用方要发这两个头（仓库里的 host-adapter 与控制器会发） | 不写归因元数据 |
@@ -262,7 +266,7 @@ python3 host-adapter/mechanism-registry.py check     # 找"有开关没登记 / 
 | `EVOLVING_PROFILE_PROCESS_SEARCH_VIEW` | 0 | 在 `records.json` 旁生成派生 sqlite 视图，把原始工具回执挡在检索面之外（原件仍在 `records.json`，凭指针可读），供 `agent_recall` 使用；与 `EVOLVING_PROFILE_PROCESS_PRERANK`（默认 0）一起还会在同一档位内按词面稀有度重排。视图是派生物：恢复备份后用 `process-search-view.py build` 重建 | 检索读整个库 |
 | `EVOLVING_PROFILE_PROCESS_TRUST_ROUTING` | 0 | `record_trajectory` / `record_process_observation` 把来源不可信的记录（网页文本、第三方消息、助手自述、未验证的工具输出）写进 `records.untrusted.json`；默认检索只看可信库；`confirm_untrusted` 只有带独立验证证据才转正。**读侧没有入口**（适配器没有 `include_untrusted` 与转正工具），打开后不可信记录写进去却看不到，登记表标 `partial`，先不要开 | 全部写进可信库 |
 | `EVOLVING_PROFILE_PROCESS_STAGED_WRITES` | 0 | 一个暂存日志（`process_staging`），其提交走合并读与整库写；**没有接进默认写路径、没有读取方**，翻了无效，打开时写路径提示一次；登记表标 `unwired` | — |
-| `EVOLVING_PROFILE_CONTEXT_INDEX_CACHE` | **开** | `read_context_index_cached` 在内存里留最多 8 份解析好的情景索引，键为（mtime、大小、inode），空闲 5 分钟释放；超过 512 MB 的文件不缓存。情景导航在用；控制器的场景追问本版没有调用它。缓存期间大索引约占一个 GB 量级的常驻内存 | 每次读都重新解析 |
+| `EVOLVING_PROFILE_CONTEXT_INDEX_CACHE` | **开** | `read_context_index_cached` 在内存里留最多 8 份解析好的情景索引，键为纪要库的变更计数（仍用 JSON 文件时为 mtime、大小、inode），空闲 5 分钟释放；超过 512 MB 的 JSON 文件不缓存。情景导航只读自己那几行，不需要它；控制器的场景追问本版没有调用它。缓存期间大索引约占一个 GB 量级的常驻内存 | 每次读都重新解析 |
 | `EVOLVING_PROFILE_PROCESS_CAPTURE_MODE` | 作为 MCP 服务运行时 `async`；被导入时（测试、进程内评测）`after_reply` | 过程记忆轨迹捕获在哪里写。旧代码在回复前同步写（大库每次调用整文件重写加自动提炼，宿主在等待中回收进程还会留下半截临时文件）。`async`：先 flush 回复，后台线程按顺序写；`after_reply`：回复后在主线程写；`before_reply`：旧行为。进程正常退出、热重载（re-exec）、父进程消失或收到 SIGTERM 时，先等手头这一条写完（有上限，见下一行） | `before_reply` 回到旧的同步写 |
 | `EVOLVING_PROFILE_PROCESS_CAPTURE_DRAIN_S` | 10 | 适配器退出或 re-exec 前等后台捕获队列写完的秒数。等满仍没写完的，队列里剩下的不会补写（也不留记录），磁盘慢或库很大的机器要调大 | `0` 不等 |
 | `EVOLVING_PROFILE_MCP_CONTEXT_INDEX_CACHE` | 关 | 让 MCP 适配器的场景追问用缓存版情景索引（`read_context_index_cached`），而不是每次重新解析。缓存期间解析后的大索引约占一个 GB 量级的常驻内存、空闲五分钟才释放，而每个会话各有一个适配器进程（短命子智能体也各占一份），所以默认关。与上一行之上的 `EVOLVING_PROFILE_CONTEXT_INDEX_CACHE`（管共用的读取函数）是两个独立的开关 | 每次调用都重新解析 |

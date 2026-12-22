@@ -684,6 +684,8 @@ ENV_CONSOLIDATION_SOURCE_FACTS_MAX_TOKENS_PER_OBSERVATION = (
     "EVOLVING_PROFILE_API_CONSOLIDATION_SOURCE_FACTS_MAX_TOKENS_PER_OBSERVATION"
 )
 ENV_CONSOLIDATION_RECALL_BUDGET = "EVOLVING_PROFILE_API_CONSOLIDATION_RECALL_BUDGET"
+ENV_CONSOLIDATION_PROMPT_LAYOUT = "EVOLVING_PROFILE_API_CONSOLIDATION_PROMPT_LAYOUT"
+ENV_CONSOLIDATION_SOURCE_DETAIL_TOP_N = "EVOLVING_PROFILE_API_CONSOLIDATION_SOURCE_DETAIL_TOP_N"
 ENV_CONSOLIDATION_MAX_ATTEMPTS = "EVOLVING_PROFILE_API_CONSOLIDATION_MAX_ATTEMPTS"
 ENV_OBSERVATIONS_MISSION = "EVOLVING_PROFILE_API_OBSERVATIONS_MISSION"
 ENV_MAX_OBSERVATIONS_PER_SCOPE = "EVOLVING_PROFILE_API_MAX_OBSERVATIONS_PER_SCOPE"
@@ -1402,6 +1404,14 @@ DEFAULT_MENTAL_MODEL_MIN_REFRESH_INTERVAL_SECONDS = 0
 DEFAULT_MENTAL_MODEL_HISTORY_MAX_ENTRIES = 50
 DEFAULT_OBSERVATION_HISTORY_MAX_ENTRIES = 50
 DEFAULT_CONSOLIDATION_MAX_ATTEMPTS = 3  # Outer retry attempts for consolidation LLM batch calls
+# How the consolidation prompt writes its data down. "full": UUIDs and JSON objects. "compact": short codes
+# (f1, o1), one line per observation, supporting facts only for the closest observations.
+VALID_CONSOLIDATION_PROMPT_LAYOUTS = ("full", "compact")
+# Blind review of 14 real batches (12-21): severe problems in 9 with compact, 12 with full, half the input.
+DEFAULT_CONSOLIDATION_PROMPT_LAYOUT = "compact"
+# Compact layout only: per new fact, how many of its top-ranked observations bring their supporting facts
+# along (-1 = all). Every recalled observation's own text is always shown.
+DEFAULT_CONSOLIDATION_SOURCE_DETAIL_TOP_N = 5
 DEFAULT_CONSOLIDATION_BATCH_SIZE = 50  # Memories to load per batch (internal memory optimization)
 DEFAULT_CONSOLIDATION_MAX_MEMORIES_PER_ROUND = (
     100  # Max memories per consolidation round (0 = unlimited). Limits how long one bank holds a worker slot.
@@ -2049,6 +2059,17 @@ def _parse_llm_strategy(raw: str | None) -> LLMStrategyConfig | None:
             raise ValueError("LLM strategy 'weights' must be a non-empty list of positive integers.")
 
     return LLMStrategyConfig(mode=mode, weights=weights)
+
+
+def _parse_consolidation_prompt_layout(raw: str | None) -> str:
+    """Unset or empty means the default; a typo is an error rather than a silent fallback."""
+    layout = (raw or "").strip().lower() or DEFAULT_CONSOLIDATION_PROMPT_LAYOUT
+    if layout not in VALID_CONSOLIDATION_PROMPT_LAYOUTS:
+        raise ValueError(
+            f"Invalid {ENV_CONSOLIDATION_PROMPT_LAYOUT}: {raw!r}. Must be one of: "
+            f"{', '.join(VALID_CONSOLIDATION_PROMPT_LAYOUTS)}"
+        )
+    return layout
 
 
 def _parse_llm_members(prefix: str) -> list[LLMMemberConfig]:
@@ -2717,6 +2738,8 @@ class HindsightConfig:
     consolidation_recall_budget: str
     consolidation_source_facts_max_tokens: int
     consolidation_source_facts_max_tokens_per_observation: int
+    consolidation_prompt_layout: str
+    consolidation_source_detail_top_n: int
     consolidation_max_attempts: int
     observations_mission: str | None
     max_observations_per_scope: int
@@ -4138,6 +4161,10 @@ class HindsightConfig:
                 int(os.getenv(ENV_CONSOLIDATION_MAX_COMPLETION_TOKENS))
                 if os.getenv(ENV_CONSOLIDATION_MAX_COMPLETION_TOKENS)
                 else DEFAULT_CONSOLIDATION_MAX_COMPLETION_TOKENS
+            ),
+            consolidation_prompt_layout=_parse_consolidation_prompt_layout(os.getenv(ENV_CONSOLIDATION_PROMPT_LAYOUT)),
+            consolidation_source_detail_top_n=int(
+                os.getenv(ENV_CONSOLIDATION_SOURCE_DETAIL_TOP_N, str(DEFAULT_CONSOLIDATION_SOURCE_DETAIL_TOP_N))
             ),
             consolidation_recall_budget=os.getenv(ENV_CONSOLIDATION_RECALL_BUDGET, DEFAULT_CONSOLIDATION_RECALL_BUDGET),
             consolidation_source_facts_max_tokens=int(

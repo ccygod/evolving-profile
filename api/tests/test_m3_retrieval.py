@@ -245,7 +245,10 @@ def test_dialect_exact_and_cjk_forms():
         exact=True,
         tie_break=True,
     )
-    assert "ORDER BY (embedding <=> $1::vector) + 0, id LIMIT 5" in sem
+    assert "(embedding <=> $1::vector) + 0 AS distance" in sem  # no vector index can serve this key
+    assert "ORDER BY distance, id" in sem and "LIMIT 5" in sem
+    assert sem.count("<=>") == 1  # the vector is read once per row; the floor reuses the distance
+    assert sem.index("LIMIT 5") < sem.index(">= 0.3")
     bm = d.build_bm25_arm(
         table="t",
         cols="id",

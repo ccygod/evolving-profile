@@ -1124,14 +1124,16 @@ class OpenAICompatibleLLM(LLMInterface):
 
                     reported_usage = _usage_from_openai_response(response)
                     token_cap = call_params.get(self._max_tokens_param_name())
-                    if (
-                        token_cap
-                        and reported_usage.output_tokens >= token_cap
-                        and (reported_usage.finish_reason is None or scope == "consolidation")
-                    ):
-                        raise OutputTooLongError(
-                            "LLM output reached the requested token cap; complete structured output cannot be assumed. Split the input batch."
-                        )
+                    at_token_cap = bool(token_cap and reported_usage.output_tokens >= token_cap)
+                    cap_error = (
+                        "LLM output reached the requested token cap; complete structured output cannot be assumed. "
+                        "Split the input batch."
+                    )
+                    # Usage counts reasoning, so a model that thinks passes the cap and still ends normally
+                    # ("stop") with a complete answer; rejecting those threw away a quarter of a week's
+                    # consolidation input. Consolidation parses strictly below: a cut answer cannot pass.
+                    if at_token_cap and reported_usage.finish_reason is None:
+                        raise OutputTooLongError(cap_error)
 
                     content, first_choice = _content_or_error(
                         response,
@@ -1181,6 +1183,8 @@ class OpenAICompatibleLLM(LLMInterface):
                             # an identical malformed generation adds no evidence.
                             # Keep transport retries available on the provider.
                             if scope == "consolidation":
+                                if at_token_cap:
+                                    raise OutputTooLongError(cap_error) from json_err
                                 raise json_err
                             # Other operations retain their JSON retry policy.
                             if attempt < max_retries:

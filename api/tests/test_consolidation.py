@@ -2669,8 +2669,9 @@ def _make_mock_llm_one_obs_per_fact():
         import re
 
         prompt = "\n".join(m.get("content", "") for m in messages if m.get("role") == "user")
-        fact_ids = re.findall(r"\[([0-9a-f-]{36})\]", prompt)
-        creates = [_CreateAction(text=f"Observation about fact {fid[:8]}", source_fact_ids=[fid]) for fid in fact_ids]
+        # A fact is "[uuid] text" or, in the compact layout, "[f1] text"; codes repeat across calls, the text does not.
+        facts = re.findall(r"^\[([0-9a-f-]{36}|f\d+)\] (.+)$", prompt, flags=re.MULTILINE)
+        creates = [_CreateAction(text=f"Observation about {text}", source_fact_ids=[fid]) for fid, text in facts]
         return _ConsolidationBatchResponse(creates=creates)
 
     mock_llm.set_response_callback(callback)
@@ -2829,7 +2830,7 @@ async def test_max_observations_per_scope_allows_updates_at_capacity(memory: Mem
             # Facts live in the user message; the system message (stable, cached)
             # carries example UUIDs in its OUTPUT samples — read user only.
             prompt = "\n".join(m.get("content", "") for m in messages if m.get("role") == "user")
-            fact_ids = re.findall(r"\[([0-9a-f-]{36})\]", prompt)
+            fact_ids = re.findall(r"\[([0-9a-f-]{36}|f\d+)\]", prompt)
             if call_count == 1 and fact_ids:
                 # First call: create an observation
                 return _ConsolidationBatchResponse(

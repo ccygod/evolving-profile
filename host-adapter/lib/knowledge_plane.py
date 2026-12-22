@@ -566,6 +566,7 @@ def _encode(texts: list[str], cfg: dict, kind: str) -> Any:
         # Local snapshot ships ONNX weights only: run it directly, fully offline.
         import numpy as np  # type: ignore
         if name not in _MODEL_CACHE:
+            os.environ.setdefault("ORT_DISABLE_TELEMETRY", "1")  # read at load; it ships a usage uploader
             import onnxruntime as ort  # type: ignore
             from tokenizers import Tokenizer  # type: ignore
             tok = Tokenizer.from_file(str(Path(name) / "tokenizer.json"))

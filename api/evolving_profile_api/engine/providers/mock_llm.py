@@ -416,8 +416,8 @@ class MockLLM(LLMInterface):
                 user_text = m.get("content", "")
                 break
 
-        # Extract fact UUIDs from the prompt (format: "[<uuid>] <text>")
-        fact_entries = re.findall(r"\[([0-9a-f-]{36})\]\s*(.+?)(?:\n|$)", user_text)
+        # Extract the facts from the prompt: "[<uuid>] <text>", or "[f1] <text>" in the compact layout
+        fact_entries = re.findall(r"\[([0-9a-f-]{36}|f\d+)\]\s*(.+?)(?:\n|$)", user_text)
 
         if not fact_entries:
             # No facts to consolidate — return empty response

@@ -210,7 +210,9 @@
         {"name": "RECALL_SEMANTIC_EXACT", "default": "false"},
         {"name": "RECALL_STABLE_ORDERING", "default": "true"},
         {"name": "RECALL_FUSION_WEIGHTS", "default": ""},
-        {"name": "RECALL_COVERAGE_REPORT", "default": "false"}
+        {"name": "RECALL_COVERAGE_REPORT", "default": "false"},
+        {"name": "CONSOLIDATION_PROMPT_LAYOUT", "default": "compact"},
+        {"name": "CONSOLIDATION_SOURCE_DETAIL_TOP_N", "default": "5"}
       ]
     },
     {

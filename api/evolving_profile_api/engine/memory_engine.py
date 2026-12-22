@@ -6975,7 +6975,10 @@ class MemoryEngine(MemoryEngineInterface):
             ]
             for _arm in ("semantic_v2", "semantic_v3", "value"):
                 if _arm in aggregated_timings:
-                    timing_parts.append(f"{_arm}={aggregated_timings[_arm]:.3f}s")
+                    # The model's share, so a slow arm can be told apart from a slow query.
+                    _encode = aggregated_timings.get(f"{_arm}_encode")
+                    _split = f"(encode={_encode:.3f}s)" if _encode is not None else ""
+                    timing_parts.append(f"{_arm}={aggregated_timings[_arm]:.3f}s{_split}")
             temporal_info = ""
             if detected_temporal_constraint:
                 start_dt, end_dt = detected_temporal_constraint
