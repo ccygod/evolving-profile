@@ -84,7 +84,13 @@ ON CONFLICT (project_key) DO UPDATE SET
     status = EXCLUDED.status,
     latest_user_request = EXCLUDED.latest_user_request,
     latest_summary = EXCLUDED.latest_summary,
-    updated_at = NOW();
+    updated_at = NOW()
+-- An hourly run over unchanged projects must not write a new version of every row.
+WHERE (project_state.hosts, project_state.session_count, project_state.turn_count, project_state.first_seen_at,
+       project_state.last_active_at, project_state.status, project_state.latest_user_request, project_state.latest_summary)
+   IS DISTINCT FROM
+      (EXCLUDED.hosts, EXCLUDED.session_count, EXCLUDED.turn_count, EXCLUDED.first_seen_at,
+       EXCLUDED.last_active_at, EXCLUDED.status, EXCLUDED.latest_user_request, EXCLUDED.latest_summary);
 """
 
 

@@ -179,6 +179,11 @@ def build_artifact_index(
                                        THEN EXCLUDED.snippet ELSE ep_events.artifacts.snippet END,
                         mentioned_at = GREATEST(ep_events.artifacts.mentioned_at, EXCLUDED.mentioned_at),
                         updated_at = now()
+                    WHERE COALESCE(EXCLUDED.project_key, ep_events.artifacts.project_key)
+                              IS DISTINCT FROM ep_events.artifacts.project_key
+                       OR length(EXCLUDED.snippet) > length(COALESCE(ep_events.artifacts.snippet, ''))
+                       OR GREATEST(ep_events.artifacts.mentioned_at, EXCLUDED.mentioned_at)
+                              IS DISTINCT FROM ep_events.artifacts.mentioned_at
                     """,
                     list(batch.values()),
                     page_size=500,

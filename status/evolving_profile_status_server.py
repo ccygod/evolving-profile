@@ -21,6 +21,8 @@ HOST_ADAPTER_ROOT=(ROOT/'host-adapter') if (ROOT/'host-adapter').is_dir() else (
 if str(HOST_ADAPTER_ROOT) not in sys.path:sys.path.insert(0,str(HOST_ADAPTER_ROOT))
 if str(Path(__file__).resolve().parent) not in sys.path:sys.path.insert(0,str(Path(__file__).resolve().parent))
 import ep7_projection
+sys.path.insert(1,str((ROOT/'controller') if (ROOT/'controller').is_dir() else (RUNTIME_ROOT/'controller')))
+import recent_index
 from topic_catalog import TopicCatalog,knowledge_review,redact_unreviewed_page
 from lib.memory_policy import classify_memory_policy
 API=os.environ.get('EVOLVING_PROFILE_API_URL','http://127.0.0.1:12088')
@@ -774,7 +776,7 @@ def guidance_prompt_list(limit=20,cursor='0',host='all',detail_id=None,query_tex
  # zero” from “no recall receipt exists”.  The append-only trace index is the
  # authoritative bounded source for that distinction; it does not expose
  # memory text, only execution/result metadata.
- # Do not load the 19MB JSON trace index into the long-lived status process.
+ # Do not load the whole trace index into the long-lived status process.
  # The prompt list only needs a small execution-keyed lookup for the selected
  # visible turns; the full trace remains available to the detail/audit path.
  recall_index_path=STATE_ROOT/'control-plane/recall-trace-index.json'
@@ -782,14 +784,7 @@ def guidance_prompt_list(limit=20,cursor='0',host='all',detail_id=None,query_tex
  try:
   visible_hook_ids={str(x.get('hook_invocation_id')) for x in entry_receipts if x.get('hook_invocation_id')}
   visible_hook_ids.update(str(x.get('hook_invocation_id')) for x in hooks if x.get('hook_invocation_id'))
-  if visible_hook_ids:
-   proc=subprocess.run(['jq','-c','--argjson','ids',json.dumps(list(visible_hook_ids)),
-     '.entries | to_entries[] | select((.key as $k | ($ids | index($k))) or (.value.hook_invocation_id as $h | ($ids | index($h)))) | {key:.key,value:.value}',str(recall_index_path)],capture_output=True,text=True,timeout=5)
-   if proc.returncode==0:
-    for line in proc.stdout.splitlines():
-     try:
-      item=json.loads(line);recall_entries[str(item.get('key'))]=item.get('value') or {}
-     except (ValueError,TypeError): pass
+  recall_entries=dict(recent_index.iterate(recall_index_path,visible_hook_ids,hooks=True))
  except Exception: pass
  # Include that lane so a successful instruction check is never shown as an
  # unexplained unknown merely because no historical recall was requested.
@@ -956,8 +951,7 @@ def guidance_prompt_detail(prompt_id,candidate_group=None,offset=0,limit=10):
     })
     break
   row['guidance_receipt']=guidance
-  entries=(load(STATE_ROOT/'control-plane/recall-trace-index.json',{}) or {}).get('entries') or {}
-  trace=dict(entries.get(hook_id) or {})
+  trace=dict(recent_index.get(STATE_ROOT/'control-plane/recall-trace-index.json',str(hook_id or '')) or {})
   if row.get('historical_audit') and trace:
    admission=dict(trace.get('relevance_admission') or {})
    row['historical_audit']['admission_items']=[_compact_trace_item(item) for item in list(admission.get('qualified_items') or [])[:20] if isinstance(item,dict)]
@@ -1074,10 +1068,11 @@ def guidance_prompt_audit(prompt_id):
   if prompt_id in AUDIT_CACHE:return AUDIT_CACHE[prompt_id]
  row=guidance_prompt_detail(prompt_id)
  if row.get('status')=='not_found':return row
- entries=(load(STATE_ROOT/'control-plane/recall-trace-index.json',{}) or {}).get('entries') or {}
- trace=entries.get(str(row.get('hook_invocation_id') or ''))
- if trace and trace.get('reused_from_execution_id') and entries.get(str(trace.get('reused_from_execution_id'))):
-  trace={**entries[str(trace.get('reused_from_execution_id'))],'reused_by_execution_id':trace.get('execution_id') or trace.get('query_id')}
+ trace_index=STATE_ROOT/'control-plane/recall-trace-index.json'
+ trace=recent_index.get(trace_index,str(row.get('hook_invocation_id') or ''))
+ origin=recent_index.get(trace_index,str(trace['reused_from_execution_id'])) if trace and trace.get('reused_from_execution_id') else None
+ if origin:
+  trace={**origin,'reused_by_execution_id':trace.get('execution_id') or trace.get('query_id')}
  trace=trace or {}
  facts={'prompt':row.get('user_prompt'),'hook_invocation_id':row.get('hook_invocation_id'),'guidance':{'count':(row.get('guidance_receipt') or {}).get('guidance_count',0),'model_sections':(row.get('guidance_receipt') or {}).get('model_section_count',0),'state':row.get('routes',{}).get('multi_dimensional_preference')},'recall':{'executed':bool(trace),'execution_id':trace.get('execution_id') or trace.get('query_id'),'queries_requested':trace.get('queries_requested',0),'queries_completed':trace.get('queries_completed',0),'result_count':trace.get('result_count',0),'coverage_complete':bool(trace.get('coverage_complete')),'selected_count':len(trace.get('selected_results') or [])},'host_state':(row.get('guidance_receipt') or {}).get('host_state'),'model_attention':(row.get('guidance_receipt') or {}).get('model_attention')}
  if trace and int(facts['recall']['result_count'] or 0)==0 and int(facts['recall']['queries_completed'] or 0)>0:facts['conclusion_code']='executed_empty'
@@ -2215,10 +2210,10 @@ def bounded_effectiveness_receipts(limit=480):
  """Read only the receipt fields needed by the status projection.
 
  The durable effectiveness index and Hook JSON files intentionally retain
- full candidates/source payloads for forensic audit. Loading those files with
- Python ``json.load`` on every status refresh duplicated tens of MB in the
- long-lived server. jq parses them in a short-lived process and emits a small
- execution-keyed projection; the raw files remain the audit authority.
+ full candidates/source payloads for forensic audit. The index is read one
+ entry at a time and the Hook files through jq in a short-lived process, so the
+ long-lived server never holds them whole; the raw files remain the audit
+ authority.
  """
  fields=('{at,stage,event,execution_id,query_id,session_id,turn_id,hook_invocation_id,'
    'execution_mode,prompt_origin,outcome,memory_action,retrieval_failure,'
@@ -2228,11 +2223,11 @@ def bounded_effectiveness_receipts(limit=480):
  result=[]
  try:
   index=STATE_ROOT/'control-plane/memory-effectiveness-receipts.json'
-  if index.is_file():
-   proc=subprocess.run(['jq','-c',f'[.entries[][] | {fields}]',str(index)],capture_output=True,text=True,timeout=8)
-   if proc.returncode==0:
-    value=json.loads(proc.stdout or '[]')
-    if isinstance(value,list):result.extend(value[-limit:])
+  names=fields.strip('{}').split(',')
+  indexed=[{name:row.get(name) for name in names} for _,events in recent_index.iterate(index)
+           for row in events if isinstance(row,dict)]
+  indexed.sort(key=lambda row:str(row.get('at') or ''))
+  result.extend(indexed[-limit:])
   paths=[]
   root=STATE_ROOT/'audit/hook-output-receipts'
   for lane in ('production','diagnostic'):
@@ -2242,7 +2237,7 @@ def bounded_effectiveness_receipts(limit=480):
    if proc.returncode==0:
     value=json.loads(proc.stdout or '[]')
     if isinstance(value,list):result.extend(value)
- except (OSError,ValueError,TypeError,subprocess.SubprocessError):
+ except (OSError,ValueError,TypeError,sqlite3.Error,subprocess.SubprocessError):
   return result[-limit:]
  # Same execution may be present in the index and its immutable file. Keep the
  # most recent row, never concatenate nested payloads.

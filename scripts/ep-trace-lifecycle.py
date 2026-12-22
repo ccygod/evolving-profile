@@ -28,6 +28,7 @@ Usage: ep-trace-lifecycle.py [--dry-run] [--no-slim] [--root ~/.evolving-profile
 from __future__ import annotations
 
 import argparse, calendar, fcntl, gzip, hashlib, io, json, os, re, shutil, sys, tarfile, time
+from datetime import datetime, timezone
 from pathlib import Path
 
 DAY = 86400
@@ -116,6 +117,16 @@ def _slim_workspace(data: dict) -> dict:
     return data
 
 
+def _workspace_time(data: dict, mtime: float) -> float:
+    """When the workspace last changed: its own ``updated_at`` if earlier than the file time.
+    Until 12-22 every nightly run rewrote every large workspace (712 MB), changed or not, so the file
+    time was always last night, the 14-day limit never came and nothing was archived."""
+    try:
+        return min(mtime, datetime.fromisoformat(str(data.get("updated_at")).replace("Z", "+00:00")).timestamp())
+    except ValueError:
+        return mtime
+
+
 def workspaces(root: Path, now: float, dry: bool, slim: bool, stats: dict) -> None:
     wdir = root / "process-memory" / "workspaces"
     adir = wdir / "archive"
@@ -123,19 +134,22 @@ def workspaces(root: Path, now: float, dry: bool, slim: bool, stats: dict) -> No
         age = now - p.stat().st_mtime
         if age < RECENT_SETTLE_SECONDS:
             continue
-        old = age > WORKSPACE_TTL_DAYS * DAY
-        if not old and not (slim and _size(p) > SLIM_MIN_BYTES):
+        if age <= WORKSPACE_TTL_DAYS * DAY and not (slim and _size(p) > SLIM_MIN_BYTES):
             continue
         lock_path = p.with_suffix(".lock")
         with lock_path.open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             if not p.exists() or time.time() - p.stat().st_mtime < RECENT_SETTLE_SECONDS:
                 continue
-            before = _size(p)
+            stat = p.stat()
             try:
-                data = _slim_workspace(json.loads(p.read_text(encoding="utf-8")))
-            except (OSError, ValueError):
+                raw = p.read_bytes()
+                data = json.loads(raw)
+                changed_at = _workspace_time(data, stat.st_mtime)
+                data = _slim_workspace(data)
+            except (OSError, ValueError, AttributeError):
                 continue
+            before, old = len(raw), now - changed_at > WORKSPACE_TTL_DAYS * DAY
             blob = json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
             if old:
                 gz = gzip.compress(blob, 6)
@@ -144,13 +158,14 @@ def workspaces(root: Path, now: float, dry: bool, slim: bool, stats: dict) -> No
                 if not dry:
                     adir.mkdir(exist_ok=True)
                     _atomic_write(adir / f"{p.stem}.json.gz", gz)
-                    os.utime(adir / f"{p.stem}.json.gz", (p.stat().st_atime, p.stat().st_mtime))
+                    os.utime(adir / f"{p.stem}.json.gz", (stat.st_atime, changed_at))
                     p.unlink()
-            else:
+            elif blob != raw:
                 stats["workspaces_slimmed"] += 1
                 stats["workspaces_slimmed_saved"] += before - len(blob)
                 if not dry:
                     _atomic_write(p, blob)
+                    os.utime(p, (stat.st_atime, stat.st_mtime))  # slimming is not a use: keep the age
         if old and not dry:
             lock_path.unlink(missing_ok=True)
     if adir.is_dir():

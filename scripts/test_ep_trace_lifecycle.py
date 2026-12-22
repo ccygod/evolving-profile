@@ -5,6 +5,7 @@ import json
 import os
 import sys
 import time
+from collections import defaultdict
 from pathlib import Path
 
 import pytest
@@ -217,3 +218,37 @@ def test_worker_archive_age_uses_packing_time_in_file_name(tmp_path):
     tl.worker_run_archive(tmp_path, NOW, False, policy, stats)
     assert not (adir / old_name).exists()
     assert (adir / new_name).exists() and (adir / "unnamed.tar.gz").exists()
+
+
+def workspace_file(root, name, age_days, *, updated_days=None, pad=600_000):
+    d = root / "process-memory" / "workspaces"
+    d.mkdir(parents=True, exist_ok=True)
+    p = d / f"{name}.json"
+    updated = tl.datetime.fromtimestamp(NOW - (updated_days if updated_days is not None else age_days) * tl.DAY, tl.timezone.utc)
+    p.write_text(json.dumps({"workspace_id": name, "updated_at": updated.isoformat(), "candidate_annotations": "x" * pad,
+                             "relevance_audit": {}}))
+    os.utime(p, (NOW - age_days * tl.DAY,) * 2)
+    return p
+
+
+def run_workspaces(root):
+    stats = defaultdict(int)
+    tl.workspaces(root, NOW, False, True, stats)
+    return stats
+
+
+def test_workspace_is_not_rewritten_when_nothing_changes_and_keeps_its_age(tmp_path):
+    p = workspace_file(tmp_path, "a", 3)
+    assert run_workspaces(tmp_path)["workspaces_slimmed"] == 1     # once: compact separators
+    assert abs(p.stat().st_mtime - (NOW - 3 * tl.DAY)) < 1
+    inode = p.stat().st_ino
+    assert run_workspaces(tmp_path)["workspaces_slimmed"] == 0 and p.stat().st_ino == inode
+
+
+def test_workspace_whose_file_time_was_refreshed_is_archived_by_its_own_date(tmp_path):
+    p = workspace_file(tmp_path, "b", 1, updated_days=20)
+    young = workspace_file(tmp_path, "c", 1, updated_days=2)
+    assert run_workspaces(tmp_path)["workspaces_archived"] == 1
+    gz = p.parent / "archive" / "b.json.gz"
+    assert not p.exists() and young.exists() and json.loads(gzip.decompress(gz.read_bytes()))["workspace_id"] == "b"
+    assert abs(gz.stat().st_mtime - (NOW - 20 * tl.DAY)) < 1        # the archive's own expiry counts from the last use

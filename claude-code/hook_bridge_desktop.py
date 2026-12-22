@@ -331,6 +331,57 @@ def text_of(value):
     return ''
 
 
+def clone_file(source, target):
+    """Copy-on-write copy (APFS): the two files share their blocks. False where the system cannot do it."""
+    try:
+        import ctypes
+        libc = ctypes.CDLL(None, use_errno=True)
+        return libc.clonefile(os.fsencode(str(source)), os.fsencode(str(target)), 0) == 0
+    except (AttributeError, OSError, ValueError):
+        return False
+
+
+def write_revision(target, body, pointer):
+    """Write one immutable transcript revision; ``pointer`` names the session's previous revision.
+
+    A revision is the whole transcript so far, so N changes stored N growing copies: 8,367 files held
+    1,669 MB for 11 MB of text (12-22). Nearly every revision starts with the one before it. Such a
+    revision is made as a copy-on-write clone plus the new tail: same path, same bytes for every
+    reader, but only the tail takes disk space. Anything else is written in full, as before."""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    fd, temporary = tempfile.mkstemp(prefix='.snapshot-', dir=target.parent)
+    os.close(fd)
+    try:
+        done = False
+        try:
+            name = pointer.read_text(encoding='ascii').strip()
+            previous = target.parent.parent / name / target.name
+            size = previous.stat().st_size
+            if 0 < size < len(body) and previous.read_bytes() == body[:size]:
+                os.unlink(temporary)
+                if clone_file(previous, temporary) and os.path.getsize(temporary) == size:
+                    with open(temporary, 'ab') as handle:
+                        handle.write(body[size:])
+                    done = os.path.getsize(temporary) == len(body)
+        except (OSError, ValueError):
+            done = False
+        if not done:
+            with open(temporary, 'wb') as handle:
+                handle.write(body)
+        os.chmod(temporary, 0o600)
+        os.replace(temporary, target)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+    try:
+        pointer.parent.mkdir(parents=True, exist_ok=True)
+        fresh = pointer.with_name(f'{pointer.name}.{os.getpid()}')
+        fresh.write_text(target.parent.name, encoding='ascii')
+        os.replace(fresh, pointer)
+    except OSError:
+        pass  # only the next revision's space saving depends on it
+
+
 def normalize_transcript(source, session_id):
     """Claude JSONL -> [{'role','content'}] lines. Returns (target_path, n_records, source_state)."""
     TRANSCRIPTS.mkdir(parents=True, exist_ok=True)
@@ -438,16 +489,8 @@ def normalize_transcript(source, session_id):
         body = ''.join(json.dumps(x, ensure_ascii=False) + '\n' for x in records)
         revision = hashlib.sha256(body.encode('utf-8')).hexdigest()
         target = TRANSCRIPTS / 'revisions' / revision / f'{safe}.jsonl'
-        target.parent.mkdir(parents=True, exist_ok=True)
         if not target.exists():
-            fd, temporary = tempfile.mkstemp(prefix='.snapshot-', dir=target.parent)
-            try:
-                with os.fdopen(fd, 'w', encoding='utf-8') as handle:
-                    handle.write(body)
-                os.replace(temporary, target)
-            finally:
-                if os.path.exists(temporary):
-                    os.unlink(temporary)
+            write_revision(target, body.encode('utf-8'), TRANSCRIPTS / 'latest' / f'{safe}.rev')
     return str(target), len(records), 'ok' if records else 'parsed_but_empty'
 
 

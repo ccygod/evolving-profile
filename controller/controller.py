@@ -70,6 +70,7 @@ from lib.governance import (  # noqa: E402
 from lib.admission_contract import CONTEXT_FIELDS, decision_key, make_decision  # noqa: E402
 from recall import filter_question_echo_evidence  # noqa: E402
 from fast_bank import FastMemoryBank  # noqa: E402
+import recent_index  # noqa: E402
 
 try:
     import tiktoken
@@ -1122,19 +1123,7 @@ def receipt_index_events(path: Path, execution_ids: set[str]) -> list[dict[str, 
     wanted = {str(value) for value in execution_ids if str(value)}
     if not wanted:
         return []
-    try:
-        payload = load_json(path)
-    except (OSError, ValueError):
-        payload = {}
-    entries = payload.get("entries") if isinstance(payload, dict) else {}
-    if not isinstance(entries, dict):
-        return []
-    rows: list[dict[str, Any]] = []
-    for execution_id in wanted:
-        for event in entries.get(execution_id) or []:
-            if isinstance(event, dict):
-                rows.append(dict(event))
-    return rows
+    return [event for _, events in recent_index.iterate(path, wanted) for event in events if isinstance(event, dict)]
 
 
 def _compact_receipt_event(row: dict[str, Any]) -> dict[str, Any]:
@@ -1166,16 +1155,7 @@ def upsert_receipt_index(
     execution_id = str(event.get("execution_id") or event.get("query_id") or "")
     if not execution_id:
         return
-    try:
-        payload = load_json(path)
-    except (OSError, ValueError):
-        payload = {}
-    entries = dict(payload.get("entries") or {}) if isinstance(payload, dict) else {}
-    current = [dict(row) for row in entries.get(execution_id) or [] if isinstance(row, dict)]
     stage = str(event.get("stage") or "")
-    # A Hook retry may post the same stage twice. Replace that stage so the
-    # receipt remains deterministic while preserving injection + answer + fix.
-    current = [row for row in current if str(row.get("stage") or "") != stage]
     # Store the browser projection, not a second 100+ MB copy of every nested
     # candidate/Packet field.  The append-only JSONL remains the immutable
     # source of truth.
@@ -1196,27 +1176,14 @@ def upsert_receipt_index(
     if isinstance(projected.get("relevance_admission"), dict):
         projected_event["relevance_admission"] = projected["relevance_admission"]
     projected_event = _compact_receipt_event(projected_event)
-    current.append(projected_event)
-    current.sort(key=lambda row: str(row.get("at") or ""))
-    entries[execution_id] = current
-    ordered = sorted(
-        entries.items(),
-        key=lambda pair: max((str(row.get("at") or "") for row in pair[1]), default=""),
-        reverse=True,
-    )
-    # Independent bounded lanes: a replay burst must not evict human turns.
-    def diagnostic(pair):
-        return any(row.get("execution_mode") in {"replay", "shadow_replay", "cassette_replay"}
-                   or row.get("prompt_origin") in {"test_probe", "diagnostic", "fixture", "benchmark"}
-                   for row in pair[1])
-    ordered = ([pair for pair in ordered if not diagnostic(pair)][:max_executions]
-               + [pair for pair in ordered if diagnostic(pair)][:max_executions])
-    atomic_json(path, {
-        "schema": 1,
-        "meaning": "Recent execution-keyed observability receipts; source of truth remains memory-effectiveness.jsonl.",
-        "updated_at": utc_now(),
-        "entries": dict(ordered),
-    })
+
+    def merge(current: Any) -> list[dict[str, Any]]:
+        # A Hook retry may post the same stage twice. Replace that stage so the
+        # receipt remains deterministic while preserving injection + answer + fix.
+        rows = [row for row in current or [] if isinstance(row, dict) and str(row.get("stage") or "") != stage]
+        return sorted([*rows, projected_event], key=lambda row: str(row.get("at") or ""))
+
+    recent_index.upsert(path, execution_id, merge, keep=max_executions)
 
 
 def select_status_trace_rows(rows: list[dict[str, Any]], limit: int) -> list[dict[str, Any]]:
@@ -1238,16 +1205,13 @@ def trace_index_rows(path: Path, *, limit: int = 120) -> list[dict[str, Any]]:
     protects recent, already-recorded executions from being invisible when a
     few broad traces exceed the safe tail-read byte window.
     """
-    try:
-        payload = load_json(path)
-    except (OSError, ValueError):
-        payload = {}
-    entries = payload.get("entries") if isinstance(payload, dict) else {}
-    if not isinstance(entries, dict):
-        return []
-    rows = [dict(row) for row in entries.values() if isinstance(row, dict)]
-    rows.sort(key=lambda row: str(row.get("at") or ""), reverse=True)
-    return rows[:max(1, int(limit))]
+    rows: list[dict[str, Any]] = []
+    for _, row in recent_index.iterate(path):
+        if len(rows) >= max(1, int(limit)):
+            break
+        if isinstance(row, dict):
+            rows.append(row)
+    return rows
 
 
 def upsert_trace_index(path: Path, event: dict[str, Any], *, max_executions: int = 120) -> None:
@@ -1255,29 +1219,8 @@ def upsert_trace_index(path: Path, event: dict[str, Any], *, max_executions: int
     execution_id = str(event.get("execution_id") or event.get("query_id") or "")
     if not execution_id or str(event.get("event") or "") not in {"recall", "recall_failed"}:
         return
-    try:
-        payload = load_json(path)
-    except (OSError, ValueError):
-        payload = {}
-    entries = dict(payload.get("entries") or {}) if isinstance(payload, dict) else {}
-    entries[execution_id] = status_trace_projection(event)
-    ordered = sorted(
-        entries.items(),
-        key=lambda pair: str(pair[1].get("at") or ""),
-        reverse=True,
-    )
-    def diagnostic(pair):
-        row=pair[1]
-        return row.get("execution_mode") in {"replay","shadow_replay","cassette_replay"} or row.get("prompt_origin") in {"test_probe","diagnostic","fixture","benchmark"}
-    quota=max(1,int(max_executions))
-    ordered=([pair for pair in ordered if not diagnostic(pair)][:quota]
-             + [pair for pair in ordered if diagnostic(pair)][:quota])
-    atomic_json(path, {
-        "schema": 1,
-        "meaning": "Recent execution-keyed trace projection; source of truth remains query-controller.jsonl.",
-        "updated_at": utc_now(),
-        "entries": dict(ordered),
-    })
+    projected = status_trace_projection(event)
+    recent_index.upsert(path, execution_id, lambda _current: projected, keep=max_executions)
 
 
 def join_effectiveness(

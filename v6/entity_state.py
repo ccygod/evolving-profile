@@ -119,11 +119,11 @@ def upsert_entity_state(
             """
             UPDATE ep_events.entity_state
             SET summary = %s, attributes = %s::jsonb, hosts = %s, updated_at = now()
-            WHERE id = %s
+            WHERE id = %s AND (summary, attributes, hosts) IS DISTINCT FROM (%s, %s::jsonb, %s::text[])
             """,
-            (summary, attrs_json, hosts_arr, old_id),
+            (summary, attrs_json, hosts_arr, old_id, summary, attrs_json, hosts_arr),
         )
-        return "updated"
+        return "updated" if cur.rowcount else "unchanged"
 
 
 def sync_projects_to_entity_state(
@@ -131,7 +131,7 @@ def sync_projects_to_entity_state(
 ) -> dict[str, Any]:
     """Project ep_events.project_state rows into generalized ep_events.entity_state."""
     conn = _connect_pg(dsn, user=user, port=port, dbname=dbname)
-    counts = {"inserted": 0, "updated": 0, "superseded": 0}
+    counts = {"inserted": 0, "updated": 0, "unchanged": 0, "superseded": 0}
     try:
         ensure_entity_state_schema(conn)
         with conn.cursor() as cur:
