@@ -21,6 +21,8 @@ import os
 from pathlib import Path
 from typing import Any, Callable
 
+from . import state_json as _state_json
+
 ENV_APPLY = "EP_MECHANISM_RETIRE"
 SCHEMA = "ep.mechanism_retire.v1"
 AUTO_TIERS = ("strong",)
@@ -36,13 +38,10 @@ def state_dir(root: Path | str | None = None) -> Path:
     return base / "mechanisms"
 
 
-def load(root=None) -> dict:
-    try:
-        data = json.loads((state_dir(root) / "retired.json").read_text(encoding="utf-8"))
-        items = data.get("retired") if isinstance(data, dict) else None
-        return {k: v for k, v in items.items() if isinstance(v, dict)} if isinstance(items, dict) else {}
-    except (OSError, ValueError):
-        return {}
+def load(root=None, *, for_update: bool = False) -> dict:
+    data = (_state_json.read_for_update if for_update else _state_json.read)(state_dir(root) / "retired.json", {})
+    items = data.get("retired") if isinstance(data, dict) else None
+    return {k: v for k, v in items.items() if isinstance(v, dict)} if isinstance(items, dict) else {}
 
 
 def _save(items: dict, root=None) -> None:
@@ -122,7 +121,7 @@ def retire(mech: dict, *, reason: str, evidence: dict | None = None, auto: bool 
     why = refusal(mech, auto=auto)
     if why:
         raise ValueError(f"{(mech or {}).get('id')}: {why}")
-    items = load(root)
+    items = load(root, for_update=True)
     row = {"tiers": list(AUTO_TIERS if auto else tiers), "env": off_env(mech), "since": (today or _dt.date.today()).isoformat(),
            "at": _dt.datetime.now(_dt.timezone.utc).isoformat(timespec="seconds"), "by": "auto" if auto else "manual",
            "reason": reason, "evidence": evidence or {}}
@@ -134,7 +133,7 @@ def retire(mech: dict, *, reason: str, evidence: dict | None = None, auto: bool 
 
 
 def restore(mechanism_id: str, *, reason: str, by: str = "manual", evidence: dict | None = None, root=None) -> bool:
-    items = load(root)
+    items = load(root, for_update=True)
     row = items.pop(mechanism_id, None)
     if row is None:
         return False

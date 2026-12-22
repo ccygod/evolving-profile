@@ -26,12 +26,16 @@ except ImportError:  # 被当作顶层模块直接加载时
     _spec.loader.exec_module(_ep_time)
 try:
     from . import eval_stats as _eval_stats
+    from . import state_json as _state_json
 except ImportError:  # 被当作顶层模块直接加载时
     import importlib.util as _ilu
     import os
     _spec = _ilu.spec_from_file_location("eval_stats", os.path.join(os.path.dirname(os.path.abspath(__file__)), "eval_stats.py"))
     _eval_stats = _ilu.module_from_spec(_spec)
     _spec.loader.exec_module(_eval_stats)
+    _spec = _ilu.spec_from_file_location("state_json", os.path.join(os.path.dirname(os.path.abspath(__file__)), "state_json.py"))
+    _state_json = _ilu.module_from_spec(_spec)
+    _spec.loader.exec_module(_state_json)
 try:
     from . import kb_roles as _kb_roles
 except ImportError:  # 被当作顶层模块直接加载时
@@ -217,17 +221,15 @@ def _deep_merge(base: dict, patch: dict) -> dict:
     return out
 
 
-def load_config() -> dict:
+def load_config(for_update: bool = False) -> dict:
+    """for_update：接着要整份写回时用。文件在但读不出来就报错，不拿默认值覆盖用户的挂载与权重。"""
     _ensure_root()
-    if CONFIG_PATH.exists():
-        try:
-            stored = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
-            cfg = _deep_merge(DEFAULT_CONFIG, stored)
-            if isinstance(stored.get("mounts"), list):
-                cfg["mounts"] = stored["mounts"]
-            return cfg
-        except Exception:
-            pass
+    stored = (_state_json.read_for_update if for_update else _state_json.read)(CONFIG_PATH, {})
+    if isinstance(stored, dict) and stored:
+        cfg = _deep_merge(DEFAULT_CONFIG, stored)
+        if isinstance(stored.get("mounts"), list):
+            cfg["mounts"] = stored["mounts"]
+        return cfg
     return json.loads(json.dumps(DEFAULT_CONFIG))
 
 
@@ -1776,13 +1778,8 @@ def overview() -> dict:
     }
 
 
-def _golden() -> list[dict]:
-    if GOLDEN_PATH.exists():
-        try:
-            return json.loads(GOLDEN_PATH.read_text(encoding="utf-8"))
-        except Exception:
-            return []
-    return []
+def _golden(for_update: bool = False) -> list[dict]:
+    return (_state_json.read_for_update if for_update else _state_json.read)(GOLDEN_PATH, [])
 
 
 REPAIR_WINDOW_S = 300    # 换说法重查：同一宿主 5 分钟内、查询词重合过半、中间没有读文档（小样本检索评测的隐式信号）
@@ -1800,21 +1797,21 @@ def golden_save(query: str, expect: list[str] | None = None, note: str = "", spl
         raise ValueError(f"bad_split:{split}")
     if stratum and stratum not in GOLDEN_STRATA:
         raise ValueError(f"bad_stratum:{stratum}")
-    rows = _golden()
+    rows = _golden(for_update=True)
     old = next((r for r in rows if r.get("query") == query), None)
     rows = [r for r in rows if r.get("query") != query]
     rows.append({"id": hashlib.sha1(query.encode()).hexdigest()[:10], "query": query, "expect": expect, "note": note,
                  "split": split, "stratum": stratum, "added_at": (old or {}).get("added_at") or _now(),
                  **({"no_answer": True} if no_answer else {})})
     _ensure_root()
-    GOLDEN_PATH.write_text(json.dumps(rows, ensure_ascii=False, indent=2), encoding="utf-8")
+    _state_json.write(GOLDEN_PATH, rows)
     audit("config", "golden_save", query=query, expect=expect)
     return {"count": len(rows)}
 
 
 def golden_delete(case_id: str) -> dict:
-    rows = [r for r in _golden() if r.get("id") != case_id]
-    GOLDEN_PATH.write_text(json.dumps(rows, ensure_ascii=False, indent=2), encoding="utf-8")
+    rows = [r for r in _golden(for_update=True) if r.get("id") != case_id]
+    _state_json.write(GOLDEN_PATH, rows)
     audit("config", "golden_delete", id=case_id)
     return {"count": len(rows)}
 
@@ -1993,13 +1990,8 @@ def links() -> dict:
 
 # --------------------------------------------------------------------------- review / propose
 
-def _review_state() -> dict:
-    if REVIEW_STATE_PATH.exists():
-        try:
-            return json.loads(REVIEW_STATE_PATH.read_text(encoding="utf-8"))
-        except Exception:
-            return {}
-    return {}
+def _review_state(for_update: bool = False) -> dict:
+    return (_state_json.read_for_update if for_update else _state_json.read)(REVIEW_STATE_PATH, {})
 
 
 def _similar(text: str, folder: Path, limit: int = 3) -> list[dict]:
@@ -2364,11 +2356,11 @@ def review_restore(path: str, host: str = "console") -> dict:
 
 
 def review_defer(path: str, days: int = 7, host: str = "console") -> dict:
-    state = _review_state()
+    state = _review_state(for_update=True)
     until = (_ep_time.today() + _dt.timedelta(days=int(days))).isoformat()
     state[path] = {"deferred_until": until}
     _ensure_root()
-    REVIEW_STATE_PATH.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
+    _state_json.write(REVIEW_STATE_PATH, state)
     audit("write", "defer", host=host, path=path, until=until)
     return {"ok": True, "deferred_until": until}
 
@@ -2385,10 +2377,10 @@ def _unarchive(root: Path, moved: list[str]) -> None:
 
 
 def _clear_review_state(path: str) -> None:
-    state = _review_state()
+    state = _review_state()  # 读不出来时是空的，下面不会写回
     if path in state:
         state.pop(path)
-        REVIEW_STATE_PATH.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
+        _state_json.write(REVIEW_STATE_PATH, state)
 
 
 def _undo_window(cfg: dict, commit: str, commits: set | None = None) -> float:
@@ -2424,6 +2416,7 @@ def review_undo(commit: str, host: str = "console") -> dict:
     age_h = (_dt.datetime.now(_dt.timezone.utc) - _dt.datetime.fromisoformat(at)).total_seconds() / 3600
     if age_h > _undo_window(cfg, commit):
         raise ValueError("undo_window_expired")
+    _review_state(for_update=True)  # 撤销后要往里记“不再自动生效”：读不出来就先停，别等回退提交之后才失败
     snap = None
     if " apply-config " in msg:
         snap = next((r for r in reversed(_read_jsonl(CONFIG_HISTORY_PATH, 2000))
@@ -2453,13 +2446,13 @@ def review_undo(commit: str, host: str = "console") -> dict:
     if ok:
         restored = _git(m["path"], "show", "--no-renames", "--name-status", "--format=", "HEAD").stdout.splitlines()
         inbox_dir = w.get("inbox_dir", "inbox/").rstrip("/") + "/"
-        state = _review_state()
+        state = _review_state(for_update=True)
         for line in restored:
             parts = line.split("\t")
             if len(parts) == 2 and parts[0] == "A" and parts[1].startswith(inbox_dir):
                 state[parts[1]] = {"held": True, "reason": f"已撤销 {commit}，不再自动生效"}
         _ensure_root()
-        REVIEW_STATE_PATH.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
+        _state_json.write(REVIEW_STATE_PATH, state)
         touched = _git(m["path"], "show", "--no-renames", "--name-only", "--format=", commit).stdout.split()
         with REGRESSION_CANDIDATES_PATH.open("a", encoding="utf-8") as fh:
             fh.write(json.dumps({"at": _now(), "commit": commit, "title": msg, "host": host,
@@ -2711,7 +2704,7 @@ def _config_plan(changes: list[dict]) -> dict:
     stored = json.loads(CONFIG_PATH.read_text(encoding="utf-8")) if CONFIG_PATH.exists() else {}
     stored = json.loads(json.dumps(stored))
     cfg = load_config()
-    golden = json.loads(json.dumps(_golden()))
+    golden = _golden(for_update=True)
     docs = set(_db().execute("SELECT mount, rel FROM docs").fetchall())
     items = []
     for ch in changes:
@@ -2842,7 +2835,7 @@ def _accept_config(root: Path, m: dict, w: dict, src: Path, host: str, path: str
     if plan["touch_config"]:
         _save_config(plan["stored"])
     if plan["touch_golden"]:
-        GOLDEN_PATH.write_text(json.dumps(plan["golden"], ensure_ascii=False, indent=2), encoding="utf-8")
+        _state_json.write(GOLDEN_PATH, plan["golden"])
     src.unlink()
     src_rel = str(src.relative_to(root.resolve()))
     moved = _archive_note(root, src.name, "accepted")
@@ -3731,7 +3724,10 @@ def _validate(cfg: dict) -> list[str]:
 
 
 def config_set(patch: dict, host: str = "console") -> dict:
-    before = load_config()
+    try:
+        before = load_config(for_update=True)
+    except _state_json.StateUnreadable as error:
+        return {"ok": False, "errors": [str(error)]}
     after = _deep_merge(before, patch or {})
     if isinstance((patch or {}).get("mounts"), list):
         after["mounts"] = patch["mounts"]
@@ -4627,10 +4623,7 @@ def ledger_label(rule: str, kind: str, origin_model: str = "", origin_case: str 
     if rule not in _meta_doc_rules(cfg):
         raise ValueError("rule_not_found:只给现行元认知条目打标签")
     f = root / LEDGER_PATH
-    try:
-        data = json.loads(f.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        data = {"schema": "kb-rule-ledger.v1", "rules": {}}
+    data = _state_json.read_for_update(f, {"schema": "kb-rule-ledger.v1", "rules": {}})
     before = f.read_text(encoding="utf-8") if f.exists() else None
     base_entry = {k: v for k, v in {"kind": kind, "origin_model": origin_model.strip()[:60],
                                     "origin_case": origin_case.strip()[:120], "note": note.strip()[:200],
@@ -5174,7 +5167,10 @@ def inbox_autoapply(host: str = "auto") -> dict:
         return {"ok": True, "applied": [], "skipped": "auto_accept_off"}
     m = _primary(cfg)
     root = Path(m["path"]).expanduser()
-    state = _review_state()
+    try:
+        state = _review_state(for_update=True)  # 里面有“已撤销，不再自动生效”的名单：读不出来就整轮不跑
+    except _state_json.StateUnreadable as error:
+        return {"ok": False, "applied": [], "error": str(error)}
     applied, blocked = [], []
     for it in _inbox_items(cfg):
         rel = it["path"]
@@ -5196,9 +5192,9 @@ def inbox_autoapply(host: str = "auto") -> dict:
             reason = res.get("error") or "unknown"
             if res.get("log"):
                 reason += "：" + res["log"].strip().splitlines()[-1][:300]
-            state = _review_state()
+            state = _review_state(for_update=True)
             state[rel] = {"auto_error": reason, "auto_error_mtime": mtime}
-            REVIEW_STATE_PATH.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
+            _state_json.write(REVIEW_STATE_PATH, state)
             blocked.append({"path": rel, "reason": reason})
     if applied or blocked:
         audit("write", "auto_apply", host=host, applied=applied, blocked=blocked)
@@ -5428,7 +5424,7 @@ def init_starter(path: str, lang: str = "zh", mount_id: str | None = None, name:
             return {"ok": False, "error": "config_invalid:" + "；".join(res.get("errors") or []), "created": created, "skipped": skipped}
         config_changed = True
     golden_added = 0
-    if not _golden():
+    if not _golden(for_update=True):
         try:
             cases = json.loads((STARTER_DIR / "golden-starter.json").read_text(encoding="utf-8"))
         except (OSError, ValueError):

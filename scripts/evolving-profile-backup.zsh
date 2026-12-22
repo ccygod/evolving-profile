@@ -229,7 +229,17 @@ if (( INCLUDE_CONFIG )) && [[ "$SIDECAR_FORMAT" != "cas" ]]; then
   fi
   rm -f "$config_archive"
 fi
+# Launchers, env files, switches, host hooks and unpushed commits: excluded from the data sidecars, and nothing can
+# rebuild them after a disk loss. Contains secrets, so the plaintext only ever goes through a pipe.
+kit_encrypted="$target/evolving-profile-config-${timestamp}.rebuild-kit.enc"
+if [[ -r "$STATE_ROOT/bin/ep-rebuild-kit.py" ]]; then
+  if ! "$PY" "$STATE_ROOT/bin/ep-rebuild-kit.py" --output - \
+      | openssl enc -aes-256-cbc -salt -pbkdf2 -iter 600000 -md sha256 -out "$kit_encrypted" -pass "file:$key_file"; then
+    rm -f "$kit_encrypted"; print -u2 "rebuild kit skipped"
+  fi
+fi
 backup_outputs=()
+[[ ! -f "$kit_encrypted" ]] || backup_outputs+=("$kit_encrypted")
 (( ! INCLUDE_DATABASE )) || backup_outputs+=("$db_final")
 (( ! INCLUDE_CONFIG )) || backup_outputs+=("$encrypted" "$data_report")
 [[ -f "$capture_encrypted" ]] && backup_outputs+=("$capture_encrypted")
