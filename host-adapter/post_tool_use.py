@@ -89,17 +89,41 @@ def main():
     except Exception as error:
         print('[Evolving Profile] tool execution audit unavailable: '+type(error).__name__,file=sys.stderr)
     result = record_tool_event(hook_input)
+    try:
+        # Pair a failed shell call with the later call that fixed it (12-22): the ledger
+        # is what turns "what went wrong" into "what worked last time".
+        from lib import error_fix
+        error_fix.observe(hook_input)
+    except Exception as error:
+        print('[Evolving Profile] error-fix pairing unavailable: '+type(error).__name__,file=sys.stderr)
+    # Past fixes are shown even for a repeat of an already-seen error class: repeating a
+    # mistake is exactly when the known fix helps. Each pair is shown once per session.
+    fixes = ''
+    try:
+        from lib import error_fix, midtask as _mt
+        if _mt._exit_code(_mt._tool_response(hook_input)):
+            pairs = error_fix.lookup(error_fix._error_text(hook_input), str(hook_input.get('tool_name') or ''),
+                                     error_fix._command(hook_input))
+            pairs = error_fix.unseen(str(hook_input.get('session_id') or 'unknown'), pairs)
+            if pairs:
+                fixes = bound_additional_context(
+                    "<evolving_profile_past_fixes>\n以前遇到相似报错时，后来这样修好了：\n"
+                    f"{error_fix.render(pairs)}\n</evolving_profile_past_fixes>", 900)
+    except Exception as error:
+        debug_log(config, f"PostToolUse past-fix lookup skipped: {error}")
     if not result.get("new_error"):
-        if preflight:
-            json.dump({'hookSpecificOutput':{'hookEventName':'PostToolUse','additionalContext':preflight}},sys.stdout,ensure_ascii=False)
+        context = '\n'.join(v for v in (preflight, fixes) if v)
+        if context:
+            json.dump({'hookSpecificOutput':{'hookEventName':'PostToolUse','additionalContext':context}},sys.stdout,ensure_ascii=False)
         return
     config = load_config()
     # Source-driven tasks leave retrieval decisions to the host; journal only.
     if not config.get("autoRecall", True) or source_driven_enabled(config, hook_input):
-        if preflight:
-            json.dump({'hookSpecificOutput':{'hookEventName':'PostToolUse','additionalContext':preflight}},sys.stdout,ensure_ascii=False)
+        context = '\n'.join(v for v in (preflight, fixes) if v)
+        if context:
+            json.dump({'hookSpecificOutput':{'hookEventName':'PostToolUse','additionalContext':context}},sys.stdout,ensure_ascii=False)
         return
-    context = preflight
+    context = '\n'.join(v for v in (preflight, fixes) if v)
     try:
         api_url = get_api_url(config, debug_fn=lambda *args: debug_log(config, *args), allow_daemon_start=False)
         client = HindsightClient(api_url, config.get("evolvingProfileApiToken"))
@@ -113,7 +137,7 @@ def main():
             error_context = bound_additional_context(
                 f"<evolving_profile_error_recall>\n{memories}\n</evolving_profile_error_recall>", 1600
             )
-            context = '\n'.join(v for v in (preflight,error_context) if v)
+            context = '\n'.join(v for v in (context,error_context) if v)
     except Exception as error:
         debug_log(config, f"PostToolUse recall skipped: {error}")
     if context:
