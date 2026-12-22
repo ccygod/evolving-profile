@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { IDLE_KEY, LOCAL_MODEL_SWITCHES, localModelsEnv, parseFootprintMb, parseLocalModels, readLocalModels } from "@/lib/local-models";
+import { DENSE_IDLE_KEY, IDLE_KEY, LOCAL_MODEL_SWITCHES, localModelsEnv, parseFootprintMb, parseLocalModels, readLocalModels } from "@/lib/local-models";
 import { parseModelEnvironment } from "@/lib/retrieval-model-identity";
 
 describe("on-device model switches", () => {
@@ -8,6 +8,10 @@ describe("on-device model switches", () => {
   it("writes an env file that reads back the same and wins over the base file", () => {
     const base = `${LOCAL_MODEL_SWITCHES.qwen3}=true\n${IDLE_KEY}=0\n`;
     expect(readLocalModels(parseModelEnvironment(base + localModelsEnv(settings)))).toEqual(settings);
+  });
+
+  it("applies the idle time to the supplementary retrieval models too", () => {
+    expect(localModelsEnv(settings)).toContain(`${DENSE_IDLE_KEY}=10\n`);
   });
 
   it("treats missing keys as off", () => {

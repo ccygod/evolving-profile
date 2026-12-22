@@ -59,29 +59,29 @@ export function LocalModelsCard() {
       id: "e5",
       name: "multilingual-e5-small",
       role: inlineUiText("基础检索"),
-      memory: "0.5 GB × 2",
+      memory: "0.2 GB",
       effect: inlineUiText("必需。全部记忆的向量都用它生成，换模型要重算整个记忆库"),
     },
     {
       id: "gemma",
       name: "EmbeddingGemma-300M",
       role: inlineUiText("补充检索"),
-      memory: "0.4 GB",
+      memory: "0.5 GB",
       effect: inlineUiText("180 道测试题里，正确来源进前 10 名的从 134 道增加到 144 道"),
     },
     {
       id: "qwen3",
       name: "Qwen3-Embedding-0.6B",
       role: inlineUiText("补充检索"),
-      memory: "0.5 GB",
-      effect: inlineUiText("180 道测试题里，正确来源进前 5 名的从 124 道增加到 132 道"),
+      memory: "1.0 GB",
+      effect: inlineUiText("180 道测试题里，正确来源进前 5 名的从 124 道增加到 132 道。占内存最多，要省内存先关它"),
     },
     {
       id: "rerank",
       name: "bge-reranker-v2-m3",
       role: inlineUiText("前 10 条重新排序"),
-      memory: "1.5 GB",
-      effect: inlineUiText("只改变前 10 条的先后。占内存最多，最适合先关"),
+      memory: "0.8 GB",
+      effect: inlineUiText("只改变前 10 条的先后，但作用最大：323 道测试题里，正确来源排第一的从 112 道增加到 151 道"),
     },
   ];
   const dirty = Boolean(draft && data && JSON.stringify(draft) !== JSON.stringify(data.settings));
@@ -119,11 +119,11 @@ export function LocalModelsCard() {
       </div>
       <div className="mt-3 flex flex-wrap items-center gap-3 text-xs">
         <label className="flex items-center gap-2">
-          {inlineUiText("重排模型闲置多久后释放内存")}
+          {inlineUiText("补充检索和重排模型闲置多久后释放内存")}
           <select
             className="h-8 rounded border bg-background px-2"
             value={draft?.idle_minutes ?? 0}
-            disabled={!draft?.rerank || saving}
+            disabled={!draft || !(draft.gemma || draft.qwen3 || draft.rerank) || saving}
             onChange={(event) => draft && setDraft({ ...draft, idle_minutes: Number(event.target.value) })}
           >
             {[...new Set([...IDLE_CHOICES, draft?.idle_minutes ?? 0])].sort((a, b) => a - b).map((minutes) => (

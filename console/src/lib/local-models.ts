@@ -5,6 +5,8 @@ export const LOCAL_MODEL_SWITCHES = {
   rerank: "EVOLVING_PROFILE_API_RECALL_HEAD_RERANK",
 } as const;
 export const IDLE_KEY = "EVOLVING_PROFILE_API_RECALL_HEAD_RERANK_IDLE_UNLOAD_MINUTES";
+/** The supplementary retrieval models follow the same idle setting. */
+export const DENSE_IDLE_KEY = "EVOLVING_PROFILE_API_RECALL_DENSE_IDLE_UNLOAD_MINUTES";
 export const IDLE_CHOICES = [0, 5, 10, 30, 60];
 
 export type LocalModelId = keyof typeof LOCAL_MODEL_SWITCHES;
@@ -32,7 +34,7 @@ export function parseLocalModels(input: any): LocalModelSettings {
 
 export function localModelsEnv(settings: LocalModelSettings): string {
   const lines = Object.entries(LOCAL_MODEL_SWITCHES).map(([id, key]) => `${key}=${settings[id as LocalModelId]}`);
-  return [...lines, `${IDLE_KEY}=${settings.idle_minutes}`].join("\n") + "\n";
+  return [...lines, `${IDLE_KEY}=${settings.idle_minutes}`, `${DENSE_IDLE_KEY}=${settings.idle_minutes}`].join("\n") + "\n";
 }
 
 /** `footprint` prints e.g. "python [123]: 64-bit    Footprint: 1015 MB (16384 bytes per page)". */
