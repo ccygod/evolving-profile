@@ -1,11 +1,13 @@
 """Markitdown parser implementation."""
 
 import asyncio
+import importlib.util
 import logging
 import tempfile
+import threading
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from evolving_profile_api.config import DEFAULT_FILE_PARSER_MARKITDOWN_OCR_PROMPT
 
@@ -75,13 +77,8 @@ class MarkitdownParser(FileParser):
         ocr_default_headers: dict[str, str] | None = None,
     ):
         """Initialize markitdown parser."""
-        # Lazy import to avoid requiring markitdown for all users
-        try:
-            from markitdown import MarkItDown
-        except ImportError as e:
-            raise ImportError(
-                "markitdown package is required for file parsing. Install with: pip install markitdown"
-            ) from e
+        if importlib.util.find_spec("markitdown") is None:
+            raise ImportError("markitdown package is required for file parsing. Install with: pip install markitdown")
 
         self._ocr_enabled = ocr_enabled
         if ocr_enabled:
@@ -92,13 +89,25 @@ class MarkitdownParser(FileParser):
                 prompt=ocr_prompt,
                 default_headers=ocr_default_headers,
             )
-            self._markitdown = MarkItDown(
-                llm_client=ocr_options.llm_client,
-                llm_model=ocr_options.llm_model,
-                llm_prompt=ocr_options.llm_prompt,
-            )
+            self._options = {
+                "llm_client": ocr_options.llm_client,
+                "llm_model": ocr_options.llm_model,
+                "llm_prompt": ocr_options.llm_prompt,
+            }
         else:
-            self._markitdown = MarkItDown()
+            self._options = {}
+        self._converter: Any = None
+        self._converter_lock = threading.Lock()
+
+    @property
+    def _markitdown(self) -> Any:
+        """Made for the first file: it brings in pandas, Pillow and a file-type model, ~70 MB per process."""
+        with self._converter_lock:
+            if self._converter is None:
+                from markitdown import MarkItDown
+
+                self._converter = MarkItDown(**self._options)
+            return self._converter
 
     def _build_ocr_options(
         self,

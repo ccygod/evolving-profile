@@ -5539,6 +5539,11 @@ def _register_routes(app: FastAPI):
             logger.error(f"Error in /v1/default/banks/{bank_id}/stats: {error_detail}")
             raise HTTPException(status_code=500, detail=str(e))
 
+    # Worker and MCP processes encode here instead of loading the models themselves.
+    from ..engine.encoder_service import register as register_encoder
+
+    register_encoder(app, lambda: app.state.memory.embeddings)
+
     @app.post(
         "/v1/default/banks/{bank_id}/internal/guidance-embeddings",
         response_model=GuidanceEmbeddingsResponse,

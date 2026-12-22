@@ -20,11 +20,14 @@ Pieces:
 * ``retrieve_dense_v2_sql`` — nearest rows of the side table ``memory_unit_dense_v2`` joined
   to ``memory_units``, per fact type, under the same visibility filters as the E5 arm (bank, hot
   tier, tags, tag groups, update window, lifecycle view). Scores go to ``similarity_v2``, never to
-  ``similarity``: nothing downstream may compare them with E5 cosines. The planner picks the HNSW
-  index or a full scan by cost; ``arm_limit`` keeps the row count where the index wins.
+  ``similarity``: nothing downstream may compare them with E5 cosines. The search is exact: one
+  pass over the side table, whose half-precision vectors sit inside the rows (migration
+  ``f5b8c1d3e6a7``). For one person's memory that pass costs tens of milliseconds, and it keeps no
+  vector index in the database cache.
 * ``sync_once`` / ``sync_loop`` — keep the side table current: embed hot units with no row, with a
   row from another model, or whose text changed since (``text_sha``). Runs inside the API on a
-  timer while the switch is on; a failure only delays the next round.
+  timer while the switch is on; a failure only delays the next round. Most rounds look only at
+  recently updated units; a full comparison runs at start and every ``FULL_SYNC_SECONDS``.
 
 Switch: ``EVOLVING_PROFILE_API_RECALL_DENSE_V2`` (default off). Off = the arm never runs and the
 side table is ignored. Model file: ``EVOLVING_PROFILE_API_RECALL_DENSE_V2_MODEL_PATH``.
@@ -36,15 +39,17 @@ reuses the same code through a :class:`DenseArm` spec; switch ``EVOLVING_PROFILE
 from __future__ import annotations
 
 import asyncio
+import atexit
 import hashlib
 import logging
 import os
 import threading
+import time
 from collections import OrderedDict
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -115,6 +120,8 @@ ARMS = (GEMMA, QWEN3)
 # Backward-compatible names for the EmbeddingGemma arm.
 ENV_SWITCH = GEMMA.env_switch
 ENV_MODEL_PATH = GEMMA.env_model_path
+#: false = the plain ``llama_cpp.Llama`` (about 630 MB more per process, same vectors).
+ENV_SLIM = "EVOLVING_PROFILE_API_RECALL_DENSE_SLIM"
 ENV_SYNC_SECONDS = "EVOLVING_PROFILE_API_RECALL_DENSE_V2_SYNC_SECONDS"
 DEFAULT_MODEL_PATH = GEMMA.default_model_path
 TABLE = GEMMA.table
@@ -126,15 +133,17 @@ SYNC_BATCH = 64
 
 #: Rows per fact type each extra arm returns, whatever the recall budget. These arms only vote by rank
 #: and the fused pool is cut to 100, so what they rank below a few hundred hardly matters (12-21, 323
-#: golden questions replayed: no hit entered or left the top 1, 5 or 10), while asking for 1000 can
-#: make PostgreSQL read every stored vector (hundreds of MB that may have been paged out).
+#: golden questions replayed: no hit entered or left the top 1, 5 or 10).
 #: 0 = follow the recall budget, as before.
 ENV_LIMIT = "EVOLVING_PROFILE_API_RECALL_DENSE_EXTRA_LIMIT"
 DEFAULT_LIMIT = 300
-#: HNSW candidate list for these arms: wider than the row cap, so the approximate walk
-#: rarely misses a neighbour the exact scan would have returned. 0 = the connection's own setting.
-ENV_EF_SEARCH = "EVOLVING_PROFILE_API_RECALL_DENSE_EXTRA_EF_SEARCH"
-DEFAULT_EF_SEARCH = 800
+#: The nearest ``limit * OVERFETCH`` rows are looked up in memory_units; the spare ones replace those
+#: the visibility filters drop. If too many are dropped, the arm is asked again without this cap.
+OVERFETCH = 2
+#: Between two full comparisons a sync round reads only units updated since the previous round,
+#: less a margin for transactions that commit late.
+FULL_SYNC_SECONDS = 6 * 3600
+SYNC_OVERLAP_SECONDS = 1800
 QUERY_CACHE_SIZE = 64
 
 
@@ -148,10 +157,6 @@ def _int_env(name: str, default: int) -> int:
 def arm_limit(limit: int) -> int:
     cap = _int_env(ENV_LIMIT, DEFAULT_LIMIT)
     return min(int(limit), cap) if cap else int(limit)
-
-
-def ef_search() -> int:
-    return min(1000, _int_env(ENV_EF_SEARCH, DEFAULT_EF_SEARCH))  # 1000 is pgvector's maximum
 
 
 def enabled() -> bool:
@@ -175,8 +180,13 @@ def text_sha(text: str | None) -> str:
     return hashlib.sha256((text or "").encode("utf-8")).hexdigest()[:16]
 
 
+#: Who goes first at a model: a person's recall, then other EP processes (worker, knowledge base), then the
+#: side-table sync.
+PRIORITY_QUERY, PRIORITY_WORKER, PRIORITY_DOCUMENT = 0, 1, 2
+
+
 class _ModelGate:
-    """One holder at a time (a llama context is not thread-safe); waiting queries go before documents.
+    """One holder at a time (a llama context is not thread-safe); lower ``priority`` goes first.
 
     A plain lock is not enough: the background sync takes it again right after releasing it, and a
     recall query can lose that race many times in a row."""
@@ -184,19 +194,16 @@ class _ModelGate:
     def __init__(self) -> None:
         self._cond = threading.Condition()
         self._busy = False
-        self._queries_waiting = 0
+        self._waiting = [0, 0, 0]
 
     @contextmanager
-    def hold(self, *, query: bool) -> Iterator[None]:
+    def hold(self, priority: int) -> Iterator[None]:
         with self._cond:
-            if query:
-                self._queries_waiting += 1
-                try:
-                    self._cond.wait_for(lambda: not self._busy)
-                finally:
-                    self._queries_waiting -= 1
-            else:
-                self._cond.wait_for(lambda: not self._busy and not self._queries_waiting)
+            self._waiting[priority] += 1
+            try:
+                self._cond.wait_for(lambda: not self._busy and not any(self._waiting[:priority]))
+            finally:
+                self._waiting[priority] -= 1
             self._busy = True
         try:
             yield
@@ -214,7 +221,51 @@ _models: dict[str, Any] = {}
 _load_lock = threading.Lock()
 
 
+#: Free a model (EmbeddingGemma ~0.4 GB, Qwen3 ~0.5 GB) after this many idle minutes; it loads again in
+#: 0.2-0.3 s on the next use. 0 / unset = keep it.
+ENV_IDLE_UNLOAD = "EVOLVING_PROFILE_API_RECALL_DENSE_IDLE_UNLOAD_MINUTES"
+_last_used: dict[str, float] = {}
+_idle_timers: dict[str, threading.Timer] = {}
+
+
+def _schedule_idle_check(arm: str, delay: float) -> None:
+    timer = _idle_timers[arm] = threading.Timer(delay, _idle_check, (arm,))
+    timer.daemon = True
+    timer.start()
+
+
+def _idle_check(arm: str) -> None:
+    idle = _int_env(ENV_IDLE_UNLOAD, 0) * 60
+    with _gates[arm].hold(PRIORITY_DOCUMENT):  # nobody is inside the model while it is freed
+        remaining = _last_used.get(arm, 0.0) + idle - time.monotonic()
+        if idle and remaining > 0 and arm in _models:
+            _schedule_idle_check(arm, remaining + 1)
+            return
+        _idle_timers.pop(arm, None)
+        llm = _models.pop(arm, None) if idle else None
+        if llm is not None:
+            llm.close()
+            logger.info("[%s] model unloaded after %d idle minutes", arm, idle // 60)
+
+
+def _close_at_exit() -> None:
+    """llama.cpp aborts the process at exit when a Metal model was not freed."""
+    for arm in list(_models):
+        with _gates[arm].hold(PRIORITY_QUERY):
+            llm = _models.pop(arm, None)
+            if llm is not None:
+                llm.close()
+
+
+atexit.register(_close_at_exit)
+
+
 def _llama(spec: DenseArm) -> Any:
+    """The arm's model, loaded on first use. Call while holding the arm's gate."""
+    _last_used[spec.arm] = time.monotonic()
+    idle = _int_env(ENV_IDLE_UNLOAD, 0) * 60
+    if idle and spec.arm not in _idle_timers:
+        _schedule_idle_check(spec.arm, idle + 1)
     llm = _models.get(spec.arm)
     if llm is None:
         with _load_lock:
@@ -223,6 +274,13 @@ def _llama(spec: DenseArm) -> Any:
 
 
 def _load(spec: DenseArm) -> Any:
+    if os.environ.get(ENV_SLIM, "true").strip().lower() not in ("0", "false", "no", "off"):
+        try:
+            from ..llama_slim import SlimEmbedder
+
+            return SlimEmbedder(spec.model_path(), last_token_pooling=spec.last_token_pooling)
+        except Exception as exc:  # noqa: BLE001 - only a memory saving
+            logger.warning("[%s] slim llama.cpp context not usable, loading the plain way: %s", spec.arm, exc)
     import llama_cpp  # type: ignore
 
     kwargs: dict[str, Any] = {}
@@ -242,12 +300,17 @@ def _load(spec: DenseArm) -> Any:
     return llm
 
 
-def _embed(texts: list[str], spec: DenseArm = GEMMA, *, query: bool = False) -> list[list[float]]:
+def _embed(texts: list[str], spec: DenseArm = GEMMA, *, priority: int = PRIORITY_DOCUMENT) -> list[list[float]]:
     """Embed one text per turn at the model, so a query waits for one document, never for a sync batch."""
     out: list[list[float]] = []
     for text in texts:
-        with _gates[spec.arm].hold(query=query):
-            out.append(list(_llama(spec).embed(text, normalize=True)))
+        with _gates[spec.arm].hold(priority):
+            model = _llama(spec)
+            out.append(list(model.embed(text, normalize=True)))
+            if hasattr(model, "release_full"):
+                from ..llama_slim import release_when_idle
+
+                release_when_idle(model, lambda: _gates[spec.arm].hold(PRIORITY_DOCUMENT))
     return out
 
 
@@ -256,14 +319,19 @@ _query_cache: OrderedDict[tuple[str, str, str], list[float]] = OrderedDict()
 _query_cache_lock = threading.Lock()
 
 
-def encode_query(text: str, spec: DenseArm = GEMMA) -> list[float]:
+def encode_query(text: str, spec: DenseArm = GEMMA, *, priority: int = PRIORITY_QUERY) -> list[float]:
     framed = spec.query_prefix + (text or "")[:MAX_CHARS]
     key = (spec.arm, spec.model_id(), framed)
     with _query_cache_lock:
         if key in _query_cache:
             _query_cache.move_to_end(key)
             return _query_cache[key]
-    vec = _embed([framed], spec, query=True)[0]
+    from ..encoder_service import encode_remote, remote_url
+
+    if remote_url():  # the worker: the API holds the model (and frames the text the same way)
+        vec = encode_remote(spec.arm, "query", [text or ""])[0]
+    else:
+        vec = _embed([framed], spec, priority=priority)[0]
     with _query_cache_lock:
         _query_cache[key] = vec
         while len(_query_cache) > QUERY_CACHE_SIZE:
@@ -272,6 +340,10 @@ def encode_query(text: str, spec: DenseArm = GEMMA) -> list[float]:
 
 
 def encode_documents(texts: list[str], spec: DenseArm = GEMMA) -> list[list[float]]:
+    from ..encoder_service import encode_remote, remote_url
+
+    if remote_url():
+        return encode_remote(spec.arm, "document", list(texts))
     return _embed([spec.doc_prefix + (t or "")[:MAX_CHARS] for t in texts], spec)
 
 
@@ -329,47 +401,65 @@ async def retrieve_dense_sql(
         "u.id, u.text, u.context, u.event_date, u.occurred_start, u.occurred_end, u.mentioned_at, "
         "u.fact_type, u.document_id, u.chunk_id, u.tags, u.metadata, u.proof_count"
     )
-    arms = []
-    for ft in fact_types:
-        safe_ft = ft.replace("'", "")
-        arms.append(
-            f"""(SELECT {cols}, 1 - (v.embedding <=> $2::vector) AS dense_score
-                 FROM {fq_table(spec.table)} v JOIN {fq_table("memory_units")} u ON u.id = v.unit_id
-                 WHERE v.bank_id = $1 AND v.fact_type = '{safe_ft}' AND v.model = $3
-                   AND u.bank_id = $1 AND u.fact_type = '{safe_ft}'
+
+    def build_sql(types: list[str], near_limit: int | None) -> str:
+        """One pass computes every distance; each fact type then takes its nearest rows from it."""
+        names = [ft.replace("'", "") for ft in types]
+        near = f"ORDER BY distance, unit_id LIMIT {near_limit}" if near_limit else ""
+        arms = " UNION ALL ".join(
+            f"""(SELECT {cols}, 1 - n.distance AS dense_score
+                 FROM (SELECT unit_id, distance FROM dist WHERE fact_type = '{ft}' {near}) n
+                 JOIN {fq_table("memory_units")} u ON u.id = n.unit_id
+                 WHERE u.bank_id = $1 AND u.fact_type = '{ft}'
                    AND u.embedding IS NOT NULL
                    {tags_clause}
                    {groups_clause}
                    {window_clause}
-                 ORDER BY v.embedding <=> $2::vector, u.id
+                 ORDER BY n.distance, u.id
                  LIMIT $4)"""
+            for ft in names
         )
-    params: list[Any] = [bank_id, vector_literal(vec), spec.model_id(), arm_limit(limit)]
+        listed = ", ".join(f"'{ft}'" for ft in names)
+        return f"""WITH dist AS MATERIALIZED (
+                 SELECT v.unit_id, v.fact_type, v.embedding <=> $2::vector AS distance
+                 FROM {fq_table(spec.table)} v
+                 WHERE v.bank_id = $1 AND v.model = $3 AND v.fact_type IN ({listed}))
+               {arms}"""
+
+    row_limit = arm_limit(limit)
+    params: list[Any] = [bank_id, vector_literal(vec), spec.model_id(), row_limit]
     if tags:
         params.append(tags)
     params.extend(groups_params)
     params.extend(window_params)
-    ef = ef_search()
-    if ef:
-        async with conn.transaction():
-            await conn.execute(f"SET LOCAL hnsw.ef_search = {ef}")
-            rows = await conn.fetch(" UNION ALL ".join(arms), *params)
-    else:
-        rows = await conn.fetch(" UNION ALL ".join(arms), *params)
-    for row in rows:
-        data = dict(row)
-        ft = data.get("fact_type")
-        if ft in result:
-            score = float(data.pop("dense_score"))
-            item = RetrievalResult.from_db_row(data)
-            setattr(item, spec.score_field, score)
-            result[ft].append(item)
+
+    async def run(types: list[str], near_limit: int | None) -> None:
+        for ft in types:
+            result[ft] = []
+        for row in await conn.fetch(build_sql(types, near_limit), *params):
+            data = dict(row)
+            ft = data.get("fact_type")
+            if ft in types:
+                score = float(data.pop("dense_score"))
+                item = RetrievalResult.from_db_row(data)
+                setattr(item, spec.score_field, score)
+                result[ft].append(item)
+
+    # Tags, tag groups and update windows usually drop most rows: join everything at once.
+    selective = bool(tags or groups_params or window_params)
+    await run(list(fact_types), None if selective else row_limit * OVERFETCH)
+    if not selective:
+        short = [ft for ft in fact_types if len(result[ft]) < row_limit]
+        if short:
+            await run(short, None)
     return result
 
 
 async def sync_once(pool, batch: int = SYNC_BATCH, max_batches: int | None = None,
-                    spec: DenseArm = GEMMA) -> dict[str, int]:
-    """Embed hot units that have no current row. Returns counts; never raises past a failed batch."""
+                    spec: DenseArm = GEMMA, since: datetime | None = None) -> dict[str, int]:
+    """Embed hot units that have no current row. Returns counts; never raises past a failed batch.
+
+    ``since`` limits the round to units updated after that time; None compares every hot unit."""
     from ..db_utils import acquire_with_retry
 
     table = spec.table
@@ -378,12 +468,16 @@ async def sync_once(pool, batch: int = SYNC_BATCH, max_batches: int | None = Non
     done = failed = rounds = 0
     # Units moved to the warm tier since (their E5 vector left memory_units) drop out of this arm too;
     # the query already skips them, this only keeps the side table and its indexes small.
-    async with acquire_with_retry(pool) as conn:
-        status = await conn.execute(
-            f"""DELETE FROM {fq_table(table)} v USING {fq_table("memory_units")} u
-                WHERE u.id = v.unit_id AND u.embedding IS NULL"""
-        )
-    removed = int(str(status).split()[-1]) if str(status).startswith("DELETE") else 0
+    removed = 0
+    if since is None:
+        async with acquire_with_retry(pool) as conn:
+            status = await conn.execute(
+                f"""DELETE FROM {fq_table(table)} v USING {fq_table("memory_units")} u
+                    WHERE u.id = v.unit_id AND u.embedding IS NULL"""
+            )
+        removed = int(str(status).split()[-1]) if str(status).startswith("DELETE") else 0
+    since_clause = "" if since is None else "AND u.updated_at > $3"
+    since_params = [] if since is None else [since]
     while max_batches is None or rounds < max_batches:
         rounds += 1
         async with acquire_with_retry(pool) as conn:
@@ -391,12 +485,13 @@ async def sync_once(pool, batch: int = SYNC_BATCH, max_batches: int | None = Non
                 f"""SELECT u.id, u.bank_id, u.fact_type, u.text
                     FROM {fq_table("memory_units")} u
                     LEFT JOIN {fq_table(table)} v ON v.unit_id = u.id
-                    WHERE u.embedding IS NOT NULL
+                    WHERE u.embedding IS NOT NULL {since_clause}
                       AND (v.unit_id IS NULL OR v.model <> $1 OR v.text_sha <> {sha_sql})
                     ORDER BY u.id
                     LIMIT $2""",
                 mid,
                 int(batch),
+                *since_params,
             )
         if not rows:
             break
@@ -426,10 +521,19 @@ async def sync_once(pool, batch: int = SYNC_BATCH, max_batches: int | None = Non
 async def sync_loop(pool, interval: float | None = None) -> None:
     """Keep every switched-on arm's side table current. Cancelled with the API."""
     every = interval or float(os.environ.get(ENV_SYNC_SECONDS) or 300)
+    last_ok: dict[str, datetime] = {}
+    next_full: dict[str, float] = {}
     while True:
         for spec in enabled_arms():
             try:
-                counts = await sync_once(pool, spec=spec)
+                full = spec.arm not in last_ok or time.monotonic() >= next_full[spec.arm]
+                started = datetime.now(UTC)
+                since = None if full else last_ok[spec.arm] - timedelta(seconds=SYNC_OVERLAP_SECONDS)
+                counts = await sync_once(pool, spec=spec, since=since)
+                if not counts["failed"]:  # a failed batch stays inside the next round's window
+                    last_ok[spec.arm] = started
+                    if full:
+                        next_full[spec.arm] = time.monotonic() + FULL_SYNC_SECONDS
                 if counts["embedded"] or counts["failed"] or counts["removed"]:
                     logger.info("[%s] sync: %s", spec.arm, counts)
             except asyncio.CancelledError:

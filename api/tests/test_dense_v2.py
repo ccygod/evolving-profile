@@ -3,7 +3,6 @@
 import asyncio
 import hashlib
 import uuid
-from contextlib import asynccontextmanager
 
 import pytest
 
@@ -20,18 +19,10 @@ class _FakeConn:
     def __init__(self, rows):
         self.rows = rows
         self.calls = []
-        self.settings = []
 
     async def fetch(self, query, *params):
         self.calls.append((query, params))
         return self.rows
-
-    @asynccontextmanager
-    async def transaction(self):
-        yield self
-
-    async def execute(self, query, *params):
-        self.settings.append(query)
 
 
 def _row(ft, sim, text="t"):
@@ -173,19 +164,68 @@ def test_extra_arms_return_a_few_hundred_rows_whatever_the_budget(monkeypatch):
     def run(limit):
         conn = _FakeConn([])
         asyncio.run(dense_v2.retrieve_dense_v2_sql(conn, "q", "b", ["world"], limit, query_vector=[0.0] * 768))
-        return conn.calls[0][1][3], conn.settings
+        return conn.calls[0][1][3]
 
     monkeypatch.delenv(dense_v2.ENV_LIMIT, raising=False)
-    monkeypatch.delenv(dense_v2.ENV_EF_SEARCH, raising=False)
-    assert run(1000) == (dense_v2.DEFAULT_LIMIT, [f"SET LOCAL hnsw.ef_search = {dense_v2.DEFAULT_EF_SEARCH}"])
-    assert run(100)[0] == 100
-    # 0 restores the earlier behaviour: follow the budget, keep the connection's own search width.
-    monkeypatch.setenv(dense_v2.ENV_LIMIT, "0")
-    monkeypatch.setenv(dense_v2.ENV_EF_SEARCH, "0")
-    assert run(1000) == (1000, [])
+    assert run(1000) == dense_v2.DEFAULT_LIMIT
+    assert run(100) == 100
+    monkeypatch.setenv(dense_v2.ENV_LIMIT, "0")  # follow the budget
+    assert run(1000) == 1000
     monkeypatch.setenv(dense_v2.ENV_LIMIT, "many")  # a typo keeps the default instead of failing recall
-    monkeypatch.setenv(dense_v2.ENV_EF_SEARCH, "5000")
-    assert run(1000) == (dense_v2.DEFAULT_LIMIT, ["SET LOCAL hnsw.ef_search = 1000"])
+    assert run(1000) == dense_v2.DEFAULT_LIMIT
+
+
+def test_side_table_is_scanned_once_for_all_fact_types():
+    conn = _FakeConn([_row(ft, 0.5) for ft in ("world", "observation") for _ in range(2)])
+    out = asyncio.run(dense_v2.retrieve_dense_v2_sql(conn, "q", "b", ["world", "observation"], 2,
+                                                     query_vector=[0.0] * 768))
+    assert len(conn.calls) == 1 and [len(out[ft]) for ft in ("world", "observation")] == [2, 2]
+    query = conn.calls[0][0]
+    assert query.count("memory_unit_dense_v2") == 1 and query.count("<=>") == 1
+    assert f"LIMIT {2 * dense_v2.OVERFETCH}" in query
+
+
+def test_only_fact_types_left_short_by_the_filters_are_asked_again_without_the_cap():
+    class Conn(_FakeConn):
+        async def fetch(self, query, *params):
+            self.calls.append((query, params))
+            if len(self.calls) == 1:
+                return [_row("world", 0.9), _row("world", 0.8), _row("observation", 0.7)]
+            return [_row("observation", 0.7), _row("observation", 0.6)]
+
+    conn = Conn([])
+    out = asyncio.run(dense_v2.retrieve_dense_v2_sql(conn, "q", "b", ["world", "observation"], 2,
+                                                     query_vector=[0.0] * 768))
+    assert [i.similarity_v2 for i in out["world"]] == [0.9, 0.8]
+    assert [i.similarity_v2 for i in out["observation"]] == [0.7, 0.6]
+    second = conn.calls[1][0]
+    assert "'world'" not in second and "ORDER BY distance, unit_id LIMIT" not in second
+
+
+def test_selective_filters_join_every_row_in_one_query():
+    conn = _FakeConn([])
+    asyncio.run(dense_v2.retrieve_dense_v2_sql(conn, "q", "b", ["world"], 5, tags=["x"], query_vector=[0.0] * 768))
+    assert len(conn.calls) == 1 and "ORDER BY distance, unit_id LIMIT" not in conn.calls[0][0]
+
+
+def test_sync_loop_compares_everything_once_then_only_recent_updates(monkeypatch):
+    seen, outcomes = [], iter([1, 0, 0])
+
+    async def fake_sync(pool, spec, since):
+        seen.append(since)
+        return {"embedded": 0, "failed": next(outcomes), "removed": 0}
+
+    async def fake_sleep(_):
+        if len(seen) == 3:
+            raise asyncio.CancelledError
+
+    monkeypatch.setattr(dense_v2, "enabled_arms", lambda: [dense_v2.GEMMA])
+    monkeypatch.setattr(dense_v2, "sync_once", fake_sync)
+    monkeypatch.setattr(dense_v2.asyncio, "sleep", fake_sleep)
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(dense_v2.sync_loop(None))
+    # The first round failed a batch, so the second is full again; the third is incremental.
+    assert seen[0] is None and seen[1] is None and seen[2] is not None
 
 
 def test_models_load_one_at_a_time(monkeypatch):

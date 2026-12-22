@@ -209,9 +209,13 @@ class PostgresMemories(MemoriesExtension):
                             created_before=created_before,
                             query_vector=query_vector,
                         )
-                except Exception:
+                except Exception as exc:
                     import logging
 
+                    from ..encoder_service import is_unavailable
+
+                    if is_unavailable(exc):  # worker only: postpone the task, do not rank without this arm
+                        raise
                     logging.getLogger(__name__).warning("%s arm failed; arm skipped", spec.arm, exc_info=True)
                     return {}
 

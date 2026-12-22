@@ -455,7 +455,7 @@ EP 统一按 Asia/Shanghai 计日（"今天/本周"、预算日切、注入模�
 
 ### 打开第三路语义检索
 
-第三路（Qwen3-Embedding-0.6B）的前提与第二路相同，另需模型文件 `~/.evolving-profile/models/Qwen3-Embedding-0.6B-Q8_0.gguf`（或用 `EVOLVING_PROFILE_API_RECALL_DENSE_V3_MODEL_PATH` 指定）。在 API 环境文件加 `EVOLVING_PROFILE_API_RECALL_DENSE_V3=true`，融合权重末尾加 `semantic_v3:0.6`，跑一次迁移（建副表 `memory_unit_dense_v3`）后重启 API。热层记忆多时，先手动建三个 HNSW 索引，每条 `CREATE INDEX CONCURRENTLY` 单独一个会话执行，迁移就不会锁表。首次补编码在 Apple 芯片上每条约 45 毫秒，期间这一路的查询要在批次之间等模型。这个模型单独用并不比 EmbeddingGemma 强，但找到的记录不一样：黄金集离线重放里，加上它后 180 道题的融合前 5 命中从 124 升到 132、前 60 从 161 升到 166，没有一道掉出；用它替换 EmbeddingGemma 反而丢了两道。验证：启动日志那一行列出 `semantic_v3=...`，召回 trace 里有 `semantic_v3` 臂。回退：开关设为 false、去掉 `semantic_v3:0.6`，重启 API。
+第三路（Qwen3-Embedding-0.6B）的前提与第二路相同，另需模型文件 `~/.evolving-profile/models/Qwen3-Embedding-0.6B-Q8_0.gguf`（或用 `EVOLVING_PROFILE_API_RECALL_DENSE_V3_MODEL_PATH` 指定）。在 API 环境文件加 `EVOLVING_PROFILE_API_RECALL_DENSE_V3=true`，融合权重末尾加 `semantic_v3:0.6`，跑一次迁移（建副表 `memory_unit_dense_v3`）后重启 API。首次补编码在 Apple 芯片上每条约 45 毫秒，期间这一路的查询要在批次之间等模型。这个模型单独用并不比 EmbeddingGemma 强，但找到的记录不一样：黄金集离线重放里，加上它后 180 道题的融合前 5 命中从 124 升到 132、前 60 从 161 升到 166，没有一道掉出；用它替换 EmbeddingGemma 反而丢了两道。验证：启动日志那一行列出 `semantic_v3=...`，召回 trace 里有 `semantic_v3` 臂。回退：开关设为 false、去掉 `semantic_v3:0.6`，重启 API。
 
 ### 知识库自动复盘
 

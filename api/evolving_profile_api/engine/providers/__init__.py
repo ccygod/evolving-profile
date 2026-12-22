@@ -2,34 +2,37 @@
 LLM provider implementations.
 
 This package contains concrete implementations of the LLMInterface for various providers.
+
+Each class is imported on first use: ``litellm`` alone costs ~130 MB per process and ``google.genai`` ~22 MB,
+and a deployment uses one or two providers (measured 2026-12-21).
 """
 
-from .anthropic_llm import AnthropicLLM
-from .claude_code_llm import ClaudeCodeLLM
-from .codex_llm import CodexLLM
-from .fireworks_llm import FireworksLLM
-from .gemini_llm import GeminiLLM
-from .github_copilot_llm import GitHubCopilotLLM
-from .litellm_llm import LiteLLMLLM
-from .litellm_router_llm import LiteLLMRouterLLM
-from .llamacpp_llm import LlamaCppLLM
-from .mock_llm import MockLLM
-from .none_llm import NoneLLM
-from .openai_compatible_llm import OpenAICompatibleLLM
-from .openai_responses_llm import OpenAIResponsesLLM
+from importlib import import_module
+from typing import Any
 
-__all__ = [
-    "AnthropicLLM",
-    "ClaudeCodeLLM",
-    "CodexLLM",
-    "FireworksLLM",
-    "GeminiLLM",
-    "GitHubCopilotLLM",
-    "LlamaCppLLM",
-    "LiteLLMLLM",
-    "LiteLLMRouterLLM",
-    "MockLLM",
-    "NoneLLM",
-    "OpenAICompatibleLLM",
-    "OpenAIResponsesLLM",
-]
+_LAZY = {
+    "AnthropicLLM": "anthropic_llm",
+    "ClaudeCodeLLM": "claude_code_llm",
+    "CodexLLM": "codex_llm",
+    "FireworksLLM": "fireworks_llm",
+    "GeminiLLM": "gemini_llm",
+    "GitHubCopilotLLM": "github_copilot_llm",
+    "LiteLLMLLM": "litellm_llm",
+    "LiteLLMRouterLLM": "litellm_router_llm",
+    "LlamaCppLLM": "llamacpp_llm",
+    "MockLLM": "mock_llm",
+    "NoneLLM": "none_llm",
+    "OpenAICompatibleLLM": "openai_compatible_llm",
+    "OpenAIResponsesLLM": "openai_responses_llm",
+}
+
+__all__ = list(_LAZY)
+
+
+def __getattr__(name: str) -> Any:
+    module = _LAZY.get(name)
+    if module is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    value = getattr(import_module(f".{module}", __name__), name)
+    globals()[name] = value
+    return value

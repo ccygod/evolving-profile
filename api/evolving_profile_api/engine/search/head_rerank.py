@@ -32,6 +32,7 @@ outcome=skipped reason=...``; ep-health-watch.py reads the skip rate from them.
 
 from __future__ import annotations
 
+import atexit
 import hashlib
 import logging
 import os
@@ -54,6 +55,8 @@ ENV_TOP_N = "EVOLVING_PROFILE_API_RECALL_HEAD_RERANK_TOP_N"
 ENV_MAX_LENGTH = "EVOLVING_PROFILE_API_RECALL_HEAD_RERANK_MAX_LENGTH"
 ENV_MODE = "EVOLVING_PROFILE_API_RECALL_HEAD_RERANK_MODE"
 ENV_TIMEOUT_MS = "EVOLVING_PROFILE_API_RECALL_HEAD_RERANK_TIMEOUT_MS"
+#: GGUF file of the same model; when set and present, llama.cpp runs it and torch is never imported.
+ENV_GGUF = "EVOLVING_PROFILE_API_RECALL_HEAD_RERANK_GGUF"
 ENV_FP16 = "EVOLVING_PROFILE_API_RECALL_HEAD_RERANK_FP16"
 ENV_CACHE_DIR = "EVOLVING_PROFILE_API_RECALL_HEAD_RERANK_FP16_DIR"
 ENV_IDLE_UNLOAD_MINUTES = "EVOLVING_PROFILE_API_RECALL_HEAD_RERANK_IDLE_UNLOAD_MINUTES"
@@ -175,15 +178,32 @@ def _idle_check() -> None:
     remaining = _last_used + idle - time.monotonic()
     if remaining <= 0 and _predict_lock.acquire(blocking=False):
         try:
+            if hasattr(_model, "close"):
+                _model.close()
             _model = None
             _idle_timer = None
             # Also hands freed heap pages back to the system; without that the process stayed ~1.5 GB larger.
-            release_local_inference_memory("mps")
+            release_local_inference_memory("mps" if "torch" in sys.modules else None)
         finally:
             _predict_lock.release()
         logger.info("head rerank model unloaded after %.0f idle minutes", idle / 60)
         return
     _schedule_idle_check(max(remaining, 1.0))
+
+
+def _close_at_exit() -> None:
+    """llama.cpp aborts the process at exit when a Metal model was not freed."""
+    global _model
+    if _predict_lock.acquire(timeout=5):
+        try:
+            if hasattr(_model, "close"):
+                _model.close()
+            _model = None
+        finally:
+            _predict_lock.release()
+
+
+atexit.register(_close_at_exit)
 
 
 _HALVE = """
@@ -241,6 +261,21 @@ def _load():
     with _lock:
         if _model is not None or _load_failed:
             return _model
+        gguf = os.path.expanduser(os.getenv(ENV_GGUF, "").strip())
+        if gguf and os.path.isfile(gguf):
+            try:
+                from ..llama_slim import GgufReranker
+                from ..onnx_memory import SpmTokenizer
+                from .dense_v2 import _load_lock  # llama.cpp loads must not overlap
+
+                length = _int_env(ENV_MAX_LENGTH, DEFAULT_MAX_LENGTH)
+                spm = os.path.join(model_path(), "sentencepiece.bpe.model")
+                with _load_lock:
+                    _model = GgufReranker(gguf, SpmTokenizer(spm, length), length, top_n())
+                logger.info("head rerank model loaded from %s (llama.cpp)", gguf)
+                return _model
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("head rerank: GGUF not usable, loading with torch: %s", exc)
         try:
             import torch
             from sentence_transformers import CrossEncoder
@@ -262,11 +297,11 @@ def _load():
 
 def warm_up() -> None:
     """Load the model and run one tiny inference, so the first real query is fast."""
-    model = _load()
-    if model is None:
-        return
     try:
         with _predict_lock:
+            model = _load()
+            if model is None:
+                return
             model.predict([("warm up", "warm up")], show_progress_bar=False)
             _mark_used()
     except Exception as exc:  # noqa: BLE001 - advisory step
@@ -300,9 +335,10 @@ def _trim_gpu_pool() -> None:
 
     MPS keeps buffers for every input shape it has seen: after 30 varied queries the pool held twice the
     model's 1.1 GB. Emptying it each time costs ~65 ms, so only when enough has piled up."""
+    torch = sys.modules.get("torch")
+    if torch is None:
+        return
     try:
-        import torch
-
         if torch.backends.mps.is_available():
             idle = torch.mps.driver_allocated_memory() - torch.mps.current_allocated_memory()
             if idle > GPU_POOL_SPARE_BYTES:
@@ -337,8 +373,7 @@ def score_head(
     if _model is None and _lock.locked():
         status["reason"] = "loading"
         return None
-    model = _load()
-    if model is None:
+    if _load() is None:
         status["reason"] = "model_unavailable"
         return None
     pairs = [(query, document_text(sr.candidate.retrieval)) for sr in scored_results[:n]]
@@ -356,6 +391,11 @@ def score_head(
         status["reason"] = "no_time_left"
         return None
     try:
+        # Read again under the lock: the idle check may have closed the model since _load() above.
+        model = _load()
+        if model is None:
+            status["reason"] = "model_unavailable"
+            return None
         scores = [float(s) for s in model.predict(pairs, batch_size=32, show_progress_bar=False)]
         _trim_gpu_pool()
     finally:

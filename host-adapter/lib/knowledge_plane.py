@@ -564,12 +564,36 @@ def _arm_model_release() -> None:
         _MODEL_TIMER.start()
 
 
+def _encode_by_api(texts: list[str], path: str, kind: str) -> list[list[float]] | None:
+    """检索服务已常驻同一个 EmbeddingGemma：请它代算，本进程（每个会话一个 MCP）不必再各装一份约 0.4GB。
+    提示格式与 1500 字截断两边相同，结果逐位一致；服务没开、模型不同或出错时返回 None，退回本进程加载。"""
+    import urllib.request
+    base = os.environ.get("EP_KB_ENCODER_URL", "http://127.0.0.1:12088").rstrip("/")
+    if not base or Path(path).name != "embeddinggemma-300M-Q8_0.gguf":
+        return None
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    out: list[list[float]] = []
+    try:
+        for start in range(0, len(texts), 32):
+            body = json.dumps({"model": "semantic_v2", "kind": "query" if kind == "query" else "document",
+                               "texts": texts[start:start + 32]}).encode("utf-8")
+            req = urllib.request.Request(base + "/internal/encode", data=body, headers={"Content-Type": "application/json"})
+            with opener.open(req, timeout=5 if kind == "query" else 60) as res:
+                out.extend(json.loads(res.read())["vectors"])
+    except Exception:
+        return None
+    return out if len(out) == len(texts) else None
+
+
 def _encode_gguf(texts: list[str], path: str, kind: str) -> Any:
     """GGUF 向量模型（如 EmbeddingGemma）：用 llama.cpp 本地推理，完全离线。
     EmbeddingGemma 要求固定提示格式：查询用 “task: search result | query: …”，文档用 “title: none | text: …”。"""
     import numpy as np  # type: ignore
     path = str(Path(path).expanduser())
     if path not in _MODEL_CACHE:
+        shared = _encode_by_api(texts, path, kind)
+        if shared is not None:
+            return np.asarray(shared, dtype="float32")
         from llama_cpp import Llama  # type: ignore
         _MODEL_CACHE[path] = Llama(model_path=path, embedding=True, n_ctx=2048, n_batch=2048, n_ubatch=2048,
                                    n_gpu_layers=-1, verbose=False)

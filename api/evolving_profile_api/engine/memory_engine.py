@@ -3397,6 +3397,12 @@ class MemoryEngine(MemoryEngineInterface):
                 # and lose the "not a failure" semantics entirely.
                 raise
             except Exception as e:
+                from .encoder_service import RETRY_AFTER_SECONDS, is_unavailable
+
+                if is_unavailable(e):
+                    # The API (which holds the embedding models) is down: wait for it, not a task failure.
+                    retry_at = datetime.now(UTC) + timedelta(seconds=RETRY_AFTER_SECONDS)
+                    raise DeferOperation(exec_date=retry_at, reason=format_task_error(e)) from e
                 # exc_info, not a bare print_exc(): the traceback is the only pointer
                 # to the offending call site, and under production log volume the
                 # stderr copy is unattributed and rotates away first (issue #3218).

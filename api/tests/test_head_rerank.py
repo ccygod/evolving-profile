@@ -278,3 +278,24 @@ def test_gpu_pool_is_emptied_only_when_buffers_pile_up(monkeypatch):
     held["bytes"] = 2300 << 20
     head_rerank._trim_gpu_pool()
     assert emptied == [1]
+
+
+def test_model_closed_by_the_idle_check_is_loaded_again_under_the_lock(monkeypatch):
+    """The idle check can close the model between a query's first look at it and its turn at the lock."""
+    from types import SimpleNamespace
+
+    class Closed:
+        def predict(self, *_a, **_k):
+            raise AssertionError("used after close")
+
+    class Fresh:
+        def predict(self, pairs, **_k):
+            return [float(i) for i in range(len(pairs))]
+
+    answers = iter([Closed(), Fresh()])
+    monkeypatch.setattr(head_rerank, "_load", lambda: next(answers))
+    monkeypatch.setattr(head_rerank, "document_text", lambda _r: "d")
+    monkeypatch.setattr(head_rerank, "breaker_open", lambda: False)
+    monkeypatch.setenv(head_rerank.ENV_MODE, "replace")
+    results = [SimpleNamespace(candidate=SimpleNamespace(retrieval=None)) for _ in range(3)]
+    assert head_rerank.score_head("q", results) == [2, 1, 0]

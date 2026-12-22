@@ -3342,9 +3342,11 @@ class HindsightConfig:
         # with a clear message. This early warning catches it before startup proceeds.
         if self.embeddings_provider == "local" or self.reranker_provider == "local":
             try:
-                import importlib
+                import importlib.util
 
-                importlib.import_module("sentence_transformers")
+                # Looked up, not imported: it brings in torch and transformers (hundreds of MB).
+                if importlib.util.find_spec("sentence_transformers") is None:
+                    raise ImportError("sentence_transformers")
             except ImportError:
                 missing = []
                 if self.embeddings_provider == "local":
@@ -3363,10 +3365,12 @@ class HindsightConfig:
 
         if self.embeddings_provider == "onnx":
             try:
-                import importlib
+                import importlib.util
 
-                importlib.import_module("onnxruntime")
-                importlib.import_module("transformers")
+                # Looked up, not imported: transformers takes 30 MB and the embeddings do without it.
+                for package in ("onnxruntime", "transformers"):
+                    if importlib.util.find_spec(package) is None:
+                        raise ImportError(package)
             except ImportError:
                 logger.warning(
                     "ONNX embeddings provider configured, but 'onnxruntime' and/or "

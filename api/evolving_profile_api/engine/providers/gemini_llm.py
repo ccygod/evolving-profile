@@ -34,7 +34,7 @@ logger = logging.getLogger(__name__)
 # Per-request Gemini safety settings override.
 # Set exclusively by ConfiguredLLMProvider.call() / call_with_tools() via token-based
 # set/reset, so it is properly scoped to each individual LLM call and never leaks.
-_safety_settings_ctx: ContextVar[list | None] = ContextVar("gemini_safety_settings", default=None)
+from .gemini_safety_context import _safety_settings_ctx  # noqa: E402
 
 
 # Vertex AI imports (optional)

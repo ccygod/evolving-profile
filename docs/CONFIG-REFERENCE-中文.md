@@ -33,15 +33,20 @@ python3 host-adapter/mechanism-registry.py check     # 找"有开关没登记 / 
 | `RECALL_POOL_FOLLOWS_BUDGET` | 关 | 重排器为透传型时，候选池跟随调用方的 token 预算，不用固定的配置值 | 候选池大小固定 |
 | `RECALL_QUERY_REWRITE_EXPECTED_SECONDS`、`RECALL_QUERY_REWRITE_TIME_BUDGET` | 5、20 | 改写的时限保护。请求可带 `time_budget_seconds`（0–600）；没带就用 `RECALL_QUERY_REWRITE_TIME_BUDGET` 秒（`0` 不设上限）。已用时间加 `RECALL_QUERY_REWRITE_EXPECTED_SECONDS`（一次触发改写实测多出的耗时）超出预算就不改写，回包标 `skipped_reason: over_time_budget` | 没有时限保护 |
 | 请求字段 `allow_query_rewrite` | `false` | **全局开关 `RECALL_QUERY_REWRITE` 开、请求带 `allow_query_rewrite=true`、时限允许，三者同时满足才改写。** 主动检索（`user_recall`、`user_research`、`ep_find`，经 `host-adapter/evidence_workspace.py`）选入并带 `time_budget_seconds=30`；钩子侧注入召回不带这个字段，全局开关开着也零触发、延迟不变。回包 `signals.query_rewrite` 标 `triggered`，没触发时有 `skipped_reason`（`not_opted_in`、`not_low_confidence`、`over_daily_cap`、`timeout`、`over_time_budget`、`empty`、`error`、`retrieval_error`、`not_applicable`）；全局开关关着时没有这个键。客户端环境变量 `EP_RECALL_ALLOW_QUERY_REWRITE=0` 让宿主适配器不再选入（评测运行器 `memory-eval.py` 用 `--query-rewrite on|off` 做成对对比） | 没有人选入 |
-| `RECALL_DENSE_V2` | 关 | 第二路语义检索（EP 7.1.1）：EmbeddingGemma-300M 向量，用 llama.cpp 在本机计算（完全离线），与 E5 臂并排检索。E5 仍是 `semantic` 臂，所有相似度阈值（去重、图种子、改写触发、时间入口）不变；新路分数写进 `similarity_v2`，只以 `semantic_v2` 的名字在 RRF 融合里按名次投票。两个向量模型前 10 名几乎不重合（共有不到 2 条）时，查询改写也会触发（原因记为 `dense_disagree`）。开启后 API 进程内有一个后台循环，把热层记忆补编码进副表 `memory_unit_dense_v2`（由迁移 `c9e3f5a7b2d4` 建立，按事实类型各有一个 HNSW 部分索引），文本变了的记录会重新编码。需要 API 环境装有 `llama-cpp-python`，并备好下面的模型文件。黄金集影子对比：dev 组 180 道题目标进语义前 300 的，E5 165 道、Gemma 175 道；anchor+holdout 组 MRR 0.515→0.620；按线上融合重放，加这一路后融合前 10 命中从 134 升到 144 | 这一路不运行，副表被忽略 |
+| `RECALL_DENSE_V2` | 关 | 第二路语义检索（EP 7.1.1）：EmbeddingGemma-300M 向量，用 llama.cpp 在本机计算（完全离线），与 E5 臂并排检索。E5 仍是 `semantic` 臂，所有相似度阈值（去重、图种子、改写触发、时间入口）不变；新路分数写进 `similarity_v2`，只以 `semantic_v2` 的名字在 RRF 融合里按名次投票。两个向量模型前 10 名几乎不重合（共有不到 2 条）时，查询改写也会触发（原因记为 `dense_disagree`）。开启后 API 进程内有一个后台循环，把热层记忆补编码进副表 `memory_unit_dense_v2`（由迁移 `c9e3f5a7b2d4` 建立；`f5b8c1d3e6a7` 起向量改为半精度、存在行内、每次精确扫描，不再建向量索引），文本变了的记录会重新编码。需要 API 环境装有 `llama-cpp-python`，并备好下面的模型文件。黄金集影子对比：dev 组 180 道题目标进语义前 300 的，E5 165 道、Gemma 175 道；anchor+holdout 组 MRR 0.515→0.620；按线上融合重放，加这一路后融合前 10 命中从 134 升到 144 | 这一路不运行，副表被忽略 |
 | `RECALL_DENSE_V2_MODEL_PATH` | `~/.evolving-profile/models/embeddinggemma-300M-Q8_0.gguf` | 第二路语义的 GGUF 模型文件（每个进程加载一次，约 330 MB）。每条向量都记下模型文件名，换成别的模型后同步循环会把所有行重新编码 | — |
 | `RECALL_DENSE_V2_SYNC_SECONDS` | 300 | 副表同步的间隔秒数；某一轮失败只会推迟到下一轮 | — |
 | `RECALL_DENSE_V3` | 关 | 第三路语义检索（EP 7.1.1）：Qwen3-Embedding-0.6B 向量（1024 维、取最后一个 token、本机 llama.cpp），副表 `memory_unit_dense_v3`，分数写入 `similarity_v3`。规则同第二路，由同一个同步循环按同一间隔（`RECALL_DENSE_V2_SYNC_SECONDS`）补编码。打开时在 `RECALL_FUSION_WEIGHTS` 里加 `semantic_v3:0.6` | — |
 | `RECALL_DENSE_V3_MODEL_PATH` | `~/.evolving-profile/models/Qwen3-Embedding-0.6B-Q8_0.gguf` | 第三路语义的 GGUF 模型文件（约 640 MB，每个进程加载一次） | — |
 | `RECALL_DENSE_EXTRA_LIMIT` | 300 | 第二、三路语义每类最多取多少条，不随召回预算变；取得太多会让 PostgreSQL 把全部向量读一遍 | `0`：跟随召回预算 |
-| `RECALL_DENSE_EXTRA_EF_SEARCH` | 800 | 这两路查近似索引时的候选范围（上限 1000） | `0`：用连接原来的设置 |
+| `RECALL_DENSE_IDLE_UNLOAD_MINUTES` | `0` | 第二、三路的模型闲置多少分钟后释放；下次查询重新加载（每个 0.2–0.5 秒） | `0`：一直留在内存 |
+| `RECALL_DENSE_SLIM` | `true` | 创建 llama.cpp 上下文时不预留只有生成文本才用的缓冲（少占几百 MB，向量逐位相同） | `false`：用普通的 `llama_cpp.Llama` |
+| `ENCODER_URL` | — | 只给 worker 用：API 的地址。设置后本进程的向量全部请 API 代算（`POST /internal/encode`），worker 不加载任何模型。API 停着时 worker 先等，等不到就推迟任务。API 自己不能设 | 不设：本进程加载模型 |
+| `ENCODER_WAIT_SECONDS` | `120` | worker 等 API 多久后推迟任务 | — |
+| `EMBEDDINGS_ONNX_SENTENCEPIECE` | `true` | 模型目录里有 `sentencepiece.bpe.model` 时，E5 用 sentencepiece 分词（比 `tokenizers` 少占约 250 MB） | `false`：用 `tokenizers` |
 | `RECALL_HEAD_RERANK` | `false` | 面向用户的检索里，用本地交叉编码器只重排融合结果的前几名（默认参数下 M4 每个请求约 0.4 秒）。只在 `RERANKER_PROVIDER=rrf` 时生效；出错时保留融合顺序。耗时按每个检索请求计，多个请求在同一个模型上排队：宿主把一个问题拆成 4 个子查询时约多 1.5 秒。dev 组实测：重排前 10 条答对数持平 279/301，MRR 0.465 → 0.481；重排前 30 条时延迟中位数 3.3 秒 → 8.6 秒并出现 40 秒超时 | — |
 | `RECALL_HEAD_RERANK_MODEL_PATH` | `~/.evolving-profile/models/bge-reranker-v2-m3` | 头部重排用的本地模型目录（sentence-transformers CrossEncoder，约 2.1 GB） | — |
+| `RECALL_HEAD_RERANK_GGUF` | — | 同一个重排模型的 GGUF 文件；设置后由 llama.cpp 运行，不再加载 torch。模型目录仍要保留，用里面的 `sentencepiece.bpe.model` | 不设：用 torch |
 | `RECALL_HEAD_RERANK_TOP_N` | `10` | 重排融合结果的前多少条，其余保持原顺序 | — |
 | `RECALL_HEAD_RERANK_MAX_LENGTH` | `256` | 每对“问题 + 记忆”的 token 上限 | — |
 | `RECALL_HEAD_RERANK_MODE` | `fuse` | `fuse` 把重排名次与融合名次再融合一次（变差的题更少）；`replace` 只用重排器的顺序 | — |

@@ -1715,7 +1715,10 @@ def create_embeddings_from_env() -> Embeddings:
             allow_mps=config.embeddings_local_allow_mps,
         )
     elif provider == "onnx":
-        return OnnxEmbeddings(
+        from .encoder_service import RemoteOnnxEmbeddings, remote_url
+
+        # With an encoder URL (worker) the model stays in the process that serves it.
+        return (RemoteOnnxEmbeddings if remote_url() else OnnxEmbeddings)(
             model_id=config.embeddings_onnx_model_id,
             model_path=config.embeddings_onnx_model_path,
             tokenizer_name_or_path=config.embeddings_onnx_tokenizer_name_or_path,

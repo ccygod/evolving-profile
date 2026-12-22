@@ -20,6 +20,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -31,6 +32,8 @@ logger = logging.getLogger(__name__)
 
 ENV_SWITCH = "EVOLVING_PROFILE_API_EMBEDDINGS_ONNX_MAPPED"
 ENV_CACHE_DIR = "EVOLVING_PROFILE_API_EMBEDDINGS_ONNX_MAPPED_DIR"
+#: false = the ``tokenizers`` library.
+ENV_SPM = "EVOLVING_PROFILE_API_EMBEDDINGS_ONNX_SENTENCEPIECE"
 DEFAULT_CACHE_DIR = "~/.evolving-profile/cache/onnx-mapped"
 CONVERT_TIMEOUT_SECONDS = 180
 #: Upper bound on rows x longest text (characters) per run; a character is at most about one token here.
@@ -45,6 +48,8 @@ options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_EXTENDE
 options.optimized_model_filepath = target
 options.add_session_config_entry("session.optimized_model_external_initializers_file_name", "model.onnx_data")
 options.add_session_config_entry("session.optimized_model_external_initializers_min_size_in_bytes", "1024")
+# Also store the weights in the layout the kernels want: otherwise every process builds its own 73 MB copy.
+options.add_session_config_entry("session.save_external_prepacked_constant_initializers", "1")
 ort.InferenceSession(source, options, providers=["CPUExecutionProvider"])
 """
 
@@ -59,7 +64,7 @@ def mapped_model(model_path: str) -> str:
 
         source = Path(model_path).resolve(strict=True)
         stat = source.stat()
-        key = hashlib.sha256(f"{source}|{stat.st_size}|{stat.st_mtime_ns}|{ort.__version__}".encode()).hexdigest()
+        key = hashlib.sha256(f"{source}|{stat.st_size}|{stat.st_mtime_ns}|{ort.__version__}|prepacked".encode()).hexdigest()
         root = Path(os.getenv(ENV_CACHE_DIR, "").strip() or DEFAULT_CACHE_DIR).expanduser()
         target = root / key[:16]
         if not (target / "model.onnx").exists():
@@ -141,6 +146,54 @@ class _FastTokenizer:
         }
 
 
+class SpmTokenizer:
+    """The XLM-RoBERTa tokenizer on sentencepiece: 58 MB where ``tokenizers`` takes 305 MB for the 250k pieces.
+
+    33975 stored texts: the ids differ for 2, both in where a run of box-drawing characters is split."""
+
+    _SPECIAL = {"<s>": 0, "<pad>": 1, "</s>": 2, "<unk>": 3, "<mask>": 250001}
+    _split = re.compile(r"(<s>|<pad>|</s>|<unk>|\s*<mask>)")
+
+    def __init__(self, path: str, max_tokens: int) -> None:
+        self._processor = _spm_processor(path)
+        self._max_tokens = max_tokens
+
+    def ids(self, text: str) -> list[int]:
+        """Token ids without the surrounding ``<s> ... </s>``."""
+        out: list[int] = []
+        for part in self._split.split(text) if "<" in text else (text,):
+            special = self._SPECIAL.get(part.strip())
+            if special is not None:
+                out.append(special)
+            elif part:  # the model's own ids, shifted by fairseq's extra <pad>; 0 is its <unk>
+                out.extend(i + 1 if i else 3 for i in self._processor.encode(part))
+        return out
+
+    def __call__(self, texts: list[str], **_: Any) -> dict[str, Any]:
+        import numpy as np
+
+        rows = [[0, *self.ids(t)[: self._max_tokens - 2], 2] for t in texts]
+        ids = np.full((len(rows), max(map(len, rows))), 1, dtype=np.int64)
+        mask = np.zeros_like(ids)
+        for i, row in enumerate(rows):
+            ids[i, : len(row)] = row
+            mask[i, : len(row)] = 1
+        return {"input_ids": ids, "attention_mask": mask}
+
+
+_processors: dict[str, Any] = {}
+
+
+def _spm_processor(path: str) -> Any:
+    """One processor per file content: E5 and bge-reranker-v2-m3 ship the same vocabulary."""
+    key = hashlib.sha256(Path(path).read_bytes()).hexdigest()
+    if key not in _processors:
+        import sentencepiece
+
+        _processors[key] = sentencepiece.SentencePieceProcessor(model_file=path)
+    return _processors[key]
+
+
 def _tokenizer_file(name_or_path: str) -> str | None:
     local = Path(name_or_path).expanduser() / "tokenizer.json"
     if local.is_file():
@@ -166,6 +219,12 @@ def _is_xlm_roberta(tokenizer_file: str) -> bool:
 def load_tokenizer(name_or_path: str, max_tokens: int) -> Any:
     path = _tokenizer_file(name_or_path)
     if path and _is_xlm_roberta(path):
+        spm = Path(path).with_name("sentencepiece.bpe.model")
+        if spm.is_file() and os.getenv(ENV_SPM, "true").strip().lower() not in ("0", "false", "no", "off"):
+            try:
+                return SpmTokenizer(str(spm), max_tokens)
+            except Exception as exc:  # noqa: BLE001
+                logger.info("Embeddings: sentencepiece not usable, using tokenizers (%s)", exc)
         try:
             return _FastTokenizer(path, max_tokens)
         except Exception as exc:  # noqa: BLE001
