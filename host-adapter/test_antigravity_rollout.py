@@ -127,3 +127,21 @@ def test_only_explicit_user_input_is_a_request_and_leading_ep_blocks_are_strippe
     text = ''.join(p.read_text(encoding='utf-8') for p in root.rglob('rollout-*.jsonl'))
     assert '把封面换成蓝色' in text
     assert 'evolving_profile_memories' not in text and '系统代发的假请求' not in text
+
+
+def test_the_uncut_transcript_is_read_when_present_and_the_ordinary_one_otherwise(tmp_path):
+    brain, root = tmp_path / 'brain', tmp_path / 'rollouts'
+    cut = [step(0, 'USER_INPUT', 'USER_EXPLICIT', '<USER_REQUEST>写方案</USER_REQUEST>'),
+           step(1, 'PLANNER_RESPONSE', 'MODEL', '第一段\n<truncated 900 bytes>')]
+    full = [cut[0], step(1, 'PLANNER_RESPONSE', 'MODEL', '第一段，第二段，第三段')]
+    sid, path = transcript(brain, cut)
+    assert agy.sync(brain, root) == {'written': 1}
+    beside = path.with_name('transcript_full.jsonl')
+    beside.write_text(''.join(json.dumps(e, ensure_ascii=False) + '\n' for e in full), encoding='utf-8')
+    os.utime(beside, (time.time() - 3600,) * 2)
+    assert agy.sync(brain, root) == {'written': 1}          # one rollout per conversation, now with the whole answer
+    files = list(root.rglob('rollout-*.jsonl'))
+    text = files[0].read_text(encoding='utf-8')
+    assert len(files) == 1 and '第三段' in text and '<truncated' not in text
+    beside.write_text('')
+    assert agy.find_transcripts(brain) == [path]

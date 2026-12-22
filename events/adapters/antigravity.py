@@ -1,4 +1,7 @@
-"""Antigravity native transcript translator (~/.gemini/antigravity/brain/<id>/.system_generated/logs/transcript.jsonl)."""
+"""Antigravity native transcript translator (~/.gemini/antigravity/brain/<id>/.system_generated/logs/transcript[_full].jsonl).
+
+Both files hold the same lines in the same order, so event ids (step index + line number) do not depend on which is read;
+only transcript.jsonl cuts long text. replay.py prefers the full one."""
 import json
 import os
 import re

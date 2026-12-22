@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Convert settled Antigravity transcripts into rollouts the Scenario Summary worker reads.
 
-Reads ~/.gemini/antigravity/brain/*/.system_generated/logs/transcript.jsonl (never writes there) and
+Reads ~/.gemini/antigravity/brain/*/.system_generated/logs/transcript[_full].jsonl (never writes there) and
 writes ~/.evolving-profile/antigravity/rollouts/. Prints one JSON line of counts by outcome.
 """
 import argparse

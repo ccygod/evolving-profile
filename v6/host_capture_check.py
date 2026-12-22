@@ -1,4 +1,4 @@
-"""Read-only check that each hook-based host is still wired to EP and its sessions are captured.
+"""Check that each hook-based host is still wired to EP and its sessions are captured.
 
 Codex only runs a hook from ``hooks.json`` when ``config.toml`` records it as trusted
 (``[hooks.state."<hooks.json>:<event>:<group>:<hook>"]``). A tool that rewrites
@@ -10,10 +10,15 @@ Findings (status ``attention`` when any is present, else ``ok``; ``skipped`` wit
 
 ``untrusted_hooks``    EP hook entries in hooks.json without a trust record in config.toml
 ``mcp_missing``        config.toml declares no ``evolving_profile_controller`` MCP server
-``uncaptured_sessions`` settled rollouts of the last ``--window-hours`` whose session id never
-                       reached the retention queue (diagnostic / excluded cwds are ignored)
+``uncaptured_sessions`` settled rollouts whose session id never reached the retention queue
+                       (diagnostic / excluded cwds are ignored). ``--window-hours`` limits only where new ones
+                       are looked for: a session once found stays in the record, and the status stays
+                       ``attention``, until its text is in the Bank or there is nothing to retain.
+``queue_unreadable``   the retention queue exists but cannot be read, so sessions were not compared
 
-Writes nothing except its own report (``<state>/state/host-capture-check.json``).
+Writes its report (``<state>/state/host-capture-check.json``) and the record of missed sessions
+(``host-capture-missing.json`` beside it). With ``--backfill`` or ``EP_CODEX_CAPTURE_BACKFILL=1`` it also retains the
+missed sessions from the event ledger (``v6.codex_capture_backfill``); ``--dry-run`` shows that plan and writes nothing.
 """
 
 from __future__ import annotations
@@ -66,18 +71,61 @@ def _rollout_cwd(rollout: Path) -> str | None:
         return None
 
 
-def _captured_session_ids(queue_path: Path) -> set[str]:
+def _captured_session_ids(queue_path: Path) -> set[str] | None:
+    """Session ids the hook has queued; None when the queue is there but unreadable."""
     try:
         data = json.loads(queue_path.read_text(encoding="utf-8"))
-    except Exception:
+    except FileNotFoundError:
         return set()
+    except Exception:
+        return None
     ids = {key.rsplit("::", 1)[-1] for key in (data.get("sessions") or {})}
     ids |= {str(item.get("session_id")) for item in data.get("items") or [] if item.get("session_id")}
     return ids
 
 
+def _record_path(state_root: Path) -> Path:
+    return state_root / "state" / "host-capture-missing.json"
+
+
+def load_records(state_root: Path) -> dict[str, dict[str, Any]]:
+    """{session id: record}. A damaged file raises: starting over would forget the missed sessions."""
+    try:
+        return json.loads(_record_path(state_root).read_text(encoding="utf-8"))["sessions"]
+    except FileNotFoundError:
+        return {}
+
+
+def _write_json(path: Path, value: Any) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(value, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def save_records(state_root: Path, records: dict[str, dict[str, Any]]) -> None:
+    _write_json(_record_path(state_root), {"version": 1, "sessions": records})
+
+
+def _codex_config(state_root: Path) -> dict[str, Any]:
+    try:
+        return json.loads((state_root / "codex.json").read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+
+
+def uncaptured_finding(records: dict[str, dict[str, Any]]) -> dict[str, Any] | None:
+    from .codex_capture_backfill import OPEN
+
+    rows = sorted(({"session_id": sid, "modified_at": rec["modified_at"], "status": rec["status"]}
+                   for sid, rec in records.items() if rec["status"] in OPEN), key=lambda row: row["modified_at"])
+    return {"count": len(rows), "oldest": rows[0], "newest": rows[-1]} if rows else None
+
+
 def check_codex(codex_home: Path, state_root: Path, *, now: float | None = None, window_hours: float = 72.0,
-                settle_seconds: float = 1800.0) -> dict[str, Any]:
+                settle_seconds: float = 1800.0, records: dict[str, dict[str, Any]] | None = None) -> dict[str, Any]:
+    """``records`` (see ``load_records``) is updated in place; the caller stores it."""
+    records = {} if records is None else records
     now = time.time() if now is None else now
     hooks_path = codex_home / "hooks.json"
     config_path = codex_home / "config.toml"
@@ -99,19 +147,25 @@ def check_codex(codex_home: Path, state_root: Path, *, now: float | None = None,
     if expected and EP_MCP_SERVER not in (config.get("mcp_servers") or {}):
         findings["mcp_missing"] = EP_MCP_SERVER
 
-    ep_config: dict[str, Any] = {}
-    try:
-        ep_config = json.loads((state_root / "codex.json").read_text(encoding="utf-8"))
-    except Exception:
-        pass
+    ep_config = _codex_config(state_root)
     ignored = {str(p) for p in (ep_config.get("diagnosticCwds") or []) + (ep_config.get("retainExcludedCwds") or [])}
     queue_path = Path(ep_config.get("retainQueuePath") or state_root / "codex/state/retention-queue.json")
     captured = _captured_session_ids(queue_path)
     sessions_root = Path(ep_config.get("sessionRoot") or codex_home / "sessions")
     lower = now - window_hours * 3600.0
-    missing: list[dict[str, Any]] = []
-    if sessions_root.exists():
-        for rollout in sessions_root.rglob("rollout-*.jsonl"):
+
+    def is_ignored(cwd: str | None) -> bool:
+        return bool(cwd) and any(cwd == p or cwd.startswith(p.rstrip("/") + "/") for p in ignored)
+
+    if captured is None:
+        findings["queue_unreadable"] = queue_path.name
+    else:
+        for sid, rec in records.items():
+            if sid in captured:
+                rec["status"] = "captured"
+            elif is_ignored(rec.get("cwd")):
+                rec["status"] = "excluded"
+        for rollout in sessions_root.rglob("rollout-*.jsonl") if sessions_root.exists() else ():
             try:
                 mtime = rollout.stat().st_mtime
             except OSError:
@@ -121,13 +175,17 @@ def check_codex(codex_home: Path, state_root: Path, *, now: float | None = None,
             sid = _session_id(rollout)
             if not sid or sid in captured:
                 continue
-            cwd = _rollout_cwd(rollout)
-            if cwd and any(cwd == p or cwd.startswith(p.rstrip("/") + "/") for p in ignored):
+            known = records.get(sid)
+            if known and round(mtime) <= known["modified_at"]:
                 continue
-            missing.append({"session_id": sid, "modified_at": round(mtime)})
+            cwd = _rollout_cwd(rollout)
+            if is_ignored(cwd):
+                continue
+            # new, or continued after its record was closed and still not captured by the hook
+            records[sid] = {**(known or {"first_seen": round(now)}), "status": "missing", "modified_at": round(mtime), "cwd": cwd}
+    missing = uncaptured_finding(records)
     if missing:
-        missing.sort(key=lambda row: row["modified_at"])
-        findings["uncaptured_sessions"] = {"count": len(missing), "oldest": missing[0], "newest": missing[-1]}
+        findings["uncaptured_sessions"] = missing
     return {"host": "codex", "status": "attention" if findings else "ok", "findings": findings}
 
 
@@ -136,9 +194,49 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--state-root", default=os.environ.get("EVOLVING_PROFILE_STATE_ROOT") or str(Path.home() / ".evolving-profile"))
     parser.add_argument("--codex-home", default=os.environ.get("CODEX_HOME") or str(Path.home() / ".codex"))
     parser.add_argument("--window-hours", type=float, default=72.0)
+    parser.add_argument("--backfill", action="store_true", default=os.environ.get("EP_CODEX_CAPTURE_BACKFILL", "").strip().lower() in ("1", "true", "on", "yes"),
+                        help="retain missed Codex sessions from the event ledger (default: EP_CODEX_CAPTURE_BACKFILL, off)")
+    parser.add_argument("--dry-run", action="store_true", help="write nothing; with --backfill show what would be submitted")
+    parser.add_argument("--bank", default=os.environ.get("EVOLVING_PROFILE_BANK_ID", ""))
+    parser.add_argument("--api-base", default=os.environ.get("EP_API_BASE", "http://127.0.0.1:12088"))
+    parser.add_argument("--dsn", default=os.environ.get("EVOLVING_PROFILE_ADMIN_DSN") or os.environ.get("EVOLVING_PROFILE_API_DATABASE_URL"))
     args = parser.parse_args(argv)
     state_root = Path(args.state_root).expanduser()
-    codex = check_codex(Path(args.codex_home).expanduser(), state_root, window_hours=args.window_hours)
+    codex_home = Path(args.codex_home).expanduser()
+    try:
+        records, record_error = load_records(state_root), None
+    except Exception as exc:
+        records, record_error = {}, type(exc).__name__
+    codex = check_codex(codex_home, state_root, window_hours=args.window_hours, records=records)
+
+    def save() -> None:
+        if not args.dry_run and record_error is None:
+            save_records(state_root, records)
+
+    if record_error:
+        codex["status"] = "attention"
+        codex.setdefault("findings", {})["record_unreadable"] = record_error
+    elif codex["status"] != "skipped":
+        save()
+        comparable = "queue_unreadable" not in codex["findings"]
+        submitted = any(rec["status"] == "submitted" for rec in records.values())
+        if comparable and "uncaptured_sessions" in codex["findings"] and (args.backfill or submitted):
+            from . import codex_capture_backfill
+
+            try:
+                if not args.bank:
+                    raise RuntimeError("bank_id_missing")
+                codex["backfill"] = codex_capture_backfill.run(
+                    records, config=_codex_config(state_root), state_root=state_root, bank=args.bank, api_base=args.api_base,
+                    dsn=args.dsn, dry_run=args.dry_run, submit=args.backfill, save=save)
+            except Exception as exc:  # the check itself must still be reported
+                codex["backfill"] = {"error": f"{type(exc).__name__}: {str(exc)[:160]}"}
+            save()
+            codex["findings"].pop("uncaptured_sessions", None)
+            still_open = uncaptured_finding(records)
+            if still_open:
+                codex["findings"]["uncaptured_sessions"] = still_open
+            codex["status"] = "attention" if codex["findings"] else "ok"
     statuses = [codex["status"]]
     report = {
         "schema": SCHEMA,
@@ -146,14 +244,11 @@ def main(argv: list[str] | None = None) -> int:
         "checked_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "hosts": [codex],
     }
-    out = state_root / "state" / "host-capture-check.json"
-    try:
-        out.parent.mkdir(parents=True, exist_ok=True)
-        tmp = out.with_suffix(".tmp")
-        tmp.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-        os.replace(tmp, out)
-    except OSError:
-        pass
+    if not args.dry_run:
+        try:
+            _write_json(state_root / "state" / "host-capture-check.json", report)
+        except OSError:
+            pass
     print(json.dumps(report, ensure_ascii=False), flush=True)
     return 0
 

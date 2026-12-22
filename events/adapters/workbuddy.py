@@ -46,6 +46,10 @@ _IGNORED_TYPES = frozenset({
     "credit-usage",
     "summary",
     "checkpoint",
+    # terminal snapshots and usage counters of the host, no conversation text
+    "acp-terminal-state",
+    "context-usage",
+    "model-usage",
 })
 
 
@@ -145,6 +149,8 @@ def _has_real_user_message(lines):
 def parse(path, stats=None):
     stats = new_stats(stats)
     session_id = _session_id_from_path(path)
+    # <session>/subagents/agent-*.jsonl: the "user" there is the parent agent, so the run is a sidechain
+    sidechain = os.path.basename(os.path.dirname(path)) == "subagents"
     seq = 0
     project_path = None
     with open(path, "rb") as fh:
@@ -203,7 +209,7 @@ def parse(path, stats=None):
                 "project_path": project_path,
                 "body": body or None,
                 "tool": tool,
-                "is_sidechain": False,
+                "is_sidechain": sidechain,
                 "source_uri": path,
                 "source_locator": str(lineno),
                 "native_key": "%s:%s%s" % (row_id, lineno, suffix),

@@ -375,6 +375,18 @@ def extract_task_user_request(content: str) -> str:
     return extract_user_request(content, structural_context_only=True)
 
 
+# Codex writes the project instructions as a user turn. Older builds head it "# AGENTS.md instructions for <dir>",
+# newer ones just "# AGENTS.md instructions"; the block may be followed by <environment_context> in the same message.
+_CODEX_AGENTS_MD_BLOCK = re.compile(r"^\s*# AGENTS\.md instructions(?: for [^\n]*)?\s*<INSTRUCTIONS>[\s\S]*</INSTRUCTIONS>")
+
+
+def strip_codex_agents_md(content: str) -> str:
+    """Remove the leading AGENTS.md block Codex injects; text written after it is kept."""
+    value = str(content or "")
+    match = _CODEX_AGENTS_MD_BLOCK.match(value)
+    return value[match.end():].strip() if match else value
+
+
 def is_synthetic_codex_user_message(content: str) -> bool:
     """Return True for setup messages Codex persists as user chat.
 
@@ -393,11 +405,9 @@ def is_synthetic_codex_user_message(content: str) -> bool:
             if is_recorded_completion_prompt(stripped):return True
         except Exception:
             pass  # Unknown origin is not silently discarded.
-    return (
-        stripped.startswith("# AGENTS.md instructions for ")
-        and "<INSTRUCTIONS>" in stripped
-        and "</INSTRUCTIONS>" in stripped
-    )
+    remainder = strip_codex_agents_md(stripped)
+    # Only host text (ambient blocks) may follow; anything the user wrote after the block keeps the turn.
+    return remainder != stripped and not strip_ambient_context(remainder).strip()
 
 
 # ---------------------------------------------------------------------------
@@ -506,6 +516,8 @@ def _read_transcript_text(transcript_path: str, max_tail_bytes=None) -> list:
                             text = "\n".join(text_parts).strip()
                             if role == "user" and is_synthetic_codex_user_message(text):
                                 continue
+                            if role == "user":
+                                text = strip_codex_agents_md(text)
                             if text:
                                 messages.append({"role": role, "content": text, 'source_record': source_record})
                     # Flat format (testing / future compatibility)
@@ -579,6 +591,7 @@ def _read_transcript_rich(transcript_path: str) -> list:
                             text = _extract_text_from_content_blocks(payload.get("content", []))
                             if is_synthetic_codex_user_message(text):
                                 continue
+                            text = strip_codex_agents_md(text)
                             if text:
                                 messages.append({"role": "user", "content": [{"type": "text", "text": text}]})
                         elif role == "assistant":

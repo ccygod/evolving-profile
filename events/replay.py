@@ -27,7 +27,9 @@ ROOTS = {
                       os.path.expanduser("~/.evolving-profile/trae/transcripts/*.jsonl")],
     "trae": [os.path.expanduser("~/.evolving-profile/trae/raw/*.jsonl"),
              os.path.expanduser("~/.evolving-profile/trae/tool-events/*.jsonl")],
-    "antigravity": [os.path.expanduser("~/.gemini/antigravity/brain/*/.system_generated/logs/transcript.jsonl")],
+    # transcript.jsonl cuts long replies ("<truncated N bytes>"); transcript_full.jsonl beside it has the same lines uncut.
+    "antigravity": [os.path.expanduser("~/.gemini/antigravity/brain/*/.system_generated/logs/transcript_full.jsonl"),
+                    os.path.expanduser("~/.gemini/antigravity/brain/*/.system_generated/logs/transcript.jsonl")],
     "workbuddy": [os.path.expanduser("~/.workbuddy/projects/**/*.jsonl")],
     # Doubao and DoubaoWork agent mode (adapters/doubao.py); assignment.md beside each trajectory is read too.
     "doubao": [os.path.expanduser("~/Library/Application Support/Doubao/Default/.doubao/agent_mode/workspace/.sessions/*/agents/*/system/trajectory.jsonl"),
@@ -36,12 +38,20 @@ ROOTS = {
 EP_TRANSCRIPT_HOSTS = {"claude-code/transcripts": "claude-desktop", "trae/transcripts": "trae"}
 
 
+def prefer_full_transcripts(files):
+    """One file per Antigravity conversation: transcript_full.jsonl when it has content, else transcript.jsonl."""
+    full = {os.path.dirname(f) for f in files if os.path.basename(f) == "transcript_full.jsonl" and os.path.getsize(f) > 0}
+    return {f for f in files if os.path.basename(f) == ("transcript_full.jsonl" if os.path.dirname(f) in full else "transcript.jsonl")}
+
+
 def pick_files(adapter, path, since, limit):
     if path:
         return [path]
     files = set()
     for pat in ROOTS[adapter]:
         files.update(glob.glob(pat, recursive=True))
+    if adapter == "antigravity":
+        files = prefer_full_transcripts(files)
     if since:
         cutoff = time.mktime(time.strptime(since, "%Y-%m-%d"))
         files = {f for f in files if os.path.getmtime(f) >= cutoff}

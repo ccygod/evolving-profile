@@ -2,7 +2,8 @@
 
 Why: the summary pipeline only understands Codex rollout files (rollout-*-<uuid>.jsonl, first line
 `session_meta`, `response_item` messages). Antigravity keeps a plain transcript per conversation at
-~/.gemini/antigravity/brain/<uuid>/.system_generated/logs/transcript.jsonl; it was never summarised
+~/.gemini/antigravity/brain/<uuid>/.system_generated/logs/transcript.jsonl (long text cut to
+"<truncated N bytes>"), with the same lines uncut in transcript_full.jsonl, which is read when present; it was never summarised
 (2026-12-10: 158 transcripts, 0 summaries). The pipeline is not changed: this module writes that exact
 shape into ~/.evolving-profile/antigravity/rollouts/ (EP's own dir; ~/.gemini is only read).
 
@@ -37,6 +38,7 @@ OFF = BASE / 'rollout.off'
 SETTLE = 1200
 MAX_TEXT = 400_000
 TRANSCRIPT = Path('.system_generated') / 'logs' / 'transcript.jsonl'
+TRANSCRIPT_FULL = TRANSCRIPT.with_name('transcript_full.jsonl')
 _USER_REQUEST = re.compile(r'<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>', re.DOTALL)
 _SKIP_DIRS = ('/.gemini/', '/.evolving-profile/', '/.cache/', '/tmp/', '/var/', '/.codex/', '/.claude/',
               '/.workbuddy/', '/.trae', '/.npm/', '/node_modules/', '/Library/', '/Applications/', '/opt/',
@@ -204,12 +206,25 @@ def write_rollout(transcript, *, root=ROOT, now=None, settle=SETTLE):
         return {'rollout': f'error:{type(error).__name__}:{str(error)[:80]}'}
 
 
+def find_transcripts(brain):
+    """One file per conversation: the uncut transcript when it has content, else the ordinary one."""
+    chosen = {}
+    for name in (TRANSCRIPT, TRANSCRIPT_FULL):
+        for path in Path(brain).glob('*/' + str(name)):
+            try:
+                if name is TRANSCRIPT or path.stat().st_size > 0:
+                    chosen[path.parent] = path
+            except OSError:
+                continue
+    return [chosen[key] for key in sorted(chosen)]
+
+
 def sync(brain=BRAIN, root=ROOT, *, now=None, settle=SETTLE):
     """Convert every settled Antigravity transcript. Returns counts by outcome."""
     if OFF.exists():
         return {'disabled_by_switch': 1}
     counts = {}
-    for transcript in sorted(Path(brain).glob('*/' + str(TRANSCRIPT))):
+    for transcript in find_transcripts(brain):
         status = write_rollout(transcript, root=root, now=now, settle=settle)['rollout']
         key = status.split(':', 1)[0]
         counts[key] = counts.get(key, 0) + 1

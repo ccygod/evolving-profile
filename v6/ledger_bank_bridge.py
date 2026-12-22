@@ -15,10 +15,14 @@ Guarantees
   documents) are bootstrapped past the manually covered range to avoid
   duplicate memories.
 - Read-only on the ledger; the only write is the retain API call + state file.
+- WorkBuddy had its own bridge (documents ``workbuddy-batch-*``, watermarks in file bytes). It is read here only
+  after ``v6.ledger_bridge_migrate_workbuddy`` has turned those watermarks into ledger positions; before that the
+  host is skipped, because starting from zero would submit everything that bridge already stored.
 """
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import json
 import os
@@ -35,7 +39,11 @@ DEFAULT_HOSTS = ("antigravity", "doubao")
 MAX_MSG_CHARS = 4000
 MAX_BATCH_CHARS = 12000
 MIN_MSG_CHARS = 8
-HOST_LABEL = {"antigravity": "Antigravity", "doubao": "豆包"}
+HOST_LABEL = {"antigravity": "Antigravity", "doubao": "豆包", "workbuddy": "WorkBuddy"}
+# Hosts to add to DEFAULT_HOSTS without a code change (comma separated), e.g. ``workbuddy``.
+EXTRA_HOSTS_ENV = "EP_LEDGER_BRIDGE_EXTRA_HOSTS"
+# A host that an older bridge fed: {host: metadata.source of that bridge's documents}.
+LEGACY_BRIDGE_SOURCE = {"workbuddy": "workbuddy-session-bridge"}
 # Role attribution on retain. Without ``source_attribution_required`` the API does not record who said a fact
 # (metadata.source_role), so assistant self-reports fell to ``unknown_legacy`` (ranked ABOVE assistant_unconfirmed)
 # and could outrank or supersede what the user said. Set EP_LEDGER_BRIDGE_ROLE_ATTRIBUTION=0 to go back.
@@ -63,6 +71,29 @@ def build_content(src: dict[str, Any], batch: list[tuple], *, per_message_record
     if per_message_record and len(body) > 1:
         body[0:2] = [record + "\n" + body[1]]      # the parser takes a source_record only when it sits right above a role header
     return "\n\n".join(body)
+
+
+def configured_hosts() -> tuple[str, ...]:
+    extra = [h.strip() for h in os.environ.get(EXTRA_HOSTS_ENV, "").split(",")]
+    return DEFAULT_HOSTS + tuple(h for h in dict.fromkeys(extra) if h in HOST_LABEL and h not in DEFAULT_HOSTS)
+
+
+@contextlib.contextmanager
+def state_lock(path: Path):
+    """Yield True while holding the state file's lock, False when another process holds it."""
+    try:
+        import fcntl
+    except ImportError:  # Windows: one scheduler process, nothing to exclude
+        yield True
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path.with_name(path.name + ".lock"), "a") as handle:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            yield False
+            return
+        yield True
 
 
 def _connect(dsn: str | None):
@@ -100,10 +131,18 @@ def _truncate(text: str, limit: int) -> str:
 
 def _bootstrap_seq(cur, bank: str, host: str, session_id: str) -> int:
     """Return the last seq already covered by manual/legacy retains of this session."""
-    cur.execute(
-        "SELECT max(created_at) FROM public.documents WHERE bank_id=%s AND id LIKE %s",
-        (bank, f"{host}-{session_id[:8]}-%"),
-    )
+    legacy_source = LEGACY_BRIDGE_SOURCE.get(host)
+    if legacy_source:  # a session the older bridge picked up after the watermarks were migrated
+        cur.execute(
+            "SELECT max(created_at) FROM public.documents WHERE bank_id=%s "
+            "AND retain_params->'metadata'->>'source'=%s AND retain_params->'metadata'->>'session_ids'=%s",
+            (bank, legacy_source, session_id),
+        )
+    else:
+        cur.execute(
+            "SELECT max(created_at) FROM public.documents WHERE bank_id=%s AND id LIKE %s",
+            (bank, f"{host}-{session_id[:8]}-%"),
+        )
     covered_until = cur.fetchone()[0]
     if covered_until is None:
         return -1
@@ -142,13 +181,26 @@ def _post(api_base: str, bank: str, item: dict[str, Any], operation_id: str, tim
         return 0, {"error": f"{type(e).__name__}: {e}"}
 
 
-def run(*, bank: str, hosts: tuple[str, ...], state_path: Path, api_base: str, dsn: str | None,
-        min_idle_min: float = 15.0, dry_run: bool = False, max_batches: int = 200) -> dict[str, Any]:
+def run(*, state_path: Path, dry_run: bool = False, **kwargs: Any) -> dict[str, Any]:
+    if dry_run:
+        return _run(state_path=state_path, dry_run=True, **kwargs)
+    with state_lock(state_path) as held:
+        if not held:
+            return {"status": "ok", "skipped": "another_run_holds_the_state"}
+        return _run(state_path=state_path, dry_run=False, **kwargs)
+
+
+def _run(*, bank: str, hosts: tuple[str, ...], state_path: Path, api_base: str, dsn: str | None,
+         min_idle_min: float = 15.0, dry_run: bool = False, max_batches: int = 200) -> dict[str, Any]:
     state = _load_state(state_path)
+    unmigrated = [h for h in hosts if h in LEGACY_BRIDGE_SOURCE and h not in (state.get("migrations") or {})]
+    hosts = tuple(h for h in hosts if h not in unmigrated)
     conn = _connect(dsn)
     summary: dict[str, Any] = {"status": "ok", "dry_run": dry_run, "hosts": list(hosts), "submitted": 0,
                                "sessions_processed": 0, "sessions_active_skipped": 0, "bootstrapped": 0,
                                "failed": 0, "messages": 0}
+    if unmigrated:
+        summary["hosts_waiting_for_migration"] = unmigrated
     try:
         conn.set_session(readonly=True, autocommit=True)
         cur = conn.cursor()
@@ -271,7 +323,7 @@ def main() -> int:
     if not args.bank:
         print(json.dumps({"status": "skipped", "reason": "bank_id_missing"}))
         return 0
-    result = run(bank=args.bank, hosts=tuple(args.hosts or DEFAULT_HOSTS), state_path=Path(args.state),
+    result = run(bank=args.bank, hosts=tuple(args.hosts or configured_hosts()), state_path=Path(args.state),
                  api_base=args.api_base, dsn=args.dsn, min_idle_min=args.min_idle_min,
                  dry_run=args.dry_run, max_batches=args.max_batches)
     print(json.dumps(result, ensure_ascii=False))
