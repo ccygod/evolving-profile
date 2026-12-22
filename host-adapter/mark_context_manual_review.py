@@ -17,7 +17,7 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-from lib.context_summary import context_index_lock, read_context_index, update_context_index
+from lib.context_summary import backup_context_index, context_index_lock, read_context_index, update_context_index
 from lib.context_retry import MANUAL_REVIEW_ERRORS
 from lib.context_incremental import ContextIncremental
 
@@ -36,9 +36,8 @@ def main() -> int:
     index_path = context / "context-index.json"
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     db_backup = context / f"context-incremental.sqlite.pre-manual-review-{stamp}"
-    index_backup = context / f"context-index.json.pre-manual-review-{stamp}"
     shutil.copy2(db_path, db_backup)
-    shutil.copy2(index_path, index_backup)
+    index_backup = backup_context_index(index_path, f"pre-manual-review-{stamp}")
 
     changed: list[dict] = []
     with context_index_lock(db_path):

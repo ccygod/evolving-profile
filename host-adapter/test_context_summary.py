@@ -19,6 +19,7 @@ from lib.context_summary import (
     context_navigation,
 )
 from lib import context_summary
+from lib.context_summary import read_context_index
 from lib.context_pipeline import apply_model_result, prepare_jobs, progress_snapshot, promote_session_draft
 from lib.context_associations import associate_records, project_key
 from lib import context_associations
@@ -126,7 +127,7 @@ class ContextSummaryTest(unittest.TestCase):
                                      "--queue", str(queue), "--progress", str(progress)],
                                     capture_output=True, text=True, timeout=15)
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual(json.loads(index.read_text())["sessions"][0]["status"],
+            self.assertEqual(read_context_index(index)["sessions"][0]["status"],
                              "deterministic_projection_unreviewed")
             receipt = json.loads(progress.read_text())
             self.assertEqual(receipt["status"], "review_pending")
@@ -185,7 +186,7 @@ class ContextSummaryTest(unittest.TestCase):
             rows = [build_session_context("s1", "p1", ["r1"], "摘要", "2026-09-24T00:00:00Z")]
             receipt = write_context_index(path, rows, [build_project_context("p1", rows, "2026-09-24T00:00:00Z")])
             self.assertTrue(receipt["ok"])
-            payload = json.loads(path.read_text(encoding="utf-8"))
+            payload = read_context_index(path)
             self.assertEqual(payload["schema"], "evolving-profile.context-index.v1")
             self.assertEqual(len(payload["sessions"]), 1)
             self.assertEqual(len(payload["projects"]), 1)
@@ -546,13 +547,12 @@ if __name__ == "__main__":
 
 
 def test_index_keeps_one_previous_summary_however_deep_the_input(tmp_path):
-    import json
     from lib.context_summary import write_context_index
     row = {"session_id": "s", "summary": "v0"}
     for n in range(1, 6):
         row = {"session_id": "s", "summary": f"v{n}", "previous_reviewed_summary": row}
     write_context_index(tmp_path / "i.json", [row, {"session_id": "t"}], [])
-    saved = json.loads((tmp_path / "i.json").read_text(encoding="utf-8"))["sessions"]
+    saved = read_context_index(tmp_path / "i.json")["sessions"]
     assert saved[0]["previous_reviewed_summary"] == {"session_id": "s", "summary": "v4"}
     assert saved[1] == {"session_id": "t"}
     assert "previous_reviewed_summary" in row["previous_reviewed_summary"]  # caller's data is untouched

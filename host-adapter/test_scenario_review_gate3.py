@@ -7,6 +7,8 @@ import uuid
 
 import pytest
 
+from lib.context_summary import read_context_index
+
 from lib.memory_recovery_scenario import (CoverageError, draft_missing_primary_field,
                                           request_source_coverage_review)
 from test_memory_recovery_scenario import fixture, response_with_intents
@@ -165,5 +167,5 @@ def test_episode_review_words_and_repair_decisions_go_to_the_local_file_by_stage
     assert row['stage'] == 'episode_review' and row['repair_skipped'] == 'episode_review_rejected_elsewhere'
     assert '片段原话' in row['issues'][0] and 'other' not in row
     assert oct(path.stat().st_mode & 0o777) == '0o600'
-    index = (p.root / 'context-index.json').read_text()
+    index = json.dumps(read_context_index(p.root / 'context-index.json'), ensure_ascii=False)
     assert '片段原话' not in index

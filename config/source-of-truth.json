@@ -17,7 +17,7 @@
     "provider_env": {"path": "~/.evolving-profile/profiles/evolving-profile-api.env", "authority": "runtime_configuration", "write_policy": "只允许由配置应用流程生成，禁止手工作为第二配置源"},
     "topology_browser_cache": {"path": "ep-topology-shared-layout-v1", "authority": "topology_layout", "write_policy": "浏览器缓存不是保存权威；旧本地草稿保留，不自动覆盖新版共享布局"},
     "release_runtime_copy": {"path": "~/.evolving-profile/config/release-manifest.json", "authority": "release_metadata", "write_policy": "部署时复制并校验，不单独编辑"},
-    "context_index": {"path": "~/.evolving-profile/context/context-index.json", "authority": "raw_context", "write_policy": "可删除重建，不能反向覆盖原始 Session"},
+    "context_index": {"path": "~/.evolving-profile/context/context-index.sqlite", "authority": "raw_context", "write_policy": "可删除重建，不能反向覆盖原始 Session；只经 lib/context_summary.py 读写。库内 store.authority 记录当前以库还是以 context-index.json 为准；JSON 是导入前的原件，回退（context-index-store.py rollback）后重新成为正本"},
     "process_graph_api": {"path": "console /api/evolving-profile/runtime", "authority": "agent_process_memory", "write_policy": "只读运行投影"},
     "rag_indexes": {"path": "runtime-settings.rag.root_path/index", "authority": "external_rag", "write_policy": "模型或分块变化时标记 rebuild_required"}
   },

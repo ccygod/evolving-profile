@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from lib.context_summary import build_session_context, write_context_index
+from lib.context_summary import build_session_context, read_context_index, write_context_index
 from lib.scenario_model import (fingerprint_episode_bundle, fingerprint_episode_review,
                                 request_episode_bundle, request_episode_bundle_review)
 from lib.scenario_source import read_session_source
@@ -74,7 +74,7 @@ class ContextEpisodeCliEndToEndTests(unittest.TestCase):
             index = root / "context-index.json"
             session = build_session_context(THREAD_ID, "project-a", [str(transcript)], "seed")
             write_context_index(index, [session], [])
-            index_before = index.read_bytes()
+            index_before = read_context_index(index)
             source = read_session_source(THREAD_ID, sessions, max_chars=500000)
             bundle = request_episode_bundle(source, base_url="https://example.invalid", api_key="fixture",
                                             model="fixture", opener=fixture_provider)
@@ -130,7 +130,7 @@ class ContextEpisodeCliEndToEndTests(unittest.TestCase):
             ], cwd=HERE, capture_output=True, text=True, check=False)
             self.assertEqual(publish_dry_run.returncode, 0, publish_dry_run.stderr)
             self.assertEqual(json.loads(publish_dry_run.stdout)["status"], "eligible")
-            self.assertEqual(index.read_bytes(), index_before)
+            self.assertEqual(read_context_index(index), index_before)
 
 
 if __name__ == "__main__":

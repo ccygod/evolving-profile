@@ -1,7 +1,7 @@
 import copy
 import json
 
-from lib.context_summary import build_session_context,write_context_index
+from lib.context_summary import build_session_context,read_context_index,write_context_index
 from lib.memory_recovery_scenario import publish_automated_session
 from lib.scenario_episodes import partition_source,validate_episode_bundle
 from lib.scenario_model import fingerprint_episode_bundle
@@ -28,7 +28,7 @@ def single(tmp_path,monkeypatch):
 
 
 def test_actual_accepted_single_episode_has_readonly_episode_projection(tmp_path,monkeypatch):
-    mcp,path,index,row,eid=single(tmp_path,monkeypatch);before=index.read_bytes()
+    mcp,path,index,row,eid=single(tmp_path,monkeypatch);before=read_context_index(index)
     result=json.loads(mcp.read_context_summary({'scenario_type':'session','scenario_id':row['context_id'],
         'episode_id':eid,'tier':'full'})['content'][0]['text'])
     assert result['status']=='current'
@@ -36,7 +36,7 @@ def test_actual_accepted_single_episode_has_readonly_episode_projection(tmp_path
     assert result['items'][0]['summary']==row['summary']['full']
     assert result['items'][0]['episode_id']==eid
     assert result['items'][0]['projection_basis']=='accepted_single_episode_source_coverage'
-    assert index.read_bytes()==before
+    assert read_context_index(index)==before
 
 
 def test_single_episode_projection_rejects_changed_raw_source(tmp_path,monkeypatch):

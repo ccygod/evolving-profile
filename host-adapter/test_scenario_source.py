@@ -602,7 +602,7 @@ class ScenarioSourceTest(unittest.TestCase):
             context_pipeline.promote_session_draft(row, source, draft, review, manual)
 
     def test_publish_command_changes_only_reviewed_session_and_keeps_backup(self):
-        from lib.context_summary import build_session_context, write_context_index
+        from lib.context_summary import build_session_context, read_context_index, write_context_index
         with tempfile.TemporaryDirectory() as root:
             folder = Path(root)
             sessions = folder / "sessions"
@@ -631,13 +631,13 @@ class ScenarioSourceTest(unittest.TestCase):
             script = Path(__file__).with_name("context-publish-pilot.py")
             base = [sys.executable, str(script), "--session-id", THREAD_ID, "--session-root", str(sessions),
                     "--index", str(index), "--draft-dir", str(drafts), "--review-dir", str(reviews), "--audit", str(audit)]
-            before = index.read_text()
+            before = read_context_index(index)
             dry = subprocess.run(base + ["--dry-run"], capture_output=True, text=True, timeout=15)
             self.assertEqual(dry.returncode, 0, dry.stderr)
-            self.assertEqual(index.read_text(), before)
+            self.assertEqual(read_context_index(index), before)
             published = subprocess.run(base, capture_output=True, text=True, timeout=15)
             self.assertEqual(published.returncode, 0, published.stderr)
-            value = json.loads(index.read_text())
+            value = read_context_index(index)
             self.assertEqual(value["sessions"][0]["status"], "model_reviewed")
             self.assertEqual(value["sessions"][1], other)
-            self.assertEqual(len(list(folder.glob("index.json.pre-pilot-*"))), 1)
+            self.assertEqual(len(list(folder.glob("index.*.pre-pilot-*"))), 1)

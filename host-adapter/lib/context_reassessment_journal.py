@@ -1,7 +1,7 @@
 """Bounded compensation for the explicitly approved remaining-budget operation.
 
 The existing SQLite evidence carrying the plan digest is the commit marker.
-This journal only bridges that operation's JSON/SQLite durability boundary;
+This journal only bridges the durability boundary between the index and the job table;
 it is never a source of new work, permission, or model-attempt budget.
 Callers hold the incremental DB lock and index lock for the entire operation.
 """
@@ -16,9 +16,11 @@ import tempfile
 import uuid
 from pathlib import Path
 
+from . import context_index_store as store
+
 JOURNAL_NAME = 'context-reassessment-journal.json'
 MAX_JOURNAL_BYTES = 16 * 1024 * 1024
-MAX_INDEX_BYTES = 64 * 1024 * 1024
+MAX_INDEX_BYTES = 256 * 1024 * 1024   # 64 MB was 2 MB above the live index when this was raised
 SCHEMA = 'evolving-profile.remaining-budget-journal.v1'
 
 
@@ -36,13 +38,20 @@ def _checked_root(root):
     if root.is_symlink() or not root.is_dir():
         raise ValueError('reassessment_recovery_unsafe_path')
     root = root.resolve()
-    for name in ('context-incremental.sqlite', 'context-index.json'):
+    found = {}
+    for name in ('context-incremental.sqlite', 'context-index.json', 'context-index.sqlite'):
         try:
             info = (root / name).lstat()
+        except FileNotFoundError:
+            continue
         except OSError as error:
             raise ValueError('reassessment_recovery_unsafe_path') from error
         if not stat.S_ISREG(info.st_mode):
             raise ValueError('reassessment_recovery_unsafe_path')
+        found[name] = True
+    # The index is one of the two files; an installation that never had the JSON has only the store.
+    if 'context-incremental.sqlite' not in found or len(found) < 2:
+        raise ValueError('reassessment_recovery_unsafe_path')
     return root
 
 
@@ -110,7 +119,7 @@ def _atomic_json(path, value, limit, *, exclusive=False):
 
 
 def prepare_reassessment(root, plan, after_rows, commit_evidence_ids):
-    """Durably record exact target rows before the existing writer replaces JSON."""
+    """Durably record exact target rows before the existing writer changes the index."""
     root = _checked_root(root)
     if pending_reassessment(root):
         raise ValueError('reassessment_recovery_required')
@@ -213,7 +222,9 @@ def recover_reassessment(db, root):
         if current is None or dict(current) != target['before_job']:
             raise ValueError('reassessment_recovery_conflict')
     index_path = root / 'context-index.json'
-    index = _read_json(index_path, MAX_INDEX_BYTES)
+    in_store = store.authority(index_path) == 'sqlite'
+    index = (store.read(index_path, session_ids=[t['session_id'] for t in journal['targets']]) if in_store
+             else _read_json(index_path, MAX_INDEX_BYTES))
     if not isinstance(index.get('sessions'), list) or not isinstance(index.get('projects'), list):
         raise ValueError('reassessment_recovery_conflict')
     replacements = {}
@@ -224,11 +235,16 @@ def recover_reassessment(db, root):
         if matches[0] != target['before_row']:
             replacements[target['session_id']] = target['before_row']
     if replacements:
-        index['sessions'] = [replacements.get(row.get('session_id'), row)
-                             if isinstance(row, dict) else row for row in index['sessions']]
+        def restore(value):
+            value['sessions'] = [replacements.get(row.get('session_id'), row)
+                                 if isinstance(row, dict) else row for row in value['sessions']]
+            return value
         # Write only compensating target rows while preserving other sessions,
         # projects and metadata. This independent writer also tolerates an
         # injected post-replace failure in the normal index update function.
-        _atomic_json(index_path, index, MAX_INDEX_BYTES)
+        if in_store:
+            store.update(index_path, restore, constants={}, session_ids=list(replacements))
+        else:
+            _atomic_json(index_path, restore(index), MAX_INDEX_BYTES)
     _remove_journal(root)
     return 'rolled_back'

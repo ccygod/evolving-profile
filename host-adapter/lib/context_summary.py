@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import shutil
 import tempfile
 import time
 from datetime import datetime, timezone
@@ -17,6 +18,8 @@ from pathlib import Path
 from typing import Iterable
 import re
 import hashlib
+import sqlite3
+from . import context_index_store as store
 from . import platform_lock as fcntl
 import threading
 from collections import OrderedDict
@@ -231,20 +234,16 @@ def _one_previous_summary(row):
     return {**row, "previous_reviewed_summary": {k: v for k, v in previous.items() if k != "previous_reviewed_summary"}}
 
 
-@_serialize_index_write
-def write_context_index(path: str | os.PathLike, sessions: Iterable[dict], projects: Iterable[dict], *, _preserved_metadata=None) -> dict:
-    """Atomically write the derived index; raw source files are untouched."""
-    target = Path(path).expanduser()
-    target.parent.mkdir(parents=True, exist_ok=True)
-    payload = {
-        **(_preserved_metadata or {}),
+def _index_metadata(preserved=None) -> dict:
+    return {
+        **{key: value for key, value in (preserved or {}).items() if key not in ("sessions", "projects")},
         "schema": SCHEMA,
-        "updated_at": datetime.now(timezone.utc).isoformat(),
-        "sessions": [_one_previous_summary(row) for row in sessions],
-        "projects": list(projects),
         "source_of_truth": "codex_rollout_or_ep_session_index",
         "evidence_role": "context_navigation_only",
     }
+
+
+def _remove_leftovers(target: Path) -> None:
     # Writes are serialized, so an hour-old mkstemp sibling belongs to a writer that was killed midway.
     for leftover in target.parent.glob(target.name + ".*"):
         try:
@@ -252,6 +251,26 @@ def write_context_index(path: str | os.PathLike, sessions: Iterable[dict], proje
                 leftover.unlink()
         except OSError:
             pass
+
+
+@_serialize_index_write
+def write_context_index(path: str | os.PathLike, sessions: Iterable[dict], projects: Iterable[dict], *, _preserved_metadata=None) -> dict:
+    """Replace the whole derived index; raw source files are untouched."""
+    target = store.json_path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    sessions, projects = [_one_previous_summary(row) for row in sessions], list(projects)
+    _remove_leftovers(target)
+    truth = store.authority(path)
+    if (store.requested_mode() or truth or "sqlite") == "sqlite":
+        return store.replace(path, sessions, projects, _index_metadata(_preserved_metadata))
+    if truth == "sqlite":
+        store.export_json(path, switch=True)
+    return _write_json_index(target, sessions, projects, _preserved_metadata)
+
+
+def _write_json_index(target: Path, sessions: list, projects: list, preserved=None) -> dict:
+    payload = {**_index_metadata(preserved), "updated_at": datetime.now(timezone.utc).isoformat(),
+               "sessions": sessions, "projects": projects}
     fd, temporary = tempfile.mkstemp(prefix=target.name + ".", dir=str(target.parent))
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
@@ -265,26 +284,91 @@ def write_context_index(path: str | os.PathLike, sessions: Iterable[dict], proje
             os.unlink(temporary)
         except FileNotFoundError:
             pass
-    return {"ok": True, "path": str(target), "session_count": len(payload["sessions"]), "project_count": len(payload["projects"])}
+    return {"ok": True, "path": str(target), "session_count": len(sessions), "project_count": len(projects)}
 
 
-def update_context_index(path, transform):
-    """Read/transform/write one latest snapshot without dropping unrelated rows.
+def update_context_index(path, transform, *, session_ids=None, project_keys=None):
+    """Read/transform/write the latest rows without dropping unrelated ones.
 
+    ``session_ids`` / ``project_keys`` (own id or context id) limit what is read and written to those rows, so
+    changing one session costs one row. The transform then sees only them, except in JSON mode where it still
+    sees everything: it must pick its rows by id. Without a scope it gets the whole index.
     Explicit rebuild callers continue to use write_context_index replacement.
     A transform executes under the same lock and may reject a changed source row.
     """
     with context_index_lock(path):
-        current = read_context_index(path)
-        if current.get('status', '').startswith('unavailable_') and Path(path).exists():
+        target = store.json_path(path)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        _remove_leftovers(target)
+        if store.prepare_write(path, _read_json_index, _one_previous_summary):
+            return store.update(path, transform, constants=_index_metadata(), normalise=_one_previous_summary,
+                                session_ids=session_ids, project_keys=project_keys)
+        current = _read_json_index(target)
+        if current.get('status', '').startswith('unavailable_') and target.exists():
             raise ValueError('context_index_unavailable_for_update')
         changed = transform(current)
         if not isinstance(changed, dict) or not isinstance(changed.get('sessions'), list) or not isinstance(changed.get('projects'), list):
             raise ValueError('context_index_update_invalid')
-        return write_context_index(path, changed['sessions'], changed['projects'], _preserved_metadata=changed)
+        return _write_json_index(target, [_one_previous_summary(row) for row in changed['sessions']], changed['projects'], changed)
 
 
-def read_context_index(path: str | os.PathLike) -> dict:
+def migrate_context_index(path) -> dict:
+    """Import the JSON index now instead of at the next write; also the way back after a rollback."""
+    with context_index_lock(path):
+        if store.requested_mode() == "json":
+            raise ValueError("context_index_store_switched_to_json")
+        if store.prepare_write(path, _read_json_index, _one_previous_summary, wanted="sqlite") and store.authority(path) is None:
+            return store.replace(path, [], [], _index_metadata({"status": "ready"}))
+        return store.status(path)
+
+
+def rollback_context_index(path) -> dict:
+    """Write everything back to the JSON file and make it the truth until migrate is run again."""
+    with context_index_lock(path):
+        if store.authority(path) != "sqlite":
+            return {"ok": True, "switched": False, "reason": "json_is_already_the_truth"}
+        return store.export_json(path, switch=True)
+
+
+def backup_context_index(path, label: str) -> str:
+    """Copy whichever file is the truth next to it as ``<name>.<label>``; safe inside a running update."""
+    if store.authority(path) == "sqlite":
+        source = store.store_path(path)
+        return store.backup(path, source.with_name(source.name + "." + label))
+    source = store.json_path(path)
+    target = source.with_name(source.name + "." + label)
+    shutil.copy2(source, target)
+    return str(target)
+
+
+def read_context_index(path: str | os.PathLike, *, session_ids=None, project_keys=None, sessions_in_projects=None,
+                       navigation: bool = False) -> dict:
+    """The index, or only the rows asked for (own id or context id; ``"*"`` for all rows of a kind).
+
+    ``navigation`` returns the small search projection of each row instead of its full content. In JSON mode the
+    whole index comes back whatever was asked, so callers still select rows by id.
+    """
+    try:
+        value = store.read(path, session_ids=session_ids, project_keys=project_keys,
+                           sessions_in_projects=sessions_in_projects, navigation=navigation) if store.store_path(path).is_file() else None
+    except (sqlite3.Error, ValueError):
+        # Not the JSON instead: it may be weeks old by now and nobody would notice.
+        return {"schema": SCHEMA, "status": "unavailable_invalid_index", "sessions": [], "projects": []}
+    if value is None:
+        return _read_json_index(store.json_path(path))
+    value.setdefault("status", "ready")
+    return value
+
+
+def context_session_revisions(path) -> dict:
+    """Session id -> source_stat_revision, without loading any summary."""
+    value = store.session_revisions(path) if store.store_path(path).is_file() else None
+    if value is None:
+        value = {row.get("session_id"): row.get("source_stat_revision") for row in _read_json_index(store.json_path(path))["sessions"]}
+    return value
+
+
+def _read_json_index(path: str | os.PathLike) -> dict:
     target = Path(path).expanduser()
     if not target.is_file():
         return {"schema": SCHEMA, "status": "unavailable_missing_index", "sessions": [], "projects": []}
@@ -344,7 +428,7 @@ def clear_context_index_cache() -> None:
 
 
 def read_context_index_cached(path: str | os.PathLike) -> dict:
-    """read_context_index 的只读专用缓存版：按（mtime_ns, 大小, inode）失效，进程内最多缓存 8 个文件。
+    """read_context_index 的只读专用缓存版：SQLite 按变更计数失效，JSON 按（mtime_ns, 大小, inode）失效，进程内最多缓存 8 个文件。
 
     空闲 5 分钟后整体释放。返回的是缓存里的同一个对象，调用方绝不能就地修改它（update_context_index 等写路径要继续用
     read_context_index，它每次返回新对象）。写入走原子替换（inode 与 mtime 都变），所以文件一变缓存即失效；
@@ -352,12 +436,16 @@ def read_context_index_cached(path: str | os.PathLike) -> dict:
     """
     if not context_index_cache_enabled():
         return read_context_index(path)
-    target = Path(path).expanduser()
+    target = store.json_path(path)
+    size = 0
     try:
-        st = target.stat()
-    except OSError:
+        if store.store_path(path).is_file() and store.authority(path) == "sqlite":
+            key = store.revision(path)
+        else:
+            st = target.stat()
+            key, size = (st.st_mtime_ns, st.st_size, st.st_ino), st.st_size
+    except (OSError, sqlite3.Error):
         return read_context_index(path)
-    key = (st.st_mtime_ns, st.st_size, st.st_ino)
     name = str(target)
     with _CTX_CACHE_LOCK:
         hit = _CTX_CACHE.get(name)
@@ -366,7 +454,7 @@ def read_context_index_cached(path: str | os.PathLike) -> dict:
             _arm_cache_eviction()
             return hit[1]
     value = read_context_index(path)
-    if str(value.get("status") or "").startswith("unavailable") or st.st_size > _CTX_CACHE_MAX_FILE_BYTES:
+    if str(value.get("status") or "").startswith("unavailable") or size > _CTX_CACHE_MAX_FILE_BYTES:
         return value
     with _CTX_CACHE_LOCK:
         _CTX_CACHE[name] = (key, value)
@@ -379,8 +467,8 @@ def read_context_index_cached(path: str | os.PathLike) -> dict:
 
 def context_navigation(session_id: str, cwd: str, index_path: str | os.PathLike) -> str:
     """Return a small, explicitly non-factual L0 navigation block."""
-    index = read_context_index_cached(index_path)  # 只读使用，不修改 index
     project_key = hashlib.sha256(str(cwd or "").encode("utf-8")).hexdigest()[:16] if cwd else ""
+    index = read_context_index(index_path, session_ids=[session_id], project_keys=[project_key], navigation=True)
     session = next((row for row in index.get("sessions", [])
                     if str(row.get("session_id") or "") == str(session_id or "")), None)
     project = next((row for row in index.get("projects", [])

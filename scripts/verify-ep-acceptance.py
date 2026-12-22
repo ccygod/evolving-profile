@@ -70,7 +70,8 @@ def current_semantic_case(case,case_root,state_root,root):
         from lib.scenario_coverage_store import CoverageStore
         from lib.scenario_coverage_contract import coverage_permission
         snap=CoverageStore(case_root/'coverage.sqlite3',readonly=True).read(result['snapshot_id'])
-        index=json.loads((state_root/'context/context-index.json').read_text())
+        from lib.context_summary import read_context_index
+        index=read_context_index(state_root/'context/context-index.json',session_ids=[result['session_id']])
         row=next(r for r in index['sessions'] if r['session_id']==result['session_id'])
         scope=snap['scope']
         matched=scope.get('session_id')==result['session_id'] and all(scope.get(k)==row.get(k) for k in ('bank_id','project_key'))

@@ -6,7 +6,6 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-import shutil
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -15,7 +14,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
 from lib.context_pipeline import promote_episode_bundle
-from lib.context_summary import read_context_index, update_context_index
+from lib.context_summary import backup_context_index, read_context_index, update_context_index
 from lib.scenario_model import (fingerprint_episode_bundle, fingerprint_episode_review,
                                 validate_latest_episode_attempt, validate_latest_episode_review_attempt)
 from lib.scenario_source import read_session_source
@@ -63,18 +62,16 @@ def main():
                "status": "eligible" if args.dry_run else "published",
                "episode_count": len(published.get("episodes") or []), "dry_run": args.dry_run}
     if not args.dry_run:
-        backup = target.with_name(target.name + ".pre-episode-pilot-" +
-                                  datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ"))
+        label = "pre-episode-pilot-" + datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
         def replace(latest):
             current = list(latest.get('sessions') or [])
             selected = next((i for i, row in enumerate(current) if row.get('session_id') == args.session_id), None)
             if selected is None or current[selected] != rows[position]:
                 raise RuntimeError('context_index_changed_during_promotion')
-            shutil.copy2(target, backup)
+            receipt["backup"] = backup_context_index(target, label)
             current[selected] = published
             return {**latest, 'sessions': current}
-        update_context_index(target, replace)
-        receipt["backup"] = str(backup)
+        update_context_index(target, replace, session_ids=[args.session_id])
     print(json.dumps(receipt, ensure_ascii=False))
     return 0
 

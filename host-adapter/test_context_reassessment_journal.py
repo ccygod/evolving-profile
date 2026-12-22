@@ -1,4 +1,4 @@
-"""Recovery across the real JSON replacement and SQLite commit boundaries."""
+"""Recovery across the real index write and job table commit boundaries."""
 import json
 import os
 import subprocess
@@ -27,15 +27,16 @@ import lib.context_summary as summary
 stage = sys.argv[5]
 if stage == 'before_index':
     def crash(*args, **kwargs): os._exit(97)
-    summary.write_context_index = crash
+    summary._write_json_index = crash
+    summary.store._write_kind = crash      # inside the open transaction, after the journal is on disk
 elif stage == 'after_commit':
     import lib.context_reassessment_journal as journal
     def crash(*args, **kwargs): os._exit(97)
     journal._remove_journal = crash
 else:
     real_update = module.update_context_index
-    def crash(index_path, updater):
-        real_update(index_path, updater)
+    def crash(index_path, updater, **scope):
+        real_update(index_path, updater, **scope)
         os._exit(97)
     module.update_context_index = crash
 module.reassess_source_jobs(sys.argv[1], sys.argv[2], session_ids=[sys.argv[3]],
@@ -52,8 +53,8 @@ def test_exception_after_actual_index_replace_compensates_target_and_budget(tmp_
     reviewed = plan(worker, sid)
     old_job, old_row = job(worker), target_row(worker)
     real_update = module.update_context_index
-    def fail_after_write(index_path, updater):
-        real_update(index_path, updater)
+    def fail_after_write(index_path, updater, **scope):
+        real_update(index_path, updater, **scope)
         raise OSError('simulated_failure_after_atomic_index_replace')
     monkeypatch.setattr(module, 'update_context_index', fail_after_write)
     with pytest.raises(OSError, match='simulated_failure'):
@@ -111,14 +112,14 @@ def test_foreign_changes_fail_closed_and_keep_recovery_journal(tmp_path, entry, 
             index['sessions'][0]['bank_id'] = 'foreign-bank'
             return index
         update_context_index(worker.index, change)
-    before_job, before_index = job(worker), worker.index.read_bytes()
+    before_job, before_index = job(worker), read_context_index(worker.index)
     with pytest.raises(ValueError, match='reassessment_recovery_conflict'):
         if entry == 'constructor':
             module.ContextIncremental(worker.root.parent, worker.session_root)
         elif entry == 'claim': worker.claim(now=200)
         else: worker.discover(now=300)
     assert job(worker) == before_job
-    assert worker.index.read_bytes() == before_index
+    assert read_context_index(worker.index) == before_index
     assert (worker.root / JOURNAL).exists()
 
 
@@ -148,11 +149,11 @@ def test_unsafe_journal_blocks_worker_without_touching_other_files(tmp_path, bad
     elif bad == 'oversized':
         with path.open('wb') as stream: stream.truncate(16 * 1024 * 1024 + 1)
     else: path.write_text('{broken')
-    before_job, before_index = job(worker), worker.index.read_bytes()
+    before_job, before_index = job(worker), read_context_index(worker.index)
     with pytest.raises(ValueError, match='reassessment_recovery_'):
         worker.claim(now=200)
     assert job(worker) == before_job
-    assert worker.index.read_bytes() == before_index
+    assert read_context_index(worker.index) == before_index
     assert external.read_text() == 'outside'
 
 
@@ -192,8 +193,9 @@ def test_old_identical_plan_evidence_is_not_this_operation_commit_marker(tmp_pat
     assert target_row(worker) == old_row
 
 
-@pytest.mark.parametrize('name', ['context-index.json', 'context-incremental.sqlite'])
-def test_pending_recovery_rejects_symlink_before_creating_external_locks(tmp_path, name):
+@pytest.mark.parametrize('mode,name', [('json', 'context-index.json'), ('sqlite', 'context-index.sqlite'), ('sqlite', 'context-incremental.sqlite')])
+def test_pending_recovery_rejects_symlink_before_creating_external_locks(tmp_path, monkeypatch, mode, name):
+    monkeypatch.setenv('EVOLVING_PROFILE_CONTEXT_INDEX_STORE', mode)
     worker, sid, _ = waiting_job(tmp_path)
     crash_apply(worker, sid, plan(worker, sid))
     outside = tmp_path / 'outside'

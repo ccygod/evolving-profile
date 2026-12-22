@@ -5,6 +5,7 @@ import { isScenarioBankScope, summarizeAssociationCoverage, summarizeScenarioSta
 import { projectSessionContextNode } from "./context-node";
 import { dataplaneBankUrl, getDataplaneHeaders } from "./evolving-client";
 import {bankScopeProjection,bankScopeReadable,metadataReferencesAny} from "./bank-data-scope";
+import { readScenarioIndexStore } from "./scenario-index-store";
 import {createNodeRevisionReader,referencedSourceIds,revisionAuthority} from "./node-revision";
 
 type Row = Record<string, any>;
@@ -22,7 +23,7 @@ export async function readScenarioSnapshot(requestedBank: string | null) {
   const bankId = String(process.env.EVOLVING_PROFILE_BANK_ID || profile.value.bankId || "");
   if (!bankId || !isScenarioBankScope(requestedBank, bankId)) throw new ScenarioRequestError(403, "bank_scope_mismatch");
   const [index, associations] = await Promise.all([
-    readJson("context/context-index.json", { status: "unavailable", sessions: [], projects: [] }),
+    readScenarioIndexStore().then(stored => stored ?? readJson("context/context-index.json", { status: "unavailable", sessions: [], projects: [] })),
     readJson("context/context-bank-associations.json", { links: [] }),
   ]);
   for (const source of [index.value,associations.value]) {

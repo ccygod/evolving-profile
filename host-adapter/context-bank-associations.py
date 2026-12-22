@@ -4,6 +4,7 @@ import argparse, concurrent.futures, hashlib, json, os, urllib.parse, urllib.req
 from datetime import datetime, timezone
 from pathlib import Path
 from lib.context_associations import write_association_snapshot
+from lib.context_summary import read_context_index
 
 def pkey(value):
     return hashlib.sha256(str(value or '').encode()).hexdigest()[:16] if value else ''
@@ -13,7 +14,9 @@ def fetch(url, offset):
         return json.load(response)
 
 parser=argparse.ArgumentParser(); parser.add_argument('--bank', default='personal-memory'); parser.add_argument('--index', default=os.path.expanduser('~/.evolving-profile/context/context-index.json')); parser.add_argument('--output', default=os.path.expanduser('~/.evolving-profile/context/context-bank-associations.json')); args=parser.parse_args()
-index=json.loads(Path(args.index).read_text()); sessions={str(x.get('session_id')):x for x in index.get('sessions',[]) if x.get('session_id')}; projects={str(x.get('project_key')):x for x in index.get('projects',[]) if x.get('project_key')}
+index=read_context_index(args.index,navigation=True)
+if str(index.get('status')).startswith('unavailable'): raise SystemExit('context index '+index['status'])
+sessions={str(x.get('session_id')):x for x in index.get('sessions',[]) if x.get('session_id')}; projects={str(x.get('project_key')):x for x in index.get('projects',[]) if x.get('project_key')}
 base='http://127.0.0.1:12088/v1/default/banks/'+urllib.parse.quote(args.bank,safe='')+'/memories/list?limit=1000'
 with urllib.request.urlopen(base+'&offset=0',timeout=30) as response: first=json.load(response)
 total=int(first.get('total') or 0); pages={0:first}; offsets=list(range(1000,total,1000))

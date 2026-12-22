@@ -101,8 +101,8 @@ def test_idle_eviction_releases_memory(tmp_path, monkeypatch):
     assert not cs._CTX_CACHE
 
 
-def test_context_navigation_uses_cache(tmp_path):
+def test_context_navigation_reads_only_its_rows(tmp_path):
     path = tmp_path / "idx.json"
     _write(path, [{"session_id": "s1", "context_id": "c1", "summary": {"compact": "x"}, "source_ids": [], "status": "ready"}])
     assert "c1" in cs.context_navigation("s1", "", path)
-    assert str(path) in cs._CTX_CACHE
+    assert not cs._CTX_CACHE      # one session and one project are looked up directly; nothing to keep in memory

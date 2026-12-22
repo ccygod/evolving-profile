@@ -5,8 +5,8 @@ from lib.context_summary import read_context_index, update_context_index, write_
 
 
 def test_parallel_session_project_updates_preserve_all_rows_and_metadata(tmp_path):
-    path=tmp_path/'index.json'; write_context_index(path,[],[])
-    value=json.loads(path.read_text()); value['unrelated_metadata']={'preserve':True}; path.write_text(json.dumps(value))
+    path=tmp_path/'index.json'
+    path.write_text(json.dumps({'schema':'evolving-profile.context-index.v1','sessions':[],'projects':[],'unrelated_metadata':{'preserve':True}}))
     def append(i):
         def transform(index):
             return {**index,'sessions':index['sessions']+[{'context_id':f'session:{i}','session_id':str(i)}],

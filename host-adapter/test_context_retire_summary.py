@@ -5,6 +5,7 @@ import uuid
 
 import pytest
 
+from lib.context_summary import read_context_index
 from lib.context_incremental import RETIRED_BY_USER, ContextIncremental, retire_summary_jobs
 
 
@@ -43,7 +44,7 @@ def test_dry_run_changes_nothing_and_apply_retires_only_failed_jobs(tmp_path):
     job = _job(worker, failed)
     assert job['status'] == 'source_not_applicable' and job['error_code'] == RETIRED_BY_USER and job['attempts'] == 3
     assert _job(worker, done)['status'] == 'complete'
-    rows = {r['session_id']: r for r in json.loads(worker.index.read_text())['sessions']}
+    rows = {r['session_id']: r for r in read_context_index(worker.index)['sessions']}
     assert rows[failed]['status'] == 'raw_available_summary_source_not_applicable'
     assert rows[failed]['retired']['prior_status'] == 'raw_available_summary_failed'
     assert rows[done]['status'] == 'raw_available_summary_complete'
@@ -90,7 +91,7 @@ def test_attempts_spent_only_on_budget_pauses_are_given_back_once(tmp_path):
     job = _job(worker, paused)
     assert (job['status'], job['attempts'], job['error_code']) == ('pending', 0, None)
     assert _job(worker, mixed)['status'] == 'failed' and _job(worker, clean)['status'] == 'failed'
-    rows = {r['session_id']: r for r in json.loads(worker.index.read_text())['sessions']}
+    rows = {r['session_id']: r for r in read_context_index(worker.index)['sessions']}
     assert rows[paused]['status'] == 'raw_available_summary_pending' and 'error_code' not in rows[paused]
     db = sqlite3.connect(worker.db_path)
     db.execute("UPDATE jobs SET status='failed',attempts=3 WHERE session_id=?", (paused,)); db.commit(); db.close()

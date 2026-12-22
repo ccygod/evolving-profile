@@ -149,7 +149,7 @@ class ProcessorAdapter:
             dims[dim]={'status':'inventory_pending','pending_count':None,'source_count':None,'error_code':'remote_inventory_not_read_in_preview'}
         dims['session_summaries']={'status':'pending' if sources else 'source_unavailable','pending_count':None,'source_count':len(sources) if sources else None}
         from .context_summary import read_context_index
-        index=read_context_index(self.e.state_root/'context/context-index.json')
+        index=read_context_index(self.e.state_root/'context/context-index.json',project_keys='*',navigation=True)
         verified={p.get('project_key') for p in index.get('projects',[]) if p.get('bank_id')==scope['bank_id'] and p.get('identity_status')=='verified_project'}
         dims['project_summaries']={'status':'pending' if verified else 'unsupported_scope','pending_count':None,'source_count':len(verified) if verified else None,
                                     **({'error_code':'verified_project_scope_missing'} if not verified else {})}
@@ -479,8 +479,9 @@ class ProcessorAdapter:
         metadata=self.source_metadata(job['scope']); sources=self.iter_sources(job['scope']); root=self.e.root/'artifacts'/job['job_id']/'scenarios'
         processed=0; held=0
         index_path=self.e.state_root/'context/context-index.json'
-        index=read_context_index(index_path)
-        existing={s.get('session_id'):s for s in index.get('sessions',[]) if s.get('bank_id')==job['bank_id']}
+        def existing(sid):
+            return next((s for s in read_context_index(index_path,session_ids=[sid]).get('sessions',[])
+                         if s.get('session_id')==sid and s.get('bank_id')==job['bank_id']),None)
         _,_,_,provider=self.guidance_modules()
         for row in sources:
             self.check_cancel(job)
@@ -489,7 +490,7 @@ class ProcessorAdapter:
             if any(job['scope'].get(k) for k in ('from','to')) and len(row['selected'])!=len(source['messages']): held+=1; continue
             if 'session_summaries' not in dims: continue
             if source['total_chars']>MAX_SOURCE_CHARS: held+=1; continue
-            published=existing.get(row['session_id']) or {}
+            published=existing(row['session_id']) or {}
             if job['scope']['mode']=='pending' and accepted_session_source(published,source):
                 continue
             path=root/(row['session_id']+'.json'); old=read_json(path,{})
@@ -504,7 +505,7 @@ class ProcessorAdapter:
                 if not review: review=request_episode_bundle_review(source,bundle,**params)
                 audit=request_source_coverage_review(source,bundle,**params)
                 project_key=hashlib.sha256(row['project'].encode()).hexdigest()[:16]
-                base=existing.get(row['session_id']) or build_session_context(row['session_id'],project_key,source['source_files'],'')
+                base=published or build_session_context(row['session_id'],project_key,source['source_files'],'')
                 published=publish_automated_session(base,source,bundle,review,audit,row['root'])
                 published['bank_id']=job['bank_id']
             except ValueError:
@@ -520,8 +521,7 @@ class ProcessorAdapter:
                 sessions=[s for s in latest.get('sessions',[]) if s.get('context_id')!=published['context_id']]
                 sessions.append(published)
                 return {**latest,'sessions':sessions}
-            update_context_index(index_path,upsert)
-            existing[row['session_id']]=published
+            update_context_index(index_path,upsert,session_ids=[row['session_id'],published['context_id']])
             processed+=1; self.e.set_dimension(job,'session_summaries',status='running',processed=processed,failed=0); self.progress(job,'scenarios',processed,len(metadata))
         if 'session_summaries' in dims:
             self.e.set_dimension(job,'session_summaries',status='review_pending' if held else ('complete' if metadata else 'no_eligible_evidence'),processed=processed,failed=0,
@@ -529,9 +529,10 @@ class ProcessorAdapter:
         if 'project_summaries' in dims:
             # Project identity is never inferred from a path hash or Session.
             from .memory_recovery_project import request_project_draft, request_project_review, publish_automated_project
-            index=read_context_index(self.e.state_root/'context/context-index.json')
+            index=read_context_index(index_path,project_keys='*')
             projects=[p for p in index.get('projects',[]) if p.get('bank_id')==job['bank_id'] and p.get('identity_status')=='verified_project']
-            sessions=[s for s in index.get('sessions',[]) if s.get('bank_id')==job['bank_id'] and s.get('status') in {'model_reviewed','episode_directory_ready'} and in_scope(s,job['scope'])]
+            members_index=read_context_index(index_path,sessions_in_projects=[p.get('project_key') for p in projects])
+            sessions=[s for s in members_index.get('sessions',[]) if s.get('bank_id')==job['bank_id'] and s.get('status') in {'model_reviewed','episode_directory_ready'} and in_scope(s,job['scope'])]
             candidates=[]; project_processed=0; project_held=0
             for project in projects:
                 self.check_cancel(job)
@@ -566,7 +567,7 @@ class ProcessorAdapter:
                     rows.append(published_project)
                     return {**latest,'projects':rows}
                 try:
-                    update_context_index(index_path,upsert_project)
+                    update_context_index(index_path,upsert_project,project_keys=[project['project_key']],session_ids=[s['session_id'] for s in members])
                 except ValueError:
                     project_held+=1
                     candidates.append({'project_key':project['project_key'],'status':'review_pending','error_code':'project_source_or_membership_changed'})

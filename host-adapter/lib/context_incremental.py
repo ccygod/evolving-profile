@@ -22,7 +22,7 @@ from pathlib import Path
 
 from .context_associations import project_key
 from .context_pipeline import write_progress
-from .context_summary import read_context_index, update_context_index, context_index_lock
+from .context_summary import read_context_index, update_context_index, context_index_lock, context_session_revisions
 from .scenario_source import read_session_source, normalize_scenario_user
 from .content import is_synthetic_codex_user_message
 from .context_retry import summary_failure_class, SOURCE_WAIT_ERRORS, SOURCE_NOT_APPLICABLE_CODES
@@ -531,7 +531,7 @@ def refund_budget_paused_jobs(state_root, *, apply=False):
                             entry.update(status='raw_available_summary_pending')
                             entry.pop('error_code', None)
                     return index
-                update_context_index(index_path, project)
+                update_context_index(index_path, project, session_ids=ids)
             db.commit() if apply else db.rollback()
             return {**result, 'status': 'ok'}
         except Exception:
@@ -584,7 +584,7 @@ def retire_summary_jobs(state_root, session_ids, *, apply=False):
                             entry.update(status='raw_available_summary_source_not_applicable', error_code=RETIRED_BY_USER,
                                          retired={'by': 'user', 'at': at, 'prior_status': 'raw_available_summary_failed'})
                     return index
-                update_context_index(index_path, project)
+                update_context_index(index_path, project, session_ids=chosen)
             db.commit() if apply else db.rollback()
             return {'schema': 'evolving-profile.summary-retire.v1', 'dry_run': not apply, 'status': 'ok',
                     'retired': retired, 'skipped': skipped}
@@ -637,7 +637,7 @@ def reassess_source_jobs(state_root, session_root, *, session_ids=None, apply=Fa
                 db = sqlite3.connect(snapshot.resolve().as_uri() + '?mode=rw', uri=True)
                 db.row_factory = sqlite3.Row
                 try:
-                    plan = _reassessment_plan(db, read_context_index(index_path), session_root, ids,
+                    plan = _reassessment_plan(db, read_context_index(index_path, session_ids=ids or '*'), session_root, ids,
                                               summary_runtime_permission(state_root), resume_remaining_budget,
                                               root / 'turn-cards')
                     if pending_reassessment(root):
@@ -655,7 +655,7 @@ def reassess_source_jobs(state_root, session_root, *, session_ids=None, apply=Fa
                 db.execute('PRAGMA synchronous=FULL')
             db.execute('BEGIN IMMEDIATE')
             recover_reassessment(db, root)
-            plan = _reassessment_plan(db, read_context_index(index_path), session_root, ids, permission,
+            plan = _reassessment_plan(db, read_context_index(index_path, session_ids=ids), session_root, ids, permission,
                                      resume_remaining_budget, root / 'turn-cards')
             if plan['plan_sha256'] != expected_plan_sha256:
                 raise ValueError('reassessment_stale_plan')
@@ -741,7 +741,7 @@ def reassess_source_jobs(state_root, session_root, *, session_ids=None, apply=Fa
                         commit_evidence_ids)
                 return index
             if plan['changes']:
-                update_context_index(index_path, project)
+                update_context_index(index_path, project, session_ids=[c['session_id'] for c in plan['changes']])
                 if resume_remaining_budget:
                     sync_reassessment_index(root)
             db.commit()
@@ -750,7 +750,7 @@ def reassess_source_jobs(state_root, session_root, *, session_ids=None, apply=Fa
         except Exception:
             db.rollback()
             if resume_remaining_budget:
-                # A post-replace exception can leave JSON ahead of SQLite.
+                # An exception after the index write can leave the index ahead of the job table.
                 # Recover under the same locks; conflicts retain the journal.
                 db.execute('BEGIN IMMEDIATE')
                 recover_reassessment(db, root)
@@ -1066,7 +1066,7 @@ class ContextIncremental:
         errors = {name:0 for name in ('oversized_headers','unparseable_headers','incomplete_headers',
                                      'unreadable_headers','identity_mismatch_headers','invalid_header_type')}
         valid_headers = 0
-        indexed = {r.get('session_id'): r for r in read_context_index(self.index)['sessions']}
+        indexed = context_session_revisions(self.index)
         with self.db() as db:
             db.execute('BEGIN IMMEDIATE')
             cursor = db.execute("SELECT value FROM metadata WHERE key='cursor'").fetchone()
@@ -1099,7 +1099,7 @@ class ContextIncremental:
                     except (ValueError,TypeError):continue
                     if created < self.new_after: continue
                 if old and old['revision'] == revision:
-                    if (indexed.get(sid) or {}).get('source_stat_revision') != revision:
+                    if indexed.get(sid) != revision:
                         changed.append({'session_id':sid, 'revision':revision, 'project':str(meta.get('cwd') or ''), 'paths':[str(p) for p in paths]})
                     continue
                 if (not old or old['status'] not in {'pending','retrying','running'}) and pending >= self.capacity:
@@ -1152,7 +1152,8 @@ class ContextIncremental:
                         projects[pkey] = project
                 return {**index, 'status': 'ready', 'sessions': list(rows.values()), 'projects': list(projects.values()),
                         'incremental_coverage': {'status': 'partial_pending', 'source_sessions': len(sources), 'last_discovery_at': now}}
-            update_context_index(self.index, upsert)
+            update_context_index(self.index, upsert, session_ids=[item['session_id'] for item in changed],
+                                 project_keys=[project_key(item['project']) for item in changed])
         self.progress()
         return {'discovered': len(changed), 'scanned': len(selected), 'source_sessions': len(sources),
                 'capacity_deferred': overflow,'valid_headers':valid_headers,'header_max_bytes':MAX_HEADER_BYTES,**errors}
@@ -1268,7 +1269,7 @@ class ContextIncremental:
                             row['input_qualification'] = job['input_qualification']
                     rows.append(row)
                 return {**index, 'sessions': rows}
-            update_context_index(self.index, upsert)
+            update_context_index(self.index, upsert, session_ids=[job['session_id']])
             _record_job_evidence(db, current, 'accepted_summary_published_or_reused')
             db.execute("UPDATE jobs SET status='complete',completed_revision=revision,lease_until=0,token=NULL,error_code=NULL WHERE session_id=?", (job['session_id'],))
         self.progress()
@@ -1359,7 +1360,7 @@ class ContextIncremental:
                         row.pop('summary_failure_detail', None)
                         if failure_detail is not None: row['summary_failure_detail']=failure_detail
                 return index
-            update_context_index(self.index, mark)
+            update_context_index(self.index, mark, session_ids=[job['session_id']])
         self.progress()
         return status
 
@@ -1401,7 +1402,7 @@ class ContextIncremental:
         sid=str(uuid.UUID(str(session_id)))
         with self.db() as db:
             current=db.execute('SELECT * FROM jobs WHERE session_id=?',(sid,)).fetchone()
-        row=next((r for r in read_context_index(self.index)['sessions'] if r.get('session_id')==sid),None)
+        row=next((r for r in read_context_index(self.index,session_ids=[sid])['sessions'] if r.get('session_id')==sid),None)
         permission=summary_runtime_permission(self.root.parent)
         def current_permission():
             from .scenario_coverage_contract import coverage_permission
@@ -1410,7 +1411,7 @@ class ContextIncremental:
             return {'session_id':sid,'status':'unavailable','reason':'scope_or_permission_unverified','model_calls':0,'published':False}
         job={**dict(current),'bank_id':row.get('bank_id'),'project_key':row.get('project_key'),'permission':current_permission()}
         def current_scope():
-            latest=next((r for r in read_context_index(self.index)['sessions'] if r.get('session_id')==sid),{})
+            latest=next((r for r in read_context_index(self.index,session_ids=[sid])['sessions'] if r.get('session_id')==sid),{})
             return {'session_id':sid,'bank_id':latest.get('bank_id'),'project_key':latest.get('project_key'),
                 'identity_kind':'session_scoped_workspace_navigation_only'}
         lease=None
@@ -1498,7 +1499,7 @@ class ContextIncremental:
             from .scenario_turn_cards import source_read_limit
             source_limit = source_read_limit(self.root / 'turn-cards', job['session_id'])
             source = read_session_source(job['session_id'], self.session_root, max_chars=source_limit)
-            row = next(row for row in read_context_index(self.index)['sessions'] if row.get('session_id') == job['session_id'])
+            row = next(row for row in read_context_index(self.index, session_ids=[job['session_id']])['sessions'] if row.get('session_id') == job['session_id'])
             from .memory_recovery_scenario import accepted_session_source, complete_same_source_metadata
             cached=row.get('previous_reviewed_summary') or row
             qualification = qualify_summary_input(source)
@@ -1527,7 +1528,7 @@ class ContextIncremental:
                             if current.get('session_id')==job['session_id'] and current.get('source_stat_revision')==job['revision']:
                                 current.update(status='raw_available_summary_'+held['status'],error_code=held.get('error_code'))
                         return index
-                    update_context_index(self.index,mark)
+                    update_context_index(self.index,mark,session_ids=[job['session_id']])
                 self.progress();return {**held,'session_id':job['session_id']}
             if reuse:
                 restored={key:value for key,value in completed.items() if key!='previous_reviewed_summary'}
@@ -1556,7 +1557,7 @@ class ContextIncremental:
                                 context_metadata_exclusions=source.get('context_metadata_exclusions') or [],
                                 source_record_coverage=source.get('source_record_coverage') or {})
                     return index
-                update_context_index(self.index,relabel)
+                update_context_index(self.index,relabel,session_ids=[job['session_id']])
                 row={**row,'title':title,'title_authority':'original_user_request_excerpt_navigation_only'}
             from .retention_policy import retention_turns
             messages = [{ 'role': item['role'], 'content': item['text'], 'source_record': {

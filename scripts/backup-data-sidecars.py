@@ -14,7 +14,8 @@ FILES=(
  'process-memory/records.json',
  'guidance-v1/guidance.sqlite3','guidance-v1/worker-state.json','guidance-v1/worker-baseline.json','retention/worker-state.json',
  'memory-os/state.sqlite3',
- 'context/context-index.json','context/context-bank-associations.json','context/context-incremental.sqlite',
+ # The store is the current index; the JSON is the state before its import, or the index itself after a rollback.
+ 'context/context-index.sqlite','context/context-index.json','context/context-bank-associations.json','context/context-incremental.sqlite',
  'control-plane/semantic-directives.jsonl','control-plane/verified-actions.jsonl',
  'control-plane/guidance-source-review.json','control-plane/entity-resolution-state.json',
  'control-plane/project-current-state.json',
@@ -61,11 +62,19 @@ def plain_file(path,root):
  if not stat.S_ISREG(path.stat().st_mode):raise ValueError('non_regular_file')
  return path
 
+def sqlite_source(source):
+ """Read-only where possible. macOS's own Python cannot open a cleanly closed WAL database that way (no -shm to map)."""
+ db=sqlite3.connect('file:'+str(source)+'?mode=ro',uri=True,timeout=10)
+ try:db.execute('SELECT 1 FROM sqlite_master LIMIT 1').fetchall();return db
+ except sqlite3.OperationalError:db.close()
+ db=sqlite3.connect('file:'+str(source)+'?mode=rw',uri=True,timeout=10);db.execute('PRAGMA query_only=1')
+ return db
+
 def sqlite_snapshot(source,target):
  started=now();deadline=time.monotonic()+120
  def progress(*_):
   if time.monotonic()>deadline:raise TimeoutError('sqlite_snapshot_timeout')
- with sqlite3.connect('file:'+str(source)+'?mode=ro',uri=True,timeout=10) as src, sqlite3.connect(target) as dst:
+ with sqlite_source(source) as src, sqlite3.connect(target) as dst:
   src.backup(dst,pages=256,progress=progress,sleep=.02)
   if dst.execute('PRAGMA integrity_check').fetchall()!=[('ok',)]:raise ValueError('sqlite_snapshot_integrity_failed')
  return {'method':'sqlite_online_backup','started_at':started,'finished_at':now(),'integrity_check':'ok'}
@@ -112,6 +121,19 @@ def references(value,paths,ids):
    if isinstance(item,(dict,list)):references(item,paths,ids)
  elif isinstance(value,list):
   for item in value:references(item,paths,ids)
+
+
+def staged_documents(source,staged):
+ """JSON values inside a staged file that may name evidence sources: a JSON file, or the rows of the summary index store."""
+ if source.suffix=='.json':
+  with staged.open() as stream:yield json.load(stream)
+ elif source.name=='context-index.sqlite':
+  with sqlite3.connect('file:'+str(staged)+'?mode=ro&immutable=1',uri=True) as db:
+   names={row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+   for table in ('sessions','projects'):
+    if table in names:
+     for row in db.execute(f'SELECT data FROM {table}'):yield json.loads(row[0])
+  db.close()
 
 
 def raw_references(value,hashes):
@@ -554,9 +576,8 @@ def build(state_root,home_root,output,report_path,*,capture_snapshot=None,core_s
    os.chmod(target,0o600)
    row={'archive_path':archive_path,'source_locator':str(source),'category':category,'bytes':size,'sha256':digest,'snapshot':snap}
    rows.append(row);selected[str(source)]=row
-   if source.suffix=='.json' and scan_refs:
-    with target.open() as stream:value=json.load(stream)
-    references(value,paths,ids);raw_references(value,raw_hashes)
+   if scan_refs:
+    for value in staged_documents(source,target):references(value,paths,ids);raw_references(value,raw_hashes)
    return row
   core_metadata=None;pg_metadata=None
   if core_snapshot:
@@ -569,9 +590,7 @@ def build(state_root,home_root,output,report_path,*,capture_snapshot=None,core_s
     if sha(source)!=row['sha256'] or source.stat().st_size!=row['bytes']:raise ValueError('core_snapshot_hash_changed')
     dest=stage/relative;dest.parent.mkdir(parents=True,exist_ok=True);shutil.copyfile(source,dest);os.chmod(dest,0o600)
     rows.append(row)
-    if source.suffix=='.json':
-     with source.open() as stream:value=json.load(stream)
-     references(value,paths,ids);raw_references(value,raw_hashes)
+    for value in staged_documents(source,source):references(value,paths,ids);raw_references(value,raw_hashes)
    core_metadata={k:v for k,v in core.items() if k!='files'}
    core_metadata['snapshot_sha256']=sha(frozen/'core.json')
   else:

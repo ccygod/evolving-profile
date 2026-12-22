@@ -166,9 +166,9 @@ def test_classification_apply_revalidates_source_at_index_commit(tmp_path, monke
     p, sid, path = legacy_job(tmp_path)
     plan = reassess(p, session_ids=[sid])
     update = module.update_context_index
-    def race(index_path, updater):
+    def race(index_path, updater, **scope):
         rollout(path.parent, sid, text='A real user request arrived concurrently')
-        return update(index_path, updater)
+        return update(index_path, updater, **scope)
     monkeypatch.setattr(module, 'update_context_index', race)
     with pytest.raises(ValueError, match='reassessment_source_changed'):
         reassess(p, session_ids=[sid], apply=True, expected_plan_sha256=plan['plan_sha256'])
@@ -268,9 +268,9 @@ def test_reviewer_permission_race_at_commit_rolls_back_without_publication(tmp_p
     import lib.context_incremental as module
     p, sid, _ = legacy_job(tmp_path)
     plan = reassess(p, session_ids=[sid])
-    before_index = p.index.read_bytes()
+    before_index = read_context_index(p.index)
     update = module.update_context_index
-    def race(index_path, updater):
+    def race(index_path, updater, **scope):
         config = p.root.parent / 'config/runtime-settings.json'
         if mutation == 'missing':
             config.unlink()
@@ -280,12 +280,12 @@ def test_reviewer_permission_race_at_commit_rolls_back_without_publication(tmp_p
             override = {'record_disabled': {'modules':{'scenario_summary':{'record':False}}},
                 'ep_disabled': {'routing':{'ep_enabled':False}}, 'generation_changed': {'generation':2}}[mutation]
             write_runtime_settings(p.root.parent, override)
-        return update(index_path, updater)
+        return update(index_path, updater, **scope)
     monkeypatch.setattr(module, 'update_context_index', race)
     with pytest.raises(ValueError, match='reassessment_'):
         reassess(p, session_ids=[sid], apply=True, expected_plan_sha256=plan['plan_sha256'])
     assert inspect(p)['status'] == 'failed'
-    assert p.index.read_bytes() == before_index
+    assert read_context_index(p.index) == before_index
     with p.db() as db:
         assert db.execute('SELECT count(*) FROM job_evidence').fetchone()[0] == 0
 
@@ -352,17 +352,17 @@ def test_latest_source_write_prohibition_is_checked_again_at_commit(tmp_path, mo
     import lib.context_incremental as module
     p, sid, path = legacy_job(tmp_path)
     plan = reassess(p, session_ids=[sid])
-    before_index = p.index.read_bytes()
+    before_index = read_context_index(p.index)
     update = module.update_context_index
-    def race(index_path, updater):
+    def race(index_path, updater, **scope):
         rollout(path.parent, sid, text='不要写入记忆。')
-        return update(index_path, updater)
+        return update(index_path, updater, **scope)
     monkeypatch.setattr(module, 'update_context_index', race)
     with pytest.raises(ValueError, match='reassessment_source_changed'):
         reassess(p, session_ids=[sid], apply=True, expected_plan_sha256=plan['plan_sha256'])
     assert inspect(p)['status'] == 'failed'
     assert inspect(p)['attempts'] == 1
-    assert p.index.read_bytes() == before_index
+    assert read_context_index(p.index) == before_index
 
 
 def test_same_configured_generation_but_changed_settings_bytes_invalidates_plan(tmp_path):

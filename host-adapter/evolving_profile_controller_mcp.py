@@ -2473,7 +2473,7 @@ def catalog_result(operation,args):
     elif operation=='catalog_search':
         query=str(args.get('query') or '');limit=int(args.get('limit') or 8)
         if str(args.get('scope') or 'topics') == 'scenarios':
-            value=search_contexts(read_context_index(CONTEXT_INDEX_PATH),query,context_type='both',limit=limit)
+            value=search_contexts(read_context_index(CONTEXT_INDEX_PATH,navigation=True),query,context_type='both',limit=limit)
             value['hypotheses']=build_hypotheses(query,value.get('items') or [])
             value['adapter_version']=VERSION
             return {'content':[{'type':'text','text':json.dumps(value,ensure_ascii=False)}],'isError':False}
@@ -2530,8 +2530,6 @@ def read_context_summary(args):
     offset, limit = args.get('offset', 0), args.get('limit', 10)
     if type(offset) is not int or offset < 0 or type(limit) is not int or not 1 <= limit <= 20:
         raise ValueError('invalid_context_pagination')
-    index = read_context_index(CONTEXT_INDEX_PATH)
-    rows = index.get('sessions' if context_type == 'session' else 'projects') or []
     wanted_id = str(args.get('scenario_id') or args.get('context_id') or '').strip()
     wanted_session = str(args.get('session_id') or '').strip()
     wanted_project = str(args.get('project_key') or '').strip()
@@ -2551,6 +2549,14 @@ def read_context_summary(args):
         wanted_session = parsed_session
         if not anchor_turn or len(anchor_turn) > 128 or args.get('episode_id') or context_type != 'session':
             raise ValueError('invalid_source_turn_scenario_locator')
+    # Load only the rows the locators below can match, not every summary on the machine.
+    locators = [value for value in (wanted_id, wanted_session) if value]
+    if context_type == 'session':
+        index = read_context_index(CONTEXT_INDEX_PATH, session_ids=[*locators, wanted_id.removeprefix('session:')],
+                                   sessions_in_projects=[] if locators else [wanted_project], project_keys=[wanted_project])
+    else:
+        index = read_context_index(CONTEXT_INDEX_PATH, project_keys=[wanted_id, wanted_project])
+    rows = index.get('sessions' if context_type == 'session' else 'projects') or []
     matches = []
     for row in rows:
         if not isinstance(row, dict):
@@ -2784,7 +2790,7 @@ def read_context_summary(args):
 def search_scenario_summary(args):
     disabled = runtime_disabled('scenario_summary', 'retrieve')
     if disabled: return disabled
-    index = read_context_index(CONTEXT_INDEX_PATH)
+    index = read_context_index(CONTEXT_INDEX_PATH, navigation=True)
     query = str(args.get('query') or '')
     value = search_contexts(index, query,
                             context_type=str(args.get('context_type') or 'both'),
@@ -2863,18 +2869,21 @@ def scenario_followup(result):
     rows = result.get('memories') or []
     if not rows:
         return {'decision': 'none', 'reason': 'no_returned_candidates', 'scenarios': []}
-    index = read_context_index(CONTEXT_INDEX_PATH)
-    sessions = {str(row.get('session_id')): row for row in index.get('sessions') or [] if row.get('session_id')}
-    projects = {str(row.get('project_key')): row for row in index.get('projects') or [] if row.get('project_key')}
-    selected = {}
-    excluded_unverified_workspace = set()
+    linked = []
     for candidate in rows:
         metadata = candidate.get('metadata') or {}
         ids = metadata.get('session_ids') or metadata.get('session_id') or []
         if isinstance(ids, str):
             ids = [value.strip() for value in ids.split(',') if value.strip()]
         raw_project = metadata.get('project') or metadata.get('cwd') or ''
-        pkey = str(metadata.get('project_key') or project_key(raw_project))
+        linked.append((candidate, ids, str(metadata.get('project_key') or project_key(raw_project))))
+    index = read_context_index(CONTEXT_INDEX_PATH, session_ids=[sid for _, ids, _ in linked for sid in ids],
+                               project_keys=[pkey for _, _, pkey in linked], navigation=True)
+    sessions = {str(row.get('session_id')): row for row in index.get('sessions') or [] if row.get('session_id')}
+    projects = {str(row.get('project_key')): row for row in index.get('projects') or [] if row.get('project_key')}
+    selected = {}
+    excluded_unverified_workspace = set()
+    for candidate, ids, pkey in linked:
         matched = [sessions[str(sid)] for sid in ids if str(sid) in sessions]
         if pkey in projects:
             project = projects[pkey]
@@ -2919,19 +2928,22 @@ def scenario_followup(result):
 MCP_CONTEXT_INDEX_CACHE_ENV = 'EVOLVING_PROFILE_MCP_CONTEXT_INDEX_CACHE'
 
 
-def _read_context_index_for_followup():
-    """过程记忆场景定位只读索引。缓存版（H 报告第 6 节）解析后常驻约 1 GB、空闲 5 分钟才释放，
+def _read_context_index_for_followup(**scope):
+    """过程记忆场景定位只读索引。默认只读 scope 指定的几行；缓存版（H 报告第 6 节）会解析整份、常驻约 1 GB、空闲 5 分钟才释放，
     而每个会话各有一个适配器进程，短命子智能体也会各占一份，所以默认不用；设 EVOLVING_PROFILE_MCP_CONTEXT_INDEX_CACHE=1 才用。
     本函数的调用方只读不改返回值（缓存版返回的是共享对象）。"""
     if str(os.environ.get(MCP_CONTEXT_INDEX_CACHE_ENV) or '').strip().lower() in {'1', 'true', 'on', 'yes'}:
         from lib.context_summary import read_context_index_cached
         return read_context_index_cached(CONTEXT_INDEX_PATH)
-    return read_context_index(CONTEXT_INDEX_PATH)
+    return read_context_index(CONTEXT_INDEX_PATH, **scope)
 
 
 def agent_process_scenario_followup(records):
     """Project process-memory context IDs into scenario locators without reading summaries."""
-    index = _read_context_index_for_followup()
+    contexts = [record.get('primary_context') or {} for record in records or []]
+    asked = [str(c.get('project_key') or c.get('project_id') or c.get('project') or '').strip() for c in contexts]
+    index = _read_context_index_for_followup(session_ids=[str(c.get('session_id') or '').strip() for c in contexts],
+        project_keys=asked + [project_key(key) for key in asked if '/' in key], navigation=True)
     sessions = {str(row.get('session_id')): row for row in index.get('sessions') or [] if isinstance(row, dict) and row.get('session_id')}
     projects = {str(row.get('project_key') or row.get('context_id')): row for row in index.get('projects') or [] if isinstance(row, dict) and row.get('identity_status') == 'verified_project'}
     selected = {}

@@ -8,6 +8,7 @@ import tempfile
 from pathlib import Path
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'host-adapter'))
+from lib.context_summary import read_context_index
 from lib.scenario_coverage_incremental import process_coverage_job
 from lib.scenario_source_codec import locate_source,physical_revision
 
@@ -18,7 +19,7 @@ def main():
     parser.add_argument('--session-id',action='append',required=True);parser.add_argument('--output',required=True)
     args=parser.parse_args()
     if not 1<=len(args.session_id)<=32:parser.error('select 1-32 exact sessions')
-    state=Path(args.state_root);index=json.loads((state/'context/context-index.json').read_text())
+    state=Path(args.state_root);index=read_context_index(state/'context/context-index.json')
     rows={r['session_id']:r for r in index['sessions']}
     results=[]
     with tempfile.TemporaryDirectory(prefix='ep-coverage-replay-') as folder:

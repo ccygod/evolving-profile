@@ -165,9 +165,9 @@ def test_resume_commit_races_roll_back_job_and_evidence(tmp_path, monkeypatch, m
     import lib.context_incremental as module
     worker, sid, path = waiting_job(tmp_path)
     reviewed = plan(worker, sid)
-    before_job, before_index = job(worker), worker.index.read_bytes()
+    before_job, before_index = job(worker), read_context_index(worker.index)
     update = module.update_context_index
-    def race(index_path, updater):
+    def race(index_path, updater, **scope):
         if mutation == 'source':
             rollout(path.parent, sid, text='不要写入记忆。')
         elif mutation == 'permission':
@@ -176,12 +176,12 @@ def test_resume_commit_races_roll_back_job_and_evidence(tmp_path, monkeypatch, m
             if mutation == 'missing_index_row':
                 index['sessions'] = []
             return updater(index)
-        return update(index_path, concurrent_index)
+        return update(index_path, concurrent_index, **scope)
     monkeypatch.setattr(module, 'update_context_index', race)
     with pytest.raises(ValueError, match='reassessment_'):
         apply(worker, sid, reviewed)
     assert job(worker) == before_job
-    assert worker.index.read_bytes() == before_index
+    assert read_context_index(worker.index) == before_index
     with worker.db() as db:
         assert db.execute('SELECT count(*) FROM job_evidence').fetchone()[0] == 0
 

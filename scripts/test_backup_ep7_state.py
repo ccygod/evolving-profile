@@ -168,3 +168,32 @@ def test_core_snapshot_and_flat_dir_do_not_duplicate_an_archive_path(tmp_path):
     paths = [r["archive_path"] for r in store.read_set(out)["files"]]
     assert len(paths) == len(set(paths))
     assert "ep/eval/memory-golden/" + "golden.jsonl" in paths
+
+
+def test_summary_index_store_is_backed_up_with_rows_still_in_the_wal(tmp_path):
+    """库里最近的写入可能还在 WAL 里；归档必须含这些行，并从行里找出证据来源路径。"""
+    state = tmp_path / "state"
+    (state / "context").mkdir(parents=True)
+    source = state / "claude-code/rollouts/rollout-2026-01-01-00000000-0000-4000-8000-000000000001.jsonl"
+    source.parent.mkdir(parents=True)
+    source.write_text(json.dumps({"type": "session_meta", "payload": {"id": "00000000-0000-4000-8000-000000000001"}}) + "\n", encoding="utf-8")
+    db = sqlite3.connect(state / "context/context-index.sqlite", isolation_level=None)
+    db.execute("PRAGMA journal_mode=WAL")
+    db.execute("CREATE TABLE sessions(seq INTEGER PRIMARY KEY,data TEXT)")
+    db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    db.execute("INSERT INTO sessions(data) VALUES(?)", (json.dumps({"raw_source_files": [str(source)]}),))
+    out = tmp_path / "out/data.tar.gz"
+    bs.build(state, tmp_path / "home", out, tmp_path / "out/report.json")
+    db.close()
+    assert bs.permitted_archive_path("ep/context/context-index.sqlite")
+    with tarfile.open(out, "r:gz") as archive:
+        archive.extract("ep/context/context-index.sqlite", tmp_path / "restored", filter="data")
+        manifest = json.load(archive.extractfile("DATA_MANIFEST.json"))
+    with sqlite3.connect(tmp_path / "restored/ep/context/context-index.sqlite") as copy:
+        assert copy.execute("SELECT count(*) FROM sessions").fetchone() == (1,)
+    assert {(r["category"], r["snapshot"]["method"]) for r in manifest["files"] if r["archive_path"].endswith("context-index.sqlite")} == {
+        ("sqlite_data", "sqlite_online_backup")}
+    values = list(bs.staged_documents(Path("context-index.sqlite"), tmp_path / "restored/ep/context/context-index.sqlite"))
+    paths, ids = set(), set()
+    bs.references(values[0], paths, ids)
+    assert paths == {str(source)}

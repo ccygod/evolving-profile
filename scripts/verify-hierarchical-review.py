@@ -11,6 +11,7 @@ from pathlib import Path
 
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/'host-adapter'))
+from lib.context_summary import read_context_index
 from lib.scenario_coverage_contract import canonical,fingerprint,coverage_permission,validate_settings
 from lib.scenario_coverage_store import CoverageStore
 from lib.scenario_coverage_incremental import process_coverage_job,_write
@@ -46,7 +47,7 @@ def _budget_status(path):
     return CoverageBudget.existing_status(path,parents[0]['job'])
 
 
-def _rows(state):return json.loads((state/'context/context-index.json').read_text())['sessions']
+def _rows(state):return read_context_index(state/'context/context-index.json',session_ids='*')['sessions']
 
 
 def preflight(args):
