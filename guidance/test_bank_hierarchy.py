@@ -103,3 +103,13 @@ def test_brand_rename_applies_to_sources_and_labels_alike():
                               aliases=['Hindsight 0.8.6'], source_ids=['s1']), {'s1'})
     source = public_brand('记录了 Hindsight 0.8.6 的验证过程')
     assert leaf['aliases'][0] in source
+
+
+def test_a_recent_build_is_kept_for_an_hour_and_unknown_times_never_block():
+    from datetime import datetime, timezone
+    from bank_hierarchy import built_recently
+    now=1_800_000_000.0
+    at=lambda age:{'generated_at':datetime.fromtimestamp(now-age,timezone.utc).isoformat()}
+    assert built_recently(at(600),now) and not built_recently(at(3601),now)
+    assert not built_recently(at(-60),now)
+    assert not built_recently({},now) and not built_recently({'generated_at':'bad'},now)

@@ -184,6 +184,18 @@ ROOT_PROMPT='''你在整理整个个人记忆库的目录，不回答事实问�
 JSON {"roots":[{"title":"2-18字领域","summary":"15-65字，概括多个主要子话题以便判断是否值得深入","children":["全部归属L1 id"]}]}。不要生成新的id。'''
 
 
+REBUILD_INTERVAL=3600
+
+
+def built_recently(previous, now):
+    """On a live bank something changes every ten minutes, and each rebuild loads every vector,
+    rewrites 23 MB and makes the topic catalog rebuild too. New memories stay listed under
+    "pending" in the catalog until the next hourly build."""
+    try:built=datetime.fromisoformat(str(previous.get('generated_at'))).timestamp()
+    except ValueError:return False
+    return 0<=now-built<REBUILD_INTERVAL
+
+
 def fetch_records(cfg, bank_id):
     import numpy as np
     import psycopg2
@@ -230,6 +242,8 @@ def refresh_hierarchy(catalog_path, output, bank_id, *, force=False, workers=3):
                     or any(v.get('pending_update') for v in previous.get('leaves',{}).values()))
     if not force and not incomplete and previous.get('source_revision')==meta.get('source_revision'):
         return {'status':'unchanged','coverage':previous.get('coverage')}
+    if not force and not incomplete and built_recently(previous,time.time()):
+        return {'status':'unchanged','reason':'built_within_interval','coverage':previous.get('coverage')}
     rows,vectors=fetch_records(cfg,bank_id)
     revision=sha256(json.dumps([(r['id'],r['revision']) for r in rows]).encode()).hexdigest()
     if not force and not incomplete and previous.get('record_revision')==revision:

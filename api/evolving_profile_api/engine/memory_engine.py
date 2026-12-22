@@ -11818,23 +11818,22 @@ class MemoryEngine(MemoryEngineInterface):
             )
             await self._validate_operation(self._operation_validator.validate_bank_read(ctx))
 
-        from .source_search import literal_source_matches
+        from .source_search import cjk2_function, literal_source_matches, source_predicate
 
         backend = await self._get_backend()
         params: list[Any] = [bank_id]
-        clauses = []
-        for needle in needles:
-            escaped = needle.casefold().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-            params.append("%" + escaped + "%")
-            clauses.append(f"LOWER(chunk_text) LIKE ${len(params)} ESCAPE E'\\\\'")
-        predicate = (" AND " if match == "all" else " OR ").join(clauses)
         scan_limit = max(80, limit * 12)
-        params.extend([scan_limit + 1, offset])
         async with acquire_with_retry(backend) as conn:
+            table = fq_table("chunks")
+            pair_fn = None
+            if any(len(needle) == 2 for needle in needles):
+                pair_fn = await cjk2_function(conn, table)
+            predicate = source_predicate(needles, match, params, table=table, pair_fn=pair_fn)
+            params.extend([scan_limit + 1, offset])
             rows = await conn.fetch(
                 f"""
                 SELECT chunk_id, document_id, chunk_text
-                FROM {fq_table('chunks')}
+                FROM {table}
                 WHERE bank_id = $1 AND ({predicate})
                 ORDER BY created_at DESC, chunk_id
                 LIMIT ${len(params)-1} OFFSET ${len(params)}
