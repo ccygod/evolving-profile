@@ -18,6 +18,20 @@ def request(text,context=''):
     return {'task':{'objective':text,'current_user_message':text,'context_summary':context,'phase':'execute'},'loaded':[],'memory_policy':'allowed'}
 
 class RecallFirstTests(unittest.TestCase):
+    def _local(self,uid,text,condition):
+        return {**unit(uid,text,condition),'scope_level':'task_local','inject_default':False,'enforcement':'hard_guardrail'}
+
+    def test_one_matching_task_local_unit_is_offered_behind_general_ones(self):
+        rows=[unit(f'g{i}',f'制作汇报型PPT时先定提纲 {i}','制作汇报型PPT') for i in range(3)]
+        rows+=[self._local(f't{i}',f'制作汇报型PPT时把表格设为跨页延续 {i}','制作汇报型PPT') for i in range(2)]
+        ids=[r['id'] for r in get_task_guidance(Repo(rows),request('制作汇报型PPT'))['included']]
+        self.assertEqual(len(ids),4)
+        self.assertEqual([i for i,uid in enumerate(ids) if uid.startswith('t')],[2])
+
+    def test_task_local_unit_stays_out_of_other_tasks_and_of_the_profile(self):
+        result=get_task_guidance(Repo([self._local('t','制作汇报型PPT时把表格设为跨页延续','制作汇报型PPT')]),request('检查网站按钮'))
+        self.assertEqual((result['included'],result['stable_profile']),([],[]))
+
     def test_preference_candidate_limit_is_applied_before_packet_budget(self):
         rows=[unit(f'preference-{index}',f'当前任务相关协作规则 {index}', '当前任务相关协作规则') for index in range(10)]
         result=get_task_guidance(Repo(rows), {**request('当前任务相关协作规则'), 'max_candidates': 3})

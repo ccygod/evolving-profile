@@ -61,6 +61,20 @@ class SemanticGateTests(unittest.TestCase):
     def test_unmentioned_named_product_is_not_backfilled(self):
         self.assertNotIn('named', self._ids()[0])
 
+    def test_generic_intent_match_is_dropped_when_every_other_signal_disagrees(self):
+        weak = {'tier': 'core', 'lexical': .01, 'focused': [], 'condition_match': False}
+        def kept(reason, score):
+            service = _Service({'core': score})
+            return recall_first._apply_centered_semantics([(self.units[0], reason)], self.units, {'current_user_message': 'x'}, service)[0]
+        self.assertEqual(kept(dict(weak), -.02), [])
+        self.assertTrue(kept(dict(weak), .02)); self.assertTrue(kept({**weak, 'condition_match': True}, -.02))
+
+    def test_rule_about_a_tool_field_is_not_backfilled_without_that_field(self):
+        rule = _unit('field', '先读纪要', applies_when=['返回 scenario_followup.required 时'])
+        def ids(text):
+            return recall_first._apply_centered_semantics([], [rule], {'current_user_message': text}, _Service({'field': .5}))[0]
+        self.assertEqual(ids('发错会话了'), []); self.assertTrue(ids('scenario_followup 返回了什么'))
+
     def test_nothing_relevant_yields_nothing(self):
         service = _Service({unit['id']: 0.05 for unit in self.units})
         ranked, gate = recall_first._apply_centered_semantics([(self.units[1], {'tier': 'related'})], self.units, {'current_user_message': 'x'}, service)

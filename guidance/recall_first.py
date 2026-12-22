@@ -102,6 +102,8 @@ def semantic_applicability_risks(unit, task):
     unit_text=corpus(unit);risks=[]
     named=[name.casefold() for name in re.findall(r'\b[A-Z][A-Za-z0-9_-]*(?:\s+[A-Z][A-Za-z0-9_-]*)+\b',raw_condition)]
     named.extend(named_product_anchors(unit_text))
+    # A rule conditioned on a tool field (scenario_followup.required) needs that field in play.
+    named.extend(re.findall(r'\b[a-z]+(?:_[a-z]+)+\b',condition))
     if any(name not in task_text for name in named):risks.append('named_condition_unmentioned')
     if any(term in condition and term not in task_text for term in _CONDITION_PLATFORM_TERMS):risks.append('platform_condition_unmentioned')
     unit_domains=topic_domains(unit_text);task_domains=task_topic_domains(task_text)
@@ -221,7 +223,7 @@ def rank(units,task):
         recommendation_match='recommendation' in shared
         if shared and not focused and not condition_match and not domain_match and not cross_cutting and not learning_match and not recommendation_match and lexical<.06:continue
         if condition_match:score+=10
-        ranked.append((score,unit,{'intents':sorted(shared),'focused':focused,'context_intents':sorted(contextual),'lexical':round(lexical,4),'score':round(score,3),'tier':'core' if topic_score>=7 or condition_match else 'related'}))
+        ranked.append((score,unit,{'intents':sorted(shared),'focused':focused,'context_intents':sorted(contextual),'lexical':round(lexical,4),'score':round(score,3),'condition_match':condition_match,'tier':'core' if topic_score>=7 or condition_match else 'related'}))
     ranked.sort(key=lambda r:(r[0],r[1]['id']),reverse=True)
     # Weak evidence may add two useful references, not suppress core items.
     weak=0;out=[];seen=set()
@@ -293,13 +295,18 @@ def _apply_centered_semantics(ranked,units,task,service,*,max_backfill=2):
             reason['semantic']={'source':'semantic_centered','score':round(score,4)}
             if reason.get('tier')=='related' and score<corroboration:
                 dropped.append(unit['id']);continue
+            # One generic intent word, almost no shared vocabulary and a negative
+            # semantic score: nothing actually ties this unit to the prompt.
+            if score<0 and reason.get('lexical',1)<.02 and not reason.get('focused') and not reason.get('condition_match'):
+                dropped.append(unit['id']);continue
         kept.append((unit,reason))
     present={unit['id'] for unit,_ in kept}|set(dropped)
     by_id={unit['id']:unit for unit in units}
     backfill=[]
     for unit_id,score in sorted(scores.items(),key=lambda row:(row[1],row[0]),reverse=True):
-        if score<floor or len(backfill)==max_backfill:break
-        unit=by_id[unit_id]
+        if score<floor:break
+        unit=by_id[unit_id];local=is_task_local(unit)
+        if sum(is_task_local(row[0])==local for row in backfill)>=(1 if local else max_backfill):continue
         if unit_id in present or semantic_condition_conflicts(unit,task):continue
         risks=semantic_applicability_risks(unit,task)
         if _HARD_APPLICABILITY_RISKS.intersection(risks):continue
@@ -311,6 +318,18 @@ def _apply_centered_semantics(ranked,units,task,service,*,max_backfill=2):
           'top_score':round(top,4) if top is not None else None,
           'lexical_related_dropped':len(dropped),'semantic_backfill':len(backfill)}
     return _deduplicate_ranked(backfill+kept),gate
+
+
+def is_task_local(unit):
+    return unit.get('scope_level')=='task_local' or unit.get('nature')=='task_local'
+
+
+def _place_task_local(ranked):
+    """Keep at most one clearly matching task-local unit, behind the first two general ones."""
+    general=[row for row in ranked if not is_task_local(row[0])]
+    local=[row for row in ranked if is_task_local(row[0]) and row[1].get('tier') in {'core','semantic_backfill'}][:1]
+    for unit,why in local:why['task_local_origin']='learned_from_one_task_check_applies_when'
+    return general[:2]+local+general[2:]
 
 
 def compact_unit(unit,why):
@@ -345,7 +364,11 @@ def select(repo,request,char_budget=None):
             if start<0:raise ValueError()
         except Exception:result.update(coverage='cursor_invalidated',errors=['cursor_scope_or_revision_changed']);return result
     loaded={(r.get('id'),r.get('revision'),r.get('content_sha256')) for r in request.get('loaded',[]) if isinstance(r,dict)}
-    active_units=[unit for unit in repo.active_units() if unit.get('inject_default') is not False and not scoped_out(unit,task)]
+    in_scope=[unit for unit in repo.active_units() if not scoped_out(unit,task)]
+    active_units=[unit for unit in in_scope if unit.get('inject_default') is not False]
+    # Learned from one task: never in the profile or the always-on bans, but one
+    # may be offered when the current task clearly matches its conditions.
+    task_local=[unit for unit in in_scope if unit.get('inject_default') is False and is_task_local(unit)]
     # M3 偏好治理（PRD F6/F7）：三个开关默认关，关时读取结果与之前逐字节一致。
     from preference_governance import governance_view, load_config as _gov_config, switch as _gov_switch, visible_to_host
     _gov=_gov_config();_host=task.get('host') or task.get('host_id') or request.get('host')
@@ -355,12 +378,14 @@ def select(repo,request,char_budget=None):
         return _views[unit['id']]
     if _gov_switch('assistant_compensation_filter',_gov):
         active_units=[unit for unit in active_units if visible_to_host(_view(unit),_host,_gov)]
+        task_local=[unit for unit in task_local if visible_to_host(_view(unit),_host,_gov)]
     from profile_projection import stable_profile
     result['stable_profile']=stable_profile(active_units)
-    ranked=rank(active_units,task)
+    rankable=active_units+task_local
+    ranked=rank(active_units,task)+rank(task_local,task)
     # Prioritize hard_guardrail preferences within matching candidates while keeping relevance order
     _ENFORCEMENT_RANK = {'hard_guardrail': 0, 'default_policy': 1, 'soft_style': 2}
-    ranked.sort(key=lambda pair: (_ENFORCEMENT_RANK.get(pair[0].get('enforcement'), 1), -float(pair[1].get('score') or 0.0)))
+    ranked.sort(key=lambda pair: (1 if is_task_local(pair[0]) else _ENFORCEMENT_RANK.get(pair[0].get('enforcement'), 1), -float(pair[1].get('score') or 0.0)))
     semantic_embed_many=request.get('_semantic_embed_many')
     semantic_status='not_configured'
     semantic_service=None
@@ -375,15 +400,15 @@ def select(repo,request,char_budget=None):
     centered=semantic_service is not None and not callable(semantic_embed_many) and os.getenv('EVOLVING_PROFILE_GUIDANCE_SEMANTIC_MODE','centered')!='raw'
     if centered:
         try:
-            ranked,gate=_apply_centered_semantics(ranked,active_units,task,semantic_service)
+            ranked,gate=_apply_centered_semantics(ranked,rankable,task,semantic_service)
             result['semantic_gate']=gate
             semantic_status='available'
         except Exception as exc:
             semantic_status='degraded:'+type(exc).__name__
     elif callable(semantic_embed_many) or semantic_service is not None:
         try:
-            semantic_results=(semantic_rank(active_units,task,semantic_embed_many) if callable(semantic_embed_many)
-                              else semantic_service.candidates(active_units,task))
+            semantic_results=(semantic_rank(rankable,task,semantic_embed_many) if callable(semantic_embed_many)
+                              else semantic_service.candidates(rankable,task))
             existing={unit['id'] for unit,_ in ranked}
             semantic_backfill=[]
             for semantic in semantic_results:
@@ -408,6 +433,7 @@ def select(repo,request,char_budget=None):
             semantic_status='available'
         except Exception as exc:
             semantic_status='degraded:'+type(exc).__name__
+    ranked=_place_task_local(ranked)
     next_offset=None;used=0
     page=ranked[start:start+candidate_limit]
     for index,(u,why) in enumerate(page,start):

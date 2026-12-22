@@ -6,9 +6,38 @@ import datetime as dt
 from hashlib import sha256
 import json
 from pathlib import Path
+import re
 import sqlite3
 import time
 import uuid
+
+_IDENTIFIER = re.compile(r"(?:/Users/|/tmp/|\.(?:docx|pptx|xlsx?|pdf)\b|[A-Za-z0-9_]+@[A-Za-z0-9_-]+|\boc_[a-z0-9]+)", re.I)
+
+
+def publication_audit(payload: dict, review: dict, *, live_evidence: bool = True) -> dict:
+    """Initial audit of a published unit, derived from the review it already passed.
+
+    approved: reviewed and supported; restricted: tied to a concrete file/account,
+    or no evidence is live any more; needs_review: published without a review.
+    """
+    review = review if isinstance(review, dict) else {}
+    level = str(payload.get("scope_level") or "")
+    if payload.get("nature") == "task_local" or level in {"task_local", "task"}:
+        scope_level = "task"
+    else:
+        scope_level = "project" if level == "project_scoped" else "domain"
+    if not (review.get("support") == "supported" and review.get("scope_ok") is True
+            and review.get("source_role_ok") is True and not review.get("hypothetical_only") and not review.get("conflicts")):
+        state, reason = "needs_review", "发布时没有通过的独立评审记录"
+    elif not live_evidence:
+        state, reason = "restricted", "评审通过，但所依据的记忆均已失效"
+    elif _IDENTIFIER.search(str(payload.get("text") or "")):
+        state, reason = "restricted", "评审通过；正文含具体路径、文件或账号标识，限原范围使用"
+    else:
+        state, reason = "approved", "发布前独立语义评审通过"
+    return {"state": state, "scope_level": scope_level, "validity_kind": "context_sensitive", "reason": reason,
+            "review_kind": "publication_review", "reviewer_model": review.get("reviewer_model"),
+            "checked_at": dt.datetime.now(dt.timezone.utc).isoformat()}
 
 
 class GuidanceRepository:
@@ -160,6 +189,12 @@ class GuidanceRepository:
             db.execute("INSERT INTO unit_revisions(unit_id,revision,publication_id,payload_json,active,created_at) VALUES(?,?,?,?,1,?)",
                        (row["unit_id"], revision, publication_id, json.dumps(payload, ensure_ascii=False), time.time()))
             db.execute("UPDATE publications SET state='active', activated_at=? WHERE id=?", (time.time(), publication_id))
+            # A unit without an audit row is never selected, so the review that let
+            # it be published is recorded in the same transaction.
+            audit = publication_audit(payload, json.loads(row["review_json"]))
+            db.execute("INSERT OR REPLACE INTO unit_audits VALUES(?,?,?,?,?,?,?,?,?)",
+                       (row["unit_id"], revision, audit["state"], audit["scope_level"], audit["validity_kind"],
+                        audit["reason"], time.time(), None, json.dumps(audit, ensure_ascii=False)))
             self._set_meta("active_revision", revision, db)
         return {"state": "active", "publication_id": publication_id, "revision": revision, "unit_id": row["unit_id"]}
 
