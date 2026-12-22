@@ -1441,6 +1441,12 @@ def _pair_triage(ev: dict, cfg: dict) -> str | None:
     return None
 
 
+def _readable_in_chinese(text: str) -> bool:
+    """体检题给人看：整段英文的回答判不了好坏，不出题（用户 2026-12 纠正）。"""
+    letters = [c for c in _clip(text, 600) if c.isalpha()]
+    return not letters or sum("\u4e00" <= c <= "\u9fff" for c in letters) >= 0.3 * len(letters)
+
+
 def _pair_question(root: Path, ev: dict, rng: random.Random) -> tuple[dict, dict] | None:
     """盲测题：读任务包里的问题与两个回答，随机左右，题面只写“回答甲/回答乙”。"""
     pack = root / "eval" / "utility" / "replay" / str(ev["batch_id"] or "")
@@ -1453,7 +1459,7 @@ def _pair_question(root: Path, ev: dict, rng: random.Random) -> tuple[dict, dict
         arm = run.get("arm")
         if arm in ("with_memory", "without_memory") and arm not in answers and run.get("answer"):
             answers[arm] = run["answer"]
-    if len(answers) < 2:
+    if len(answers) < 2 or not all(_readable_in_chinese(a) for a in answers.values()):
         return None
     order = ["with", "without"]
     rng.shuffle(order)

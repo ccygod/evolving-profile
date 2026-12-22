@@ -1,3 +1,5 @@
+import re
+
 import controller
 
 
@@ -7,4 +9,5 @@ def test_failed_optional_lane_is_reported_without_failing_the_recall(capsys):
     controller_cls._note_optional_lane_failure(result, "database_lanes", RuntimeError("no connection"))
     assert result["results"] == [1]
     assert result["query_controller"]["optional_lane_errors"] == {"database_lanes": "RuntimeError"}
-    assert "database_lanes failed: RuntimeError: no connection" in capsys.readouterr().err
+    assert "database_lanes failed: RuntimeError: no connection" in (line := capsys.readouterr().err)
+    assert re.match(r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d,\d{3} optional recall lane ", line)  # the form scripts/ep-health-watch.py counts

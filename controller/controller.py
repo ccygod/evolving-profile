@@ -7958,7 +7958,7 @@ class MemoryQueryController:
         pg_port = int(os.environ.get("PGPORT", "15432"))
         pg_db = os.environ.get("PGDATABASE", "evolving_profile")
         pg_user = os.environ.get("PGUSER", "evolving_profile_admin")
-        with psycopg2.connect(port=pg_port, dbname=pg_db, user=pg_user, connect_timeout=1, options="-c statement_timeout=400") as conn:
+        with psycopg2.connect(port=pg_port, dbname=pg_db, user=pg_user, connect_timeout=1, options="-c statement_timeout=1500") as conn:
             with conn.cursor() as cur:
                 cur.execute(
                     """
@@ -8078,7 +8078,7 @@ class MemoryQueryController:
     def _note_optional_lane_failure(result: Any, lane: str, exc: Exception) -> None:
         """These lanes only add to a recall, so a failure must not fail it, but it must be visible."""
         detail = f"{type(exc).__name__}: {str(exc)[:160]}"
-        print(f"optional recall lane {lane} failed: {detail}", file=sys.stderr, flush=True)
+        print(f"{time.strftime('%Y-%m-%d %H:%M:%S')},000 optional recall lane {lane} failed: {detail}", file=sys.stderr, flush=True)
         if isinstance(result, dict) and isinstance(result.setdefault("query_controller", {}), dict):
             result["query_controller"].setdefault("optional_lane_errors", {})[lane] = type(exc).__name__
 

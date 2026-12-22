@@ -188,6 +188,7 @@ def _resolve_index(docs: list[dict]) -> dict:
 # --------------------------------------------------------------------------- I1 提案自查
 
 _SENT_SPLIT = re.compile(r"[。！？!?；;\n]+")
+_CITATION = re.compile(r"\[\[raw/|\braw/\S+\.md|https?://|\barXiv\b|\bdoi\b", re.I)
 SENT_MIN_SHINGLE_CHARS = 8   # 句子归一化后短于它的只做整句子串匹配，不做 4 字片段近似
 
 
@@ -270,8 +271,10 @@ def dedupe_check(kp, title: str, body: str, target_kb_id: str | None = None, cfg
         if removed:
             return None  # 有删改的修订是真修订
         if not added:
-            return {"duplicate_of": tgt["key"], "kb_id": tgt["kb_id"] or None, "containment": 1.0, "matches": [],
+            return {"duplicate_of": tgt["key"], "kb_id": tgt["kb_id"] or None, "containment": 1.0, "matches": [], "empty_revision": True,
                     "reason": f"融合修订稿相对目标 {tgt['rel']} 现文没有新增内容（每一句都已在原文里），没有实质修订"}
+        if any(_CITATION.search(x) for x in added):
+            return None  # 补出处不是重复：一份原文对应多篇整理稿时，每篇都会有同样句式的一句链接
         others = [d for d in docs if d["key"] != tgt["key"] and d["status"] not in RETIRE_STATUSES]
         cache: dict[str, list[tuple[str, set]]] = {}
         matches = []

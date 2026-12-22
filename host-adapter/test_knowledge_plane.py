@@ -488,7 +488,7 @@ class KnowledgePlaneTest(unittest.TestCase):
         # 把期望改成不存在的文档 → 下一次运行记为“由对变错”
         self.kp.golden_save("经验库为什么会退化", [{"mount": "tv", "path": "wiki/不存在.md"}], stratum="colloquial")
         second = self.kp.golden_run("t2")
-        self.assertEqual(second["flips"], {"fixed": 0, "broken": 1})
+        self.assertEqual(second["flips"], {"fixed": 0, "broken": 1, "slipped": 0})
         self.assertIn("由对变错", " ".join(self.kp.meta_review(30)["suggestions"]))
 
 
@@ -777,7 +777,7 @@ class EvidenceGateTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "evidence_insufficient"):
             self._add(same_day)
         ok = self._add(same_day + [self._note("n-00000009", "2026-12-12")])
-        self.assertTrue(ok["applied"], ok)
+        self.assertTrue(ok.get("applied"), ok)
         self.assertEqual((ok["evidence"]["basis"], ok["evidence"]["units"], ok["evidence"]["days"]), ("repeated", 2, 2))
         self.assertEqual(ok["evidence"]["live_rules"]["after"], 3)
 
@@ -814,6 +814,54 @@ class EvidenceGateTest(unittest.TestCase):
                             ops=[{"op": "ADD", "after": "g-01", "text": "When 新情况 → Do 新动作。"}, {"op": "DEPRECATE", "id": "g-03", "reason": "已由工具层承担"}])
         self.assertTrue(p["applied"], p)
         self.assertEqual(p["evidence"]["live_rules"], {"before": 3, "after": 3, "budget": 3})
+
+    def test_tool_defects_have_their_own_list_and_never_wait_for_more_evidence(self):
+        r = self.kp.meta_note("kb_propose 没有类型参数，新建的方法文档被标成概念", kind="gap", rules=["g-01"], host="claude", diagnosis="tool_defect")
+        self.assertIn("直接改代码", r["note"])
+        f = self.kp.friction_compute(30)
+        self.assertEqual((f["count"], [d["id"] for d in f["tool_defects"]]), (0, [r["id"]]))
+        review = self.kp.meta_review(30)
+        self.assertIn("工具缺陷还没修", review["suggestions"][0])
+
+    def test_doc_type_is_kept_for_new_docs_only(self):
+        ok = self.kp.propose("怎么给台账补时间", "先按原始消息时间回填，再核对来源文件的修改时间，最后抽样复查十条。", host="claude", doc_type="method")
+        self.assertTrue(ok["ok"], ok)
+        self.assertIn("type: method", (self.vault / (ok.get("target") or ok["path"])).read_text(encoding="utf-8"))
+        with self.assertRaisesRegex(ValueError, "doc_type:"):
+            self.kp.propose("乱写类型", "这一条的类型写错了，应该被直接拒绝并列出可选值。", host="claude", doc_type="note")
+
+    def test_only_the_users_own_words_count_as_a_correction(self):
+        hit = self.kp._correction_in
+        self.assertTrue(hit("不对，已经过时了"))
+        self.assertTrue(hit('<pasted_content id="a">\n你这个分辨不对\n</pasted_content id="a">'))
+        self.assertIsNone(hit('<agent-message from="x">\n之前的结论不对，已改\n</agent-message>'))
+        self.assertIsNone(hit("看看这份材料：" + "很长的转贴。" * 300 + "这里写错了"))
+
+    def test_scheduled_refresh_reruns_the_golden_questions_once_a_night(self):
+        self.kp.golden_save("库里哪篇讲甲", ["甲.md"])
+        calls, real = [], self.kp.golden_run
+        self.kp.golden_run = lambda reason: calls.append(reason) or real(reason)
+        try:
+            self.kp.inbox_autoapply("auto")
+            self.kp.inbox_autoapply("schedule")
+            self.kp.inbox_autoapply("schedule")
+        finally:
+            self.kp.golden_run = real
+        self.assertEqual(calls, ["auto:每晚回归"])
+
+    def test_golden_run_reports_a_lost_first_place(self):
+        self.kp.golden_save("库里哪篇讲甲", ["甲.md"])
+        real, order = self.kp.search, [["甲.md", "乙.md"], ["乙.md", "甲.md"]]
+        def fake(query, **kw):
+            return {"items": [{"mount": "m", "path": p} for p in order[0]], "latency_ms": 1}
+        self.kp.search = fake
+        try:
+            self.kp.golden_run("before"); order.pop(0)
+            res = self.kp.golden_run("after")
+        finally:
+            self.kp.search = real
+        self.assertEqual((res["flips"]["broken"], res["flips"]["slipped"]), (0, 1))
+        self.assertEqual(res["flip_detail"]["slipped"][0]["now"], 2)
 
     def test_diagnosis_is_validated_and_not_rule_scores_zero(self):
         with self.assertRaisesRegex(ValueError, "note_diagnosis"):

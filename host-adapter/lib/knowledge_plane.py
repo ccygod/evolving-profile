@@ -1970,7 +1970,7 @@ def golden_save(query: str, expect: list[str] | None = None, note: str = "", spl
     if split not in GOLDEN_SPLITS:
         raise ValueError(f"bad_split:{split}")
     if stratum and stratum not in GOLDEN_STRATA:
-        raise ValueError(f"bad_stratum:{stratum}")
+        raise ValueError(f"bad_stratum:{stratum}（只能是 {'/'.join(GOLDEN_STRATA)}）")
     rows = _golden(for_update=True)
     old = next((r for r in rows if r.get("query") == query), None)
     rows = [r for r in rows if r.get("query") != query]
@@ -2045,6 +2045,9 @@ def golden_run(reason: str = "manual") -> dict:
     for r in dev:
         if r["id"] in prev and ok3(prev[r["id"]]) != ok3(r["rank"]):
             flips["fixed" if ok3(r["rank"]) else "broken"].append({"id": r["id"], "query": r["query"], "was": prev[r["id"]], "now": r["rank"]})
+    # 前 3 名没变、但首位丢了：不算 broken，单列出来。2026-12-20 归档原文挤掉整理稿时首位命中 0.75 → 0.659，翻转表却是 0
+    slipped = [{"id": r["id"], "query": r["query"], "was": 1, "now": r["rank"], "top": r["top"][:1]}
+               for r in dev if prev.get(r["id"]) == 1 and ok3(r["rank"]) and r["rank"] != 1]
     hold_flips = {"fixed": 0, "broken": 0}
     for r in hold:
         if r["id"] in prev_hold and ok3(prev_hold[r["id"]]) != ok3(r["rank"]):
@@ -2055,17 +2058,17 @@ def golden_run(reason: str = "manual") -> dict:
         strata[st] = {"cases": len(sub), "hit_at_3": round(sum(1 for r in sub if ok3(r["rank"])) / len(sub), 3)}
     m = _golden_metrics(dev)
     summary = {"at": _now(), "reason": reason, **m, "strict_cases": sum(1 for r in dev if r["strict"]),
-               "flips": {"fixed": len(flips["fixed"]), "broken": len(flips["broken"])}, "strata": strata,
+               "flips": {"fixed": len(flips["fixed"]), "broken": len(flips["broken"]), "slipped": len(slipped)}, "strata": strata,
                "holdout": {**{k: v for k, v in _golden_metrics(hold).items() if k in ("cases", "hit_at_3", "mrr", "hit_at_3_count")},
                            "flips": hold_flips} if hold else None,
                "no_answer": {"cases": len(no_answer), "blocked": sum(1 for r in no_answer if r["blocked"]),
                              "label": "库外题拦截（报低置信的题数 / 库外题数）"} if no_answer else None}
     # 留出集只记名次用于下次比对，不进 results 明细（平时不看留出题的错题，防止照着它调参）
     with GOLDEN_RESULTS_PATH.open("a", encoding="utf-8") as fh:
-        fh.write(json.dumps({**summary, "results": dev, "flip_detail": flips, "no_answer_detail": no_answer,
+        fh.write(json.dumps({**summary, "results": dev, "flip_detail": {**flips, "slipped": slipped}, "no_answer_detail": no_answer,
                              "holdout_ranks": {r["id"]: r["rank"] for r in hold}}, ensure_ascii=False) + "\n")
     audit("ops", "golden_run", **{k: v for k, v in summary.items() if k not in ("strata",)})
-    return {**summary, "results": dev, "flip_detail": flips, "no_answer_detail": no_answer}
+    return {**summary, "results": dev, "flip_detail": {**flips, "slipped": slipped}, "no_answer_detail": no_answer}
 
 
 def _golden_after(reason: str) -> dict | None:
@@ -2074,7 +2077,7 @@ def _golden_after(reason: str) -> dict | None:
         if not _golden():
             return None
         r = golden_run(reason)
-        return {k: r.get(k) for k in ("at", "hit_at_3_count", "mrr", "flips", "no_answer")}
+        return {k: r.get(k) for k in ("at", "hit_at_1", "hit_at_3_count", "mrr", "flips", "no_answer")}
     except Exception as error:  # noqa: BLE001
         return {"error": f"{type(error).__name__}:{str(error)[:160]}"}
 
@@ -3159,27 +3162,30 @@ NOTE_DIAGNOSES = {
     "not_followed": "规则是对的，但没被照做",
     "rule_wrong": "规则本身有错、过宽或过时",
     "rule_missing": "没有规则管这件事",
+    "tool_defect": "工具或代码的毛病（能复现；规则没错，改规则也修不好）",
     "not_rule": "不是规则的问题（知识盲区、提问不清或一次性需求）",
 }
 DIAGNOSIS_NEXT = {
     "not_followed": "规则没被照做时不要再加新规则：加了同样不会被照做。攒够后把它挪到动作发生的地方（工具返回值、钩子点名、代码检查），或收窄成更可执行的一句。",
     "rule_wrong": "规则有错或过时是最该先处理的一类：过时的规则会被照做并压过事实。攒到 1 条外部信号即可提 NARROW 或 DEPRECATE。",
     "rule_missing": "规则空白先进候选：同类情况在不同日子或不同宿主再出现，够了证据闸门再提 ADD。",
+    "tool_defect": "已记进工具缺陷清单：不等用户纠正、不进规则复盘，直接改代码。evidence 写清怎么复现；修好后在提案 sources 或提交说明里引用 note:<id> 关闭。",
     "not_rule": "已记为“不是规则的问题”，不计分，不会推动任何修订。",
 }
+NO_WEIGHT_DIAGNOSES = {"not_rule", "tool_defect"}  # 不推动规则修订：前者无事可做，后者该改的是代码
 
 
 def note_weight(n: dict) -> float:
-    if n.get("diagnosis") == "not_rule":
-        return 0.0  # “不是规则的问题”不计分，哪怕它来自用户纠正：先于下面的来源判断
+    if n.get("diagnosis") in NO_WEIGHT_DIAGNOSES:
+        return 0.0  # 不是规则的问题就不计分，哪怕它来自用户纠正：先于下面的来源判断
     if n.get("source") == "user_marker":
         return 2.0  # 用户亲口标记：零误报
     if n.get("kind") == "correction":
         return 2.0  # 用户纠正（AI 代记，但锚在用户原话上）
     if n.get("source") == "post_edit":
         return 1.0  # 生效后被大幅改写：外部摩擦
-    if n.get("kind") == "praise" or n.get("diagnosis") == "not_rule":
-        return 0.0  # 认可不推动修订，只作反例保护；“不是规则的问题”不计分
+    if n.get("kind") == "praise":
+        return 0.0  # 认可不推动修订，只作反例保护
     return 0.5      # AI 自检写的“没覆盖 / 与实际冲突”：无外部锚点，降权
 
 
@@ -3215,7 +3221,7 @@ def meta_note(text: str, kind: str = "gap", rules: list[str] | None = None, evid
               event: str | None = None) -> dict:
     """记一条元认知信号。不改任何规则：只留证据，复盘时归并，攒够再按条修订（单源不升格）。
 
-    diagnosis（可选）：not_followed 规则对但没照做 / rule_wrong 规则有错或过时 / rule_missing 没有规则 / not_rule 不是规则的问题。
+    diagnosis（可选）：not_followed 规则对但没照做 / rule_wrong 规则有错或过时 / rule_missing 没有规则 / tool_defect 工具的毛病 / not_rule 不是规则的问题。
     occurred_at / event（可选，从历史对话补记时用，见 mine-friction.py）：occurred_at 是事情发生的时间，
     证据闸门按它算“哪一天”，否则一次补记的几十条会全部挤在补记当天、只算一个单位；
     event 是事件的稳定编号，同一编号已记过就原样返回，不重复写。
@@ -3272,7 +3278,7 @@ def meta_note(text: str, kind: str = "gap", rules: list[str] | None = None, evid
     audit("write", "meta_note", host=host, id=nid, note_kind=kind, rules=rules, check_id=check_id or None)
     return {"ok": True, "id": nid, "commit": commit, "diagnosis": diagnosis or None,
             "note": "已记为元认知信号。不要当场改规则：复盘（kb_reflect）时按涉及条目归并，攒够证据再按条修订；修订提案的 sources 写上 note:" + nid + " 表示已处理。"
-                    + (DIAGNOSIS_NEXT[diagnosis] if diagnosis else "下次可以带上 diagnosis（规则对但没照做 / 规则有错 / 没有规则 / 不是规则的问题），复盘时能直接分流。")}
+                    + (DIAGNOSIS_NEXT[diagnosis] if diagnosis else "下次可以带上 diagnosis（规则对但没照做 / 规则有错 / 没有规则 / 工具的毛病 / 不是规则的问题），复盘时能直接分流。")}
 
 
 def _notes_by_id(root: Path, ids) -> dict:
@@ -3287,6 +3293,11 @@ def _notes_by_id(root: Path, ids) -> dict:
             if n.get("id") in ids:
                 out[n["id"]] = n
     return out
+
+
+def is_tool_defect(n: dict) -> bool:
+    """还没修的工具缺陷：走“改代码”这条路，不占规则复盘的名额，也不会被“证据不足”暂缓。"""
+    return not n.get("resolved") and n.get("diagnosis") == "tool_defect"
 
 
 def _evidence_units(notes) -> dict:
@@ -3393,7 +3404,7 @@ def _meta_signals(root: Path, since_iso: str) -> dict:
         if not n["resolved"]:
             for r in n.get("rules") or ["（未指明条目）"]:
                 by_rule[r] = by_rule.get(r, 0) + note_weight(n)
-    return {"archive": arch, "notes": notes, "open_by_rule": dict(sorted(by_rule.items(), key=lambda x: -x[1])),
+    return {"archive": arch, "notes": notes, "tool_defects": [n for n in notes if is_tool_defect(n)], "open_by_rule": dict(sorted(by_rule.items(), key=lambda x: -x[1])),
             "post_edits": _post_edit_signals(root, since_iso)}
 
 
@@ -3419,7 +3430,7 @@ def _deferral_index(root: Path) -> dict[str, dict]:
             if not re.fullmatch(r"n-[0-9a-f]{8}", nid):
                 continue
             rec = {"at": d.get("at"), "until": item.get("until"), "rules": item.get("rules") or [], "reason": item.get("reason"),
-                   "run": d.get("run"), "examined": d.get("examined") or []}
+                   "diagnosis": item.get("diagnosis"), "run": d.get("run"), "examined": d.get("examined") or []}
             if str(rec["at"] or "") >= str((out.get(nid) or {}).get("at") or ""):
                 out[nid] = rec
     return out
@@ -3435,6 +3446,10 @@ def _mark_deferred(root: Path, notes: list[dict]) -> None:
     for n in notes:
         rec = idx.get(str(n.get("id")))
         if n.get("resolved") or not rec:
+            continue
+        if rec.get("diagnosis") == "tool_defect":  # 复盘判定是工具的毛病：转进缺陷清单，不设到期日
+            n["diagnosis"] = "tool_defect"
+        if n.get("diagnosis") == "tool_defect":
             continue
         until = _parse_at(rec.get("until"))
         if not until or until <= now:
@@ -3559,6 +3574,8 @@ def friction_compute(days: int = 30) -> dict:
     keys = []
     deferred = 0
     for n in sig["notes"]:
+        if is_tool_defect(n):
+            continue
         if not n["resolved"] and n.get("kind") != "praise" and n.get("deferred"):
             deferred += 1  # 暂缓中：不计入门槛，也不进指纹（出现同一条目的新信号或到期后重新计入）
             continue
@@ -3572,7 +3589,8 @@ def friction_compute(days: int = 30) -> dict:
     count = sum(by_kind.values())
     fp = hashlib.sha1("\n".join(sorted(keys)).encode()).hexdigest()[:12] if keys else ""
     return {"count": count, "threshold": FRICTION_BADGE_MIN, "ripe": count >= FRICTION_BADGE_MIN, "by_kind": by_kind, "fingerprint": fp,
-            "deferred": deferred}
+            "deferred": deferred,
+            "tool_defects": [{"id": n.get("id"), "at": n.get("at"), "text": str(n.get("text") or "")[:120]} for n in sig["tool_defects"]]}
 
 
 def lag_metrics(days: int = 90) -> dict:
@@ -3627,9 +3645,9 @@ def _pending_items(cfg: dict) -> list[dict]:
 
 def propose(title: str, body: str, host: str = "console", target_kb_id: str | None = None, sources: list[str] | None = None,
             check_id: str | None = None, ops: list[dict] | None = None, explain: str | None = None,
-            config_changes: list[dict] | None = None, supersedes: str | None = None) -> dict:
+            config_changes: list[dict] | None = None, supersedes: str | None = None, doc_type: str | None = None) -> dict:
     res = _propose(title, body, host=host, target_kb_id=target_kb_id, sources=sources, check_id=check_id, ops=ops,
-                   explain=explain, config_changes=config_changes, supersedes=supersedes)
+                   explain=explain, config_changes=config_changes, supersedes=supersedes, doc_type=doc_type)
     # 规则放在动作发生的地方才会被执行（2026-12-14 回放：写在说明书里的规则 6 次都没被打开）。
     # 这两句原本只在说明书 g-09 / g-28 / g-29 里，现在随提案结果一起返回。只提醒、不拦截（r-15：新护栏先只告警）。
     if res.get("ok") and host not in ("console", "test", "auto"):
@@ -3642,6 +3660,7 @@ def propose(title: str, body: str, host: str = "console", target_kb_id: str | No
     return res
 
 
+DOC_TYPES = ("concept", "method", "domain", "rule", "source")
 PROMOTE_WINDOW_DAYS = 90
 PROMOTE_MIN_READS = 2
 GUIDE_FRESH_S = 6 * 3600
@@ -3725,7 +3744,7 @@ def _gov():
 @_exclusive
 def _propose(title: str, body: str, host: str = "console", target_kb_id: str | None = None, sources: list[str] | None = None,
              check_id: str | None = None, ops: list[dict] | None = None, explain: str | None = None,
-             config_changes: list[dict] | None = None, supersedes: str | None = None) -> dict:
+             config_changes: list[dict] | None = None, supersedes: str | None = None, doc_type: str | None = None) -> dict:
     cfg = load_config()
     routing = cfg.get("routing") or {}
     if host not in (routing.get("allowed_hosts") or []):
@@ -3739,6 +3758,11 @@ def _propose(title: str, body: str, host: str = "console", target_kb_id: str | N
     for pat in (cfg.get("privacy") or {}).get("secret_patterns") or []:
         if re.search(pat, body) or re.search(pat, title):
             raise ValueError("secret_detected_refused")
+    doc_type = str(doc_type or "").strip()
+    if doc_type and doc_type not in DOC_TYPES:
+        raise ValueError(f"doc_type:{'/'.join(DOC_TYPES)}")
+    if doc_type and (target_kb_id or config_changes is not None):
+        raise ValueError("doc_type_is_for_new_docs:融合修订沿用目标文档的类型，配置类提案没有类型")
     patch_notes = None
     evidence = None
     base_body = None
@@ -3793,6 +3817,10 @@ def _propose(title: str, body: str, host: str = "console", target_kb_id: str | N
         _fire("kb_route" if g["route_enabled"] else "")
         if g["dedupe_enabled"]:  # I1：能从现有文件直接查到的纯重复，自动驳回并写明重复于哪篇
             verdict = gov.dedupe_check(_self, title, body, target_kb_id, cfg)
+            if verdict and verdict.get("empty_revision") and sources:
+                had = parse_frontmatter((root / _rel0).read_text(encoding="utf-8", errors="ignore"))[0].get("sources") or []
+                if set(map(str, sources)) - set(map(str, had if isinstance(had, list) else [had])):
+                    verdict = None  # 正文没变、只补了新出处：这也是修订
             if verdict:
                 gov.log_auto_reject(_self, host, title, verdict)
                 return {"ok": False, "error": "duplicate_proposal", "auto_rejected": True, **verdict}
@@ -3810,7 +3838,7 @@ def _propose(title: str, body: str, host: str = "console", target_kb_id: str | N
     while dest.exists():
         dest = inbox / name.replace(".md", f"-{n}.md"); n += 1
     similar = _similar(f"{title}\n{body}", root / w.get("rejected_dir", "inbox/rejected/"))
-    fm_lines = ["---", f"id: kb-inbox-{hashlib.sha1((title + _now()).encode()).hexdigest()[:8]}", "type: concept", "status: draft", "sources:"]
+    fm_lines = ["---", f"id: kb-inbox-{hashlib.sha1((title + _now()).encode()).hexdigest()[:8]}", f"type: {doc_type or 'concept'}", "status: draft", "sources:"]
     fm_lines += [f"  - {s}" for s in (sources or [f"proposed-by:{host}"])]
     if target_kb_id:
         fm_lines.append(f"target: {target_kb_id}")
@@ -4314,6 +4342,18 @@ SEDIMENT_RE = re.compile(r"(沉淀|提炼|蒸馏|入库|归档进|(写|存|整�
 
 
 CORRECTION_CANDIDATES_PATH = KP_ROOT / "correction-candidates.jsonl"
+CORRECTION_MAX_CHARS = 1200
+_NOT_USER_WORDS = re.compile(r"<(pasted_content|agent-message|system-reminder|task-notification)\b.*?(?:</\1>|\Z)", re.S)
+
+
+def _correction_in(text: str) -> re.Match | None:
+    """用户自己的话里像纠正的那一处。子智能体回报、长篇转贴里也常有“不对”“错了”，那不是用户在纠正（12 月 17 条候选里约一半是这种）。"""
+    text = str(text or "")
+    own = _NOT_USER_WORDS.sub(" ", text)
+    if not own.strip():  # 整条都是粘贴框：用户常把口述稿贴进来，短的仍当作他说的话
+        own = re.sub(r"</?pasted_content[^>]*>", " ", text) if text.lstrip().startswith("<pasted_content") else ""
+    return CORRECTION_RE.search(own) if len(own.strip()) <= CORRECTION_MAX_CHARS else None
+
 CORRECTION_KB_WINDOW_S = 1800
 
 
@@ -4343,7 +4383,7 @@ def _capture_correction_candidate(text: str, host: str, check_id: str | None, tr
         with CORRECTION_CANDIDATES_PATH.open("a", encoding="utf-8") as fh:
             fh.write(json.dumps({"at": _now(), "host": host, "check_id": check_id or None,
                                  "text": text.strip()[:240] if keep_text else None,
-                                 "match": CORRECTION_RE.search(text).group(0)}, ensure_ascii=False) + "\n")
+                                 "match": _correction_in(text).group(0)}, ensure_ascii=False) + "\n")
     except Exception:  # noqa: BLE001  钩子里任何异常都不能影响用户这一轮
         return
 
@@ -4459,7 +4499,7 @@ def hook_probe(prompt: str, check_id: str | None = None, host: str = "hook", bud
             reads.append(ref)
         lines.append(f"- 本轮是「{it.get('name') or it['id']}」类请求（触发词：{'、'.join(hits[:3])}）。"
                      + (f"先 kb_read 读：{'；'.join(reads)}。" if reads else "") + str(it.get("note") or ""))
-    if CORRECTION_RE.search(text):
+    if _correction_in(text):
         _capture_correction_candidate(text, host, check_id, bool(triggered))
         lines.append("- 本轮像是用户在纠正你：先就地改正；若暴露的是规则没覆盖、没被调用或与实际冲突，用 kb_note（kind=correction，rules 填涉及的条目编号）记一条，复盘时据此按条修订。")
     reflect = bool(REFLECT_RE.search(text))
@@ -5130,7 +5170,8 @@ def meta_review(days: int = 30) -> dict:
     # 3b) 疑似用户纠正（钩子按句式抓的候选）：同一轮已经有人记过 kb_note 的不再列
     noted = {r.get("check_id") for r in rows if r.get("action") == "meta_note" and r.get("check_id")}
     cand = [c for c in _read_jsonl(CORRECTION_CANDIDATES_PATH, 500)
-            if str(c.get("at", "")) >= since.isoformat() and c.get("check_id") not in noted]
+            if str(c.get("at", "")) >= since.isoformat() and c.get("check_id") not in noted
+            and (not c.get("text") or _correction_in(c["text"]))]
     # 4) 钩子点名质量：Agent 用了知识库、但钩子当轮没点名任何库 → 触发词漏了
     probes = {r.get("check_id"): r for r in rows if r.get("action") == "hook_probe" and r.get("check_id")}
     missed = []
@@ -5247,7 +5288,10 @@ def meta_review(days: int = 30) -> dict:
             suggestions.append(f"窗口内只有 {cov}% 的文档被用到。已满观察期，可对零命中文档做五信号分诊（失败日志对齐、口语探针、孤儿邻近、真相源碰撞、保险价值），"
                                "确诊“检索不到”的补别名/入口/黄金题，确诊冗余过时的才合并或归档；应急手册、决策记录、核心原理永久豁免。")
     sig = _meta_signals(Path(_primary(load_config())["path"]).expanduser(), since.isoformat())
-    open_notes = [n for n in sig["notes"] if not n["resolved"]]
+    if sig["tool_defects"]:
+        suggestions.insert(0, f"{len(sig['tool_defects'])} 条工具缺陷还没修（{'、'.join(str(n['id']) for n in sig['tool_defects'][:6])}）："
+                              "按 evidence 复现后直接改代码并加测试，不需要等用户纠正，也不要改说明书去绕开；修好后引用 note:<id> 关闭。")
+    open_notes = [n for n in sig["notes"] if not n["resolved"] and not is_tool_defect(n)]
     if open_notes:
         corr = sum(1 for n in open_notes if n["kind"] == "correction")
         ripe = [r for r, w in sig["open_by_rule"].items() if w >= 2]
@@ -5384,7 +5428,17 @@ def inbox_autoapply(host: str = "auto") -> dict:
     if background and res.get("ok") and res.get("skipped") != "auto_accept_off":
         _auto_reflect_tick(host)  # 检索前的新鲜度检查、控制台轮询、每晚刷新：顺带看一眼要不要自动复盘
         _revision_watch_tick(host)
+    if host == "schedule":
+        _golden_nightly()  # 与“自动生效”开没开无关
     return res
+
+
+def _golden_nightly() -> dict | None:
+    """每晚回归一次。提案生效时会自动回归，但在控制台改权重、归档原文、改文档都不会：2026-12-20 改了三个排序权重，两天没人重测。"""
+    last = _parse_at((_read_jsonl(GOLDEN_RESULTS_PATH, 1) or [{}])[-1].get("at"))
+    if last and time.time() - last.timestamp() < 20 * 3600:
+        return None
+    return _golden_after("auto:每晚回归")
 
 
 def _inbox_autoapply(host: str) -> dict:

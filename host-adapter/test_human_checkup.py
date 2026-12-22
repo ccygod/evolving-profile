@@ -369,6 +369,15 @@ def make_pairs(root, pairs):
     conn.close()
 
 
+def test_answers_the_reader_cannot_judge_make_no_question(tmp_path):
+    make_pairs(tmp_path, [("t-en", "mem_helps", 1, 0.1, True)])
+    f = tmp_path / "eval" / "utility" / "replay" / "nightly-1" / "results" / "t-en.json"
+    ev = {"batch_id": "nightly-1", "task_id": "t-en", "check_id": "c", "outcome": "mem_helps", "delta": .1, "consistent": True}
+    assert hc._pair_question(tmp_path, ev, random.Random(3))
+    f.write_text(f.read_text().replace("不带记忆的虚构回答", "Start from the user request, then list every constraint. 结论 "))
+    assert hc._pair_question(tmp_path, ev, random.Random(3)) is None
+
+
 def test_scan_pairs_blind_question_never_leaks_arm(tmp_path):
     make_pairs(tmp_path, [("t-close", "mem_helps", 1, 0.1, True), ("t-flip", "mem_helps", 1, 1.5, False), ("t-clear", "mem_helps", 1, 1.6, True)])
     c = no_sampling(cfg())

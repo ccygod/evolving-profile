@@ -12,12 +12,13 @@ nothing that changed is skipped.
     python3 scripts/deploy-runtime.py --apply          # do it
     python3 scripts/deploy-runtime.py --rollback       # undo the last --apply
 
-Only committed content is deployed. If any file conflicts or a merged Python file does not
+Only committed content is deployed, and only when scripts/arch-ratchet.py finds nothing that grew. If any file conflicts or a merged Python file does not
 compile, nothing is written. Services are never restarted; the ones affected are listed.
 """
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import os
 import shutil
@@ -179,6 +180,18 @@ def apply(actions: list[dict], base: str, new: str, state_root: Path) -> Path:
     return backup
 
 
+def ratchet(commit: str) -> list[str]:
+    """What the commit adds to the recurring kinds of defect; empty for a repository without that gate."""
+    script = ROOT / "scripts" / "arch-ratchet.py"
+    if not script.is_file():
+        return []
+    spec = importlib.util.spec_from_file_location("arch_ratchet", script)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    module.ROOT = ROOT
+    return module.check(commit)[0]
+
+
 def affected_jobs(actions: list[dict]) -> list[str]:
     return sorted({job for action in actions for prefix, (_target, jobs) in MODULES.items()
                    if action["path"].startswith(prefix) and "/tests/" not in action["path"]
@@ -216,6 +229,14 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     base, new = state["commit"], commit_id(args.ref)
+    grown = ratchet(new)
+    if grown:
+        print("this commit adds constructs that keep causing defects (scripts/arch-ratchet.py):")
+        for row in grown:
+            print(f"  GREW {row}")
+        if args.apply:
+            print("nothing written")
+            return 1
     actions, problems = plan(base, new, state_root)
     print(f"{base[:12]} -> {new[:12]}: {len(actions)} file(s) to change")
     for action in actions:

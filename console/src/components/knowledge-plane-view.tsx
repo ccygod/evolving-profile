@@ -1579,7 +1579,7 @@ const AR_RUN_STATUS: Record<string, string> = { applied: "已生效", rejected: 
 export const AR_OUTCOME: Record<string, [string, "ok" | "warn" | "bad" | "info"]> = {
   revised: ["据此修订", "ok"], closed: ["关闭", "info"], deferred: ["暂缓", "warn"], open: ["仍未处理", "bad"],
 };
-const DIAGNOSIS_LABELS: Record<string, string> = { not_rule: "不是规则或内容的问题", rule_missing: "已有内容覆盖", rule_wrong: "已改对", not_followed: "规则已在，属没照做" };
+const DIAGNOSIS_LABELS: Record<string, string> = { tool_defect: "工具的毛病，转去改代码", not_rule: "不是规则或内容的问题", rule_missing: "已有内容覆盖", rule_wrong: "已改对", not_followed: "规则已在，属没照做" };
 const AR_BATCH_STATUS: Record<string, [string, "ok" | "warn" | "bad" | "info"]> = {
   applied: ["已生效", "ok"], review_rejected: ["互审驳回，未生效", "warn"], gate_rejected: ["机械闸门拦下，未生效", "warn"],
   golden_reverted: ["回归题下降，已自动撤销", "bad"], blocked: ["自动生效被拦下，已撤回", "warn"], propose_failed: ["提交失败，未生效", "bad"],

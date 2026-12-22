@@ -1020,8 +1020,9 @@ KB_PROPOSE_TOOL = {
         'supersedes_kb_id': {'type': 'string', 'description': '新文档取代某篇旧文档时填旧文档的 kb_id（与 target_kb_id 二选一）；需知识平面配置 governance.route_enabled 开启，生效后旧文档标为 superseded 并指向新文档，旧文档不删除，可在合并账本里一步撤销'},
         'target_kb_id': {'type': 'string', 'description': '融合修订时填目标文档的 kb_id（没有 kb_id 的文件，如宪章，写成 path:相对路径）；此时 body 为目标文档修订后的完整正文，采纳后替换其正文并保留 kb_id'},
         'sources': {'type': 'array', 'items': {'type': 'string'}, 'description': '可选：出处（文件路径、URL、会话说明）'},
+        'doc_type': {'type': 'string', 'enum': ['concept', 'method', 'domain', 'rule', 'source'], 'description': '只在新建时填：concept 概念（默认）/ method 方法 / domain 领域长文 / rule 原子规则 / source 资料摘要'},
         'explain': {'type': 'string', 'description': '采纳前讲解（给用户看）。改控制面文档（说明书、防退化通则等）或配置类提案时必填，≥80 字；其他提案也建议写。按《高吸收讲解协议》写：一句话直观结论（这是什么）→ 为什么改（依据的信号）→ 采纳前 vs 采纳后同一个具体场景会有什么不同 → 若用比喻须写明它在哪里失效 → 风险、代价与怎么撤销。单轮新概念 ≤3 个，不要术语墙。'},
-        'config_changes': {'type': 'array', 'maxItems': 20, 'description': '配置类提案（与 target_kb_id/ops 互斥）：钩子请求类型、触发词、黄金题的改动，自动生效、可撤销。每项：{"op":"intent_upsert","intent":{id,name,patterns,exclude,read:[{mount,path,section}],note}}｜{"op":"intent_remove","id":…}｜{"op":"triggers","mount":…,"add":[…],"remove":[…]}｜{"op":"golden_upsert","case":{query,expect:[{mount,path}],split:dev|holdout,stratum,note}}｜{"op":"golden_remove","id":…}|{"op":"alias_set","mount":…,"path":…,"aliases":[口语叫法，每篇≤8 条、每条≤40 字，空列表=清空]}|{"op":"override_set","mount":…,"path":路径或通配,"status":draft|active|stale|superseded,"volatility":high|medium|low|timeless,"note":…}（给外部库文档标状态，不改原文件）。库外题把 golden_upsert 的 case 写成 {query,no_answer:true}。body 写理由与依据。',
+        'config_changes': {'type': 'array', 'maxItems': 20, 'description': '配置类提案（与 target_kb_id/ops 互斥）：钩子请求类型、触发词、黄金题的改动，自动生效、可撤销。每项：{"op":"intent_upsert","intent":{id,name,patterns,exclude,read:[{mount,path,section}],note}}｜{"op":"intent_remove","id":…}｜{"op":"triggers","mount":…,"add":[…],"remove":[…]}｜{"op":"golden_upsert","case":{query,expect:[{mount,path}],split:dev|holdout,stratum:exact 精确词|colloquial 口语|confusable 易混|multi 跨篇,note}}｜{"op":"golden_remove","id":…}|{"op":"alias_set","mount":…,"path":…,"aliases":[口语叫法，每篇≤8 条、每条≤40 字，空列表=清空]}|{"op":"override_set","mount":…,"path":路径或通配,"status":draft|active|stale|superseded,"volatility":high|medium|low|timeless,"note":…}（给外部库文档标状态，不改原文件）。库外题把 golden_upsert 的 case 写成 {query,no_answer:true}。body 写理由与依据。',
                            'items': {'type': 'object'}},
         'ops': {'type': 'array', 'maxItems': 3, 'description': '按条修订编号文档时用（与 target_kb_id 一起）。每项：'
                 '{"op":"ADD","after":"g-07","text":"…"} 或 {"op":"ADD","section":"七、飞轮","text":"…"}；'
@@ -1061,9 +1062,9 @@ KB_NOTE_TOOL = {
         'kind': {'type': 'string', 'enum': ['correction', 'gap', 'conflict', 'praise']},
         'rules': {'type': 'array', 'items': {'type': 'string'}, 'description': '涉及的条目编号（如 g-38、r-11）或文档 kb_id；不确定可留空'},
         'evidence': {'type': 'string', 'maxLength': 600, 'description': '可选：用户原话要点、会话或文件出处'},
-        'diagnosis': {'type': 'string', 'enum': ['not_followed', 'rule_wrong', 'rule_missing', 'not_rule'],
+        'diagnosis': {'type': 'string', 'enum': ['not_followed', 'rule_wrong', 'rule_missing', 'tool_defect', 'not_rule'],
                       'description': '这次摩擦的根因：not_followed 规则是对的但没照做（下一步不是加规则，而是把它挪到动作发生的地方）；rule_wrong 规则本身有错、过宽或过时（优先收窄或停用）；'
-                                     'rule_missing 没有规则管这件事（进候选，攒够独立证据再新增）；not_rule 不是规则的问题：知识盲区、提问不清或一次性需求（不计分）。判断时先不看用户后来怎么纠正，只看当时的请求和你的回答违反了哪条。'},
+                                     'rule_missing 没有规则管这件事（进候选，攒够独立证据再新增）；tool_defect 工具或代码的毛病：缺参数、误报、报错看不懂（evidence 写怎么复现，直接进缺陷清单去改代码，不等用户纠正）；not_rule 不是规则的问题：知识盲区、提问不清或一次性需求（不计分）。判断时先不看用户后来怎么纠正，只看当时的请求和你的回答违反了哪条。'},
         'check_id': {'type': 'string'}}, 'required': ['text', 'kind']},
     'annotations': {'readOnlyHint': False, 'destructiveHint': False, 'idempotentHint': False, 'openWorldHint': False},
 }
@@ -1182,7 +1183,7 @@ def _kb_call(name, args):
     if name == 'kb_propose':
         return _kp.dispatch('propose', {'title': args.get('title'), 'body': args.get('body'), 'host': host,
                                         'target_kb_id': args.get('target_kb_id'), 'supersedes': args.get('supersedes_kb_id'), 'sources': args.get('sources'),
-                                        'check_id': check_id, 'ops': args.get('ops'), 'explain': args.get('explain'), 'config_changes': args.get('config_changes')})
+                                        'check_id': check_id, 'ops': args.get('ops'), 'explain': args.get('explain'), 'config_changes': args.get('config_changes'), 'doc_type': args.get('doc_type')})
     if name == 'kb_reflect':
         return _kp.meta_review(days=int(args.get('days') or 30))
     if name == 'kb_note':

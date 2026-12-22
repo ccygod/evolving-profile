@@ -174,6 +174,15 @@ class DedupeAddedFragmentTest(GovernanceBase):
         ok = self.kp.propose("追加", self.big + "\n追加一条完全没出现过的虚构规则：晾晒架每月翻转一次以免变形。", host="claude", target_kb_id="kb-20261201-010")
         self.assertTrue(ok["ok"], ok)
 
+    def test_citation_only_additions_are_not_duplicates(self):
+        line = "\n- 报告原文见 [[raw/2026-12-20_某份调研原文]]，结论以原文为准。"
+        first = self.kp.propose("补出处一", self.big + line, host="claude", target_kb_id="kb-20261201-010")
+        self.assertTrue(first["ok"], first)
+        again = self.kp.propose("只补来源", self.big + line, host="claude", target_kb_id="kb-20261201-010", sources=["https://example.com/a"])
+        self.assertTrue(again["ok"], again)
+        same = self.kp.propose("来源也没变", self.big + line, host="claude", target_kb_id="kb-20261201-010", sources=["https://example.com/a"])
+        self.assertFalse(same["ok"])
+
 
 class RouteTest(GovernanceBase):
     def test_off_by_default_no_ledger(self):

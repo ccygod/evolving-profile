@@ -564,7 +564,7 @@ def gather(kp, a: dict, cfg: dict) -> dict:
     days = int(a["window_days"])
     sig = kp._meta_signals(root, kp._since(days).isoformat())
     active = [n for n in sig["notes"] if not n["resolved"] and n.get("kind") != "praise"]
-    open_notes = [n for n in active if not n.get("deferred")]
+    open_notes = [n for n in active if not n.get("deferred") and not kp.is_tool_defect(n)]  # 工具缺陷去改代码，不在这里议
     deferred = [n for n in active if n.get("deferred")]
     mr = kp.meta_review(days)
     named = [str(r) for n in open_notes for r in (n.get("rules") or []) if KB_ID_RE.fullmatch(str(r))]
@@ -664,6 +664,8 @@ def draft_prompt(kp, a: dict, ctx: dict, cfg: dict) -> str:
   not_rule（不是规则或内容的问题：一次性需求、知识盲区、关于“用户这个人”的偏好与项目事实——这些归 EP 记忆，不进知识库）；
   rule_missing / rule_wrong / not_followed（这件事现行文档已经写了、已经改对了，不需要再改）——这三种必须给 covered_by：
   {{"kb_id":"…","quote":"从该文档原文逐字摘出的一句（≥8 字），证明已经覆盖"}}，摘句对不上会被机器打回。
+- tool_defect（写法：outcome 填 deferred、diagnosis 填 tool_defect）：毛病在工具或代码（缺参数、误报、报错看不懂、流程走不通），改规则修不好。
+  不需要用户纠正作依据，不要写“证据不足”；reason 写清哪个工具、怎么复现。它会转进工具缺陷清单。
 - deferred：证据不足，暂缓。写清还缺什么证据。暂缓的信号 {a['defer_days']} 天内不计入复盘门槛，期间出现指向同一文档或条目的新信号会提前重开。
 不要用“暂不处理”压下真问题：暂缓同样要过互审。
 
@@ -719,7 +721,7 @@ def draft_prompt(kp, a: dict, ctx: dict, cfg: dict) -> str:
 {{"patches":[{{"target_kb_id":"kb-...","title":"一句话标题（≤30 字）","ops":[...] 或 "edits":[...],"sources":["note:n-..."],
   "rationale":"为什么这样改、依据哪些信号（≤400 字）",
   "explain":"采纳前讲解（≥150 字）：这是什么、为什么改、改前改后同一场景有什么不同、风险与怎么撤销"}}],
- "dispositions":[{{"note":"n-...","outcome":"closed 或 deferred","diagnosis":"not_rule|rule_missing|rule_wrong|not_followed","reason":"理由（≤200 字）",
+ "dispositions":[{{"note":"n-...","outcome":"closed 或 deferred","diagnosis":"not_rule|rule_missing|rule_wrong|not_followed|tool_defect","reason":"理由（≤200 字）",
    "covered_by":{{"kb_id":"…","quote":"…"}}}}]}}
 最多 {a['max_batches_per_run']} 个补丁（每份文档至多一个）。下面每个编号都必须出现在某个补丁的 sources 或 dispositions 里，恰好一次：
 {', '.join(ids)}"""
@@ -999,7 +1001,7 @@ def dispositions_prompt(kp, a: dict, ctx: dict, proposals: list[dict]) -> str:
 - 关闭（closed）：not_rule 要确实不是规则或内容的问题（一次性需求、知识盲区、属于“用户这个人”的偏好与项目事实——这些归 EP 记忆）；
   其他诊断要确实已被现行文档覆盖（摘句已由机器核对确在原文中，你判断它是否真的覆盖了信号说的问题）。
 - 暂缓（deferred）：要确实证据不足。用户纠正（kind=correction，2 分）一条就够修订它指向的内容或条目，不能以“只有一条”为由暂缓；
-  只有 AI 自检（0.5 分）的信号按规则只作候选，暂缓是对的。修订被闸门或互审拦下而暂缓的，看理由是否成立。
+  只有 AI 自检（0.5 分）的信号按规则只作候选，暂缓是对的。diagnosis=tool_defect 表示转去改代码（不是压下）：确实是工具或代码的毛病就同意。修订被闸门或互审拦下而暂缓的，看理由是否成立。
 不同意就写 disagree：该信号保持未处理，下次复盘再议。
 
 ## 判定
@@ -1044,6 +1046,7 @@ def commit_dispositions(kp, cfg: dict, run_rec: dict, items: list[dict], now: _d
             "closed": [{"ref": f"note:{i['note']}", "diagnosis": i.get("diagnosis"), "reason": _no_note_refs(i["reason"]),
                         "covered_by": i.get("covered_by"), "review": {k: _no_note_refs(v) for k, v in i["review"].items()}} for i in closed],
             "deferred": [{"id": i["note"], "until": i.get("until"), "rules": i.get("rules") or [], "reason": _no_note_refs(i["reason"]),
+                          **({"diagnosis": "tool_defect"} if i.get("diagnosis") == "tool_defect" else {}),
                           "review": {k: _no_note_refs(v) for k, v in i["review"].items()}} for i in deferred]}
     f = root / rel
     f.parent.mkdir(parents=True, exist_ok=True)
@@ -1079,7 +1082,8 @@ def golden_declined(before: dict | None, after: dict | None) -> bool:
         return False
     if before.get("cases") != after.get("cases"):
         return False  # 题集本身变了，不可比
-    if (after.get("hit_at_3_count") or 0) < (before.get("hit_at_3_count") or 0):
+    hits = lambda m: int(str(m.get("hit_at_3_count") or "0").split("/")[0])  # noqa: E731  “9/44”和“10/44”不能按文字比大小
+    if hits(after) < hits(before):
         return True
     return (after.get("mrr") or 0) < (before.get("mrr") or 0) - 1e-9
 

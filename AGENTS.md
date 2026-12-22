@@ -20,3 +20,8 @@ When asked to update, package, contribute, or release Evolving Profile:
     - `python3 host-adapter/mechanism-registry.py check` reports no unregistered switch, no missing switch and no expired entry;
     - the memory-side evaluation has been run on the release candidate and its result compared with the previous release (`memory-eval.py compare`);
     - every `[[待发版补` / `[[TBD-AT-RELEASE` placeholder in the docs has been resolved, and the document text agrees with `VERSION`.
+
+## Conventions added after 7.1
+
+11. **A fix closes a kind of defect, not one case.** Before changing code, name which kind it is: a failure recorded as success, two implementations or copies of one thing, data that only grows or is rewritten whole, a threshold set by feel, a race, test traffic in real data. Then leave behind something that would have caught it: a check in `scripts/ep-health-watch.py` when it only shows in live data, otherwise a regression test. A step that can be skipped reports that it was skipped.
+12. **`scripts/arch-ratchet.py` must pass; `deploy-runtime.py --apply` refuses a commit that fails it.** It counts the constructs behind the recurring defects per file and only lets the counts fall. Do not raise `config/arch-baseline.json` by hand: handle the failure, register the switch, use the routed model client or write atomically. A case that is really needed says why in a `ratchet:` comment. After removing some, run it with `--update`.

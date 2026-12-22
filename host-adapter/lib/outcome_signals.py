@@ -27,7 +27,7 @@ import sys
 from pathlib import Path
 
 EXTRACTOR_VERSION = "b7.3"
-ROOT_CAUSES = ("not_followed", "rule_wrong", "rule_missing", "not_rule")
+ROOT_CAUSES = ("not_followed", "rule_wrong", "rule_missing", "tool_defect", "not_rule")
 CODING, DIALOG = "coding", "dialog"
 HIGH, MEDIUM, LOW = 0.9, 0.6, 0.3
 

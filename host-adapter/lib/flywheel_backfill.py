@@ -25,7 +25,7 @@ except ImportError:
     from flywheel_common import live_rules, parse_time, read_jsonl  # type: ignore
 
 DIAG_ROOT = {"not_followed": "规则是对的，但没被照做", "rule_wrong": "规则本身有错、过宽或过时",
-             "rule_missing": "没有规则管这件事", "not_rule": "不是规则的问题"}
+             "rule_missing": "没有规则管这件事", "tool_defect": "工具或代码的毛病", "not_rule": "不是规则的问题"}
 KIND_ROOT = {"correction": "用户纠正：既有条目没能阻止这次失败", "gap": "说明书没覆盖到这种情况", "conflict": "条目与实际情况冲突"}
 
 # 弱启发式：这些信号偏向“补当前模型短板”（提醒、兜底、反复强调的动作）；其余默认约定类

@@ -17,6 +17,10 @@ Checks (each yields ok/warn/critical plus details):
   storage_budget   per top-level area (Postgres via pg_database_size, backups, audit, ...) vs the max_bytes budget in
                    config/retention-registry.json, plus 7-day growth from control-plane/storage-history.jsonl
                    (growth is shown in the console only, it never triggers a notification)
+  recall_yield     hook recalls that found candidates and returned none of them, share over 24 h; optional lanes that failed
+  database_writes  temporary files and WAL written per day (a query that spills or a table rewritten on every recall)
+  knowledge_base   golden questions that lost first place or were not re-run, reported tool defects nobody fixed,
+                   the automatic review not running
   v6_jobs          state/v6-scheduler.sqlite3: jobs failing or partial 3+ times in a row, jobs that stopped running
   memory_pressure  macOS memory pressure critical, or swap nearly full, for 3 runs in a row
   services         API, controller, worker and scheduler answer /health, 2 runs in a row
@@ -932,6 +936,110 @@ def check_event_loop(logs=None, now=None):
     return result(worst(alerts), alerts, blocked_1h=counts)
 
 
+RECALL_MIN = 20                    # hook recalls with enough candidates in 24 h before the share means anything
+RECALL_MIN_CANDIDATES = 10         # a handful of weak candidates may rightly all be refused
+RECALL_EMPTY_RATE = 0.2
+LANE_FAILURES_PER_DAY = 5
+CONTROLLER_LOG = API_LOG.with_name("query-controller-shadow.log")
+
+
+def check_recall_yield(rows=None, log=None, now=None):
+    """A gate that refuses everything looks like a successful recall with nothing to say: status 200, no error.
+    31% of the hook recalls ended that way for weeks."""
+    if rows is None:
+        rows = tail_rows_since(AUDIT / "query-controller.jsonl", now_utc() - dt.timedelta(hours=24))
+    seen = empty = 0
+    for r in rows:
+        found = (r.get("relevance_admission") or {}).get("candidate_count") or 0
+        if r.get("client") == "codex-hook" and r.get("prompt_origin") == "user_direct" and found >= RECALL_MIN_CANDIDATES:
+            seen += 1
+            empty += not r.get("result_count")
+    rate = empty / seen if seen else 0.0
+    lanes = {}
+    for line in recent_log_lines(log or CONTROLLER_LOG, b"optional recall lane", hours=24, now=now):
+        name = line.split("optional recall lane ", 1)[1].split(" ", 1)[0]
+        lanes[name] = lanes.get(name, 0) + 1
+    alerts = []
+    if seen >= RECALL_MIN and rate > RECALL_EMPTY_RATE:
+        alerts.append(alert("recall_yield:empty", "warn", f"{empty} of {seen} automatic recalls in 24 h found candidates and "
+                            "returned none; look at the admission gate, not at the search"))
+    alerts += [alert(f"recall_yield:lane:{name}", "warn", f"the optional recall lane {name} failed {n} times in 24 h; "
+                     "recalls succeed without its results") for name, n in sorted(lanes.items()) if n >= LANE_FAILURES_PER_DAY]
+    return result(worst(alerts), alerts, recalls_24h=seen, empty_24h=empty, empty_rate=round(rate, 3), lane_failures_24h=lanes)
+
+
+TEMP_GB_PER_DAY, WAL_GB_PER_DAY = 40, 60  # 2026-12 measured 110 GB of temporary files a day before the fix
+WRITE_SPAN_H = 6                          # shorter spans turn one nightly job into a daily rate
+
+
+def check_database_writes(env, previous, counters=None, now=None):
+    now = now or time.time()
+    if counters is None:
+        counters = sql_json(env, "select temp_bytes::float8 temp, (pg_current_wal_lsn() - '0/0'::pg_lsn)::float8 wal "
+                                 "from pg_stat_database where datname = current_database()")[0]
+    samples = ((previous.get("checks") or {}).get("database_writes") or {}).get("details", {}).get("samples") or []
+    samples = [s for s in samples if now - s["ts"] <= 25 * 3600]
+    if samples and any(counters[k] < samples[-1][k] for k in ("temp", "wal")):
+        samples = []  # statistics were reset or the server replaced
+    alerts, per_day = [], {}
+    if samples and now - samples[0]["ts"] >= WRITE_SPAN_H * 3600:
+        days = (now - samples[0]["ts"]) / 86400
+        per_day = {k: round((counters[k] - samples[0][k]) / 1e9 / days, 1) for k in ("temp", "wal")}
+        for key, limit, what in (("temp", TEMP_GB_PER_DAY, "temporary files"), ("wal", WAL_GB_PER_DAY, "write-ahead log")):
+            if per_day[key] > limit:
+                alerts.append(alert(f"database_writes:{key}", "warn", f"PostgreSQL writes {per_day[key]} GB of {what} a day "
+                                    f"(limit {limit}): some query spills to disk or some table is rewritten too often"))
+    if not samples or now - samples[-1]["ts"] >= 3600:
+        samples.append({"ts": round(now), **counters})
+    return result(worst(alerts), alerts, gb_per_day=per_day, samples=samples)
+
+
+KB_FIRST_PLACES_LOST = 3
+KB_STALE_DAYS = 3
+KB_DEFECT_DAYS = 7
+
+
+def check_knowledge_base(root=None, now=None):
+    """The knowledge base can get worse while every call succeeds; these are the places where that shows. Read-only."""
+    root, now = Path(root or EP / "knowledge-plane"), now or time.time()
+    if not (root / "config.json").exists():
+        return result("ok", [], present=False)
+
+    def age_days(at):
+        t = parse_ts(at)
+        return (now - t.timestamp()) / 86400 if t else None
+
+    def value(name):
+        try:
+            return json.loads((root / name).read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return {}
+
+    alerts, details = [], {}
+    golden = root / "golden-results.jsonl"
+    runs = [json.loads(line) for line in golden.read_text(encoding="utf-8").splitlines()[-10:] if line.strip()] if golden.exists() else []
+    if runs:
+        last = runs[-1]
+        firsts = [round((r.get("hit_at_1") or 0) * r["cases"]) for r in runs if r.get("cases") == last["cases"]]
+        details.update(golden_first=firsts[-1], golden_best_first=max(firsts), golden_age_days=round(age_days(last.get("at")) or 0, 1))
+        if max(firsts) - firsts[-1] >= KB_FIRST_PLACES_LOST:
+            alerts.append(alert("knowledge_base:golden_fell", "warn", f"{max(firsts) - firsts[-1]} golden questions no longer find "
+                                f"their document first ({firsts[-1]} of {last['cases']}, was {max(firsts)})"))
+        if details["golden_age_days"] > KB_STALE_DAYS:
+            alerts.append(alert("knowledge_base:golden_stale", "warn", f"golden questions last ran {details['golden_age_days']:.0f} "
+                                "days ago; the nightly run is not happening"))
+    defects = (value("friction-cache.json").get("value") or {}).get("tool_defects") or []
+    old = [d for d in defects if (age_days(d.get("at")) or 0) > KB_DEFECT_DAYS]
+    details["tool_defects"] = len(defects)
+    if old:
+        alerts.append(alert("knowledge_base:tool_defects", "warn", f"{len(old)} reproducible tool defects reported over "
+                            f"{KB_DEFECT_DAYS} days ago are not fixed: " + ", ".join(str(d.get("id")) for d in old[:5])))
+    checked = age_days(value("auto-reflect-state.json").get("last_check_at"))
+    if checked is not None and checked > KB_STALE_DAYS:
+        alerts.append(alert("knowledge_base:review_stopped", "warn", f"the automatic review last looked {checked:.0f} days ago"))
+    return result(worst(alerts), alerts, **details)
+
+
 SERVICES = {"api": "http://127.0.0.1:12088/health", "controller": "http://127.0.0.1:12079/health",
             "worker": "http://127.0.0.1:12089/health", "scheduler": "http://127.0.0.1:12096/health"}
 SERVICE_RUNS = 2                   # one missed answer is a restart or a busy moment
@@ -1213,9 +1321,10 @@ def main() -> int:
         env = db_env()
         checks["mental_models"] = run_check("mental_models", check_mental_models, env)
         checks["async_ops"] = run_check("async_ops", check_async_ops, env)
+        checks["database_writes"] = run_check("database_writes", check_database_writes, env, previous)
     except Exception as exc:
         err = f"{type(exc).__name__}: {str(exc)[:160]}"
-        for n in ("mental_models", "async_ops"):
+        for n in ("mental_models", "async_ops", "database_writes"):
             checks[n] = result("warn", [alert(f"{n}:db_unavailable", "warn", f"database check skipped: {err}")], error=err)
     checks["stale_adapters"] = run_check("stale_adapters", check_stale_adapters)
     checks["retention_queue"] = run_check("retention_queue", check_retention_queue)
@@ -1236,6 +1345,8 @@ def main() -> int:
     checks["event_loop"] = run_check("event_loop", check_event_loop)
     checks["services"] = run_check("services", check_services, previous)
     checks["api_log"] = run_check("api_log", check_api_log)
+    checks["recall_yield"] = run_check("recall_yield", check_recall_yield)
+    checks["knowledge_base"] = run_check("knowledge_base", check_knowledge_base)
 
     alerts = [a for c in checks.values() for a in c["alerts"]]
     status = worst(alerts)

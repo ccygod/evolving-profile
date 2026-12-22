@@ -440,6 +440,18 @@ class AutoReflectTest(unittest.TestCase):
         self.assertIn("示例参考库", b["reason"])
         self.assertIn("示例参考库", llm.prompts[0])  # 起草时就告诉模型这个库不归自动复盘写
 
+    def test_a_tool_defect_leaves_the_rule_review_for_good(self):
+        self.content_setup()
+        ids = [self.note(f"n-d000001{i}", kind="gap", rules=("g-02",), text="提案工具缺一个参数，换什么写法都报同样的错") for i in range(5)]
+        draft = {"patches": [], "dispositions": [{"note": i, "outcome": "deferred", "diagnosis": "tool_defect", "reason": "缺参数，填类型即复现"} for i in ids]}
+        res = self.ar.run(self.kp, force=True, llm=FakeLLM(draft))
+        self.assertEqual(res["status"], "settled", res)
+        f = self.kp.friction_compute(30)
+        self.assertEqual((f["count"], f["deferred"], len(f["tool_defects"])), (0, 0, 5))
+
+    def test_golden_counts_compare_as_numbers(self):
+        self.assertFalse(self.ar.golden_declined({"cases": 44, "mrr": .8, "hit_at_3_count": "9/44"}, {"cases": 44, "mrr": .8, "hit_at_3_count": "10/44"}))
+
     def test_dispositions_close_defer_dispute_and_undo_restores(self):
         self.content_setup()
         a = self.note("n-d0000001", text="一次性的格式需求", diagnosis="not_rule")
