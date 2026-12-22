@@ -140,7 +140,7 @@ def main():
         return
     context = '\n'.join(v for v in (preflight, fixes) if v)
     # A known fix already answers the question, and an empty error has nothing to search for.
-    if fixes or not error_text_is_searchable(hook_input):
+    if not config.get("errorMemoryRecall", False) or fixes or not error_text_is_searchable(hook_input):
         if context:
             json.dump({'hookSpecificOutput':{'hookEventName':'PostToolUse','additionalContext':context}},sys.stdout,ensure_ascii=False)
         return

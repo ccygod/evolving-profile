@@ -11,6 +11,9 @@ import sys
 DEFAULTS = {
     # Recall
     "autoRecall": True,
+    # After a failed tool call, also search all memory for the error text. Off: in a sample of 16 real
+    # failures (12-21) none of the results concerned the error; the error-fix ledger answers instead.
+    "errorMemoryRecall": False,
     "recallBudget": "mid",
     "recallMaxTokens": 1024,
     "recallTimeout": 10,
