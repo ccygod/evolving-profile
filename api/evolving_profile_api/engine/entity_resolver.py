@@ -300,6 +300,7 @@ def _canonical_cooccurrence_pairs(entity_list: list[str]) -> Iterator[tuple[str,
     into the remaining inner iterations and build later pairs off the wrong
     element.
     """
+    entity_list = [str(e) for e in entity_list]  # ids arrive as str or UUID, which do not compare
     for i, entity_id_1 in enumerate(entity_list):
         for entity_id_2 in entity_list[i + 1 :]:
             if entity_id_1 == entity_id_2:
@@ -464,7 +465,7 @@ class EntityResolver:
                 # Aggregate: sum counts and find max date per entity_id.
                 agg: dict[str, _EntityStatAgg] = defaultdict(_EntityStatAgg)
                 for s in stats:
-                    entry = agg[s.entity_id]
+                    entry = agg[str(s.entity_id)]  # ids arrive as str or UUID; one entity, one key
                     entry.count += 1
                     if s.event_date is not None:
                         entry.max_date = s.event_date if entry.max_date is None else max(entry.max_date, s.event_date)
@@ -489,7 +490,7 @@ class EntityResolver:
                 # the batch so executemany doesn't send the same pair twice.
                 coo_agg: dict[tuple[str, str], tuple[int, datetime | None]] = {}
                 for c in cooccurrences:
-                    pair = (c.entity_id_1, c.entity_id_2)
+                    pair = (str(c.entity_id_1), str(c.entity_id_2))
                     prev_count, prev_date = coo_agg.get(pair, (0, None))
                     coo_agg[pair] = (prev_count + 1, _later_date(prev_date, c.event_date))
 

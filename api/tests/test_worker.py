@@ -1050,6 +1050,22 @@ class TestWorkerPoller:
         assert not isinstance(exc_info.value, RetryTaskAt)
 
     @pytest.mark.asyncio
+    async def test_memory_engine_defers_a_task_while_the_encoder_is_down(self, memory, monkeypatch):
+        """The API holds the embedding models; while it restarts, worker tasks wait instead of failing."""
+        from evolving_profile_api.engine.encoder_service import EncoderUnavailable
+        from evolving_profile_api.worker.exceptions import DeferOperation
+
+        async def no_encoder(_task_dict: object) -> None:
+            try:
+                raise EncoderUnavailable("encoder down")
+            except EncoderUnavailable as exc:
+                raise RuntimeError("retain failed") from exc
+
+        monkeypatch.setattr(memory, "_handle_batch_retain", no_encoder)
+        with pytest.raises(DeferOperation):
+            await memory.execute_task({"type": "batch_retain", "bank_id": "test-encoder-defer", "contents": [{"content": "x"}]})
+
+    @pytest.mark.asyncio
     async def test_claim_batch_skips_consolidation_when_same_bank_processing(self, pool, backend, clean_operations):
         """Test that pending consolidation is skipped if same bank has one processing."""
         from evolving_profile_api.worker import WorkerPoller
