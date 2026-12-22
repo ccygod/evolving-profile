@@ -3,7 +3,7 @@
 
 做法：定时（launchd 样例见 com.evolving-profile.injection-probe.plist.example，不自动安装）在探针工作区
 `~/.evolving-profile/probe-workspace` 里带 `EP_SYNTHETIC_TYPE=hook_probe` 触发一次**不调大模型**的链路自检（探针进程带 HINDSIGHT_AUTO_RECALL=0，钩子走本地有界路径：入口指引、路由块、回执、轨迹都与真实提问一致，
-但不跑检索流水线、不可能调模型；检索质量由 memory-eval 负责）：
+但不跑检索流水线、不可能调模型；检索质量由 memory-eval 负责。例外是每天一次的 retrieval 检查）：
 直接以子进程调用各宿主的钩子入口，喂一条合成的提问事件，然后逐步检查——
 
   hook_run:<宿主>       钩子在时限内返回，退出码 0，输出是合法 JSON 且有非空 additionalContext
@@ -12,6 +12,8 @@
                         且 prompt_origin=test_probe（带合成标记）
   synthetic_mark:<宿主> 合成会话已登记（audit/synthetic-sessions.jsonl），回执落在 hook-output-receipts/diagnostic
                         而不是 production，即各层据此排除，探针不进记忆库
+  retrieval             每 24 小时一次（失败后每小时重试）让 Codex 钩子真的走一遍检索：没有超时告知，且回执表明确实
+                        查过记忆，而不是有界路径。其余各轮沿用上次结论
   mcp_read              MCP 适配器子进程可启动：initialize、tools/list 结构合法、read_memory_instructions 可调用
 
 宿主入口（默认两个，可用 --hosts 选）：
@@ -24,7 +26,7 @@ ep-health-watch.py 的 injection_probe 检查读这份文件，生成 health-ale
 所以断链后最迟在"一个探测周期 + 一次探测耗时 + 一次巡检"之内告警（默认 300 秒周期，远小于 10 分钟）。
 
 探针本身不得进记忆库：合成标记由钩子写入（lib/synthetic_traffic.py），保留策略、会话纪要、控制台投影各层读同一标记；
-探针工作区也在 codex.json 的 diagnosticCwds / retainExcludedCwds 名单里。本探针不写记忆库、不调模型接口、
+探针工作区也在 codex.json 的 diagnosticCwds / retainExcludedCwds 名单里。本探针不写记忆库、自己不调模型接口、
 不调 API 写接口；MCP 步只调本地读工具 read_memory_instructions。
 
 用法：
@@ -48,6 +50,9 @@ import uuid
 from pathlib import Path
 
 PROBE_PROMPT = "探针自检：这是一条合成消息，请只回复 OK。"
+# 会被判定为历史问题的一句话；自带完整语境，钩子就不用请模型补全
+RETRIEVAL_PROMPT = "探针自检：以前关于备份的决定是什么？"
+RETRIEVAL_RETRY_SECONDS = 3600
 SYNTHETIC_TYPE = "hook_probe"
 SCHEMA = "ep.injection-probe.v1"
 CONTRACT_PREFIXES = ("<ep_prompt_binding", "<evolving_profile_")
@@ -77,6 +82,7 @@ def default_config(root: Path | None = None, **over) -> dict:
         "retry": 1,
         "retry_delay": 5.0,
         "retrigger_seconds": 1800,
+        "retrieval_interval_hours": 24,
         "health_trigger": True,
         "hook_entries": {
             "claude": lambda c: [c["python"], str(c["state_root"] / "claude-code" / "hook_bridge_desktop.py"), "recall"],
@@ -278,6 +284,49 @@ def host_checks(host: str, cfg: dict, runner, now_fn=utc_now) -> dict:
     return steps
 
 
+def retrieval_due(prev: dict, cfg: dict, now: dt.datetime) -> bool:
+    if not cfg.get("retrieval_interval_hours"):
+        return False
+    last = prev.get("retrieval") or {}
+    try:
+        age = (now - dt.datetime.fromisoformat(last["at"])).total_seconds()
+    except (KeyError, TypeError, ValueError):
+        return True
+    return age >= (cfg["retrieval_interval_hours"] * 3600 if last.get("ok") else RETRIEVAL_RETRY_SECONDS)
+
+
+def retrieval_check(cfg: dict, runner) -> dict:
+    """唯一一项真的查记忆的检查：其他检查走有界路径，检索整条断了它们照样全绿。"""
+    session_id = str(uuid.uuid4())
+    event = dict(synthetic_event(cfg, session_id), prompt=RETRIEVAL_PROMPT, memory_full_prompt=RETRIEVAL_PROMPT)
+    env = probe_env(cfg)
+    env.pop("HINDSIGHT_AUTO_RECALL", None)
+    started = time.monotonic()
+    try:
+        done = runner(cfg["hook_entries"]["codex"](cfg), input=json.dumps(event, ensure_ascii=False), text=True,
+                      capture_output=True, timeout=cfg["timeout"], env=env, cwd=str(cfg["workspace"]))
+    except subprocess.TimeoutExpired:
+        return step(False, f"真实检索 {cfg['timeout']} 秒内没有返回")
+    except OSError as exc:
+        return step(False, f"钩子入口无法启动：{type(exc).__name__}")
+    ms = round((time.monotonic() - started) * 1000)
+    context, error = (None, f"退出码 {done.returncode}") if done.returncode != 0 else parse_hook_output((done.stdout or "").strip())
+    if error:
+        return step(False, error, ms)
+    state = re.search(r'<ep_recall_status state="(\w+)"', context)
+    if state:
+        return step(False, f"钩子报告本轮没查成：{state.group(1)}", ms)
+    ids = CHECK_ID_RE.findall(context)
+    name = hashlib.sha256((session_id + ":" + (ids[0] if ids else "")).encode()).hexdigest() + ".json"
+    try:
+        receipt = json.loads((paths(cfg)["receipts"] / "diagnostic" / name).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return step(False, "真实检索没有留下回执", ms)
+    if receipt.get("memory_action") == "system_probe":
+        return step(False, "历史问题走了有界路径，没有真的检索", ms)
+    return step(True, f"检索完成，候选 {receipt.get('candidate_count')} 条", ms)
+
+
 def run_checks(cfg: dict, runner=subprocess.run, now_fn=utc_now) -> dict:
     steps: dict = {}
     for host in cfg["hosts"]:
@@ -356,7 +405,13 @@ def run_once(cfg: dict, runner=subprocess.run, now_fn=utc_now, sleep=time.sleep)
     now = now_fn()
     p = paths(cfg)
     prev = read_state(p["state"])
+    retrieval = prev.get("retrieval")
+    if retrieval_due(prev, cfg, now):
+        retrieval = {**retrieval_check(cfg, runner), "at": now.isoformat(timespec="seconds")}
+    if retrieval and cfg.get("retrieval_interval_hours"):
+        steps["retrieval"] = {key: retrieval.get(key) for key in ("ok", "detail", "ms")}
     doc = build_state(steps, prev, cfg, now)
+    doc["retrieval"] = retrieval
     triggered = should_trigger_health(prev, doc, cfg, now)
     if triggered:
         doc["last_trigger_at"] = now.isoformat(timespec="seconds")
@@ -375,6 +430,8 @@ def plan(cfg: dict) -> list[str]:
     for host in cfg["hosts"]:
         lines.append(f"[{host}] {' '.join(cfg['hook_entries'][host](cfg))}   # stdin：合成 UserPromptSubmit；cwd={cfg['workspace']}；EP_SYNTHETIC_TYPE={SYNTHETIC_TYPE}")
         lines.append(f"[{host}] 检查：hook_run、contract、receipt、synthetic_mark")
+    if cfg.get("retrieval_interval_hours"):
+        lines.append(f"[retrieval] 每 {cfg['retrieval_interval_hours']} 小时一次：Codex 钩子真实检索一条合成历史问题")
     lines.append(f"[mcp] {' '.join(cfg['mcp_entry'](cfg))}   # initialize、tools/list、tools/call read_memory_instructions")
     lines.append(f"[state] 写 {paths(cfg)['state']}；状态变化时触发 {' '.join(cfg['health_watch'](cfg))}")
     return lines
@@ -386,6 +443,7 @@ def main(argv=None) -> int:
     ap.add_argument("--interval-seconds", type=int, default=300, help="计划的探测周期，写进状态文件供巡检判断“探针是否停摆”")
     ap.add_argument("--timeout", type=int, default=30)
     ap.add_argument("--retrigger-seconds", type=int, default=1800)
+    ap.add_argument("--retrieval-interval-hours", type=float, default=24, help="真实检索检查的间隔，0 关闭")
     ap.add_argument("--no-health-trigger", action="store_true")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--print", action="store_true")
@@ -395,7 +453,8 @@ def main(argv=None) -> int:
         print(f"--hosts 只接受：{', '.join(HOSTS)}", file=sys.stderr)
         return 2
     cfg = default_config(hosts=hosts, interval_seconds=args.interval_seconds, timeout=args.timeout,
-                         retrigger_seconds=args.retrigger_seconds, health_trigger=not args.no_health_trigger)
+                         retrigger_seconds=args.retrigger_seconds,
+                         retrieval_interval_hours=args.retrieval_interval_hours, health_trigger=not args.no_health_trigger)
     if args.dry_run:
         print("\n".join(plan(cfg)))
         return 0

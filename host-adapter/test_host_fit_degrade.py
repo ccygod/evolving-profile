@@ -132,11 +132,15 @@ class LimitTests(unittest.TestCase):
     def test_known_unknown_and_switch(self):
         caps = {'claude-desktop': 9000}
         self.assertEqual(resolve_limit('claude-desktop', env={}, caps=caps), 9000)
-        self.assertIsNone(resolve_limit('codex', env={}, caps=caps))  # 未知宿主默认不限（评审 B3）
-        self.assertEqual(resolve_limit('codex', env={host_fit.ENV_UNKNOWN_LIMIT: '9000'}, caps=caps), 9000)
-        self.assertEqual(resolve_limit('codex', env={host_fit.ENV_UNKNOWN_LIMIT: '0'}, caps=caps), None)
-        self.assertIsNone(resolve_limit('codex', env={host_fit.ENV_DEGRADE: 'off'}, caps=caps))
-        self.assertEqual(resolve_limit('codex', {'codex': 20000}, env={}, caps=caps), 20000)
+        self.assertIsNone(resolve_limit('trae', env={}, caps=caps))  # 未知宿主默认不限（评审 B3）
+        self.assertEqual(resolve_limit('trae', env={host_fit.ENV_UNKNOWN_LIMIT: '9000'}, caps=caps), 9000)
+        self.assertEqual(resolve_limit('trae', env={host_fit.ENV_UNKNOWN_LIMIT: '0'}, caps=caps), None)
+        self.assertIsNone(resolve_limit('trae', env={host_fit.ENV_DEGRADE: 'off'}, caps=caps))
+        self.assertEqual(resolve_limit('trae', {'trae': 20000}, env={}, caps=caps), 20000)
+        self.assertEqual(resolve_limit('codex', env={}), 9600)
+        self.assertEqual(host_fit.limit_unit('codex'), 'utf8_bytes')
+        self.assertEqual(host_fit.limit_unit('codex', '/nonexistent.json'), 'utf8_bytes')  # 矩阵读不到时内置表兜底
+        self.assertEqual(host_fit.limit_unit('claude-desktop'), 'chars')
 
     def test_capability_matrix_budget_is_read(self):
         limits = host_fit.capability_limits()
@@ -208,3 +212,72 @@ def test_hard_cap_still_aligns_on_newline_when_the_tail_line_is_short():
     body = out.split('<evolving_profile_memory>\n', 1)[1].split('</evolving_profile_memory>', 1)[0]
     kept = [line.rstrip('…') for line in body.split('\n') if line.startswith('第')]
     assert kept and all(len(line) == len(kept[0]) for line in kept)  # 没有半行
+
+
+# ---- Codex 按 UTF-8 字节限长 ----
+HARD = ('用户明确的硬约束（不经相关度筛选，每轮都给）：\n- 硬约束 policy-1：禁止删除虚构目录甲｜适用：任何时候\n'
+        '- 硬约束（动作边界） policy-2：发布前必须先跑虚构检查\n')
+CARD = '<evolving_profile_handoff_card source="scenario" reason="post_compact">\n交接卡：虚构目标与下一步。\n</evolving_profile_handoff_card>'
+
+
+def codex_sample(rng):
+    prefs = ('<evolving_profile_guidance_entry version="v" mode="forced_task_guidance_check">\ncoverage=partial；虚构统计。\n' + HARD
+             + ''.join(f'- 候选偏好 p{i}：' + '偏好正文' * rng.randint(5, 60) + '\n' for i in range(rng.randint(1, 12)))
+             + '</evolving_profile_guidance_entry>')
+    manual = ('<evolving_profile_memory_use_instruction version="v9" sha256="s">\n' + '虚构说明。' * rng.randint(1, 500)
+              + '\n</evolving_profile_memory_use_instruction>')
+    return '\n'.join([BINDING, manual, CARD, _nav(rng), prefs, _state(rng), _memories(rng),
+                      '<ep_recall_status state="timeout">本轮记忆召回超时</ep_recall_status>', _route(rng)])
+
+
+def test_codex_budget_is_bytes_and_hard_lines_and_card_survive():
+    rng = random.Random(21)
+    for _ in range(300):
+        text = codex_sample(rng)
+        out, report = fit_injection(text, 9600, unit='utf8_bytes')
+        assert len(out.encode()) <= 9600 and report['fits'] and '\ufffd' not in out
+        assert HARD.rstrip('\n') in out and CARD in out
+        assert '本轮记忆召回超时' in out and ROUTE_OPEN in out and '</evolving_profile_memory_route>' in out
+
+
+def test_hard_lines_survive_small_char_limits_too():
+    rng = random.Random(4)
+    for _ in range(200):
+        out, _ = fit_injection(codex_sample(rng), rng.randint(1500, 9000))
+        assert HARD.rstrip('\n') in out
+
+
+def test_brief_manual_is_tried_before_preferences_and_memories_are_cut():
+    manual = '<evolving_profile_memory_use_instruction version="v9" sha256="s">\n' + '虚构说明。' * 400 + '\n</evolving_profile_memory_use_instruction>'
+    prefs = '<evolving_profile_guidance_entry version="v" mode="forced_task_guidance_check">\n- 候选偏好 p1：' + '正文' * 700 + '\n</evolving_profile_guidance_entry>'
+    text = '\n'.join([BINDING, manual, prefs, ROUTE_OPEN + '\nx\n</evolving_profile_memory_route>'])
+    out, report = fit_injection(text, 9600, unit='utf8_bytes', brief=lambda _b: '<evolving_profile_memory_use_instruction version="v9+brief">短版</evolving_profile_memory_use_instruction>')
+    assert report['steps'] == ['instruction_brief'] and '正文' * 700 in out
+
+
+def test_collapsed_mental_model_keeps_a_summary_because_its_id_is_not_readable():
+    text = ('<evolving_profile_guidance_entry version="v" mode="forced_task_guidance_check">\n- 融合心智模型 mental-model:abc：先界定决策条件再推荐'
+            + '补充' * 600 + '\n</evolving_profile_guidance_entry>\n' + ROUTE_OPEN + '\nx\n</evolving_profile_memory_route>')
+    out, _ = fit_injection(text, 900)
+    assert 'mental-model:abc（先界定决策条件再推荐' in out
+
+
+def test_navigation_counts_go_first():
+    counts = '<evolving_profile_navigation_counts>\ndomain:0277a0a88c47：16324条/16个L1\n</evolving_profile_navigation_counts>'
+    text = counts + '\n' + '正文' * 100
+    out, report = fit_injection(text, len(text) - 1)
+    assert report['steps'] == ['nav_counts_dropped'] and 'domain:' not in out
+
+
+def test_codex_turn_without_any_identity_still_gets_the_codex_limit(monkeypatch):
+    import recall
+    monkeypatch.delenv(host_fit.ENV_UNKNOWN_LIMIT, raising=False)
+    for key in ('EVOLVING_PROFILE_HOST_ID', 'HINDSIGHT_AGENT_NAME', 'EVOLVING_PROFILE_AGENT_NAME', 'CODEX_HOME',
+                'CODEX_THREAD_ID', 'CODEX_SANDBOX', 'CODEX_CI', 'CLAUDECODE', 'CLAUDE_CODE_ENTRYPOINT', 'CLAUDE_CODE_IS_COWORK'):
+        monkeypatch.delenv(key, raising=False)
+    for hook_input in ({'session_id': 's'}, {'session_id': 's', 'transcript_path': '/fixture/.codex/sessions/x.jsonl'}):
+        monkeypatch.setattr(recall, 'CURRENT_HOOK_INPUT', hook_input)
+        assert (recall._host_inline_limit(), recall._host_limit_unit()) == (9600, 'utf8_bytes')
+    assert host_fit.limit_host('trae') == 'trae'
+    monkeypatch.setenv(host_fit.ENV_UNKNOWN_LIMIT, '5000')
+    assert host_fit.limit_host('unidentified:recall') == 'unidentified:recall'

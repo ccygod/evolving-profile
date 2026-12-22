@@ -115,7 +115,7 @@
         ],
         "mcp": {"registered_via": "~/.codex/config.toml 目前没有 evolving 条目（近 30 天仍有 46 次 MCP 调用，最后一次 12-14）", "host_binding": "无环境变量；靠 CODEX_THREAD_ID 等标记与转录路径 /.codex/ 识别"}
       },
-      "limits": {"inline_context_chars": {"value": null, "source": "unknown"}},
+      "limits": {"inline_context_chars": {"value": 10000, "unit": "utf8_bytes", "ep_budget": 9600, "source": "measured", "behavior_over_limit": "每条钩子输出各自计算；超过约 2500 近似 token（按 UTF-8 字节 ÷ 4）时落盘，模型只见首尾"}},
       "capabilities": {
         "user_input": "prompt_hook",
         "model_id": "hook_input",
@@ -125,7 +125,7 @@
         "no_pretooluse_hook": true
       },
       "delivery_override": {"injection_mode": null, "annotate": null, "tier_hint": null},
-      "known_gaps": ["没有桥接层，7.0 的压缩后首轮信号要由读路径自己根据 SessionStart.source 判断", "没有 PreToolUse 钩子，pre_tool_use 守卫不适用", "注入上限未知，需探针测"]
+      "known_gaps": ["没有桥接层，7.0 的压缩后首轮信号要由读路径自己根据 SessionStart.source 判断", "没有 PreToolUse 钩子，pre_tool_use 守卫不适用"]
     },
     {
       "id": "antigravity",

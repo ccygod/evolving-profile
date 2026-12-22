@@ -31,19 +31,35 @@ STABLE_ORDER = ("evolving_profile_memory_use_instruction", "evolving_profile_gui
 # 若宿主没有再发 SessionStart，之后每轮都会整段重发（约 2100 字符）。适配器侧自己记账兜底。
 DEDUPABLE = frozenset({"evolving_profile_guidance_entry:navigation", "evolving_profile_navigation_map", "ep_knowledge_plane"})
 INSTRUCTION = "evolving_profile_memory_use_instruction"
-ENV_INSTRUCTION_DEDUPE = "EVOLVING_PROFILE_INSTRUCTION_DEDUPE"  # auto（默认：只对 Claude 系宿主）/ 1 / 0
+ENV_INSTRUCTION_DEDUPE = "EVOLVING_PROFILE_INSTRUCTION_DEDUPE"  # auto（默认：Claude 系宿主；精简开着时加上 Codex）/ 1 / 0
+ENV_SLIM = "EVOLVING_PROFILE_INJECTION_SLIM"
+END_TAG = "ep_end"
+
+
+def slim_enabled(env=None) -> bool:
+    """精简注入总开关（默认开；设 0 回到旧行为）：不发没有标题的导航计数块、任务状态不重复用户原话、
+    路由块只留结论与主题定位、裁过的地图记成"已送达精简版"不再每轮重发、Codex 说明书按会话去重。"""
+    env = os.environ if env is None else env
+    return str(env.get(ENV_SLIM) or "1").strip().casefold() not in {"0", "off", "false", "no"}
+
+
+def end_marker(check_id: str) -> str:
+    """注入的最后一行。宿主记录里首尾两个 check_id 都在，才能说这段注入完整进了上下文（lib/delivery_check.py）。"""
+    return f'<{END_TAG} check_id="{check_id}"/>' if check_id else ""
 
 
 def instruction_dedupe_enabled(host: str | None, env=None) -> bool:
     """说明书是否按会话去重。Claude 系宿主的 SessionStart 会整段送达一次，压缩后桥接层的登记被清、又没有新的
-    SessionStart 时，之后每轮会整段重发；其他宿主没有这条送达路径，保持每轮到场。"""
+    SessionStart 时，之后每轮会整段重发。Codex 的 SessionStart 也整段送达（session_start.py 写出后才记账，
+    PreCompact 清账，压缩后会重发）；其他宿主没有这条送达路径，保持每轮到场。"""
     env = os.environ if env is None else env
     value = str(env.get(ENV_INSTRUCTION_DEDUPE) or "auto").strip().casefold()
     if value in {"0", "off", "false", "no"}:
         return False
     if value in {"1", "on", "true", "yes"}:
         return True
-    return str(host or "").casefold().startswith("claude")
+    name = str(host or "").casefold()
+    return name.startswith("claude") or (name == "codex" and slim_enabled(env))
 # 会话锚点（固定前缀之后、候选之前）：压缩后的交接卡（C5）
 ANCHOR_ORDER = ("evolving_profile_handoff_card",)
 # 末尾的护栏与锚点
@@ -138,12 +154,27 @@ def split_turn_lines(name: str, body: str) -> tuple[str, str]:
     return "\n".join(kept), f"<{tag}>\n" + "\n".join(turn) + f"\n</{tag}>"
 
 
-def _marker(name: str, body: str = "") -> str:
+def block_digest(name: str, body: str) -> str:
+    """固定块的内容标识。说明书只认版本与正文哈希：SessionStart 与每轮提问的同一份说明只差 host 属性。"""
+    if name == INSTRUCTION:
+        attrs = re.findall(r'\b(?:version|sha256)="[^"]*"', body.split(">", 1)[0])
+        if attrs:
+            return hashlib.sha256(" ".join(attrs).encode()).hexdigest()
+    return hashlib.sha256(body.encode()).hexdigest()
+
+
+TRIMMED_HINT = {"evolving_profile_navigation_map": "完整目录用 catalog_list 读",
+                INSTRUCTION: "全文用 read_memory_instructions 读"}
+
+
+def _marker(name: str, body: str = "", *, trimmed: bool = False) -> str:
     tag = name.split(":", 1)[0]
     mode = ' mode="navigation_plus_get_preference_candidate_packet"' if name.endswith(":navigation") else ""
     if name == "evolving_profile_memory_use_instruction" and body:
         # 与桥接层的替身同形：保留版本与哈希，便于核对"仍是同一版说明"
         mode = "".join(" " + a for a in re.findall(r'\b(?:version|sha256)="[^"]*"', body.split(">", 1)[0]))
+    if trimmed:
+        return f'<{tag}{mode} deduped="本会话此前已送达精简版，内容未变；{TRIMMED_HINT.get(name, "需要时用 EP 工具读")}"/>'
     return f'<{tag}{mode} deduped="与本会话此前送达的版本相同，仍然有效，不再重复"/>'
 
 
@@ -174,9 +205,12 @@ class InjectionLedger:
         return bool(self.path and entry and entry.get("sha") == digest
                     and self.prompt_count - int(entry.get("at_prompt") or 0) < REDELIVER_AFTER_PROMPTS)
 
-    def mark(self, name: str, digest: str) -> None:
+    def mark(self, name: str, digest: str, *, variant: str = "") -> None:
         if self.path:
-            self.items[name] = {"sha": digest, "at_prompt": self.prompt_count}
+            self.items[name] = {"sha": digest, "at_prompt": self.prompt_count, **({"variant": variant} if variant else {})}
+
+    def trimmed(self, name: str) -> bool:
+        return (self.items.get(name) or {}).get("variant") == "trimmed"
 
     def delivered_unchanged(self, text: str) -> set:
         """本会话此前送达过、且与这次内容相同的固定块名（不看重送间隔），供宿主限长时换成标记。"""
@@ -185,7 +219,7 @@ class InjectionLedger:
             return out
         for name, body in split_blocks(text):
             if self.dedupable(name) and 'deduped=' not in body.split('>', 1)[0]:
-                digest = hashlib.sha256(split_turn_lines(name, normalize_stable(name, body))[0].encode()).hexdigest()
+                digest = block_digest(name, split_turn_lines(name, normalize_stable(name, body))[0])
                 if (self.prior.get(name) or {}).get("sha") == digest:
                     out.add(name)
         return out
@@ -206,7 +240,12 @@ class InjectionLedger:
         for name, body in split_blocks(before):
             if not self.dedupable(name) or 'deduped=' in body.split('>', 1)[0]:
                 continue
-            if later.get(name) == body:
+            shown = later.get(name)
+            if shown == body:
+                continue
+            if slim_enabled() and name in self.items and self._is_trimmed_form(name, shown):
+                # 记成"已送达精简版"。以前这里撤销送达记录，下一轮又整段发、又超限、又被裁，每轮循环
+                self.items[name] = {**self.items[name], "variant": "trimmed"}
                 continue
             if name in self.prior:
                 self.items[name] = dict(self.prior[name])
@@ -214,6 +253,14 @@ class InjectionLedger:
                 self.items.pop(name, None)
             reverted.append(name)
         return reverted
+
+    @staticmethod
+    def _is_trimmed_form(name: str, shown: str | None) -> bool:
+        if not shown or "deduped=" in shown.split(">", 1)[0]:
+            return False
+        if name == INSTRUCTION:
+            return "+brief" in shown.split(">", 1)[0]
+        return name == "evolving_profile_navigation_map" and shown.endswith("</evolving_profile_navigation_map>")
 
     def save(self) -> None:
         if not self.path:
@@ -243,18 +290,21 @@ def arrange(context: str, *, ledger: InjectionLedger | None = None) -> tuple[str
     账本只在内存里更新；真正写出时由调用方 ledger.save()。"""
     blocks = split_blocks(context)
     stable, middle, tail, anchor = {}, [], {}, {}
-    deduped = []
+    deduped, trimmed_full = [], {}
     for name, body in blocks:
         if name in STABLE_ORDER and name not in stable:
             body = normalize_stable(name, body)
             body_full = body
             body, turn = split_turn_lines(name, body)
-            if turn:
+            if turn and not (name == "evolving_profile_navigation_map" and slim_enabled()):
                 middle.insert(0, turn)
-            digest = hashlib.sha256(body.encode()).hexdigest()
+            digest = block_digest(name, body)
             if ledger is not None and ledger.dedupable(name):
                 if ledger.seen(name, digest):
-                    body = _marker(name, body_full)
+                    full, trimmed = body, ledger.trimmed(name)
+                    body = _marker(name, body_full, trimmed=trimmed)
+                    if trimmed:
+                        trimmed_full[name] = (body, full, digest)
                     deduped.append(name)
                 else:
                     ledger.mark(name, digest)
@@ -267,7 +317,7 @@ def arrange(context: str, *, ledger: InjectionLedger | None = None) -> tuple[str
             middle.append(body)
     head = [stable[n] for n in STABLE_ORDER if n in stable] + [anchor[n] for n in ANCHOR_ORDER if n in anchor]
     end = [tail[n] for n in TAIL_ORDER if n in tail]
-    stats = {"blocks": [n for n, _ in blocks], "deduped": deduped,
+    stats = {"blocks": [n for n, _ in blocks], "deduped": deduped, "trimmed_full": trimmed_full,
              "stable_prefix_chars": sum(len(b) + 1 for b in head), "middle_chars": sum(len(b) + 1 for b in middle),
              "tail_chars": sum(len(b) + 1 for b in end)}
     return "\n".join(head + middle), "\n".join(end), stats

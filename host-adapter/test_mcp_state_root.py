@@ -22,7 +22,7 @@ def test_one_round_of_tool_calls_writes_only_under_state_root(tmp_path):
     home.mkdir(); state.mkdir()
     env = {k: v for k, v in os.environ.items() if not k.startswith(("EVOLVING_PROFILE_", "HINDSIGHT_", "EP_"))}
     env.update({
-        "HOME": str(home), "EVOLVING_PROFILE_STATE_ROOT": str(state), "EP_SYNTHETIC_TYPE": "hook_probe",
+        "HOME": str(home), "EVOLVING_PROFILE_STATE_ROOT": str(state),
         "EP_MCP_LIVE_RELOAD": "0", "PYTHONPATH": ":".join(str(ROOT / p) for p in ("host-adapter", "guidance")),
         "EVOLVING_PROFILE_GUIDANCE_SRC": str(ROOT / "guidance"),
         # 不连任何服务：上游地址指到一个不监听的端口，失败照常走失败记账路径

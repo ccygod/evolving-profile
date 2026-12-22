@@ -1790,6 +1790,23 @@ def requires_direct_fallback(responses: list[tuple[str, Any]]) -> bool:
     return not any((response or {}).get("results") for response in semantic)
 
 
+MIN_DIRECT_FALLBACK_SECONDS = 1.5
+
+
+def direct_fallback_skip(responses: list[tuple[str, Any]], remaining_seconds: float, minimum: float) -> tuple[bool, str | None]:
+    """Whether the direct retry has too little time to work: ``(skip, failure)``.
+
+    A retry with a few hundred milliseconds always times out, and its timeout then hid what
+    really happened. ``failure`` is None when a semantic path did answer, just with nothing.
+    """
+    if remaining_seconds >= minimum:
+        return False, None
+    answered = any(not str(label).startswith(("direct_evidence:", "stable_guidance_", "official_graph_closure"))
+                   for label, _response in responses)
+    return True, None if answered else (
+        f"recall deadline: {max(0.0, remaining_seconds):.1f}s left, direct fallback not started")
+
+
 def semantic_planner_needed(query: str) -> dict[str, Any]:
     """Decide whether a small semantic planner should *review* routing.
 
@@ -4541,6 +4558,22 @@ def load_approved_entity_aliases(path: Path = DEFAULT_ENTITY_ALIAS_REGISTRY) -> 
     return output
 
 
+_SHORT_NAMES: tuple[float | None, frozenset[str]] = (None, frozenset())
+
+
+def approved_short_names() -> frozenset[str]:
+    """Two-character names the owner approved in the private alias registry; names never belong in this file."""
+    global _SHORT_NAMES
+    try:
+        stamp = DEFAULT_ENTITY_ALIAS_REGISTRY.stat().st_mtime
+    except OSError:
+        return frozenset()
+    if _SHORT_NAMES[0] != stamp:
+        forms = {_entity_normalize(form) for forms in load_approved_entity_aliases().values() for form in forms}
+        _SHORT_NAMES = (stamp, frozenset(form for form in forms if len(form) == 2))
+    return _SHORT_NAMES[1]
+
+
 def _usable_entity_form(value: str) -> bool:
     compact = _entity_normalize(value)
     if not compact or compact in ENTITY_STOP_NAMES or compact in ENTITY_CONTEXT_NAMES:
@@ -4549,7 +4582,7 @@ def _usable_entity_form(value: str) -> bool:
     # can be short if they include a digit or a separator, but require >=3 chars.
     # Explicit family/person anchors are meaningful even at two CJK chars;
     # ordinary short fragments remain rejected by the generic guard.
-    if len(compact) >= 3 or compact in {"老婆", "妻子", "优优", "女儿", "儿子"}:
+    if len(compact) >= 3 or compact in {"老婆", "妻子", "女儿", "儿子"} or compact in approved_short_names():
         return True
     return bool(re.search(r"[0-9._/]", str(value))) and len(compact) >= 2
 
@@ -9079,9 +9112,19 @@ class MemoryQueryController:
                 int(self.config.get("maxQueryTokens", SAFE_QUERY_TOKEN_LIMIT)),
             )
             fallback_body["query"] = fallback_query
-            fallback_response, fallback_elapsed, fallback_error = run_request(
-                "direct_fallback", path, fallback_body, max(0.25, deadline_at - time.monotonic())
+            remaining = deadline_at - time.monotonic()
+            fallback_skipped, fallback_error = direct_fallback_skip(
+                responses, remaining, float(self.config.get("minDirectFallbackSeconds", MIN_DIRECT_FALLBACK_SECONDS))
             )
+            if fallback_skipped:
+                fallback_used = False
+                fallback_response, fallback_elapsed = {"results": []}, 0
+                if fallback_error and errors:
+                    fallback_error += f"; first failure: {errors[0]}"
+            else:
+                fallback_response, fallback_elapsed, fallback_error = run_request(
+                    "direct_fallback", path, fallback_body, max(0.25, remaining)
+                )
             facet_traces.append({
                 "label": "direct_fallback",
                 "path": path,
@@ -9089,7 +9132,7 @@ class MemoryQueryController:
                 "query_tokens": fallback_metric["after_tokens"],
                 "before_tokens": fallback_metric["before_tokens"],
                 "compacted": fallback_metric["compacted"],
-                "status": "failed" if fallback_error else "completed",
+                "status": "failed" if fallback_error else "skipped" if fallback_skipped else "completed",
                 "elapsed_ms": fallback_elapsed,
                 "result_count": len((fallback_response or {}).get("results") or []),
                 "error": fallback_error,
@@ -9122,13 +9165,14 @@ class MemoryQueryController:
                     "route_decisions": plan["route_decisions"],
                     "coverage_dimensions": plan["coverage_dimensions"],
                     "queries_requested": len(requests), "queries_completed": 0,
-                    "result_count": 0, "fallback_used": True,
+                    "result_count": 0, "fallback_used": fallback_used,
                     "coverage_complete": False, "elapsed_ms": elapsed_ms,
                     "facets": sorted(facet_traces, key=lambda item: item["label"]),
                     "errors": errors,
                 })
                 raise RuntimeError(errors[-1])
-            responses.append(("direct_fallback", fallback_response))
+            if not fallback_skipped:
+                responses.append(("direct_fallback", fallback_response))
 
         # Escalation, graph closure and literal evidence execute after the
         # initial cutoff. Apply it once more before ranking so a late lane

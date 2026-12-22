@@ -53,8 +53,9 @@ def test_host_ids_are_the_labels_the_adapters_write():
 
 def test_inline_limits_agree_with_the_fit_module():
     """读路径限长用 lib/host_fit.DEFAULT_HOST_LIMITS；这里登记的 EP 预算必须与它一致，改一处漏另一处就会被发现。"""
-    from lib.host_fit import DEFAULT_HOST_LIMITS
+    from lib.host_fit import CHARS, DEFAULT_HOST_LIMITS, DEFAULT_HOST_UNITS
     for host in HOSTS:
+        assert host["limits"]["inline_context_chars"].get("unit", CHARS) == DEFAULT_HOST_UNITS.get(host["id"], CHARS), host["id"]
         budget = host["limits"]["inline_context_chars"].get("ep_budget")
         if host["id"] in DEFAULT_HOST_LIMITS:
             assert budget == DEFAULT_HOST_LIMITS[host["id"]], host["id"]

@@ -57,6 +57,16 @@ SHORT_FOLLOWUP_MAX_CHARS = 12
 REDELIVER_AFTER_PROMPTS = 12
 
 
+def row_identity(row: dict) -> str:
+    """偏好条目用自己的编号；心智模型的章节没有编号，章节名（mechanism）又几乎都一样，用完整模型编号。"""
+    if row.get('id'):
+        return str(row['id'])
+    section = str(row.get('section_id') or '')
+    if row.get('model_id'):
+        return str(row['model_id']) + ('' if section in ('', 'mechanism') else '#' + section)
+    return section
+
+
 class SessionDeliveryLedger:
     """Which guidance bodies this session's Agent has already been given.
 
@@ -77,7 +87,7 @@ class SessionDeliveryLedger:
 
     @staticmethod
     def _key(row: dict) -> str:
-        return str(row.get('id') or row.get('section_id') or '')
+        return row_identity(row)
 
     @staticmethod
     def _revision(row: dict) -> str:
@@ -385,7 +395,7 @@ def render_entry(result: dict, prompt: str = "", *, max_chars=None, include_inst
         hard_block = ''
     for kind, rows, emitted in groups:
         for row in rows:
-            identity = str(row.get('id') or row.get('section_id') or '')
+            identity = row_identity(row)
             text = str(row.get('text') or row.get('content') or '')
             if ledger is not None and text and ledger.still_delivered(row):
                 repeated.append(identity)
@@ -487,6 +497,39 @@ def format_context(result: dict, prompt: str = "") -> str:
     return render_entry(result, prompt)[0]
 
 
+SLIM_OBJECTIVE_CHARS = 400
+
+
+def _slim_enabled() -> bool:
+    try:
+        from lib.injection_layout import slim_enabled
+        return slim_enabled()
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _slim_task_state(block: dict, state_file: str) -> dict:
+    """新任务的状态就是用户刚说的那句话，整块不发；续问只给上一轮目标和进展，每句原话只出现一次。"""
+    objective, message = block.get('current_objective'), block.get('current_message')
+    working = {key: value for key, value in (block.get('working_state') or {}).items()
+               if value not in (None, '', [], {}) and not (key == 'goal' and value in (objective, message))
+               and not (key == 'status' and value == 'active')}
+    progress = {key: block[key] for key in ('constraints', 'completed', 'unresolved', 'objects', 'source_versions') if block.get(key)}
+    if working:
+        progress['working_state'] = working
+    if not block.get('continuation') and not progress:
+        return {}
+    out = {'continuation': bool(block.get('continuation')), 'authority': block.get('authority')}
+    if objective and objective != message:
+        out['current_objective'] = objective
+        if len(str(objective)) > SLIM_OBJECTIVE_CHARS:
+            out['current_objective'] = str(objective)[:SLIM_OBJECTIVE_CHARS] + '…'
+            out.update(projection_truncated=True, full_state_file=state_file)
+    if len(out) == 2 and not progress:
+        return {}
+    return {**out, **progress}
+
+
 def _task_state_context(task_state: dict, session_id: str, budget: int) -> str:
     """Bound a duplicate task preview without cutting the manual/map or JSON."""
     start, end = '\n<evolving_profile_task_state>\n', '\n</evolving_profile_task_state>'
@@ -494,6 +537,11 @@ def _task_state_context(task_state: dict, session_id: str, budget: int) -> str:
               'update_reason','expires_at','constraints','completed','unresolved','objects','source_versions',
               'working_state_schema','working_state')
     block = {key:task_state[key] for key in fields if task_state.get(key) is not None}
+    state_file = str(task_state_root() / (hashlib.sha256(session_id.encode()).hexdigest()+'.json'))
+    if _slim_enabled():
+        block = _slim_task_state(block, state_file)
+        if not block:
+            return ''
 
     def render(value):
         return start + json.dumps(value, ensure_ascii=False, separators=(',', ':')).replace('<', '\\u003c') + end
@@ -504,7 +552,7 @@ def _task_state_context(task_state: dict, session_id: str, budget: int) -> str:
     # Full state remains in the local task store and the entry receipt. The
     # current user message is already visible to the Agent, so do not repeat it.
     block.pop('current_message', None)
-    block.update(projection_truncated=True, full_state_file=str(task_state_root() / (hashlib.sha256(session_id.encode()).hexdigest()+'.json')))
+    block.update(projection_truncated=True, full_state_file=state_file)
     for limit in (160, 80, 40):
         preview = {key:(value if key in ('version','continuation','projection_truncated','full_state_file')
                         else (str(value) if isinstance(value,str) else json.dumps(value,ensure_ascii=False))[:limit])
@@ -512,7 +560,7 @@ def _task_state_context(task_state: dict, session_id: str, budget: int) -> str:
         rendered = render(preview)
         if len(rendered) <= budget:
             return rendered
-    return render({key:block[key] for key in ('version','projection_truncated','full_state_file')})
+    return render({key:block[key] for key in ('version','projection_truncated','full_state_file') if key in block})
 
 def _fit_entry_base(context: str, budget: int) -> str:
     """Shorten only L0 navigation lines while preserving complete XML blocks."""

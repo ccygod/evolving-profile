@@ -262,3 +262,12 @@ def test_an_active_preference_without_audit_is_reported(tmp_path):
     with sqlite3.connect(path) as db:
         db.execute("INSERT INTO unit_audits VALUES ('a','1')")
     assert ids(hw.check_preference_delivery(path)) == []
+
+
+def test_cut_injections_are_reported(tmp_path):
+    summary = {"output": {"expected": 9, "states": {"完整": 7, "被截": 1, "未到": 1}}}
+    assert ids(hw.check_v6_jobs(job_db(tmp_path, [job("injection-delivery", summary=summary)]), NOW)) == ["v6_jobs:injection_lost"]
+    summary["output"]["states"] = {"完整": 9, "被截": 0, "未到": 0}
+    tmp_path = tmp_path / "next"
+    tmp_path.mkdir()
+    assert ids(hw.check_v6_jobs(job_db(tmp_path, [job("injection-delivery", summary=summary)]), NOW)) == []

@@ -125,7 +125,7 @@ def test_eligibility_audit_counts_only_first_rejecting_gate_without_changing_res
         "include_unverified": include_unverified,
         "total_record_count": 9,
         "eligible_candidate_count": expected_eligible,
-        "excluded_by_gate": {"diagnostic": 1, "rollout": 1, "status_or_drift": 1,
+        "excluded_by_gate": {"diagnostic": 1, "error_fix_ledger": 0, "rollout": 1, "status_or_drift": 1,
                              "maturity": expected_maturity, "context": expected_context,
                              "compatibility": 1},
     }

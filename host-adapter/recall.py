@@ -19,6 +19,9 @@ Exit codes:
 
 from __future__ import annotations
 
+import time
+_PROCESS_STARTED = time.monotonic()  # before the heavy imports: the host's clock is already running
+
 import io
 import hashlib
 from concurrent.futures import ThreadPoolExecutor
@@ -28,7 +31,6 @@ import os
 import re
 import subprocess
 import sys
-import time
 import threading
 import unicodedata
 import urllib.error
@@ -51,6 +53,7 @@ if __name__ == "__main__":  # EP 自有开关文件：宿主没设的开关从 <
 from guidance_entry import prepare_agent_owned_entry, run_entry_check, simple_self_contained
 from lib import ep_paths as _ep_paths
 from lib.memory_policy import classify_memory_policy
+from lib.hook_budget import HookBudget, budget_seconds
 
 # Filled once per UserPromptSubmit.  It is prepended to every Hook output,
 # including deliberate zero/timeout branches, so the forced task-guidance
@@ -325,11 +328,13 @@ def qwen_full_prompt_fallback(prompt: str, messages: list[dict], *, timeout_ms: 
 
 
 def _host_inline_limit():
-    """Characters the calling host keeps inline from a Hook context, or None if unknown.
+    """What the calling host keeps inline from a Hook context (unit: ``_host_limit_unit``), or None if unknown.
 
     有序降级开着时（默认）上限按 设置覆盖 > 宿主能力矩阵 > 内置表 > 未知宿主保守默认 取。"""
     from lib.host_fit import host_limit, resolve_limit, degrade_enabled
-    host = resolve_host_id("recall")
+    # Codex sets no environment variable; only the hook input tells it apart.
+    from lib.host_fit import limit_host
+    host = limit_host(resolve_host_id("recall", CURRENT_HOOK_INPUT or {}))
     overrides = None
     try:
         with open(_ep_paths.state_root() / "config/guidance-settings.json", encoding="utf-8") as stream:
@@ -342,11 +347,16 @@ def _host_inline_limit():
     return host_limit(host, overrides)
 
 
-def _fit(text: str, limit, *, ledger=None):
+def _host_limit_unit() -> str:
+    from lib.host_fit import limit_host, limit_unit
+    return limit_unit(limit_host(resolve_host_id("recall", CURRENT_HOOK_INPUT or {})))
+
+
+def _fit(text: str, limit, *, ledger=None, unit: str = "chars"):
     """宿主限长：有序降级（lib/host_fit.fit_injection）或旧的四步压缩（开关关时）。"""
     from lib.host_fit import fit_to_limit, fit_injection, degrade_enabled
     if not degrade_enabled():
-        return fit_to_limit(text, limit)
+        return fit_to_limit(text, limit, unit)
     delivered, marks = set(), None
     if ledger is not None:
         try:
@@ -354,7 +364,14 @@ def _fit(text: str, limit, *, ledger=None):
             delivered, marks = ledger.delivered_unchanged(text), injection_layout.markers()
         except Exception:  # noqa: BLE001
             delivered = set()
-    fitted, report = fit_injection(text, limit, delivered=delivered, markers=marks)
+    brief = None
+    try:
+        from lib.injection_layout import slim_enabled
+        if slim_enabled():
+            from lib.instruction_entry import brief_block as brief
+    except Exception:  # noqa: BLE001
+        brief = None
+    fitted, report = fit_injection(text, limit, delivered=delivered, markers=marks, unit=unit, brief=brief)
     if ledger is not None and report.get("markered"):
         ledger.keep_prior(report["markered"])
     return fitted, report
@@ -363,7 +380,7 @@ def _fit(text: str, limit, *, ledger=None):
 _ARRANGED: dict = {}
 
 
-def _arranged_entry(combined: str, binding: str, *, record: bool) -> str:
+def _arranged_entry(combined: str, binding: str, *, record: bool, end: str = "") -> str:
     """annotate 档（PRD C1/C8）：check_id 绑定一行在最前，紧接着是跨轮不变的固定前缀，候选在中间，路由护栏在末尾；
     本会话已送达且未变化的固定块只留一行标记。同一进程内同一段正文只排一次，回执与真实输出一致。"""
     from lib import injection_layout
@@ -385,8 +402,16 @@ def _arranged_entry(combined: str, binding: str, *, record: bool) -> str:
         fit = None
         try:
             # 宿主限长时有序降级；check_id 绑定不参与（总在最前），路由护栏在尾且永不被挤掉。
-            limit = _host_inline_limit()
-            fitted_body, fit = _fit(body, limit - len(binding) - 1 if limit and binding else limit, ledger=ledger)
+            from lib.host_fit import size
+            limit, unit = _host_inline_limit(), _host_limit_unit()
+            frame = sum(size(line, unit) + 1 for line in (binding, end) if line)
+            for name, (marker, full, digest) in (stats.get("trimmed_full") or {}).items():
+                # Only a trimmed copy went out before; the first turn with room for the whole block sends it.
+                whole = body.replace(marker, full, 1)
+                if not limit or size(whole, unit) <= limit - frame:
+                    body = whole
+                    ledger.mark(name, digest)
+            fitted_body, fit = _fit(body, limit - frame if limit else limit, ledger=ledger, unit=unit)
             if fit and fit.get("steps"):
                 try:
                     ledger.reconcile_after_fit(body, fitted_body)
@@ -401,7 +426,7 @@ def _arranged_entry(combined: str, binding: str, *, record: bool) -> str:
         ledger.save()
         if fit and (fit["steps"] or not fit["fits"]):
             _record_host_fit(fit)
-    return (binding + "\n" if binding else "") + body
+    return (binding + "\n" if binding else "") + body + ("\n" + end if end else "")
 
 
 def _with_entry_guidance(context: str = "", *, record: bool = False) -> str:
@@ -413,16 +438,21 @@ def _with_entry_guidance(context: str = "", *, record: bool = False) -> str:
               'Candidate return, original-source readback and verified outcome are separate.'
               '</ep_prompt_binding>\n') if match else ''
     try:
-        from lib.injection_layout import injection_mode
+        from lib.injection_layout import end_marker, injection_mode, slim_enabled
         if injection_mode() == "annotate":
-            return _arranged_entry(combined, prefix.strip(), record=record)
+            if match and slim_enabled():
+                prefix = ('<ep_prompt_binding check_id="' + match.group(1) + '">本轮调用 EP 工具和后续回读都带这个 check_id，'
+                          '下一轮提问换新的；返回候选、回读原文、核实结论要分开说。</ep_prompt_binding>\n')
+            return _arranged_entry(combined, prefix.strip(), record=record,
+                                   end=end_marker(match.group(1)) if match else "")
     except Exception:
         pass  # 排布失败时退回原排布，注入本身不能因此丢失
     # A host that keeps only a preview of a long context loses the candidates and
     # route hint behind the navigation map, so arrive inside the limit instead.
     try:
-        limit = _host_inline_limit()
-        combined, fit = _fit(combined, limit - len(prefix) if limit else None)
+        from lib.host_fit import size
+        limit, unit = _host_inline_limit(), _host_limit_unit()
+        combined, fit = _fit(combined, limit - size(prefix, unit) if limit else None, unit=unit)
         # Receipts re-derive the delivered text; only the real emission is logged.
         if record and (fit["steps"] or not fit["fits"]):
             _record_host_fit(fit)
@@ -443,7 +473,48 @@ def _record_host_fit(fit: dict) -> None:
         pass
 
 
-def emit_hook_output(context: str = "") -> None:
+# One Hook process writes stdout once: either the normal path or the deadline watchdog, never both.
+_EMIT_LOCK = threading.Lock()
+_EMITTED = False
+
+
+def recall_status_notice(state: str) -> str:
+    """没查成时告诉模型，否则它会把"没有记忆"当成"没有记录"。"""
+    text = ("本轮记忆召回超时，不代表没有记录；需要时调 user_recall。" if state == "timeout" else
+            "本轮记忆服务不可用，没有完成检索，不代表没有记录；需要时调 user_recall。")
+    try:
+        from lib.instruction_entry import surface_mode, route_tool_names
+        text = route_tool_names(text, surface_mode(hook_input=CURRENT_HOOK_INPUT))
+    except Exception:  # noqa: BLE001
+        pass
+    return f'<ep_recall_status state="{state}">{text}</ep_recall_status>'
+
+
+def failure_state(error) -> str:
+    return "timeout" if isinstance(error, TimeoutError) or re.search(r"time[d\s_-]*out|deadline", repr(error), re.I) else "unavailable"
+
+
+def emit_deadline_fallback() -> bool:
+    """看门狗到点时的输出：已经准备好的入口指引、硬约束与交接卡照发，外加"本轮没查成"的告知。"""
+    if _EMITTED:
+        return False
+    wrote = emit_hook_output(recall_status_notice("timeout"))
+    if wrote:
+        try:
+            target = _ep_paths.audit_root() / "hook-deadline.jsonl"
+            target.parent.mkdir(parents=True, exist_ok=True)
+            if target.exists() and target.stat().st_size > 1_000_000:
+                target.replace(target.with_suffix(".jsonl.1"))
+            with target.open("a", encoding="utf-8") as stream:
+                stream.write(json.dumps({"at": datetime.now(timezone.utc).isoformat(), "host": resolve_host_id("recall", CURRENT_HOOK_INPUT or {}),
+                                         "session_id": (CURRENT_HOOK_INPUT or {}).get("session_id"), "budget_seconds": HOOK_BUDGET.seconds,
+                                         "entry_guidance_ready": bool(ENTRY_GUIDANCE_CONTEXT)}, ensure_ascii=False) + "\n")
+        except OSError:
+            pass
+    return wrote
+
+
+def emit_hook_output(context: str = "") -> bool:
     """Always honour Codex's Hook JSON contract, including a deliberate zero.
 
     A zero-result turn is a completed routing decision, not an absent Hook
@@ -451,14 +522,22 @@ def emit_hook_output(context: str = "") -> None:
     differently and previously left the status page with a chain that looked
     truncated.  Keep the output shape stable while leaving ``context`` empty
     when no memory is permitted to cross the boundary.
+
+    Returns False when the deadline watchdog already answered for this process.
     """
-    json.dump({
-        "hookSpecificOutput": {
-            "hookEventName": "UserPromptSubmit",
-            "additionalContext": _with_entry_guidance(context, record=True),
-        }
-    }, sys.stdout)
-    sys.stdout.flush()
+    global _EMITTED
+    with _EMIT_LOCK:
+        if _EMITTED and _RUN_AS_HOOK:
+            return False
+        json.dump({
+            "hookSpecificOutput": {
+                "hookEventName": "UserPromptSubmit",
+                "additionalContext": _with_entry_guidance(context, record=True),
+            }
+        }, sys.stdout)
+        sys.stdout.flush()
+        _EMITTED = True
+    return True
 
 
 def record_agent_choice_pending_receipt(hook_input: dict, prompt: str, config: dict, invocation_id: str) -> None:
@@ -535,7 +614,7 @@ def emit_bounded_system_probe(hook_input, prompt, config, invocation_id):
               'hook_invocation_id':invocation_id}
     route={k:plan[k] for k in ('recommended_route','history_dependency','minimum_action','reason','required_slots','context_source','candidate_policy','fallback_route','fallback_trigger','required_ep_tool','allow_native_memory','history_cause','agent_process_history','route_channels','mandatory_history_tools','coverage_contract','fallback_channels') if k in plan}
     route['check_id']=invocation_id
-    route_context='<evolving_profile_memory_route>\n'+json.dumps(route,ensure_ascii=False).replace('<','\\u003c')+'\n</evolving_profile_memory_route>'
+    route_context='<evolving_profile_memory_route check_id="'+str(invocation_id)+'">\n'+json.dumps(route,ensure_ascii=False).replace('<','\\u003c')+'\n</evolving_profile_memory_route>'
     output=route_context+'\n'+context
     if not is_shadow_replay() and not hook_input.get('_ep_prompt_ingress_recorded'):
         record_prompt_ingress(config,prompt,str(hook_input.get('session_id') or 'unknown'),str(hook_input.get('cwd') or ''),
@@ -587,6 +666,9 @@ def route_requires_ep_history(prompt: str, task: dict | None = None) -> bool:
 
 
 CURRENT_HOOK_INPUT: dict | None = None
+# Set by the script entry point; in-process callers (tests, replays) must not get a watchdog that exits the process.
+_RUN_AS_HOOK = False
+HOOK_BUDGET = HookBudget(None)
 
 
 def publish_injection(context: str, payload: dict, config: dict) -> bool:
@@ -594,10 +676,13 @@ def publish_injection(context: str, payload: dict, config: dict) -> bool:
     delivered_context = _with_entry_guidance(context)
     payload.setdefault("entry_guidance", dict(ENTRY_GUIDANCE_RECEIPT or {}))
     payload["entry_guidance_context_chars"] = len(delivered_context)
-    emit_hook_output(context)
+    written = emit_hook_output(context)
     payload.setdefault("packet_delivery", {}).update({
         "state": "hook_stdout_write_completed",
         "reason": "Hook JSON 已写出并 flush；宿主接收、截断和回答使用需独立核验。",
+    } if written is not False else {
+        "state": "superseded_by_deadline_fallback",
+        "reason": "总时限先到，看门狗已写出入口指引与超时告知；这份内容没有送出。",
     })
     # Local output evidence must not depend on the HTTP audit queue catching
     # up. Keep small, atomic occurrence-keyed receipts in independent lanes.
@@ -1864,10 +1949,61 @@ def format_memory_route_context(value: dict) -> str:
             route_instruction, tail_rule = route_tool_names(route_instruction, mode), route_tool_names(tail_rule, mode)
     except Exception:
         pass
+    slim = _slim_route(route, payload, coverage)
+    if slim:
+        payload, line = slim
+        if weak_coverage:
+            try:
+                from lib.coverage_intent import weak_hint
+                line += weak_hint(weak_coverage)
+            except Exception:
+                pass
+        try:
+            from lib.instruction_entry import route_tool_names
+            line = route_tool_names(line, payload.get('tool_surface') or 'legacy')
+        except Exception:
+            pass
+        route_instruction, tail_rule = line, ''
     return ('<evolving_profile_memory_route check_id="'+check_id+'">\n'
             '本轮已执行低成本目录探针：'+json.dumps(payload,ensure_ascii=False)+'\n'
             + route_instruction + tail_rule +
             '\n</evolving_profile_memory_route>')
+
+
+# 精简档的路由说明：探针只做字面与目录匹配，是启发式，只说"像是/建议"，判断权在模型
+SLIM_ROUTE_LINES = {
+    'multi_route': '像是问历史成因、失败路径或工具比较：建议并行查 user_recall（项目事实）和 agent_recall（执行过程），涉及本轮链路再用 audit_thread_history；没查成的通道要写明，不能写成没有记录。',
+    'recall': '像是单点历史问题：建议先调 user_recall，为空或主体、时间不符时升级一次 user_research。',
+    'research': '像是开放盘点或多对象时间线：建议调 user_research，并继续翻页或回读原文。',
+    'get_preference': '像是在问已记录的偏好、格式或协作习惯：建议调 user_preference，按返回的适用条件和例外回答。',
+    'agent_process': '像是在问 Agent 过去怎么做、踩过什么坑：建议调 agent_recall；涉及用户项目事实再补 user_recall。',
+    'live_audit': '像是实时链路审计：建议先用 audit_thread_history 或读 Hook 回执，不查普通历史 Bank。',
+}
+SLIM_ROUTE_DEFAULT = '现有上下文够就直接处理；发现缺历史证据再调 EP 工具。'
+SLIM_ROUTE_TAIL = '目录没命中、候选为空都不等于没有记录，也不等于已经检索过。'
+
+
+def _slim_route(route: str, payload: dict, coverage):
+    """精简档：只留结论、主题定位和一句话。返回 (payload, 说明)；开关关时 None。"""
+    try:
+        from lib.injection_layout import slim_enabled
+        if not slim_enabled():
+            return None
+    except Exception:  # noqa: BLE001
+        return None
+    keep = {k: payload[k] for k in ('check_id', 'recommended_route', 'coverage_contract', 'coverage_hint', 'route_enforcement',
+                                    'prompt_quoted', 'tool_surface') if payload.get(k) is not None}
+    if payload.get('catalog_status') == 'unavailable':
+        keep['catalog_status'] = 'unavailable'
+    hints = [{k: hint[k] for k in ('topic_id', 'title', 'memory_id') if hint.get(k)} for hint in payload.get('catalog_hints') or []]
+    if any(hints):
+        keep['catalog_hints'] = [hint for hint in hints if hint]
+    line = _coverage_instruction(coverage) if coverage else SLIM_ROUTE_LINES.get(route, SLIM_ROUTE_DEFAULT)
+    if _tier_route_enforcement() == 'required':
+        line = line.replace('建议', '必须')  # 分档投递明确要求弱档强制时才用"必须"
+    elif payload.get('route_enforcement') == 'advisory':
+        line = _advisory(line)
+    return keep, line + SLIM_ROUTE_TAIL
 
 
 ROUTE_ALIGN_ENV = 'EVOLVING_PROFILE_HOOK_ROUTE_ALIGN'
@@ -1894,12 +2030,17 @@ def _aligned_route(query: str):
 
 def _route_enforcement() -> str:
     """分档投递开着时本轮模型档的 route_enforcement（advisory/required）；关着时 required（现状）。"""
+    return _tier_route_enforcement() or 'required'
+
+
+def _tier_route_enforcement() -> str:
+    """分档投递明确给出的 route_enforcement；没开或没给时为空串。"""
     try:
         from lib.recall_delivery import tier_delivery
         tier = tier_delivery(hook_input=CURRENT_HOOK_INPUT, entry='recall')
     except Exception:  # noqa: BLE001
         tier = None
-    return str(((tier or {}).get('injection') or {}).get('route_enforcement') or 'required')
+    return str(((tier or {}).get('injection') or {}).get('route_enforcement') or '')
 
 
 def _advisory(text: str) -> str:
@@ -3011,6 +3152,10 @@ def main():
         return
     global CURRENT_HOOK_INPUT
     CURRENT_HOOK_INPUT = hook_input if isinstance(hook_input, dict) else None
+    global HOOK_BUDGET
+    HOOK_BUDGET = HookBudget(budget_seconds(resolve_host_id("recall", CURRENT_HOOK_INPUT or {})) if _RUN_AS_HOOK else None,
+                             started=_PROCESS_STARTED)
+    HOOK_BUDGET.watch(emit_deadline_fallback)
 
     debug_log(config, f"Hook input keys: {list(hook_input.keys())}")
 
@@ -3044,22 +3189,29 @@ def main():
     # output: it must not become the recall query or the task objective (it ran
     # deep recall on report text, timed out the hook and was labeled user_direct).
     # Ingress still records the turn, labeled agent_generated, so it stays countable.
-    # The first turn after compaction keeps the old path so the handoff card is still delivered.
+    # The first turn after compaction still delivers the handoff card, and nothing else: no recall on
+    # report text, and the bridge keeps the first_prompt signal for the person's own next message.
     from lib.content import is_relayed_agent_message, skip_relayed_agent_messages
     from lib.handoff_entry import post_compact_signal as _post_compact_signal
-    if (skip_relayed_agent_messages() and is_relayed_agent_message(raw_prompt)
-            and not _post_compact_signal(hook_input, source="")):
+    if skip_relayed_agent_messages() and is_relayed_agent_message(raw_prompt):
         if not is_shadow_replay():
             _relay_origin = 'test_probe' if hook_input.get('memory_prompt_origin') == 'test_probe' else 'agent_generated'
             record_prompt_ingress(config, raw_prompt, str(hook_input.get("session_id") or "unknown"), str(hook_input.get('cwd') or ''),
                 turn_id=hook_input.get('turn_id'), hook_invocation_id=hook_invocation_id, prompt_origin=_relay_origin,
                 transcript_path=hook_input.get('transcript_path'), model=hook_input.get('model'),
                 model_provider=hook_input.get('model_provider'), task_id=hook_input.get('task_id'))
+        if _post_compact_signal(hook_input, source=""):
+            try:
+                from lib.handoff_entry import card_block
+                _relay_card, _ = card_block(str(hook_input.get("session_id") or "unknown"))
+            except Exception:  # noqa: BLE001
+                _relay_card = ""
+            if _relay_card:
+                emit_hook_output(_relay_card)
         debug_log(config, "Relayed agent message (not user-authored), skipping recall")
         return
     from lib.input_origin import memory_query_text
-    # A relayed report that reaches this point is one of the two exceptions above (skip switch off,
-    # or first turn after compaction): keep its text so selection still runs.
+    # A relayed report only reaches this point with the skip switch off: keep its text so selection still runs.
     prompt = memory_query_text(extract_user_request(raw_prompt, keep_peer_messages=is_relayed_agent_message(raw_prompt)))
     if not prompt:
         debug_log(config, "Empty prompt, skipping recall")
@@ -3274,10 +3426,9 @@ def main():
         api_url = get_api_url(config, debug_fn=_dbg, allow_daemon_start=False)
     except RuntimeError as e:
         print(f"[Evolving Profile] {e}", file=sys.stderr)
-        # Cross-task continuity is local-first and remains usable while the
-        # long-term memory service is restarting.
-        if handoff_section:
-            emit_hook_output(handoff_section)
+        # Cross-task continuity, entry guidance and the user's hard constraints are
+        # local-first and remain usable while the long-term memory service is restarting.
+        emit_hook_output("\n".join(v for v in (handoff_section, recall_status_notice("unavailable")) if v))
         return
 
     api_token = config.get("evolvingProfileApiToken")
@@ -3311,6 +3462,7 @@ def main():
         )
     except ValueError as e:
         print(f"[Evolving Profile] Invalid API URL: {e}", file=sys.stderr)
+        emit_hook_output("\n".join(v for v in (handoff_section, recall_status_notice("unavailable")) if v))
         return
     client.request_headers["X-Memory-Prompt-Origin"] = prompt_origin
     evaluation_as_of = str(hook_input.get("memory_evaluation_as_of") or "").strip()
@@ -3404,11 +3556,14 @@ def main():
         # and is materially heavier than the controller's 3.5s route-shape
         # probe.  Keep the budgets distinct: this path is rare and quality
         # critical, while a timeout remains explicit and safely degradable.
+        # Under a host deadline the retrieval itself comes first: keep it at least 8 seconds.
+        resolver_ms = min(int(config.get("fullPromptResolverTimeoutMs", 7000)),
+                          int(min(3600.0, HOOK_BUDGET.retrieval_seconds() - 8.0) * 1000))
         resolution = qwen_full_prompt_fallback(
             prompt,
             resolver_messages,
-            timeout_ms=int(config.get("fullPromptResolverTimeoutMs", 7000)),
-        )
+            timeout_ms=resolver_ms,
+        ) if resolver_ms >= 500 else {"ok": False, "reason": "hook_budget_reserved_for_retrieval"}
         full_prompt_resolution = {"source": "qwen3.7-plus_context_resolution", **resolution}
         if resolution.get("ok"):
             agent_full_prompt = str(resolution["full_prompt"])
@@ -3501,6 +3656,7 @@ def main():
     # to stop halfway.  Only an actually empty payload skips the pipeline.
     if not query.strip():
         debug_log(config, "Prompt and available context are too short for recall, skipping")
+        emit_hook_output(handoff_section)
         return
 
     # Retrieval may include a bounded amount of prior dialogue, but every
@@ -3678,6 +3834,13 @@ def main():
         admission_contract_mode, mental_model_route, evidence_route
     )
 
+    def budgeted(timeout):
+        """Each request may only use what is left of the host's own deadline."""
+        value = HOOK_BUDGET.cap(timeout)
+        if not value:
+            raise TimeoutError("hook budget exhausted before retrieval")
+        return value
+
     def recall_primary():
         return client.recall(
             bank_id=bank_id,
@@ -3697,7 +3860,7 @@ def main():
                 if query_plan is not None
                 else config.get("recallPreferObservations", False)
             ),
-            timeout=recall_timeout,
+            timeout=budgeted(recall_timeout),
         )
 
     def recall_shared():
@@ -3713,7 +3876,7 @@ def main():
             prefer_observations=(query_plan or {}).get(
                 "prefer_observations", config.get("recallPreferObservations", False)
             ),
-            timeout=recall_timeout,
+            timeout=budgeted(recall_timeout),
         )
 
     def recall_model():
@@ -3724,7 +3887,7 @@ def main():
         return client.get_mental_model(
             mental_model_bank,
             mental_model_route["mentalModelId"],
-            timeout=min(5, recall_timeout),
+            timeout=budgeted(min(5, recall_timeout)),
         )
 
     def recall_evidence(route):
@@ -3744,7 +3907,7 @@ def main():
             prefer_observations=False,
             min_scores=config.get("evidenceFallbackMinScores")
             or {"semantic": 0.0, "reranker": 0.0, "final": 0.0},
-            timeout=config.get("evidenceFallbackTimeout", recall_timeout),
+            timeout=budgeted(config.get("evidenceFallbackTimeout", recall_timeout)),
         )
 
     # All calls below are local read-only Hindsight requests.  They do not use
@@ -3827,15 +3990,17 @@ def main():
                     "memory_action": "recall_timeout",
                     "outcome": "failed",
                     "retrieval_failure": repr(error)[:600],
-                    "scope_admission_note": "本次读取在 Hook 时限内没有返回；没有注入任何长期记忆。该失败会在状态页明确显示，不会被误写成‘没有相关记忆’。",
+                    "scope_admission_note": "本次读取在 Hook 时限内没有返回；没有注入任何长期记忆，模型已收到没查成的告知。该失败会在状态页明确显示，不会被误写成‘没有相关记忆’。",
                     "context_chars": 0,
                     "context_memory_coordination": context_memory_coordination,
                     "session_context_index": session_context_index,
                     "session_context_bundle": session_context_bundle.get("receipt") or {},
                     "feedback_id": hashlib.sha256(f"injection:{timeout_query_id}:timeout:{session_id}".encode("utf-8")).hexdigest()[:24],
                 }
-                publish_injection("", failure_payload, config)
-                failure_state = {
+                failure_context = "\n".join(v for v in (handoff_section, recall_status_notice(failure_state(error))) if v)
+                failure_payload["context_chars"] = len(failure_context)
+                publish_injection(failure_context, failure_payload, config)
+                failure_row = {
                     "context": "", "saved_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
                     "session_id": session_id, "query_id": timeout_query_id, "bank_id": bank_id,
                     "result_count": 0, "memory_action": "recall_timeout", "outcome": "failed",
@@ -3851,8 +4016,8 @@ def main():
                     "session_context_index": session_context_index,
                     "session_context_bundle": session_context_bundle.get("receipt") or {},
                 }
-                persist_hook_state(LAST_RECALL_STATE, failure_state)
-                persist_hook_state(session_recall_state_name(session_id), failure_state)
+                persist_hook_state(LAST_RECALL_STATE, failure_row)
+                persist_hook_state(session_recall_state_name(session_id), failure_row)
                 return
         if "authority_audit" in tasks:
             try:
@@ -4915,10 +5080,17 @@ def main():
 
 
 if __name__ == "__main__":
+    _RUN_AS_HOOK = True
     try:
         main()
     except Exception as e:
         print(f"[Evolving Profile] Unexpected error in recall: {e}", file=sys.stderr)
+        # The guidance and hard constraints were ready before retrieval broke; losing them too helps nobody.
+        if ENTRY_GUIDANCE_CONTEXT and not _EMITTED:
+            try:
+                emit_hook_output(recall_status_notice(failure_state(e)))
+            except Exception:
+                pass
         try:
             from lib.config import load_config
 

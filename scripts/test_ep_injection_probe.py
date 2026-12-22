@@ -107,7 +107,7 @@ def world(tmp_path):
 
 
 def cfg_for(world, **over):
-    return probe.default_config(world.root, **{"retry": 0, **over})
+    return probe.default_config(world.root, **{"retry": 0, "retrieval_interval_hours": 0, **over})
 
 
 def run(world, **over):
@@ -173,7 +173,7 @@ def test_transient_failure_is_retried_before_it_counts(world):
             raise subprocess.TimeoutExpired(cmd, 1)
         return real(cmd, **kw)
 
-    cfg = probe.default_config(world.root, retry=1, retry_delay=0)
+    cfg = cfg_for(world, retry=1, retry_delay=0)
     doc = probe.run_once(cfg, runner=flaky, now_fn=lambda: world.now, sleep=lambda s: None)
     assert doc["status"] == "ok"
 
@@ -330,3 +330,47 @@ def test_launchd_sample_is_sanitised_and_not_installed():
     text = (HERE / "com.evolving-profile.injection-probe.plist.example").read_text(encoding="utf-8")
     assert "EP_SYNTHETIC_TYPE" in text and "hook_probe" in text and "<integer>300</integer>" in text
     assert "/Users/" not in text
+
+
+class RetrievalWorld(FakeWorld):
+    """历史问题那一轮：可以检索成功、报告超时，或者悄悄走了有界路径。"""
+    outcome = "ok"
+    retrievals = 0
+
+    def hook(self, cmd, kw):
+        event = json.loads(kw["input"])
+        if event["prompt"] != probe.RETRIEVAL_PROMPT:
+            return super().hook(cmd, kw)
+        self.retrievals += 1
+        assert "HINDSIGHT_AUTO_RECALL" not in kw["env"] and kw["env"]["EP_SYNTHETIC_TYPE"] == "hook_probe"
+        assert event["memory_full_prompt"]  # 不需要模型补全语境
+        self.write_artifacts(event["session_id"])
+        name = hashlib.sha256((event["session_id"] + ":" + CHECK).encode()).hexdigest() + ".json"
+        action = "system_probe" if self.outcome == "bounded" else "focused_recall"
+        (probe.paths(probe.default_config(self.root))["receipts"] / "diagnostic" / name).write_text(
+            json.dumps({"memory_action": action, "candidate_count": 3}))
+        body = f'<evolving_profile_memory_route check_id="{CHECK}">x</evolving_profile_memory_route>'
+        if self.outcome == "timeout":
+            body = '<ep_recall_status state="timeout">x</ep_recall_status>' + body
+        return subprocess.CompletedProcess(cmd, 0, json.dumps({"hookSpecificOutput": {"additionalContext": body}}), "")
+
+
+def test_real_retrieval_runs_once_a_day_and_keeps_its_verdict_in_between(tmp_path):
+    (tmp_path / "probe-workspace").mkdir()
+    world = RetrievalWorld(tmp_path)
+    daily = {"retrieval_interval_hours": 24}
+    assert run(world, **daily)["steps"]["retrieval"]["ok"] is True
+    world.now += dt.timedelta(minutes=5)
+    assert run(world, **daily)["steps"]["retrieval"]["ok"] is True and world.retrievals == 1
+    world.now += dt.timedelta(hours=24)
+    world.outcome = "timeout"
+    doc = run(world, **daily)
+    assert doc["status"] == "failed" and doc["failed_steps"] == ["retrieval"] and world.retrievals == 2
+    world.now += dt.timedelta(minutes=5)
+    assert run(world, **daily)["failed_steps"] == ["retrieval"] and world.retrievals == 2
+    world.now += dt.timedelta(hours=1)
+    world.outcome = "bounded"
+    assert "有界路径" in run(world, **daily)["steps"]["retrieval"]["detail"]
+    world.now += dt.timedelta(hours=1)
+    world.outcome = "ok"
+    assert run(world, **daily)["status"] == "ok" and world.retrievals == 4

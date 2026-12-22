@@ -229,6 +229,19 @@ def session_model(event, incoming, session_id, now=None):
     return '', 'none'
 
 
+def prompt_author(prompt):
+    """'user' / 'relayed'（子智能体回报等转发消息）/ 'host_event'（后台任务通知，召回会直接跳过）。认不出按用户处理。"""
+    if _host_identity() is None:
+        return 'user'
+    try:
+        from lib.content import extract_user_request, is_relayed_agent_message, skip_relayed_agent_messages
+        if is_relayed_agent_message(prompt):
+            return 'relayed' if skip_relayed_agent_messages() else 'user'
+        return 'user' if not str(prompt or '').strip() or extract_user_request(str(prompt)).strip() else 'host_event'
+    except Exception:
+        return 'user'
+
+
 def compact_signal(event, incoming, session_id, now=None):
     """压缩后首轮的标志（PRD C5 宿主侧）。Claude Code 的事件顺序：PreCompact（输入带 trigger）-> 压缩 ->
     SessionStart（source=compact）-> 下一次 UserPromptSubmit。这里把"这是压缩后首轮"可靠地传给适配器：
@@ -253,6 +266,14 @@ def compact_signal(event, incoming, session_id, now=None):
         return {'post_compact': True, 'phase': 'session_start', 'trigger': state.get('trigger', ''), 'seq': state['seq']}
     if event == 'recall' and not agent and state.get('phase') in ('pending', 'session_start_sent'):
         if now - float(state.get('precompact_at') or 0) <= COMPACT_FIRST_PROMPT_MAX_AGE:
+            author = prompt_author(incoming.get('prompt') or incoming.get('user_prompt'))
+            if author != 'user':
+                # 用户自己的下一句才算压缩后首轮：转发消息只先带一次交接卡，不把 first_prompt 用掉
+                if author == 'host_event' or state.get('relay_card_sent'):
+                    return None
+                state['relay_card_sent'] = True
+                _write_json(path, state)
+                return {'post_compact': True, 'phase': 'relayed_message', 'trigger': state.get('trigger', ''), 'seq': int(state.get('seq') or 0)}
             state['phase'] = 'first_prompt_sent'
             _write_json(path, state)
             return {'post_compact': True, 'phase': 'first_prompt', 'trigger': state.get('trigger', ''), 'seq': int(state.get('seq') or 0)}
@@ -520,7 +541,7 @@ def main():
         context, saved = dedupe_instruction(event, session_id, context)
     if may_inject and context:
         print(json.dumps({'hookSpecificOutput': {'hookEventName': hook_name, 'additionalContext': context}}, ensure_ascii=False))
-    log(event, host=AGENT, entrypoint=os.environ.get('CLAUDE_CODE_ENTRYPOINT', ''), session=session_id[:12], sid_full=session_id, transcript_stem=Path(incoming.get('transcript_path') or '').stem, payload_keys=sorted(incoming.keys()), transcript=tstate, transcript_records=nrec,
+    log(event, host=AGENT, entrypoint=os.environ.get('CLAUDE_CODE_ENTRYPOINT', ''), session=session_id[:12], sid_full=session_id, synthetic=os.environ.get('EP_SYNTHETIC_TYPE') or None, transcript_stem=Path(incoming.get('transcript_path') or '').stem, payload_keys=sorted(incoming.keys()), transcript=tstate, transcript_records=nrec,
         adapter_rc=rc, out_chars=len(out), injected_chars=len(context) if may_inject else 0, dedup_saved=saved,
         adapter_wanted_decision=decision_seen, model=model, model_src=model_src, compact=compact, stderr_head=(err[:160] if rc != 0 else ''), ms=round((time.time() - t0) * 1000), **extra)
 

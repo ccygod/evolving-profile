@@ -76,9 +76,14 @@ def test_hook_switch_off_keeps_old_behavior(monkeypatch, tmp_path):
     assert rows and rows[0]['prompt_origin'] == 'user_direct'
 
 
-def test_post_compact_first_turn_keeps_old_path(monkeypatch, tmp_path):
-    reached, _ = _run_hook(monkeypatch, tmp_path, HANDBACK, extra={'ep_post_compact': {'post_compact': True}})
-    assert reached
+def test_post_compact_first_turn_delivers_only_the_card(monkeypatch, tmp_path, capsys):
+    import lib.handoff_entry as handoff_entry
+    monkeypatch.setattr(handoff_entry, 'card_block', lambda session_id, **kw: ('<evolving_profile_handoff_card>虚构卡</evolving_profile_handoff_card>', {}))
+    reached, rows = _run_hook(monkeypatch, tmp_path, HANDBACK, extra={'ep_post_compact': {'post_compact': True}})
+    assert not reached  # the report is not a query
+    assert rows[0]['prompt_origin'] == 'agent_generated'
+    context = json.loads(capsys.readouterr().out)['hookSpecificOutput']['additionalContext']
+    assert '虚构卡' in context and '示例报告' not in context
 
 
 def test_user_prompt_still_runs_selection(monkeypatch, tmp_path):

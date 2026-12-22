@@ -35,7 +35,7 @@ class GuidanceEntryRequestTest(unittest.TestCase):
             result=prepare_agent_owned_entry({'session_id':'long','turn_id':'t1','hook_invocation_id':'long1'},prompt)
         self.assertLessEqual(len(result['context']),guidance_entry.AGENT_ENTRY_MAX_CONTEXT_CHARS)
         self.assertIn('</evolving_profile_navigation_map>',result['context'])
-        self.assertIn('</evolving_profile_task_state>',result['context'])
+        self.assertNotIn('evolving_profile_task_state',result['context'])  # 新任务的状态就是这句原话，不再抄一遍
         self.assertEqual(result['receipt']['task_state']['current_message'],prompt)
 
     def test_agent_owned_entry_provides_navigation_before_full_guidance_selection(self):

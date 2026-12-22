@@ -127,6 +127,16 @@ class BridgeFlow(unittest.TestCase):
         self.assertNotIn("ep_post_compact", second["payload"])
         self.assertIsNone(second["env"]["EVOLVING_PROFILE_POST_COMPACT"])
 
+    def test_relayed_report_after_compaction_does_not_use_up_the_first_prompt(self):
+        report = '<agent-message from="a1">\n虚构回报：全部通过。\n</agent-message>'
+        self.fire("precompact", trigger="auto")
+        relayed = self.fire("recall", prompt=report)
+        self.assertEqual(relayed["payload"]["ep_post_compact"]["phase"], "relayed_message")
+        self.assertNotIn("ep_post_compact", self.fire("recall", prompt=report)["payload"])  # 交接卡只随转发消息带一次
+        note = '<task-notification>\n<task-id>x</task-id>\n<status>completed</status>\n</task-notification>'
+        self.assertNotIn("ep_post_compact", self.fire("recall", prompt=note)["payload"])
+        self.assertEqual(self.fire("recall", prompt="用户自己的第一句")["payload"]["ep_post_compact"]["phase"], "first_prompt")
+
     def test_second_compaction_gets_its_own_sequence(self):
         for _ in range(2):
             self.fire("precompact", trigger="manual")

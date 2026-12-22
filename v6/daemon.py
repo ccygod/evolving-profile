@@ -577,6 +577,10 @@ def build_production_jobs(data_root: str | Path, *, bank_id: str | None = None) 
             [py, str(host_adapter / "process-memory-audit.py"), "--store", process_store,
              "--signals", str(root / "eval" / "outcome-signals" / "signals.sqlite"), "--json"],
             cwd=host_adapter, timeout=900, whole_json=True), lane=MAINTENANCE),
+        # Did the text each hook produced arrive in the conversation whole? Read by ep-health-watch.
+        ScheduledJob("injection-delivery", 21600.0, lambda: _run_cmd(
+            [py, str(host_adapter / "lib" / "delivery_check.py"), "--hours", "24"],
+            cwd=host_adapter, timeout=300, whole_json=True), lane=MAINTENANCE),
         # Hosts without a native retain hook (Antigravity) reach the Bank through the ledger.
         ScheduledJob("ledger-bank-bridge", 900.0, lambda: _run_cmd([py, "-m", "v6.ledger_bank_bridge"], timeout=600), lane="bank-write"),
         ScheduledJob("incremental-sync", 3600.0, lambda: _run_cmd([py, "-m", "v6.incremental_sync"], timeout=300), lane=MAINTENANCE),

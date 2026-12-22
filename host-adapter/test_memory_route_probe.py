@@ -40,9 +40,14 @@ class MemoryRouteProbeTest(unittest.TestCase):
         self.assertEqual(value["recommended_route"], "recall")
         self.assertEqual(value["prompt_binding"]["hook_invocation_id"], "check-1")
         context = recall.format_memory_route_context(value)
+        self.assertIn("m1", context)
+        self.assertNotIn("必须", context)  # 启发式路由只建议
+        with patch.dict("os.environ", {"EVOLVING_PROFILE_INJECTION_SLIM": "0"}):
+            context = recall.format_memory_route_context(value)
         self.assertIn("小黛", context)
         self.assertIn("目录只用于判断", context)
 
+    @patch.dict("os.environ", {"EVOLVING_PROFILE_INJECTION_SLIM": "0"})
     def test_route_context_preserves_catalog_overview_and_coverage(self):
         context=recall.format_memory_route_context({'check_id':'c1','recommended_route':'recall','reason':'topic found',
             'catalog_probe':{'status':'catalog_observed','candidate_count':1,'catalog_coverage':'partial_navigation_projection','matched_entities':['备份']},

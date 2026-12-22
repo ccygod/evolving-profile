@@ -41,7 +41,7 @@ class QuotedRouteTests(unittest.TestCase):
 
     def test_report_plus_plain_question_keeps_probe_route_strong(self):
         out = route_text(REPORT + " 虚构项目的合同金额是多少？")
-        self.assertIn("单点历史问题必须实际调用 user_recall", out)
+        self.assertIn("建议先调 user_recall", out)
         self.assertIn("coverage_hint", out)  # 弱提示照给
         self.assertNotIn('"recommended_route": "exhaustive"', out)
 

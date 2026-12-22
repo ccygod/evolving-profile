@@ -16,6 +16,7 @@ def route_text(prompt, route="recall"):
     return recall.format_memory_route_context({"check_id": CID, "recommended_route": route, "raw_prompt": prompt})
 
 
+@patch.dict(os.environ, {"EVOLVING_PROFILE_INJECTION_SLIM": "0"})
 class HookRouteAlignTests(unittest.TestCase):
     def test_off_keeps_original(self):
         with patch.dict(os.environ, {"EVOLVING_PROFILE_HOOK_ROUTE_ALIGN": "0", "EVOLVING_PROFILE_TOOL_SURFACE_MODE": "legacy"}):

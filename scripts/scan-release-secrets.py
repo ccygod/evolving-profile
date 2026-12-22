@@ -37,6 +37,18 @@ def _local_personal_patterns():
         try:out.append(('local_personal_pattern',re.compile(value)))
         except re.error:continue
     return out
+def _private_names():
+    """Names of the owner's family and contacts, one per line in <state root>/config/private-names.txt. Kept off the
+    repository: a hard-coded list would itself publish them."""
+    root=Path(os.environ.get('EVOLVING_PROFILE_STATE_ROOT') or Path.home()/'.evolving-profile')
+    try:
+        lines=(root/'config'/'private-names.txt').read_text(encoding='utf-8').splitlines()
+    except OSError:
+        return []
+    return [('private_name',re.compile(re.escape(n.strip()))) for n in lines if len(n.strip())>=2 and not n.startswith('#')]
+
+
+PATTERNS+=_private_names()
 # Private project directory names: a path into the maintainer's private working directory must never ship
 # (use an environment variable or a required argument instead). The built-in name is written in two halves so this
 # file does not flag itself; EP_SCAN_PRIVATE_DIRS adds more names (comma separated).

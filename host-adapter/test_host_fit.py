@@ -79,9 +79,9 @@ class FitTests(unittest.TestCase):
     def test_dimension_lines_collapse_to_counts_before_the_map_is_dropped(self):
         from lib.host_fit import STEPS
         text = context()
-        for name, step in STEPS[:3]:
+        for name, step in STEPS[:4]:
             text = step(text)
-        self.assertEqual([name for name, _ in STEPS[:3]], ['route_hints_to_locators', 'nav_domain_lines', 'nav_dimension_topics'])
+        self.assertEqual([name for name, _ in STEPS[:4]], ['nav_counts_dropped', 'route_hints_to_locators', 'nav_domain_lines', 'nav_dimension_topics'])
         self.assertIn('质量与交付 55 条\n', text)
         self.assertNotIn('质量与交付 55 条｜', text)
         self.assertIn('偏好：每轮读当前库，已审阅 113 条。', text)  # the counts line survives
@@ -91,12 +91,12 @@ class HostLimitTests(unittest.TestCase):
     def test_claude_hosts_have_a_limit_and_others_do_not(self):
         for host in ('claude-code', 'claude-desktop', 'claude-cli'):
             self.assertLess(host_limit(host), 10000, host)
-        self.assertIsNone(host_limit('codex')); self.assertIsNone(host_limit('trae'))
+        self.assertEqual(host_limit('codex'), 9600); self.assertIsNone(host_limit('trae'))
 
     def test_settings_can_override_or_add_a_host(self):
         self.assertEqual(host_limit('claude-desktop', {'claude-desktop': 7000}), 7000)
         self.assertEqual(host_limit('trae', {'trae': 12000}), 12000)
-        self.assertIsNone(host_limit('codex', {'codex': 0}))
+        self.assertIsNone(host_limit('codex', {'codex': 0}))  # 设 0 = 不限
 
 
 class EmitPathTests(unittest.TestCase):
@@ -124,7 +124,8 @@ class EmitPathTests(unittest.TestCase):
     # 未知宿主默认不限、不记；只有登记了上限（能力矩阵、设置或环境变量）的宿主才降级
     def test_a_host_without_a_known_limit_is_untouched_and_unlogged(self):
         with tempfile.TemporaryDirectory() as home:
-            out = self._emit('codex', home)
+            with patch.dict(os.environ, {'EVOLVING_PROFILE_INJECTION_SLIM': '0'}):
+                out = self._emit('trae', home)
             self.assertIn('摘要摘要', out)
             self.assertFalse((Path(home) / '.evolving-profile/audit/host-fit.jsonl').exists())
 

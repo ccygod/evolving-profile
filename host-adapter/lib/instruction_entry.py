@@ -74,6 +74,18 @@ def _block(host: str, version: str, text: str) -> str:
     return f'<{TAG} version="{version}" sha256="{sha256(text.encode()).hexdigest()}" host="{host}">\n' + text + f'\n</{TAG}>'
 
 
+def brief_block(block: str) -> str:
+    """整段说明书放不下时的短版（宿主限长用）。四入口契约与已经是短版的不换。"""
+    import re
+    head = block.split('>', 1)[0]
+    version = re.search(r'\bversion="([^"]*)"', head)
+    if not version or 'deduped=' in head or version.group(1) != VERSION:
+        return block
+    host = re.search(r'\bhost="([^"]*)"', head)
+    return _block(host.group(1) if host else 'unknown', VERSION + '+brief',
+                  BRIEF_TEXT + '（因宿主上限只给短版，全文用 read_memory_instructions 读。）')
+
+
 def surface_mode(env=None, hook_input=None) -> str:
     """工具暴露方式（legacy/both/facade），按当前宿主取；读不到时 legacy。"""
     env = dict(os.environ if env is None else env)

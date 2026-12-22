@@ -13,12 +13,38 @@ is a decision the entry already makes with its own budget.
 from __future__ import annotations
 
 import json
+import os
 import re
 
 # The host keeps comfortably less than its stated limit: the limit is counted in
 # characters of the whole hook output, and a few hundred characters of framing
 # are added after EP's text.
-DEFAULT_HOST_LIMITS = {'claude-code': 9000, 'claude-desktop': 9000, 'claude-cli': 9000}
+DEFAULT_HOST_LIMITS = {'claude-code': 9000, 'claude-desktop': 9000, 'claude-cli': 9000, 'codex': 9600}
+
+# Codex cuts one hook output at about 10,000 UTF-8 bytes (12-21: 30 rollouts, every cut one ended at
+# 10,101-10,107 bytes while its characters ranged 4,396-6,126), so a character budget lets Chinese through too long.
+CHARS, UTF8_BYTES = 'chars', 'utf8_bytes'
+DEFAULT_HOST_UNITS = {'codex': UTF8_BYTES}
+
+
+def size(text: str, unit: str = CHARS) -> int:
+    return len(text.encode('utf-8', 'surrogatepass')) if unit == UTF8_BYTES else len(text)
+
+
+def clip(text: str, budget: int, unit: str = CHARS) -> str:
+    """Longest prefix within budget; never leaves half a character."""
+    budget = max(0, budget)
+    if unit == UTF8_BYTES:
+        return text.encode('utf-8', 'surrogatepass')[:budget].decode('utf-8', 'ignore')
+    return text[:budget]
+
+
+def clip_tail(text: str, budget: int, unit: str = CHARS) -> str:
+    if budget <= 0:
+        return ''
+    if unit == UTF8_BYTES:
+        return text.encode('utf-8', 'surrogatepass')[-budget:].decode('utf-8', 'ignore')
+    return text[-budget:]
 
 ROUTE_HINT_KEYS = ('topic_id', 'title', 'time_range', 'source_count', 'memory_id', 'type', 'topic', 'mentioned_at')
 _ROUTE = re.compile(r'(<evolving_profile_memory_route[^>]*>\n本轮已执行低成本目录探针：)(\{[^\n]*\})(\n)')
@@ -29,7 +55,7 @@ NAV_OMITTED = '地图因宿主上限已省略；catalog_list 可列出主题，�
 
 
 def host_limit(host: str, overrides: dict | None = None) -> int | None:
-    """Inline limit in characters for a host, or None when the host has no known cap."""
+    """Inline limit for a host (in ``limit_unit(host)``), or None when the host has no known cap."""
     table = {**DEFAULT_HOST_LIMITS, **{str(k).casefold(): v for k, v in (overrides or {}).items()}}
     value = table.get(str(host or '').casefold())
     return int(value) if isinstance(value, (int, float)) and value > 0 else None
@@ -73,7 +99,10 @@ def _omit_nav(body: str) -> str:
     return '\n' + NAV_OMITTED + '\n'
 
 
+_NAV_COUNTS = re.compile(r'<evolving_profile_navigation_counts>[\s\S]*?</evolving_profile_navigation_counts>\n?')
+
 STEPS = (
+    ('nav_counts_dropped', lambda text: _NAV_COUNTS.sub('', text)),  # ids and counts without titles
     ('route_hints_to_locators', _compact_route_hints),
     ('nav_domain_lines', lambda text: _rewrite_nav(text, _drop_domain_lines)),
     ('nav_dimension_topics', lambda text: _rewrite_nav(text, _collapse_dimension_lines)),
@@ -81,19 +110,23 @@ STEPS = (
 )
 
 
-def fit_to_limit(text: str, limit: int | None) -> tuple[str, dict]:
+def fit_to_limit(text: str, limit: int | None, unit: str = CHARS) -> tuple[str, dict]:
     """(fitted text, report). Without a limit, or already inside it, the text is returned unchanged."""
-    report = {'limit': limit, 'before': len(text), 'steps': [], 'after': len(text), 'fits': True}
-    if not limit or len(text) <= limit:
+    now = size(text, unit)
+    report = {'limit': limit, 'before': now, 'steps': [], 'after': now, 'fits': True}
+    if unit != CHARS:
+        report['unit'] = unit
+    if not limit or now <= limit:
         return text, report
     for name, step in STEPS:
         shorter = step(text)
         if shorter != text:
             text = shorter
             report['steps'].append(name)
-        if len(text) <= limit:
+        if size(text, unit) <= limit:
             break
-    report.update(after=len(text), fits=len(text) <= limit)
+    now = size(text, unit)
+    report.update(after=now, fits=now <= limit)
     return text, report
 
 
@@ -105,6 +138,7 @@ def fit_to_limit(text: str, limit: int | None) -> tuple[str, dict]:
 # fit_injection 在四步之后继续按价值从低到高降级，并保证最终长度一定不超过上限：
 #   1. 已送达且未变的固定块换成一行标记（只换调用方确认送达过的块）；
 #   2. 任务状态里过长的字段缩短（全文仍在任务状态文件里）；
+#   2b. 说明书整段换成短版（给了 brief 时；短版点名全文用什么工具读）；
 #   3. 低置信候选的预览缩短到 LOW_CONF_PREVIEW 字符，重激活与完整提问的复述同样缩短；
 #   4. 候选偏好从相关度最低的一组起降为只列编号（融合心智模型 → 稳定协作骨架 → 候选偏好，组内从后往前）；
 #   5. 候选记忆条数从置信最低、排位最后的开始减；
@@ -123,11 +157,16 @@ ENV_UNKNOWN_LIMIT = 'EVOLVING_PROFILE_HOST_FIT_UNKNOWN_LIMIT'
 UNKNOWN_HOST_LIMIT = None
 LOW_CONF_PREVIEW = 120
 QUOTE_PREVIEW = 200
+MODEL_PREVIEW = 48
 TASK_STATE_VALUE = 160
 NOTE_TAG = 'ep_host_fit_note'
 NOTE_RESERVE = 160
+NOTE_RESERVE_BYTES = 420  # 同一行说明按 UTF-8 字节计
 LINE_BACKOFF_MAX = 240  # 兜底截断时为对齐行尾最多多丢的字符数
-PROTECTED = ('ep_prompt_binding', 'evolving_profile_memory_route', 'evolving_profile_handoff_card')
+STATUS_TAG = 'ep_recall_status'  # 召回超时/不可用的告知，丢了模型就会把"没查成"当成"没有记录"
+PROTECTED = ('ep_prompt_binding', 'evolving_profile_memory_route', 'evolving_profile_handoff_card', STATUS_TAG)
+# 硬约束每轮都必须到场：兜底截断偏好块时这几行整段留下
+_HARD_LINES = re.compile(r'(?m)^用户明确的硬约束[^\n]*\n(?:- 硬约束[^\n]*(?:\n|\Z))+')
 _CAPS_PATH = _Path(__file__).resolve().parents[2] / 'config' / 'host-capabilities.v1.json'
 
 _ITEM = re.compile(r'^- \[[^\n]*\n?(?:(?:  |\t)[^\n]*\n?)*', re.M)
@@ -159,6 +198,29 @@ def capability_limits(path=None) -> dict:
         if budget:
             out[str(host.get('id')).casefold()] = int(budget)
     return out
+
+
+def limit_host(host) -> str:
+    """限长用的宿主名。只有 Codex 不经桥接、不带标识直接跑钩子，没给会话路径的轮次（临时会话）就认不出来；
+    按不限长放行会被它截掉中段。用户给未知宿主设了上限时按用户的。"""
+    if str(host or "").startswith("unidentified:") and not os.environ.get(ENV_UNKNOWN_LIMIT):
+        return "codex"
+    return host
+
+
+def limit_unit(host: str, path=None) -> str:
+    """上限的计量单位：能力矩阵 > 内置表 > 字符。"""
+    key = str(host or '').casefold()
+    try:
+        data = json.loads(_Path(path or _CAPS_PATH).read_text(encoding='utf-8'))
+        for row in data.get('hosts') or []:
+            if str(row.get('id')).casefold() == key:
+                unit = ((row.get('limits') or {}).get('inline_context_chars') or {}).get('unit')
+                if unit in (CHARS, UTF8_BYTES):
+                    return unit
+    except (OSError, ValueError, AttributeError):
+        pass
+    return DEFAULT_HOST_UNITS.get(key, CHARS)
 
 
 def resolve_limit(host: str, overrides: dict | None = None, *, env=None, caps: dict | None = None) -> int | None:
@@ -312,13 +374,17 @@ def _due_short(block: str) -> str:
 
 
 class _Fitter:
-    def __init__(self, text: str, limit: int, delivered=(), markers=None):
-        self.text, self.limit = text, limit
+    def __init__(self, text: str, limit: int, delivered=(), markers=None, unit=CHARS):
+        self.text, self.limit, self.unit = text, limit, unit
+        self.note_reserve = NOTE_RESERVE_BYTES if unit == UTF8_BYTES else NOTE_RESERVE
         self.delivered, self.markers = set(delivered or ()), markers or {}
         self.collapsed, self.dropped, self.steps, self.markered = [], [], [], []
 
+    def size(self, text) -> int:
+        return size(text, self.unit)
+
     def over(self, reserve=0) -> bool:
-        return len(self.text) + reserve > self.limit
+        return self.size(self.text) + reserve > self.limit
 
     def apply(self, name, fn):
         shorter = fn(self.text)
@@ -345,7 +411,7 @@ class _Fitter:
 
     # 4：一次降一条，直到放得下
     def collapse_preferences(self):
-        while self.over(NOTE_RESERVE):
+        while self.over(self.note_reserve):
             spans = []
             for match in _block_spans(self.text, 'evolving_profile_guidance_entry'):
                 for item in _PREF_ITEM.finditer(match.group(0)):
@@ -357,6 +423,9 @@ class _Fitter:
             block = block_match.group(0)
             identity = item.group(2).strip()
             self.collapsed.append(identity)
+            if item.group(1) == '融合心智模型':
+                # 心智模型没有按编号读取的工具，只列编号等于给了读不到的线索：留一行摘要
+                identity += '（' + _cut(item.group(0).split('：', 1)[-1].split('\n', 1)[0], MODEL_PREVIEW) + '）'
             block = block[:item.start()] + block[item.end():]
             line = '因宿主上限只列编号（read_preference_unit 按编号读）：'
             if line in block:
@@ -370,7 +439,7 @@ class _Fitter:
 
     # 5：一次删一条
     def drop_candidates(self):
-        while self.over(NOTE_RESERVE):
+        while self.over(self.note_reserve):
             found = []
             for match in _block_spans(self.text, 'evolving_profile_memories'):
                 for item in _ITEM.finditer(match.group(0)):
@@ -388,18 +457,18 @@ class _Fitter:
 
     # 6：兜底，保证不超限
     def hard_cap(self):
-        if not self.over(NOTE_RESERVE if (self.collapsed or self.dropped) else 0):
+        if not self.over(self.note_reserve if (self.collapsed or self.dropped) else 0):
             return
         from lib.injection_layout import split_blocks
         blocks = split_blocks(self.text)
-        reserve = NOTE_RESERVE
-        protected = sum(len(body) + 1 for name, body in blocks if name.split(':')[0] in PROTECTED)
+        reserve = self.note_reserve
+        protected = sum(self.size(body) + 1 for name, body in blocks if name.split(':')[0] in PROTECTED)
         room = max(0, self.limit - reserve - protected)
         others = [(i, name, body) for i, (name, body) in enumerate(blocks) if name.split(':')[0] not in PROTECTED]
-        need = sum(len(body) + 1 for _, _, body in others) - room
+        need = sum(self.size(body) + 1 for _, _, body in others) - room
         new = {i: body for i, (_, body) in enumerate(blocks)}
         # 从最大的中段块开始截
-        for i, name, body in sorted(others, key=lambda row: -len(row[2])):
+        for i, name, body in sorted(others, key=lambda row: -self.size(row[2])):
             if need <= 0:
                 break
             open_match = re.match(r'<[^>]*>', body)
@@ -410,38 +479,49 @@ class _Fitter:
                 trimmed = _task_state_stub(body)
             elif open_match and body.endswith(close) and name != 'text':
                 inner = body[open_match.end():-len(close)]
-                keep = max(0, len(inner) - need - 2)
-                cut = inner[:keep]
-                if keep < len(inner) and '\n' in cut and len(cut) - cut.rindex('\n') <= LINE_BACKOFF_MAX:
+                hard = _HARD_LINES.search(inner)
+                kept = '\n' + hard.group(0).rstrip('\n') + '\n' if hard else ''
+                loose = inner[hard.end():] if hard else inner
+                room_left = self.size(inner) - need - self.size(kept) - self.size('…\n')
+                cut = clip(loose, room_left, self.unit)
+                if len(cut) < len(loose) and '\n' in cut and len(cut) - cut.rindex('\n') <= LINE_BACKOFF_MAX:
                     # 回退到最近的换行，不切在行中间；但最后一行很长时（整段报告、长原文常是单行）
                     # 回退会把整行丢掉、截掉的远多于需要的，这时就在行中间截
                     cut = cut[:cut.rindex('\n')]
-                elif keep < len(inner) and cut.rfind('<') > cut.rfind('>'):
+                elif len(cut) < len(loose) and cut.rfind('<') > cut.rfind('>'):
                     cut = cut[:cut.rindex('<')]  # 不留半个标签
-                trimmed = open_match.group(0) + cut + _close_open_tags(cut) + ('…\n' if keep < len(inner) else '') + close
-                if keep == 0:
+                trimmed = (open_match.group(0) + kept + cut + _close_open_tags(cut)
+                           + ('…\n' if len(cut) < len(loose) else '') + close)
+                if not cut and not kept:
                     trimmed = open_match.group(0) + '…' + close
             else:
-                trimmed = body[:max(0, len(body) - need - 1)]
-            need -= len(body) - len(trimmed)
+                trimmed = clip(body, self.size(body) - need - 1, self.unit)
+            need -= self.size(body) - self.size(trimmed)
             new[i] = trimmed
         self.text = '\n'.join(v for _, v in sorted(new.items()) if v)
         self.steps.append('hard_cap')
-        # 受保护块本身就超限（极端情况）：只缩路由护栏的说明文字，保留起止标签与第一行
+        # 受保护块本身就超限（极端情况）：先缩路由护栏的说明文字，再缩交接卡，都保留起止标签
         if self.over(reserve):
-            def shrink(route):
-                head, _, rest = route.partition('\n')
-                budget = max(0, self.limit - reserve - (len(self.text) - len(route)) - len(head) - 40)
-                closing = '</evolving_profile_memory_route>'
-                inner = rest[:-len(closing)] if rest.endswith(closing) else rest
-                return head + '\n' + inner[:budget] + '…\n' + closing
-            self.text = _sub_block(self.text, 'evolving_profile_memory_route', shrink)
+            self.shrink_protected('evolving_profile_memory_route', reserve)
             self.steps.append('route_prose_cut')
-        if len(self.text) + reserve > self.limit:
+        if self.over(reserve):
+            self.shrink_protected('evolving_profile_handoff_card', reserve)
+            self.steps.append('handoff_card_cut')
+        if self.over(reserve):
             # 最后防线：从中间截断，首尾各留一半
-            keep = max(0, self.limit - reserve - 3)
-            self.text = self.text[:keep // 2] + '\n…\n' + self.text[len(self.text) - (keep - keep // 2):]
+            keep = max(0, self.limit - reserve - self.size('\n…\n'))
+            self.text = clip(self.text, keep // 2, self.unit) + '\n…\n' + clip_tail(self.text, keep - keep // 2, self.unit)
             self.steps.append('middle_cut')
+
+    def shrink_protected(self, tag, reserve):
+        closing = '</' + tag + '>'
+
+        def shrink(block):
+            head, _, rest = block.partition('\n')
+            budget = self.limit - reserve - (self.size(self.text) - self.size(block)) - self.size(head + '\n…\n' + closing)
+            inner = rest[:-len(closing)] if rest.endswith(closing) else rest
+            return head + '\n' + clip(inner, budget, self.unit) + '…\n' + closing
+        self.text = _sub_block(self.text, tag, shrink)
 
     def note(self):
         n = len(self.collapsed) + len(self.dropped)
@@ -450,8 +530,7 @@ class _Fitter:
         detail = f'本轮有 {n} 条候选因宿主上限未展开' if n else '本轮部分候选正文因宿主上限被截短'
         line = (f'<{NOTE_TAG}>{detail}（偏好只列编号 {len(self.collapsed)} 条、记忆省略 {len(self.dropped)} 条），'
                 '可用工具读取：ep_find / user_recall 重新检索，read_preference_unit 按编号读偏好。</' + NOTE_TAG + '>')
-        line = line[:NOTE_RESERVE]
-        if not line.endswith('</' + NOTE_TAG + '>'):
+        if self.size(line) > self.note_reserve:
             line = f'<{NOTE_TAG}>本轮有 {n} 条候选因宿主上限未展开，可用工具读取。</{NOTE_TAG}>'
         spans = _block_spans(self.text, 'evolving_profile_memory_route')
         if spans:
@@ -459,24 +538,28 @@ class _Fitter:
             self.text = self.text[:at] + line + '\n' + self.text[at:]
         else:
             self.text = self.text.rstrip('\n') + '\n' + line
-        if len(self.text) > self.limit:  # 余量不够时宁可不加说明，也不超限
+        if self.over():  # 余量不够时宁可不加说明，也不超限
             self.text = self.text.replace(line + '\n', '', 1).replace('\n' + line, '', 1)
 
 
-def fit_injection(text: str, limit: int | None, *, delivered=(), markers: dict | None = None) -> tuple[str, dict]:
-    """有序降级后的 (文本, 报告)。保证 len(文本) <= limit（limit 为空时原样返回）。"""
-    if not limit or len(text) <= limit:
-        return fit_to_limit(text, limit)
-    text_in = text
-    fitter = _Fitter(text, int(limit), delivered, markers)
+def fit_injection(text: str, limit: int | None, *, delivered=(), markers: dict | None = None,
+                  unit: str = CHARS, brief=None) -> tuple[str, dict]:
+    """有序降级后的 (文本, 报告)。保证 size(文本, unit) <= limit（limit 为空时原样返回）。
+    brief：把整段使用说明换成短版的函数（块 -> 块），不给就不换。"""
+    if not limit or size(text, unit) <= limit:
+        return fit_to_limit(text, limit, unit)
+    before = size(text, unit)
+    fitter = _Fitter(text, int(limit), delivered, markers, unit)
     fitter.apply('stable_markers', fitter.stable_markers)
-    text, report = fit_to_limit(fitter.text, limit)
-    report['before'] = len(text_in)
+    text, report = fit_to_limit(fitter.text, limit, unit)
+    report['before'] = before
     fitter.text = text
     report['steps'] = fitter.steps + report['steps']
     fitter.steps = []
     if fitter.over():
         fitter.apply('task_state_values', lambda t: _sub_block(t, 'evolving_profile_task_state', _task_state_short))
+    if brief and fitter.over():
+        fitter.apply('instruction_brief', lambda t: _sub_block(t, 'evolving_profile_memory_use_instruction', brief))
     if fitter.over():
         fitter.apply('low_confidence_previews', lambda t: _sub_block(t, 'evolving_profile_memories', _shorten_low_conf))
     if fitter.over():  # 到期意图（优先级低于交接卡、高于低置信候选）：先缩成一条一行，最后才整块去掉
@@ -490,7 +573,8 @@ def fit_injection(text: str, limit: int | None, *, delivered=(), markers: dict |
     fitter.hard_cap()
     fitter.note()
     report['steps'] = report['steps'] + fitter.steps
-    report.update(after=len(fitter.text), fits=len(fitter.text) <= limit, degraded=True,
+    after = size(fitter.text, unit)
+    report.update(after=after, fits=after <= limit, degraded=True,
                   collapsed_preferences=len(fitter.collapsed), dropped_candidates=len(fitter.dropped),
                   markered=fitter.markered)
     return fitter.text, report

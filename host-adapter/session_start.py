@@ -9,7 +9,9 @@ ready by the first recall or retain hook.
 import json
 import os
 import sys
+import time
 from pathlib import Path
+_STARTED = time.monotonic()
 if __name__ == "__main__":  # EP 自有开关文件：宿主没设的开关从 <状态根>/config/switches.env 补上（lib/ep_switch_file.py）
     try:
         sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -39,6 +41,7 @@ from lib.client import HindsightClient
 from lib.config import debug_log, load_config
 from lib.daemon import get_api_url, prestart_daemon_background
 from profile_view import load_view, record_output
+from lib.hook_budget import HookBudget, budget_seconds
 from lib.midtask import (
     MAX_ADDITIONAL_CONTEXT_TOKENS,
     MAX_CHECKPOINT_CHARS,
@@ -73,6 +76,42 @@ def _record_instruction(hook_input,stage):
     try:record_instruction(_ep_state_root()/'guidance-v1/instruction-receipts',stage,host,
         {k:hook_input.get(k) for k in ('session_id','turn_id','source')})
     except Exception:pass
+
+
+def _fit_session(context, hook_input):
+    """SessionStart output is cut by the host exactly like any other Hook output."""
+    try:
+        from lib.host_fit import fit_injection, limit_host, limit_unit, resolve_limit
+        from lib.instruction_entry import brief_block
+        host = limit_host(resolve_host_id('session_start', hook_input))
+        return fit_injection(context, resolve_limit(host), unit=limit_unit(host), brief=brief_block)[0]
+    except Exception:
+        return context
+
+
+def _mark_instruction_delivered(context, hook_input):
+    """Only after stdout is written: later prompts then carry a one-line marker instead of the whole manual.
+
+    Claude keeps its own record in the bridge; PreCompact and the reset above clear this one."""
+    try:
+        from guidance_entry import task_state_root
+        from lib import injection_layout as layout
+        host = resolve_host_id('session_start', hook_input)
+        if str(host).startswith('claude') or not layout.instruction_dedupe_enabled(host):
+            return
+        for name, body in layout.split_blocks(context):
+            head = body.split('>', 1)[0]
+            if name == layout.INSTRUCTION and 'deduped=' not in head and body.endswith('</' + layout.INSTRUCTION + '>'):
+                ledger = layout.InjectionLedger(task_state_root(), str(hook_input.get('session_id') or ''))
+                ledger.mark(name, layout.block_digest(name, instruction_block('session')), variant='trimmed' if '+brief' in head else '')
+                ledger.save()
+                return
+    except Exception:
+        pass
+
+
+def _session_budget(hook_input):
+    return HookBudget(budget_seconds(resolve_host_id('session_start', hook_input), 'session'), started=_STARTED)
 
 
 def _memory_text(response):
@@ -122,6 +161,10 @@ def main():
         )
         if config.get("autoRecall", True) and not internal_checkpoint:
             try:
+                # The host kills the whole hook, checkpoint included, when this optional recall runs long.
+                recall_timeout = _session_budget(hook_input).cap(12)
+                if not recall_timeout:
+                    raise TimeoutError("session hook budget exhausted")
                 api_url = get_api_url(config, debug_fn=_dbg, allow_daemon_start=False)
                 client = HindsightClient(api_url, config.get("evolvingProfileApiToken"))
                 response = client.recall(
@@ -129,7 +172,7 @@ def main():
                     query=checkpoint[:2000],
                     max_tokens=512,
                     budget="low",
-                    timeout=12,
+                    timeout=recall_timeout,
                 )
                 memories = _memory_text(response)
             except Exception as error:
@@ -171,6 +214,14 @@ def main():
         else:
             instructions=instruction_block(resolve_host_id('session_start', hook_input)+'-'+('compact' if source=='compact' else 'resume'), hook_input=hook_input)
             context=f"{instructions}\n{context}"
+        if profile_included:
+            fitted = _fit_session(context, hook_input)
+            if fitted != context:
+                # The profile view is the most replaceable part; drop it whole before touching the checkpoint.
+                profile_included = False
+                instructions=instruction_block(resolve_host_id('session_start', hook_input)+'-'+('compact' if source=='compact' else 'resume'), hook_input=hook_input)
+                context=f"{instructions}\n{context[len(core)+1:]}"
+        context = _fit_session(context, hook_input)
         json.dump(
             {
                 "hookSpecificOutput": {
@@ -181,6 +232,7 @@ def main():
             sys.stdout,
         )
         sys.stdout.flush()
+        _mark_instruction_delivered(context, hook_input)
         _record_instruction(hook_input,'codex_session_start_stdout_written')
         if profile_included:
             record_output(CORE_REPORT, hook_input)
@@ -198,13 +250,14 @@ def main():
             prestart_daemon_background(config, debug_fn=_dbg)
         except Exception as error:
             debug_log(config, f"Pre-start unavailable: {type(error).__name__}")
-    core = _core_context(config, hook_input)
+    core = _fit_session(_core_context(config, hook_input), hook_input)
     if core:
         json.dump(
             {"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": core}},
             sys.stdout,
         )
         sys.stdout.flush()
+        _mark_instruction_delivered(core, hook_input)
         _record_instruction(hook_input,'codex_session_start_stdout_written')
         record_output(CORE_REPORT, hook_input)
 

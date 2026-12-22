@@ -818,6 +818,12 @@ def check_v6_jobs(path=None, now=None):
         elif partials >= JOB_PARTIALS:
             alerts.append(alert(f"v6_jobs:partial:{name}", "warn", f"background job {name} only partly succeeded {partials} times "
                                 f"in a row ({str(summary.get('errors') or summary.get('output') or '')[:120]})"))
+        if name == "injection-delivery":
+            states = (summary.get("output") or {}).get("states") or {}
+            lost = (states.get("被截") or 0) + (states.get("未到") or 0)
+            if lost:
+                alerts.append(alert("v6_jobs:injection_lost", "warn", f"{lost} of {(summary.get('output') or {}).get('expected')} "
+                                    "prompt injections in 24h were cut or never arrived in the conversation"))
         limit = max(JOB_OVERDUE_PERIODS * interval, JOB_OVERDUE_MIN_S)
         if row["last_run_at"] and now - row["last_run_at"] > limit:
             overdue.append((name, round((now - row["last_run_at"]) / 3600, 1)))

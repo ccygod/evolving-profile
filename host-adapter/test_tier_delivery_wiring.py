@@ -38,7 +38,7 @@ class TierWiringTests(unittest.TestCase):
             import recall
             out = recall.format_memory_route_context({'check_id': 'c' * 32, 'recommended_route': 'recall'})
             self.assertNotIn('必须', out)
-            self.assertIn('建议调用 user_recall', out)
+            self.assertIn('建议先调 user_recall', out)
             self.assertIn('"route_enforcement": "advisory"', out)
             self.assertEqual(turn_trace.delivery_tier_state(None)['delivery_tier'], 'strong')
 
@@ -55,7 +55,7 @@ class TierWiringTests(unittest.TestCase):
 
     def test_required_route_unchanged_when_off(self):
         import recall
-        with patch.dict(os.environ, OFF):
+        with patch.dict(os.environ, {**OFF, 'EVOLVING_PROFILE_INJECTION_SLIM': '0'}):
             out = recall.format_memory_route_context({'check_id': 'c' * 32, 'recommended_route': 'recall'})
         self.assertIn('单点历史问题必须实际调用 user_recall', out)
         self.assertNotIn('route_enforcement', out)

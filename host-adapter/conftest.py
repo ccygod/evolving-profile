@@ -33,6 +33,16 @@ def _private_source_cache(tmp_path_factory, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_leaked_synthetic_mark():
+    # Code under test marks its own process as synthetic, which switches capture off for every later test.
+    before = os.environ.pop('EP_SYNTHETIC_TYPE', None)
+    yield
+    os.environ.pop('EP_SYNTHETIC_TYPE', None)
+    if before is not None:
+        os.environ['EP_SYNTHETIC_TYPE'] = before
+
+
+@pytest.fixture(autouse=True)
 def _private_llm_guard_state(tmp_path_factory, monkeypatch):
     # Every model call goes through guidance/llm_budget_guard.py. Tests use fake openers, so keep the
     # usage log and the foreground-priority markers private, and never ask a live API for the budget.

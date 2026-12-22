@@ -60,11 +60,11 @@ def test_annotate_puts_stable_prefix_first_candidates_middle_guardrails_last():
     names = [n for n, _ in il.split_blocks(out)]
     assert names[:5] == ['ep_prompt_binding', 'evolving_profile_memory_use_instruction', 'evolving_profile_guidance_entry:navigation',
                          'evolving_profile_navigation_map', 'ep_knowledge_plane']
-    assert names[-1] == 'evolving_profile_memory_route'
+    assert names[-2:] == ['evolving_profile_memory_route', 'ep_end'] and out.endswith(f'<ep_end check_id="{A}"/>')
     assert A in out[:300]  # 绑定在开头，尾部截断不丢
     assert names.index('evolving_profile_memories') < names.index('evolving_profile_memory_route')
     assert '距核对' not in out and f'<ep_knowledge_plane check_id' not in out
-    assert out.count(A) == 2  # 路由块与绑定行各一次
+    assert out.count(A) == 3  # 绑定行、路由块、结束标记各一次
 
 
 def test_annotate_prefix_is_byte_stable_and_deduped_across_turns():
@@ -165,8 +165,11 @@ def test_changing_map_counts_leave_the_fixed_prefix():
         return ('<evolving_profile_navigation_map mode="local_index_before_agent_choice">\n轻量地图：导航线索。\n'
                 f'全库导航：{n}/{n + 5}条记录已归组，5条待整理。\nBank：{n} 个实体在轻量预览；3 个主题。已核对源版本。\n'
                 f'domain:abc123｜虚构主题：示例描述…；{n}条/2个L2\n</evolving_profile_navigation_map>')
-    h1, _, _ = il.arrange(mp(10))
-    h2, _, _ = il.arrange(mp(11))
+    slim, _, _ = il.arrange(mp(10))
+    assert "navigation_counts" not in slim and "domain:abc123｜虚构主题" in slim  # 默认精简：没有标题的计数不发
+    with patch.dict(os.environ, {il.ENV_SLIM: "0"}):
+        h1, _, _ = il.arrange(mp(10))
+        h2, _, _ = il.arrange(mp(11))
     p1 = [b for n, b in il.split_blocks(h1) if n == "evolving_profile_navigation_map"]
     p2 = [b for n, b in il.split_blocks(h2) if n == "evolving_profile_navigation_map"]
     assert p1 == p2 and "domain:abc123｜虚构主题：示例描述…" in p1[0]
@@ -217,10 +220,16 @@ def test_changed_instruction_is_redelivered():
             FULL_INSTRUCTION = old
 
 
-def test_instruction_dedupe_only_for_claude_hosts_and_switchable():
+def test_instruction_dedupe_covers_claude_and_codex_and_is_switchable():
+    with tempfile.TemporaryDirectory() as root:
+        emit_full_instruction(A, 's1', root, host='trae')
+        assert '虚构的使用说明正文' in emit_full_instruction(B, 's1', root, host='trae')  # 没有会话开头送达路径：每轮到场
     with tempfile.TemporaryDirectory() as root:
         emit_full_instruction(A, 's1', root, host='codex')
-        assert '虚构的使用说明正文' in emit_full_instruction(B, 's1', root, host='codex')  # 非 Claude 系：每轮到场（现状）
+        assert '虚构的使用说明正文' not in emit_full_instruction(B, 's1', root, host='codex')
+    with tempfile.TemporaryDirectory() as root, patch.dict(os.environ, {il.ENV_SLIM: '0'}):
+        emit_full_instruction(A, 's1', root, host='codex')
+        assert '虚构的使用说明正文' in emit_full_instruction(B, 's1', root, host='codex')  # 精简关：回到每轮到场
     with tempfile.TemporaryDirectory() as root, patch.dict(os.environ, {il.ENV_INSTRUCTION_DEDUPE: '0'}):
         emit_full_instruction(A, 's1', root)
         assert '虚构的使用说明正文' in emit_full_instruction(B, 's1', root)  # 开关关：回到每轮到场
@@ -243,6 +252,8 @@ def test_block_shortened_by_host_fit_is_not_recorded_as_delivered():
     with tempfile.TemporaryDirectory() as root:
         first = emit_limited(A, 's1', root, 4500)  # 地图被压缩
         assert '主题域说明' not in first or first.count('主题域说明') < 30
+        again = emit_limited(B, "s1", root, 2500)  # 还是放不下：只给"已送达精简版"的一行，不再整段发一遍又被裁
+        assert '<evolving_profile_navigation_map deduped="本会话此前已送达精简版' in again and 'catalog_list' in again
         second = emit_limited(B, 's1', root, 100000)  # 第二轮不限长：地图必须完整送出，不能是"已送达"标记
         assert second.count('主题域说明') == 30 and '<evolving_profile_navigation_map deduped=' not in second
         third = emit_limited(A, 's1', root, 100000)  # 完整送达后才进入标记

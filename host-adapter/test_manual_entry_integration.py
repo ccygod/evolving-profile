@@ -59,7 +59,7 @@ class ManualEntryIntegrationTest(unittest.TestCase):
         self.assertIn('"recommended_route": "research"',context)
         self.assertIn('pref-test',context)
         self.assertEqual(context.count('<evolving_profile_memory_use_instruction '),1)
-        self.assertEqual(context.count('<evolving_profile_memory_route>'),1)
+        self.assertEqual(context.count('<evolving_profile_memory_route check_id="'),1)
         self.assertEqual(len(self.calls),0)
         receipts=list((self.root/'audit/hook-output-receipts/production').glob('*.json'))
         self.assertEqual(len(receipts),1)

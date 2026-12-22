@@ -4341,6 +4341,94 @@
       },
       "class": "crutch",
       "class_basis": "default"
+    },
+    {
+      "id": "injection_slim",
+      "name": "注入精简（去掉没用的重复内容）",
+      "category": "注入路径",
+      "kind": "resource_limit",
+      "class": "crutch",
+      "class_basis": "rule:context_budget",
+      "judgement": "限制",
+      "compensates": "宿主单次注入上限有限，而每轮注入里有一批重复或看不懂的内容：没有标题的导航计数、任务状态里抄了几遍的原话、长路由说明，把记忆和硬约束挤到会被截断的位置",
+      "does": "不发没有标题的导航计数行；任务状态在新任务时不发、续问时每句原话只出现一次；路由块只留结论、主题定位和一句“建议”（盘点契约仍是要求）；Codex 的说明书每会话只发一次全文，压缩后重发；说明书放不下时换短版；被裁过的地图记为“已送达精简版”，不再每轮整段重发又被裁",
+      "locations": [
+        {
+          "file": "host-adapter/lib/injection_layout.py",
+          "symbol": "slim_enabled"
+        },
+        {
+          "file": "host-adapter/recall.py",
+          "symbol": "_slim_route"
+        },
+        {
+          "file": "host-adapter/guidance_entry.py",
+          "symbol": "_slim_task_state"
+        }
+      ],
+      "switch": {
+        "type": "env",
+        "key": "EVOLVING_PROFILE_INJECTION_SLIM",
+        "off": "设 0 回到精简前：计数行、完整任务状态、长路由说明都照发，Codex 每轮都带说明书全文"
+      },
+      "default_on_tiers": [
+        "strong",
+        "medium",
+        "weak"
+      ],
+      "tier_note": "上限按宿主不按档；明确盘点的契约、硬约束和交接卡不受影响",
+      "origin": "注入送达审计（2026-12-21）C4",
+      "last_verified": "2026-12-22",
+      "verified_basis": "单元测试；探针工作区里 Codex 与 Claude 各实跑一次，改前改后对比",
+      "wiring": {
+        "status": "wired",
+        "effect_of_flipping": "关掉后注入里重新出现 evolving_profile_navigation_counts 块和长路由说明",
+        "note": "三处共用 lib/injection_layout.slim_enabled 一个判断；只在注入编排为 annotate 时影响排布，路由与任务状态精简对所有编排生效"
+      }
+    },
+    {
+      "id": "hook_budget",
+      "name": "钩子总时限与超时告知",
+      "category": "注入路径",
+      "kind": "resource_limit",
+      "class": "fuse",
+      "class_basis": "rule:resource_limit+fuse_terms",
+      "judgement": "限制",
+      "compensates": "宿主到点直接杀掉钩子（Codex 30 秒、Claude 会话开始 8 秒等），已准备好的入口指引、硬约束和交接卡一起丢失，模型还会把“没查成”当成“没有记录”",
+      "does": "每个宿主一个留了余量的总时限，各步检索只能用剩余时间；没查成时照发入口指引、硬约束和交接卡，并告诉模型“不代表没有记录，需要时调 user_recall”；到点还没输出由看门狗代为输出后退出，记入 audit/hook-deadline.jsonl",
+      "locations": [
+        {
+          "file": "host-adapter/lib/hook_budget.py",
+          "symbol": "HookBudget"
+        },
+        {
+          "file": "host-adapter/recall.py",
+          "symbol": "emit_deadline_fallback"
+        },
+        {
+          "file": "host-adapter/session_start.py",
+          "symbol": "_session_budget"
+        }
+      ],
+      "switch": {
+        "type": "env",
+        "key": "EVOLVING_PROFILE_HOOK_BUDGET_SECONDS",
+        "off": "设 0 关闭总时限，只剩单次请求各自的超时；设正数则所有宿主改用这个秒数"
+      },
+      "default_on_tiers": [
+        "strong",
+        "medium",
+        "weak"
+      ],
+      "tier_note": "时限按宿主不按档",
+      "origin": "注入送达审计（2026-12-21）C3",
+      "last_verified": "2026-12-22",
+      "verified_basis": "单元测试（真起子进程验证看门狗代为输出且只输出一份）",
+      "wiring": {
+        "status": "wired",
+        "effect_of_flipping": "设成很小的正数时每轮注入都会带 ep_recall_status 超时告知",
+        "note": "看门狗只在作为钩子脚本运行时启动，测试和回放直接调用 main 时不启动"
+      }
     }
   ]
 }
