@@ -103,3 +103,25 @@ def test_claude_native_user_pasted_sample_survives_but_delivered_copy_is_strippe
     foreign = '<ep_prompt_binding check_id="ffffffffffffffffffffffffffffffff">别的会话</ep_prompt_binding>'
     events, _ = _claude_rows(tmp_path, [_u(bind + "\n第一轮"), _u("第二轮\n" + bind), _u("看这个样例：\n" + foreign)])
     assert [e["body"] for e in events] == ["第一轮", "第二轮", "看这个样例：\n" + foreign]
+
+
+def test_workbuddy_runner_turns_are_automated_until_a_person_writes(tmp_path):
+    p = tmp_path / "wb-runner.jsonl"
+    say = lambda i, role, text: {"type": "message", "id": i, "role": role, "sessionId": "s", "content": text}
+    rows = [say("1", "user", '请读取文件夹 "/x/各次结果/甲1" 里的"任务.txt"，严格按里面的要求在这个文件夹里做完。不要问我问题。'),
+            say("2", "assistant", "已完成"), say("3", "user", "这个结果为什么少一行"), say("4", "assistant", "因为有重复")]
+    p.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+    assert [e["is_automated"] for e in workbuddy.parse(str(p), stats={})] == [True, True, False, False]
+
+
+def test_ordinary_requests_about_folders_and_files_are_not_runner_prompts():
+    for text in ("读这个文件夹里的《意见_原文.txt》，整理一份要点表", "请读取文件夹 /x 里的合同，严格按里面的要求核对",
+                 "帮我看看 任务.txt 里写了什么", "请读取文件夹 /x 里的任务.txt，告诉我写得好不好"):
+        assert not workbuddy.is_runner_prompt(text)
+
+
+def test_flagged_prompt_makes_the_work_ledger_turn_automated():
+    import ledger
+    event = {"event_type": "user_message", "role": "user", "body": "请读取文件夹 /x 里的任务.txt，严格按里面的要求做"}
+    assert ledger.classify(event)[0] == "human"
+    assert ledger.classify({**event, "is_automated": True})[0] == "agent"

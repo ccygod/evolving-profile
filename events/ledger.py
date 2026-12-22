@@ -108,7 +108,8 @@ def classify(e, prefixes=None):
                 text = _unwrap(body, pre)
                 return ("wrapped", text) if text else ("tagged", None)
         if not body.startswith("<"):
-            return "human", raw
+            # An adapter that knows nobody typed this (a test runner's fixed prompt) has flagged the event.
+            return ("agent" if e.get("is_automated") is True else "human"), raw
     return "tagged", None
 
 
@@ -390,7 +391,7 @@ FIX_COLS = ["host", "session_id", "cmd_signature", "fail_turn_seq", "fail_action
             "fix_action_seq", "edited_paths", "error_class", "narrative_event_id"]
 SEL = ("select event_id, seq, source_kind, source_uri, turn_key, event_type, role, occurred_at, time_quality, project_path, "
        "project_key, case when event_type in ('user_message','assistant_message','assistant_final') "
-       "then body end as body, tool, is_sidechain from ep_events.events "
+       "then body end as body, tool, is_sidechain, is_automated from ep_events.events "
        "where host=%s and session_id=%s and source_kind=%s and ingested_at <= %s order by " + EVENT_ORDER_SQL)
 
 

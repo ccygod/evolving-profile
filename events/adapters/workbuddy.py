@@ -60,6 +60,17 @@ _HOST_INJECTED_RE = re.compile(r"^\s*<(cb_summary|conversation_history_summary|t
 _USER_QUERY_TAG_RE = re.compile(r"</?user_query>", re.I)
 
 
+# A test runner drives WorkBuddy with one fixed sentence per run: read the folder, do what its 任务.txt says.
+# Nobody typed it, and the answer is test output. Deliberately narrow: ordinary requests that name a folder
+# or a file must never match.
+_RUNNER_PROMPT_RE = re.compile(r"^请读取文件夹\s*[^\n]{1,400}里的\s*[\"“]?任务\.txt[\"”]?\s*[，,]\s*严格按里面的要求")
+
+
+def is_runner_prompt(text):
+    """True for the fixed instruction an automated test run sends; its whole turn is flagged ``is_automated``."""
+    return bool(_RUNNER_PROMPT_RE.match((text or "").strip()))
+
+
 def classify_user_text(text):
     """Return (kind, text): kind is "user" or the injected host kind to ignore."""
     m = _HOST_INJECTED_RE.match(text)
@@ -152,6 +163,7 @@ def parse(path, stats=None):
     # <session>/subagents/agent-*.jsonl: the "user" there is the parent agent, so the run is a sidechain
     sidechain = os.path.basename(os.path.dirname(path)) == "subagents"
     seq = 0
+    automated = False  # set by a runner prompt, cleared by the next message a person typed
     project_path = None
     with open(path, "rb") as fh:
         data = fh.read()
@@ -210,6 +222,7 @@ def parse(path, stats=None):
                 "body": body or None,
                 "tool": tool,
                 "is_sidechain": sidechain,
+                "is_automated": automated,
                 "source_uri": path,
                 "source_locator": str(lineno),
                 "native_key": "%s:%s%s" % (row_id, lineno, suffix),
@@ -224,6 +237,9 @@ def parse(path, stats=None):
             if kind != "user":
                 count(stats["ignored"], "workbuddy/host_injected/%s" % kind)
             elif text:
+                automated = is_runner_prompt(text)
+                if automated:
+                    count(stats["ignored"], "workbuddy/runner_prompt")
                 yield make("user_message", "user", text)
             else:
                 count(stats["ignored"], "workbuddy/empty_user_message")

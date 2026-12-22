@@ -92,6 +92,8 @@ def decide(host, source_kind, body, tool, stats):
         kind, _text = workbuddy.classify_user_text(str(body or ""))
         if kind != "user":
             return True, "workbuddy:" + kind
+        if workbuddy.is_runner_prompt(_text):
+            return True, "workbuddy:runner_prompt"
         _text, generic = clean_user_text(str(body or ""), "workbuddy", stats)
         return (True, generic) if generic else (False, None)
     return False, "undecided"
