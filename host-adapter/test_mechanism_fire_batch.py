@@ -17,6 +17,9 @@ def fire_dir(tmp_path, monkeypatch):
     monkeypatch.delenv("EP_SYNTHETIC_TYPE", raising=False)
     monkeypatch.setattr(F._STATE, "counts", {})
     monkeypatch.setattr(F._STATE, "context", {})
+    # fire() writes by itself 60 s after the last flush, which a long full run easily exceeds.
+    monkeypatch.setattr(F._STATE, "calls", 0)
+    monkeypatch.setattr(F._STATE, "last_flush", F.time.monotonic())
     yield tmp_path
 
 

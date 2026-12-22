@@ -3785,6 +3785,7 @@ def admission_decision(
         decision = "rejected_provenance_proposition_mismatch"
     return {
         "decision": decision,
+        "hard_block": hard_block,
         "reason": reason,
         "source_class": cls,
         "strong_hits": strong_hits,

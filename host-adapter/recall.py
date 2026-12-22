@@ -1012,6 +1012,7 @@ def annotate_hook_relevance(query: str, results: list, evidence_results: list) -
     try:
         from lib import recall_relevance as rr
         from lib import recall_delivery as rd
+        from lib.semantic_rescue import is_rescued
         mode = rr.hook_relevance_mode()
         summary["mode"] = mode
         if mode == "off" or not str(query or "").strip():
@@ -1032,7 +1033,7 @@ def annotate_hook_relevance(query: str, results: list, evidence_results: list) -
                           "lexical_overlap_terms": info["lexical_overlap_terms"], "zero_overlap": info["zero_overlap"]}
                 item = dict(item)
                 summary["candidates"] += 1
-                if mode in ("demote", "demote_all") and text and (info["zero_overlap"] if mode == "demote" else info["classifier_unrelated"]):
+                if mode in ("demote", "demote_all") and text and not is_rescued(item) and (info["zero_overlap"] if mode == "demote" else info["classifier_unrelated"]):
                     number += 1
                     demoted += 1
                     record.update(demoted=True, demoted_number=number, original_text_sha256=hashlib.sha256(text.encode("utf-8")).hexdigest(),

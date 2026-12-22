@@ -52,6 +52,7 @@ from llm_budget_guard import call_model, chat_completions_url  # noqa: E402
 from retrieval_quality import build_retrieval_contract, evaluate_evidence_quality, project_record_index  # noqa: E402
 from lib.relevance import (  # noqa: E402
     POLICY as RELEVANCE_POLICY,
+    admission_decision as relevance_admission_decision,
     admit_items as relevance_admit_items,
     cross_encoder_scores,
     source_class,
@@ -68,6 +69,7 @@ from lib.governance import (  # noqa: E402
     apply_recall_governance,
     requires_historical_bank_recall,
 )
+from lib import semantic_rescue  # noqa: E402
 from lib.admission_contract import CONTEXT_FIELDS, decision_key, make_decision  # noqa: E402
 from recall import filter_question_echo_evidence  # noqa: E402
 from fast_bank import FastMemoryBank  # noqa: E402
@@ -4178,6 +4180,8 @@ def normalize_admission_candidate(item: dict[str, Any]) -> dict[str, Any]:
     """
     row = dict(item or {})
     if row.get("id") or row.get("chunk_id"):
+        if not str(row.get("type") or "").strip():
+            row["type"] = str(row.get("fact_type") or "unknown")  # one untyped row must not fail the whole recall
         return row
     metadata = dict(row.get("metadata") or {})
     row["metadata"] = metadata
@@ -6089,6 +6093,8 @@ def merge_recall_responses(
     for source, response in responses:
         for rank, raw in enumerate(response.get("results") or [], 1):
             item = dict(raw)
+            if not item.get("type") and item.get("fact_type"):
+                item["type"] = item["fact_type"]  # exact-text lookups come from the listing endpoint
             key = result_key(item)
             scores = item.get("scores") or {}
             base = float(scores.get("final") or item.get("score") or 0.0)
@@ -6169,9 +6175,17 @@ def merge_recall_responses(
                     "sources": [source],
                 }
             else:
+                # Each facet reports its own similarity; keep the closest, whichever copy wins.
+                similarities = [
+                    value for value in (semantic_rescue.similarity(aggregate[key]["item"]), semantic_rescue.similarity(item))
+                    if value is not None
+                ]
                 if base_component > aggregate[key]["best_base"]:
                     aggregate[key]["best_base"] = base_component
                     aggregate[key]["item"] = item
+                if similarities:
+                    kept = aggregate[key]["item"]
+                    kept["scores"] = {**(kept.get("scores") or {}), "semantic": max(similarities)}
                 # A normal semantic facet can reach the same canonical memory
                 # before the official graph lane.  Keep the graph provenance
                 # on the merged record even when the semantic copy has a
@@ -6276,6 +6290,12 @@ def merge_recall_responses(
         semantic_admission_query, ranked, relevance_admitted, relevance_rejected,
         task_context=plan.get("contextual_intent"),
     )
+    if plan.get("_hook_request") and semantic_rescue.enabled():
+        rescued, relevance_rejected = semantic_rescue.rescue(
+            semantic_admission_query, relevance_admitted, relevance_rejected,
+            decide=relevance_admission_decision, policy=RELEVANCE_POLICY,
+        )
+        relevance_admitted = relevance_admitted + rescued
     # Apply the same current-state/supersession ledger for every controller
     # client (Codex, Hermes, Cloud Code, Feishu agents), not only in the outer
     # Codex Hook.  This prevents a semantically similar but retired route from
@@ -6358,7 +6378,11 @@ def merge_recall_responses(
         if str(item.get("type") or "") in {"mental_model", "direct_policy"}
         and str(((item.get("metadata") or {}).get("_ccy_admission") or {}).get("decision") or "") == "qualified"
     ]
-    governed_primary = [item for item in governed if item not in governed_sidecars]
+    # The recheck below asks for the same word anchor these rows were rescued from.
+    governed_rescued = [item for item in governed if semantic_rescue.is_rescued(item)]
+    governed_primary = [
+        item for item in governed if item not in governed_sidecars and not semantic_rescue.is_rescued(item)
+    ]
     relevance_admitted, governance_admission_rejected = relevance_admit_items(
         semantic_admission_query,
         governed_primary,
@@ -6393,6 +6417,9 @@ def merge_recall_responses(
         if result_key(item) not in known_after_governance:
             relevance_admitted.append(item)
             known_after_governance.add(result_key(item))
+    relevance_admitted.extend(
+        item for item in governed_rescued if result_key(item) not in known_after_governance
+    )
     relevance_rejected.extend(governance_admission_rejected)
     selected: list[dict[str, Any]] = []
     deferred_for_budget: list[dict[str, Any]] = []
@@ -8090,6 +8117,7 @@ class MemoryQueryController:
         # bounded request identity internally so merge_recall_responses can
         # bind admission decisions to this concrete Hook turn.
         plan["_runtime_context"] = runtime_context
+        plan["_hook_request"] = client == "codex-hook"
         # From this point on, every Hindsight-facing lane must use the same
         # resolved Full Prompt as the primary facets.  ``query`` is still the
         # adapter's raw/expanded request and remains useful for legacy audit

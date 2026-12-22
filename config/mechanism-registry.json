@@ -5066,6 +5066,41 @@
       }
     },
     {
+      "id": "hook_semantic_rescue",
+      "name": "语义相近的候选不因缺少共同字词被拦",
+      "category": "读路径",
+      "locations": [
+        {
+          "file": "host-adapter/lib/semantic_rescue.py",
+          "symbol": "rescue"
+        }
+      ],
+      "does": "钩子召回中，只因没有共同字词被拒、但语义相似度达到放行线的候选放回，最多 6 条",
+      "compensates": "字面闸门把换了说法的相关记忆拦掉，导致自动召回返回空",
+      "kind": "model_workaround",
+      "class": "crutch",
+      "class_basis": "rule:model_workaround",
+      "judgement": "限制",
+      "switch": {
+        "type": "env",
+        "key": "EP_HOOK_SEMANTIC_RESCUE",
+        "off": "0"
+      },
+      "default_on_tiers": [
+        "strong",
+        "medium",
+        "weak"
+      ],
+      "tier_note": "与模型无关；放行线属于当前向量模型，换模型要重新测",
+      "origin": "2026-12-22 自动召回返回空",
+      "last_verified": "2026-12-22",
+      "verified_basis": "143 条真实提问、1382 条被拒候选的标注",
+      "fire_point": {
+        "wired": false,
+        "why": "放行结果已逐条写进控制器审计"
+      }
+    },
+    {
       "id": "facet_no_rewrite",
       "name": "多分面不再逐个改写",
       "category": "读路径",
