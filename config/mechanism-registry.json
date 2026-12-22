@@ -1636,8 +1636,8 @@
       "default_on_tiers": [],
       "origin": "PRD 工作流 I（知识库治理）",
       "fire_point": {
-        "wired": false,
-        "why": "知识库文件归别的任务改，接线点见任务报告；知识库自带 audit 账本"
+        "wired": true,
+        "file": "host-adapter/lib/knowledge_plane.py"
       }
     },
     {
@@ -1668,8 +1668,8 @@
       "default_on_tiers": [],
       "origin": "PRD 工作流 I（知识库治理）",
       "fire_point": {
-        "wired": false,
-        "why": "知识库文件归别的任务改，接线点见任务报告；知识库自带 audit 账本"
+        "wired": true,
+        "file": "host-adapter/lib/knowledge_plane.py"
       }
     },
     {
@@ -1704,8 +1704,8 @@
       ],
       "origin": "PRD 工作流 I（知识库治理）",
       "fire_point": {
-        "wired": false,
-        "why": "知识库文件归别的任务改，接线点见任务报告；知识库自带 audit 账本"
+        "wired": true,
+        "file": "host-adapter/lib/knowledge_plane.py"
       }
     },
     {
@@ -1740,8 +1740,8 @@
       ],
       "origin": "PRD 工作流 I（知识库治理）",
       "fire_point": {
-        "wired": false,
-        "why": "知识库文件归别的任务改，接线点见任务报告；知识库自带 audit 账本"
+        "wired": true,
+        "file": "host-adapter/lib/knowledge_plane.py"
       }
     },
     {
@@ -1810,7 +1810,7 @@
       "origin": "PRD 工作流 I（知识库治理）",
       "fire_point": {
         "wired": false,
-        "why": "知识库文件归别的任务改，接线点见任务报告；知识库自带 audit 账本"
+        "why": "默认关或只在初始化时跑；知识库自带 audit 账本"
       }
     },
     {
@@ -1864,8 +1864,8 @@
         "note": "触发复用已有入口：inbox_autoapply 在 host=auto（检索前的新鲜度检查、控制台每分钟的角标轮询）与 host=schedule（主库每晚的刷新脚本）时调 kb_auto_reflect.maybe_trigger，到点起脱离父进程的 kb-auto-reflect.py run；没有新装定时任务。模型调用经 llm_entry.call_model（调用方 kb_auto_reflect.draft / kb_auto_reflect.review）。"
       },
       "fire_point": {
-        "wired": false,
-        "why": "知识库文件归别的任务改，接线点见任务报告；知识库自带 audit 账本"
+        "wired": true,
+        "file": "host-adapter/lib/knowledge_plane.py"
       }
     },
     {
@@ -3834,7 +3834,7 @@
       "verified_basis": "新增时登记；test_kb_fresh_install.py 从零走通",
       "fire_point": {
         "wired": false,
-        "why": "知识库文件归别的任务改，接线点见任务报告；知识库自带 audit 账本"
+        "why": "默认关或只在初始化时跑；知识库自带 audit 账本"
       }
     },
     {

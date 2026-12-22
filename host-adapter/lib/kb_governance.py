@@ -397,7 +397,7 @@ def fm_set(text: str, updates: dict) -> str:
 def _alias_add(kp, mount: str, path: str, alias: str, tag: str) -> bool:
     cfg = kp.load_config()
     alias = alias.strip()
-    if not alias:
+    if not alias or kp.is_change_note(alias):  # “改了什么”的提案标题不是叫法，不当别名
         return False
     rows = cfg.setdefault("aliases", [])
     row = next((r for r in rows if r.get("mount") == mount and r.get("path") == path), None)

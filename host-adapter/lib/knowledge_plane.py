@@ -82,6 +82,9 @@ DEFAULT_SECRET_PATTERNS = [
     r"-----BEGIN [A-Z ]*PRIVATE KEY-----",
 ]
 
+LOW_CONF_VECTOR = 0.38  # 前 5 条最高向量相似度低于此值记为低置信；见 search() 里的标定说明
+
+
 DEFAULT_CONFIG: dict[str, Any] = {
     "schema": SCHEMA,
     "enabled": True,
@@ -113,16 +116,26 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "backend": "ep",
         "lexical_enabled": True,
         "vector_enabled": True,
-        "lexical_weight": 0.55,
-        "vector_weight": 0.45,
+        "lexical_weight": 0.45,
+        "vector_weight": 0.55,
         "fusion": "zscore",  # zscore：文档级标准化加权（默认）；rrf：旧的按名次融合
         "vector_pool": 1500,
         "top_k": 8, "auto_refresh_seconds": 60,
         "chunks_per_doc": 1,
-        # 检索边界：草稿降权；原始材料（raw/）和已过期文档归档，默认降权或不出
-        "draft_weight": 0.85, "archive_weight": 0.5, "archive_globs": ["raw/**"],
-        "hide_statuses": ["stale", "superseded"],
+        # 只看“最好的一块”会让长文档占便宜（块多，总有一块碰巧像）。再加两路整篇级信号，都是 0 = 关：
+        # title_weight：问题里的词有多少（按稀有度加权，0–1）出现在标题和别名里；doc_vector_weight：问题与整篇平均向量的相似度（z 分数）
+        "title_weight": 1.0, "doc_vector_weight": 0.3,
+        # 检索边界：原始材料（raw/）归档降权，已过期文档默认不出。
+        # 草稿不降权：draft 在主库里的意思是“单一来源”，不是“没写完”；外部库不标状态、按 1.0 计，
+        # 只罚主库会让整理好的文章系统性排在外部库的原始报告后面。真正没入库的提案（inbox/）才降权，被拒绝的不出。
+        "draft_weight": 1.0, "inbox_weight": 0.85, "archive_weight": 0.5, "archive_globs": ["raw/**"],
+        "hide_statuses": ["stale", "superseded"], "hide_globs": ["inbox/rejected/**"],
+        # 原始材料和由它整理出的文章（sources 里写了它的路径）同时命中时，文章排前面；文章得分低于原文的这个比例就不动。0 = 关
+        "distilled_first": 0.6,
+        # 几篇命中的是几乎相同的段落（同一篇讲稿收进多个合集）时只让最前的一篇占名次，其余路径写进它的 also_in。0 = 关
+        "copy_overlap": 0.8,
         "min_score": 0.0,
+        "low_conf_vector": LOW_CONF_VECTOR,  # 前 5 条最高向量相似度低于它就标“低置信”，只提示不拦
         "token_budget": 4000,
         "chunk_chars": 900,
         "max_file_bytes": 2_000_000,
@@ -468,6 +481,26 @@ def _override_for(cfg: dict, mount_id: str, rel: str) -> dict:
     return exact or next((o for o in rows if any(ch in o["path"] for ch in "*?") and _match(rel, o["path"])), {})
 
 
+# 合并账本会把提案标题自动记成目标文档的别名。标题若是“这次改了什么”而不是“这篇讲什么”，
+# 记进去只会让一批文档共享同样的噪音词（如“补上报告原文”），互相抢名次，所以登记时就不收（kb_governance._alias_add）。
+CHANGE_NOTE_RE = re.compile(r"补上|补充|补一|注明|写明|更正|改成|改为|改写|挂入口|修订[:：]|归档在|按条修订")
+
+
+def _fire(mechanism_id: str) -> None:
+    """机制触发计数（lib/mechanism_fires）；是否改变结果由知识库自己的 audit 账本回答，这里只记触发。"""
+    if not mechanism_id:
+        return
+    try:
+        from lib.mechanism_fires import fire
+        fire(mechanism_id)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def is_change_note(title: str) -> bool:
+    return bool(CHANGE_NOTE_RE.search(str(title or "")))
+
+
 def _alias_map(cfg: dict) -> dict:
     """口语别名覆写表：{(mount, path): [别名…]}。存在 EP 配置里，不改原文件（外部库保持只读）。"""
     out: dict = {}
@@ -699,6 +732,16 @@ def _head_commit(mount_path: str, rel: str) -> str:
         return ""
 
 
+def _fill_commits(items: list[dict], roots: dict[str, str]) -> None:
+    """每条结果查一次最近提交，逐条起 git 进程是一次检索里最慢的一步；并行查，结果不变。"""
+    if not items:
+        return
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=min(4, len(items))) as pool:
+        for item, commit in zip(items, pool.map(lambda i: _head_commit(roots[i["mount"]], i["path"]), items)):
+            item["commit"] = commit
+
+
 def _mount_notes(cfg: dict, mount_ids: set) -> list[dict]:
     """命中库的归属：有自己规矩 / 配套 skill / 原生检索 / 写入流程的库，提醒 Agent 以它为准。"""
     out = []
@@ -748,12 +791,70 @@ def _tier(mount: dict, rel: str, status: str | None, rcfg: dict) -> str:
     st = (status or "").strip().lower()
     if st in [x.lower() for x in rcfg.get("hide_statuses") or []]:
         return "hidden"
+    if any(_match(rel, g) for g in rcfg.get("hide_globs") or []):
+        return "hidden"
     globs = mount.get("archive_globs") if mount.get("archive_globs") is not None else rcfg.get("archive_globs") or []
     if any(_match(rel, g) for g in globs):
         return "archive"
     if st == "draft":
         return "draft"
     return "active" if st else "unknown"
+
+
+def _title_coverage(conn, idf: dict[str, float], scope: list[str]) -> dict[int, float]:
+    """每篇标题 + 别名覆盖了查询词的多少（按稀有度加权，0–1）。没有覆盖的不返回。"""
+    total = sum(idf.values())
+    if not total:
+        return {}
+    out: dict[int, float] = {}
+    for did, title, aliases in conn.execute(
+            f"SELECT id, title, aliases FROM docs WHERE mount IN ({','.join('?' * len(scope))})", scope):
+        have = set(terms(f"{title} {aliases or ''}"))
+        got = sum(w for t, w in idf.items() if t in have)
+        if got:
+            out[did] = got / total
+    return out
+
+
+def _doc_vector_sims(np, mat, doc_ids: list[int], qv) -> dict[int, float]:
+    """问题与“整篇平均向量”的相似度：分得清“整篇讲这个”和“长文里顺带提了一段”。"""
+    ids = np.asarray(doc_ids)
+    order = np.argsort(ids, kind="stable")
+    uniq, start = np.unique(ids[order], return_index=True)
+    cen = np.add.reduceat(mat[order], start, axis=0)
+    sims = (cen @ qv) / np.maximum(np.linalg.norm(cen, axis=1), 1e-9)
+    return {int(d): float(s) for d, s in zip(uniq, sims)}
+
+
+def _put_distilled_first(conn, fused: dict[int, float], meta: dict[int, tuple], ratio: float) -> None:
+    """原始材料排在由它整理出的文章前面时，把文章提到它的位置、它紧随其后（就地改 fused）。
+    只看最靠前的几份原始材料：再往后的换不换都不影响用户看到的结果。"""
+    doc_score: dict[int, float] = {}
+    for cid, s in fused.items():
+        doc_score[meta[cid][0]] = s
+    raws = sorted((d for d in {m[0] for m in meta.values() if m[1] == "archive"} if d in doc_score), key=lambda d: -doc_score[d])[:5]
+    moved: dict[int, float] = {}
+    for rid in raws:
+        mount, rel = conn.execute("SELECT mount, rel FROM docs WHERE id=?", (rid,)).fetchone()
+        cand = [d for d, in conn.execute("SELECT id FROM docs WHERE mount=? AND id<>? AND instr(COALESCE(sources,''), ?)>0", (mount, rid, rel))
+                if d in doc_score and d not in raws]
+        best = max(cand, key=lambda d: doc_score[d], default=None)
+        if best is not None and ratio * doc_score[rid] <= doc_score[best] < doc_score[rid]:
+            moved[best] = max(moved.get(best, 0.0), doc_score[rid])
+            moved[rid] = doc_score[rid] - 1e-6
+    if moved:
+        for cid in fused:
+            fused[cid] = moved.get(meta[cid][0], fused[cid])
+
+
+def _grams(text: str, n: int = 8) -> set[str]:
+    flat = re.sub(r"[\W_]+", "", text or "")
+    return {flat[i:i + n] for i in range(len(flat) - n + 1)}
+
+
+def _same_passage(a: set[str], b: set[str], overlap: float) -> bool:
+    small = min(len(a), len(b))
+    return small >= 60 and len(a & b) >= overlap * small  # 太短的段落碰巧相同的多，不判
 
 
 def search(query: str, mounts: list[str] | None = None, type: str | None = None, mode: str = "hybrid",
@@ -776,6 +877,7 @@ def search(query: str, mounts: list[str] | None = None, type: str | None = None,
     params_base: list[Any] = list(scope) + ([type] if type else [])
     lexical: dict[int, float] = {}
     matched: dict[int, set] = {}
+    q_idf: dict[str, float] = {}
     use_lex = mode in ("hybrid", "lexical") and rcfg.get("lexical_enabled", True)
     use_vec = mode in ("hybrid", "vector") and rcfg.get("vector_enabled", True)
     if use_lex and q_terms:
@@ -788,22 +890,27 @@ def search(query: str, mounts: list[str] | None = None, type: str | None = None,
             if not rows:
                 continue
             idf = math.log(1 + (n_chunks - len(rows) + 0.5) / (len(rows) + 0.5))
+            q_idf[term] = idf
             for cid, tf, nt in rows:
                 score = idf * tf * 2.2 / (tf + 1.2 * (0.25 + 0.75 * (nt or 1) / avg))
                 lexical[cid] = lexical.get(cid, 0.0) + score
                 matched.setdefault(cid, set()).add(term)
     vector: dict[int, float] = {}
+    doc_vec: dict[int, float] = {}
+    title_w, doc_vec_w = float(rcfg.get("title_weight") or 0), float(rcfg.get("doc_vector_weight") or 0)
     vector_status = "disabled"
     if use_vec:
         try:
             import numpy as np  # type: ignore
-            rows = conn.execute(f"SELECT c.id, c.vec FROM chunks c JOIN docs d ON d.id=c.doc_id WHERE c.vec IS NOT NULL AND d.mount IN ({marks}){type_sql}", params_base).fetchall()
+            rows = conn.execute(f"SELECT c.id, c.vec, c.doc_id FROM chunks c JOIN docs d ON d.id=c.doc_id WHERE c.vec IS NOT NULL AND d.mount IN ({marks}){type_sql}", params_base).fetchall()
             if rows:
                 qv = np.asarray(_encode([query], cfg, "query")[0], dtype="float32")
                 mat = np.frombuffer(b"".join(r[1] for r in rows), dtype="float32").reshape(len(rows), -1)
                 sims = mat @ qv
                 top = np.argsort(-sims)[: max(int(rcfg.get("vector_pool") or 1500), limit * 5)]
                 vector = {rows[i][0]: float(sims[i]) for i in top}
+                if doc_vec_w:
+                    doc_vec = _doc_vector_sims(np, mat, [r[2] for r in rows], qv)
                 vector_status = "ok"
             else:
                 vector_status = "no_vectors_indexed"
@@ -818,6 +925,8 @@ def search(query: str, mounts: list[str] | None = None, type: str | None = None,
     _rv = _rev()
     lineage_adj = _rv.search_adjust(sys.modules[__name__], cfg) if _rv else {}  # 开关关时为空：检索逐字不变
     lineage_w: dict[int, float] = {}
+    inbox_dir = str((cfg.get("write") or {}).get("inbox_dir") or "inbox/")
+    pending: set[int] = set()  # 还没入库的提案
     eff: dict[int, tuple] = {}  # 生效的状态 / 易变性：人工覆写 > 文档自己写的 > 按挂载点 fm_map 派生
     cand = list(set(lexical) | set(vector))
     for i in range(0, len(cand), 500):
@@ -833,10 +942,14 @@ def search(query: str, mounts: list[str] | None = None, type: str | None = None,
                 continue
             meta[cid] = (did, tier)
             tiers[cid] = tier
+            if tier == "draft" and drel.startswith(inbox_dir):
+                pending.add(cid)
             if lineage_adj and f"{dmount}:{drel}" in lineage_adj:
                 lineage_w[cid] = lineage_adj[f"{dmount}:{drel}"][0]
     tier_w = {"archive": 1.0 if include_archived else float(rcfg.get("archive_weight", 0.5)),
-              "draft": float(rcfg.get("draft_weight", 0.85))}
+              "draft": float(rcfg.get("draft_weight", 1.0))}
+    inbox_w = float(rcfg.get("inbox_weight", 0.85))
+    weight_of = lambda cid: (inbox_w if cid in pending else tier_w.get(tiers.get(cid, ""), 1.0)) * lineage_w.get(cid, 1.0)  # noqa: E731
     fused: dict[int, float] = {}
     chunk_score: dict[int, float] = {}
     if fusion == "rrf":
@@ -844,7 +957,7 @@ def search(query: str, mounts: list[str] | None = None, type: str | None = None,
             for rank, cid in enumerate(sorted(scores, key=lambda c: -scores[c])):
                 fused[cid] = fused.get(cid, 0.0) + weight / (60 + rank + 1)
         for cid in fused:
-            fused[cid] *= tier_w.get(tiers.get(cid, ""), 1.0) * lineage_w.get(cid, 1.0)
+            fused[cid] *= weight_of(cid)
             chunk_score[cid] = fused[cid]
     else:
         # 文档级 z 分数加权融合：每路取文档最好的一块，再按该路分数分布标准化后加权。
@@ -869,15 +982,33 @@ def search(query: str, mounts: list[str] | None = None, type: str | None = None,
         zl = lambda v: (v - ml) / sl if v is not None else fl
         zv = lambda v: (v - mv) / sv if v is not None else fv
         doc_raw = {d: lw * zl(bl.get(d)) + vw * zv(bv.get(d)) for d in set(bl) | set(bv)}
+        if title_w and q_idf:
+            for d, cov in _title_coverage(conn, q_idf, scope).items():
+                if d in doc_raw:
+                    doc_raw[d] += title_w * cov
+        if doc_vec:
+            mc, sc, fc = _stats(doc_vec)
+            for d in doc_raw:
+                doc_raw[d] += doc_vec_w * ((doc_vec[d] - mc) / sc if d in doc_vec else fc)
         floor = min(doc_raw.values(), default=0.0)
-        for cid, (d, tier) in meta.items():
-            fused[cid] = (doc_raw[d] - floor + 0.01) * tier_w.get(tier, 1.0) * lineage_w.get(cid, 1.0)
+        for cid, (d, _tier_name) in meta.items():
+            fused[cid] = (doc_raw[d] - floor + 0.01) * weight_of(cid)
             chunk_score[cid] = lw * zl(lexical.get(cid)) + vw * zv(vector.get(cid))
+        distilled = float(rcfg.get("distilled_first") or 0)
+        if distilled and not include_archived:  # 明确要看原始材料时不调换
+            _put_distilled_first(conn, fused, meta, distilled)
     per_doc = max(1, int(rcfg.get("chunks_per_doc") or 1))
     ordered = sorted(fused, key=lambda c: (-fused[c], -chunk_score.get(c, 0.0)))
     min_score = float(rcfg.get("min_score") or 0)
     items, budget, used, seen_docs = [], int(rcfg.get("token_budget") or 4000), 0, {}
+    copy_overlap = float(rcfg.get("copy_overlap") or 0)
+    shown: list[tuple[int, set, dict]] = []  # 已占位段落：文档 id、指纹、结果条目
     for cid in ordered:
+        if len(items) >= limit:
+            break
+        did = meta[cid][0]
+        if seen_docs.get(did, 0) >= per_doc:
+            continue
         row = conn.execute(
             "SELECT d.mount, d.rel, d.kb_id, d.title, d.type, d.status, c.heading, c.text, c.ntok, c.ord FROM chunks c JOIN docs d ON d.id=c.doc_id WHERE c.id=?",
             (cid,)).fetchone()
@@ -885,17 +1016,21 @@ def search(query: str, mounts: list[str] | None = None, type: str | None = None,
             continue
         mount, rel, kb_id, title, dtype, status, heading, text, ntok, order = row
         status, volatility, status_src, ov_note = eff.get(cid) or (status, "", "", "")
-        if seen_docs.get(rel, 0) >= per_doc:
-            continue
         if used + ntok > budget and items:
             break
-        seen_docs[rel] = seen_docs.get(rel, 0) + 1
+        grams = _grams(text) if copy_overlap else set()
+        twin = next((it for d, g, it in shown if d != did and _same_passage(grams, g, copy_overlap)), None) if grams else None
+        if twin is not None:  # 副本不占名次，但路径如实列出，不让它凭空消失
+            twin.setdefault("also_in", []).append(f"{mount}:{rel}")
+            seen_docs[did] = per_doc
+            continue
+        seen_docs[did] = seen_docs.get(did, 0) + 1
         used += ntok
         mpath = enabled[mount]["path"]
         items.append({
             "plane": PLANE, "kb_id": kb_id or None, "mount": mount, "path": rel, "abs_path": str(Path(mpath) / rel),
             "title": title, "type": dtype or None, "status": status or None, "tier": tiers.get(cid, "active"), "heading": heading, "chunk_index": order,
-            "text": text, "tokens": ntok, "commit": _head_commit(mpath, rel),
+            "text": text, "tokens": ntok, "commit": "",
             "scores": {"fused": round(fused[cid], 5), "lexical": round(lexical.get(cid, 0.0), 4), "vector": round(vector.get(cid, 0.0), 4)},
             "matched_terms": sorted(matched.get(cid, set())),
             **({"volatility": volatility} if volatility else {}),
@@ -903,11 +1038,13 @@ def search(query: str, mounts: list[str] | None = None, type: str | None = None,
             **({"override_note": ov_note or "状态由 EP 侧人工覆写，原文件未标"} if status_src == "override" else {}),
             **({"lineage_note": lineage_adj[f"{mount}:{rel}"][1]} if lineage_adj and f"{mount}:{rel}" in lineage_adj else {}),
         })
-        if len(items) >= limit:
-            break
+        if grams:
+            shown.append((did, grams, items[-1]))
+    _fill_commits(items, {m: enabled[m]["path"] for m in scope})
     elapsed = int((time.time() - started) * 1000)
     # 低置信（软零结果）：向量路总能凑出结果，所以“零结果”几乎不会出现；改看前 5 条里最高的向量相似度。
-    # 阈值 0.35 由 2026-12-16 的一次标定得出（37 道库内黄金题最低 0.36，14 条库外问题里 10 条低于 0.35），
+    # 阈值 0.38 由 2026-12-21 的一次标定得出：230 道库内题最低 0.426，29 道库外题里 28 道不超过 0.33（剩一道 0.404），取两者之间；
+    # 整篇级信号上线后库内最低值从 0.397 升到 0.426，旧阈值 0.35 离库外题太近。
     # 只对当前向量模型成立，换模型要重新标定；只作诊断信号，不拦结果。
     vec_top = max((i["scores"]["vector"] for i in items[:5]), default=0.0)
     low_thr = float(rcfg.get("low_conf_vector", LOW_CONF_VECTOR))
@@ -1575,7 +1712,6 @@ def _golden() -> list[dict]:
     return []
 
 
-LOW_CONF_VECTOR = 0.35  # 前 5 条最高向量相似度低于此值记为低置信；见 search() 里的标定说明
 REPAIR_WINDOW_S = 300    # 换说法重查：同一宿主 5 分钟内、查询词重合过半、中间没有读文档（小样本检索评测的隐式信号）
 REPAIR_JACCARD = 0.4
 GOLDEN_SPLITS = ("dev", "holdout")
@@ -3375,6 +3511,8 @@ def _propose(title: str, body: str, host: str = "console", target_kb_id: str | N
     if gov and config_changes is None and not ops:
         _self = sys.modules[__name__]
         g = gov.gcfg(_self, cfg)
+        _fire("kb_dedupe" if g["dedupe_enabled"] else "")
+        _fire("kb_route" if g["route_enabled"] else "")
         if g["dedupe_enabled"]:  # I1：能从现有文件直接查到的纯重复，自动驳回并写明重复于哪篇
             verdict = gov.dedupe_check(_self, title, body, target_kb_id, cfg)
             if verdict:
@@ -4368,6 +4506,7 @@ def _gov_signals(days: int) -> dict | None:
     gov = _gov()
     try:
         if gov and gov.gcfg(sys.modules[__name__])["signals_enabled"]:
+            _fire("kb_signals")
             sig = gov.doc_signals(sys.modules[__name__], days=max(int(days), 30))
             return {"totals": sig["totals"], "items": sig["items"][:20], "window_days": sig["window_days"]}
     except Exception as error:
@@ -5013,7 +5152,9 @@ def _auto_reflect_tick(trigger: str) -> dict | None:
     if not ar:
         return None
     try:
-        return ar.maybe_trigger(sys.modules[__name__], trigger=trigger)
+        result = ar.maybe_trigger(sys.modules[__name__], trigger=trigger)
+        _fire("kb_auto_reflect")
+        return result
     except Exception as error:  # noqa: BLE001  检查失败不能挡住检索或自动生效
         audit("write", "auto_reflect_check_error", host=trigger, error=f"{type(error).__name__}:{str(error)[:200]}")
         return None
@@ -5084,6 +5225,7 @@ def _gov_zero_triage(days: int) -> dict | None:
     gov = _gov()
     try:
         if gov and gov.gcfg(sys.modules[__name__])["reports_enabled"]:
+            _fire("kb_reports")
             z = gov.zero_triage(sys.modules[__name__], days=int(days))
             return {"counts": z["counts"], **{k: z[k][:10] for k in ("missing_alias", "missing_content", "soft_zero")}}
     except Exception as error:

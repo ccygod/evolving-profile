@@ -364,7 +364,8 @@ def normalize(tool: str, value: dict, *, preview_chars: int = DEFAULT_PREVIEW_CH
             out.append(_item("kb", tool, rid, preview_chars=pc, text=r.get("snippet") or r.get("text"), title=r.get("title"),
                              confidence="low" if low else None, type_=r.get("type"), source_tier=r.get("status"),
                              time=r.get("updated") or r.get("mtime"), lifecycle=_lifecycle_of(r),
-                             extra={"mount": r.get("mount"), "path": r.get("path"), "commit": r.get("commit")}))
+                             extra={"mount": r.get("mount"), "path": r.get("path"), "commit": r.get("commit"),
+                                    "also_in": r.get("also_in")}))
         return out
     if tool in ("catalog_search", "catalog_list"):
         return [_item("catalog", tool, "topic:" + str(r.get("topic_id") or r.get("id") or r.get("scenario_id") or r.get("context_id")),
