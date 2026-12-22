@@ -28,7 +28,7 @@ FILES=(
 TREES={'context/coverage':{'.json','.sqlite','.sqlite3'},
        'claude-code/rollouts':{'.jsonl'},'claude-code/transcripts':{'.jsonl'},
        'claude-code/rollouts-pending':{'.jsonl'},
-       'knowledge-plane/bundles':{'.bundle'}}
+       'knowledge-plane/bundles':{'.bundle','.gz'}}
 EXCLUDED={
  'audit/':'prior build/release copies and operational audits; original evidence retained via data stores and referenced sources',
  'runtime/,bin/,releases/,profiles/':'programs, installations, environments and credentials',
@@ -289,7 +289,7 @@ def permitted_archive_path(name):
    return not any(part.startswith('.') or any(marker in part for marker in ('.pre-','.bak','.tmp')) for part in Path(relative).parts)
  if relative.startswith('context/coverage/') and Path(relative).suffix in {'.json','.sqlite','.sqlite3'}:
   return not any(part.startswith('.') or any(marker in part for marker in ('.pre-','.bak','.tmp')) for part in Path(relative).parts)
- if re.fullmatch(r'knowledge-plane/bundles/[A-Za-z0-9._-]+[.]bundle',relative) and not relative.rsplit('/',1)[1].startswith('.'):return True
+ if re.fullmatch(r'knowledge-plane/bundles/[A-Za-z0-9._-]+[.](?:bundle|uncommitted[.]tar[.]gz)',relative) and not relative.rsplit('/',1)[1].startswith('.'):return True
  match=re.fullmatch(r'memory-os/capture/tool-response-archive/objects/([a-f0-9]{2})/([a-f0-9]{64})[.]bin',relative)
  return bool(match and match[2].startswith(match[1]))
 

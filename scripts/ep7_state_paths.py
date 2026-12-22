@@ -39,6 +39,8 @@ BACKUP_FILES = (
     "process-memory/records.distill-gate.jsonl",    # 提炼门槛裁决留痕
     "process-memory/records.staging.jsonl",         # 暂存写入日志（可选路径，没开时不存在）
     # 前瞻意图（默认的文件存储）
+    "process-memory/error-fixes.jsonl",             # 报错与修法的配对账本（只在这里，不进过程记忆）
+    "host-integrations/personal-records.json",      # 个人记录（唯一一份）
     "intents/forward-intents.jsonl",
     # 偏好冲突落地的回执（回退要用）
     "guidance-v1/preference-conflicts/decisions.jsonl",
@@ -60,6 +62,8 @@ BACKED_UP_ELSEWHERE = (
 
 # ---------------------------------------------------------------- 备份：目录树（目录 -> 允许的后缀）
 BACKUP_TREES = {
+    "summaries": {".md"},                                      # 会话、日、周、项目纪要正文（库里只有路径和哈希）
+    "eval/utility/nightly": {".json", ".jsonl"},               # 夜间对照的运行记录与状态
     "eval/memory-golden/results": {".json", ".jsonl"},        # 评测结果，保留全部
     "eval/utility/replay": {".json", ".jsonl"},                # 配对重放结果
     "audit/turn-traces": {".jsonl", ".gz"},                    # 只追加的轮次轨迹（含压缩归档）
@@ -104,6 +108,9 @@ PROTECTED = (
     "eval/memory-golden/process-memory-candidates.jsonl",
     "eval/outcome-signals/signals.sqlite",
     "eval/utility",
+    "summaries",
+    "host-integrations/personal-records.json",
+    "process-memory/error-fixes.jsonl",
     "audit/turn-traces",
     "audit/mechanism-fires",
     "eval/judge-checkup",
@@ -157,7 +164,7 @@ NOT_BACKED_UP = {
 SCAN_ROOTS = ("eval/memory-golden", "eval/outcome-signals", "eval/utility", "audit/turn-traces", "audit/mechanism-fires",
               "eval/judge-checkup", "model-tiers",
               "mechanisms", "guidance-v1/preference-backfill", "retain-failed", "eval/spot-check",
-              "process-memory", "intents", "guidance-v1/preference-conflicts", "proactive")
+              "process-memory", "summaries", "intents", "guidance-v1/preference-conflicts", "proactive")
 SCAN_SKIP_MARKERS = (".pre-", ".bak", ".tmp", ".lock", "-wal", "-shm", ".DS_Store")
 
 

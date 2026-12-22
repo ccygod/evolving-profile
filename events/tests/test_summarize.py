@@ -167,12 +167,11 @@ def test_rejected_row_different_hash_still_skipped(tmp_path):
     assert r["action"] == "skipped" and calls == []
 
 
-def test_ok_row_same_hash_still_skipped_unchanged(tmp_path):
+def test_ok_row_whose_file_is_gone_is_written_again(tmp_path):
     sm.git_init(str(tmp_path))
     store = FakeStore({"status": "ok", "input_hash": sm.input_hash(items3()), "version": 1})
-    calls = []
-    r = gen(tmp_path, lambda s, u: calls.append(1) or good_out(), store=store)
-    assert r["action"] == "skipped" and calls == []
+    r = gen(tmp_path, lambda s, u: good_out(), store=store)
+    assert r["action"] == "written"
 
 
 def test_no_row_generates_normally(tmp_path):

@@ -395,7 +395,9 @@ def generate(level, key, items, *, llm, store, root, rel_path, prompt, prompt_ve
     user_lines = user_edited_lines(root, rel_path)
     hash_items = work_items + [("U:%d" % n, l) for n, l in enumerate(user_lines)]
     h = input_hash(hash_items)
-    if row and (row.get("status") == "rejected" or (row.get("status") in ("ok", "rebuilt") and row.get("input_hash") == h)):
+    # The database keeps only path and hash: a page whose file is gone (restore, cleanup) must be written again.
+    unchanged = row and row.get("status") in ("ok", "rebuilt") and row.get("input_hash") == h and os.path.exists(full)
+    if unchanged or (row and row.get("status") == "rejected"):
         return {"action": "skipped", "calls": 0}  # rejected rows are never retried (user decision, WP-212B)
     stats = {"calls": 0, "layers": 1}
     out = _reduce(work_items, llm, prompt, user_lines, group_key, stats)
