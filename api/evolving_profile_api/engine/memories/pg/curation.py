@@ -249,6 +249,8 @@ async def list_memory_units(
         if is_archived
         else "NULL::text AS invalidation_reason, NULL::timestamptz AS invalidated_at"
     )
+    # The page is chosen on the sort keys alone, then read in full. Sorting whole rows (text, metadata)
+    # spilled about 48 MB to disk per page, and a walk over the bank asks for some ninety pages.
     units = await conn.fetch(
         f"""
         SELECT id, text, event_date, context, fact_type, document_id,
@@ -256,13 +258,18 @@ async def list_memory_units(
                tags, metadata, consolidated_at, consolidation_failed_at, edited_at,
                updated_at, source_memory_ids, superseded_by_id, supersession_scope, {curation_cols}
         FROM {source_table}
-        {where_clause}
-        -- ``id`` makes the order total. Facts retained together share the same
-        -- timestamps (up to a few hundred per tie), and without a tie-breaker
-        -- Postgres may order ties differently on every query, so LIMIT/OFFSET
-        -- pages repeat some rows and skip others.
+        WHERE id = ANY(ARRAY(
+            SELECT id
+            FROM {source_table}
+            {where_clause}
+            -- ``id`` makes the order total. Facts retained together share the same
+            -- timestamps (up to a few hundred per tie), and without a tie-breaker
+            -- Postgres may order ties differently on every query, so LIMIT/OFFSET
+            -- pages repeat some rows and skip others.
+            ORDER BY mentioned_at DESC NULLS LAST, created_at DESC, id
+            LIMIT {limit_param} OFFSET {offset_param}
+        ))
         ORDER BY mentioned_at DESC NULLS LAST, created_at DESC, id
-        LIMIT {limit_param} OFFSET {offset_param}
     """,
         *query_params,
     )

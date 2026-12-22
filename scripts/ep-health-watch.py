@@ -7,6 +7,7 @@ Checks (each yields ok/warn/critical plus details):
   mental_models    models set to refresh (after consolidation / cron) but not refreshed for 7+ days
   async_ops        failed async_operations in 24 h; pending ops whose next_retry_at is 7+ days out
   stale_adapters   running evolving_profile_controller_mcp.py older than the newest adapter/guidance .py
+  api_log          the API log still grows while the injection probe reports
   audit_disk       size of ~/.evolving-profile/audit and of any single live audit/*.jsonl
   console_assets   every /_next/static file the console home page references must be served (200)
   injection_probe  verdict written by ep-injection-probe.py (hook chain driven with a synthetic prompt, no model):
@@ -753,6 +754,7 @@ SWAP_PCT, SWAP_CLEAR_PCT = 90, 80   # once raised, the alert stays until swap is
 SWAP_MIN_BYTES, MEMORY_RUNS = 4 * 1024 ** 3, 3   # macOS grows swap on demand: a small full swap is normal
 RERANK_MIN_ATTEMPTS, RERANK_SKIP_RATE, RERANK_RUNS = 20, 0.5, 2
 LOOP_BLOCKED_PER_HOUR = 20
+API_LOG_SILENT_S = 90 * 60
 CAPTURE_GAP_S = 2 * 3600
 CAPTURE_WINDOW_DAYS = 7
 MIN_RUN_SPACING_S = 300            # a manual run right after a scheduled one is not another "run in a row"
@@ -913,6 +915,20 @@ def check_event_loop(logs=None, now=None):
                     "requests stall meanwhile")
               for name, n in counts.items() if n >= LOOP_BLOCKED_PER_HOUR]
     return result(worst(alerts), alerts, blocked_1h=counts)
+
+
+def check_api_log(log=None, probe=None, now=None):
+    """The rerank and event-loop checks read the API log, so a log that stopped makes them pass blindly
+    (12-21: a model load left the process writing to /dev/null). The injection probe recalls every few
+    minutes, so while the probe reports, a quiet log means a lost one."""
+    now = now or time.time()
+    log, probe = Path(log or API_LOG), Path(probe or PROBE_STATE)
+    if not log.exists() or not probe.exists() or now - probe.stat().st_mtime > API_LOG_SILENT_S:
+        return result("ok", [], present=False)
+    silent = now - log.stat().st_mtime
+    alerts = [alert("api_log:silent", "warn", f"the API answers but has not logged for {silent / 60:.0f} min; restart "
+                    "com.evolving-profile.api-shadow")] if silent > API_LOG_SILENT_S else []
+    return result(worst(alerts), alerts, silent_minutes=round(silent / 60))
 
 
 def newest_transcript(home, patterns):
@@ -1122,6 +1138,7 @@ def main() -> int:
     checks["rerank"] = run_check("rerank", check_rerank, previous)
     checks["host_capture"] = run_check("host_capture", check_host_capture, env, previous)
     checks["event_loop"] = run_check("event_loop", check_event_loop)
+    checks["api_log"] = run_check("api_log", check_api_log)
 
     alerts = [a for c in checks.values() for a in c["alerts"]]
     status = worst(alerts)

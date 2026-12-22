@@ -186,3 +186,35 @@ def test_extra_arms_return_a_few_hundred_rows_whatever_the_budget(monkeypatch):
     monkeypatch.setenv(dense_v2.ENV_LIMIT, "many")  # a typo keeps the default instead of failing recall
     monkeypatch.setenv(dense_v2.ENV_EF_SEARCH, "5000")
     assert run(1000) == (dense_v2.DEFAULT_LIMIT, ["SET LOCAL hnsw.ef_search = 1000"])
+
+
+def test_models_load_one_at_a_time(monkeypatch):
+    """llama.cpp swaps the process's stdout/stderr during a load; overlapping loads leave them on /dev/null."""
+    import sys
+    import threading
+    import time
+    import types
+
+    from evolving_profile_api.engine.search import dense_v2
+
+    loading, overlaps = [], []
+
+    class FakeLlama:
+        def __init__(self, **_):
+            overlaps.append(len(loading))
+            loading.append(1)
+            time.sleep(0.05)
+            loading.pop()
+
+        def tokenize(self, *_a, **_k):
+            return []
+
+        def token_eos(self):
+            return 0
+
+    monkeypatch.setitem(sys.modules, "llama_cpp", types.SimpleNamespace(Llama=FakeLlama, LLAMA_POOLING_TYPE_LAST=3))
+    monkeypatch.setattr(dense_v2, "_models", {})
+    threads = [threading.Thread(target=dense_v2._llama, args=(arm,)) for arm in dense_v2.ARMS]
+    [t.start() for t in threads]
+    [t.join() for t in threads]
+    assert overlaps == [0] * len(dense_v2.ARMS) and set(dense_v2._models) == {a.arm for a in dense_v2.ARMS}

@@ -271,3 +271,15 @@ def test_cut_injections_are_reported(tmp_path):
     tmp_path = tmp_path / "next"
     tmp_path.mkdir()
     assert ids(hw.check_v6_jobs(job_db(tmp_path, [job("injection-delivery", summary=summary)]), NOW)) == []
+
+
+def test_api_log_that_stopped_is_reported_only_while_the_probe_runs(tmp_path):
+    import os
+    log, probe = tmp_path / "api.log", tmp_path / "probe.json"
+    log.write_text("x"), probe.write_text("{}")
+    os.utime(log, (NOW - 7200, NOW - 7200)), os.utime(probe, (NOW - 60, NOW - 60))
+    assert ids(hw.check_api_log(log, probe, NOW)) == ["api_log:silent"]
+    os.utime(log, (NOW - 600, NOW - 600))
+    assert ids(hw.check_api_log(log, probe, NOW)) == []
+    os.utime(log, (NOW - 7200, NOW - 7200)), os.utime(probe, (NOW - 7200, NOW - 7200))
+    assert ids(hw.check_api_log(log, probe, NOW)) == []

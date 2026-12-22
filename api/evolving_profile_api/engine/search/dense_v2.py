@@ -209,28 +209,36 @@ class _ModelGate:
 # One model and one gate per arm (two models may run side by side).
 _gates: dict[str, _ModelGate] = {a.arm: _ModelGate() for a in ARMS}
 _models: dict[str, Any] = {}
+# llama.cpp points the whole process's stdout and stderr at /dev/null while it loads a model, then puts
+# back what it found. Two loads at once: the second finds /dev/null, and the API logs nowhere from then on.
+_load_lock = threading.Lock()
 
 
 def _llama(spec: DenseArm) -> Any:
     llm = _models.get(spec.arm)
     if llm is None:
-        import llama_cpp  # type: ignore
+        with _load_lock:
+            llm = _models[spec.arm] = _load(spec)
+    return llm
 
-        kwargs: dict[str, Any] = {}
-        if spec.last_token_pooling:
-            kwargs["pooling_type"] = llama_cpp.LLAMA_POOLING_TYPE_LAST
-        llm = llama_cpp.Llama(model_path=spec.model_path(), embedding=True, n_ctx=2048, n_batch=2048,
-                              n_ubatch=2048, n_gpu_layers=-1, verbose=False, **kwargs)
-        if spec.last_token_pooling:
-            # Last-token pooling reads the hidden state of <|endoftext|>; llama.cpp does not append it.
-            orig, eos = llm.tokenize, llm.token_eos()
 
-            def tokenize(text: bytes, add_bos: bool = True, special: bool = False) -> list[int]:
-                toks = orig(text, add_bos=False, special=True)
-                return toks if toks and toks[-1] == eos else toks + [eos]
+def _load(spec: DenseArm) -> Any:
+    import llama_cpp  # type: ignore
 
-            llm.tokenize = tokenize
-        _models[spec.arm] = llm
+    kwargs: dict[str, Any] = {}
+    if spec.last_token_pooling:
+        kwargs["pooling_type"] = llama_cpp.LLAMA_POOLING_TYPE_LAST
+    llm = llama_cpp.Llama(model_path=spec.model_path(), embedding=True, n_ctx=2048, n_batch=2048,
+                          n_ubatch=2048, n_gpu_layers=-1, verbose=False, **kwargs)
+    if spec.last_token_pooling:
+        # Last-token pooling reads the hidden state of <|endoftext|>; llama.cpp does not append it.
+        orig, eos = llm.tokenize, llm.token_eos()
+
+        def tokenize(text: bytes, add_bos: bool = True, special: bool = False) -> list[int]:
+            toks = orig(text, add_bos=False, special=True)
+            return toks if toks and toks[-1] == eos else toks + [eos]
+
+        llm.tokenize = tokenize
     return llm
 
 
