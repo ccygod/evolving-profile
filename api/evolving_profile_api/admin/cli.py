@@ -62,6 +62,8 @@ BACKUP_TABLES = [
     "invalidated_memory_units",
     "superseded_claim_tombstones",  # 7.0: 取代墓碑，防旧值回流；无外键，恢复时不会被级联清掉但也不会被还原
     "memory_unit_warm",  # 7.0: 温层向量；FK -> memory_units（ON DELETE CASCADE），必须排在 memory_units 之后
+    "memory_unit_dense_v2",  # 7.0: 补充检索向量；同样 FK -> memory_units，不备份的话恢复后要整库重算
+    "memory_unit_dense_v3",
     "unit_entities",
     "entity_cooccurrences",
     "memory_links",

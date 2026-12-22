@@ -64,6 +64,8 @@ def _reset_schema(db_url: str, schema: str) -> None:
     try:
         with engine.connect() as conn:
             conn.execute(text(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE'))
+            # Dropping a schema takes the extensions first created in it along; keep them in public.
+            conn.execute(text("CREATE EXTENSION IF NOT EXISTS pg_trgm SCHEMA public"))
             conn.commit()
     finally:
         engine.dispose()
@@ -126,7 +128,7 @@ def test_reconcile_leaves_stale_global_index_untouched(vec_db_url):
             conn.execute(
                 text(
                     f'CREATE INDEX idx_memory_units_embedding ON "{schema}".memory_units '
-                    "USING hnsw (embedding vector_cosine_ops)"
+                    "USING hnsw (embedding halfvec_cosine_ops)"
                 )
             )
             conn.commit()

@@ -38,7 +38,7 @@ from evolving_profile_api.engine.retain.bank_utils import _BANK_INDEX_FACT_TYPES
 pytestmark = pytest.mark.xdist_group("vector_index_reconcile")
 
 _SCHEMA = "public"
-_INDEX_CLAUSE = "USING hnsw (embedding vector_cosine_ops)"
+_INDEX_CLAUSE = "USING hnsw (embedding halfvec_cosine_ops)"
 
 
 class _OverlapTrackingConn:
