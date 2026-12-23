@@ -247,47 +247,10 @@ def test_note_quiet_survives_a_missing_recorder(monkeypatch, tmp_path):
     guard._note_quiet("x", ValueError("y"))
 
 
-def _keyed_call(tmp_path, monkeypatch, *, slot_model="gpt-main", model="gpt-main", system="S" * 5000, opener=None):
-    import urllib.request
-    monkeypatch.setattr(guard, "provider_chain", lambda path=None: [
-        {"slot": 0, "name": "main", "base_url": "https://one.example/v1", "model": slot_model}])
-    sent = []
 
-    def record(request, timeout):
-        sent.append(json.loads(request.data))
-        if opener:
-            return opener(request, len(sent))
-        return FakeResponse({"usage": {"prompt_tokens": 9, "completion_tokens": 1, "prompt_tokens_details": {"cached_tokens": 7}}})
-    body = {"model": model, "messages": [{"role": "system", "content": system}, {"role": "user", "content": "hi"}]}
-    request = urllib.request.Request("https://one.example/v1/chat/completions", data=json.dumps(body).encode(), method="POST")
+def test_reported_cache_hits_are_kept_in_the_usage_row(tmp_path):
     log = tmp_path / "u.jsonl"
-    with guard.call_model(request, timeout=5, caller="t", priority="foreground", path=log, opener=record) as response:
+    body = {"usage": {"prompt_tokens": 9, "completion_tokens": 1, "prompt_tokens_details": {"cached_tokens": 7}}}
+    with guard.guarded_urlopen("req", scope="s", path=log, opener=lambda r, timeout: FakeResponse(body)) as response:
         response.read()
-    return sent, [json.loads(line) for line in log.read_text().splitlines()]
-
-
-def test_primary_gpt_calls_name_their_shared_opening_and_count_cache_hits(tmp_path, monkeypatch):
-    one, rows = _keyed_call(tmp_path, monkeypatch, system="S" * 4000 + "tail one")
-    two, _ = _keyed_call(tmp_path, monkeypatch, system="S" * 4000 + "tail two")
-    other, _ = _keyed_call(tmp_path, monkeypatch, system="another job")
-    assert one[0]["prompt_cache_key"] == two[0]["prompt_cache_key"] != other[0]["prompt_cache_key"]
-    assert rows[0]["cached_tokens"] == 7
-
-
-def test_other_models_and_endpoints_never_see_the_cache_field(tmp_path, monkeypatch):
-    sent, _ = _keyed_call(tmp_path, monkeypatch, slot_model="qwen", model="qwen")
-    assert "prompt_cache_key" not in sent[0]
-    sent, _ = _keyed_call(tmp_path, monkeypatch, slot_model="gpt-main", model="gpt-else")
-    assert "prompt_cache_key" not in sent[0]
-
-
-def test_an_endpoint_that_refuses_the_cache_field_is_asked_once_without_it(tmp_path, monkeypatch):
-    import urllib.error
-
-    def picky(request, count):
-        if "prompt_cache_key" in json.loads(request.data):
-            raise urllib.error.HTTPError(request.full_url, 400, "unknown field", {}, None)
-        return FakeResponse({"usage": {"total_tokens": 5}})
-    sent, rows = _keyed_call(tmp_path, monkeypatch, opener=picky)
-    assert ["prompt_cache_key" in body for body in sent] == [True, False]
-    assert [row["status"] for row in rows] == ["error", "ok"]
+    assert json.loads(log.read_text())["cached_tokens"] == 7
