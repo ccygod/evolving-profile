@@ -2632,18 +2632,24 @@ def _decide(
     )))
     applied = [row for row in boundaries if row[0]]
     boundary = next((row for row in applied if row[1]), applied[0] if applied else None)
-    scope_block = bool(
-        sum(1 for row in applied if row[1]) > topic_guesses
+    # The prompt names a file or path and this memory does not.  Often right, but "run ep-health-watch.py and
+    # report" also wants "when EP has a problem, just fix it"; a high score from the model may overrule it.
+    other_file = [row for row in applied if row[1] and row[2] in ("rejected_artifact_scope_mismatch", "rejected_path_scope_mismatch")]
+    beyond_file_name = bool(
+        sum(1 for row in applied if row[1]) - len(other_file) > topic_guesses
         # Raw rows skip these two boundaries above only to reach the stricter
         # local-excerpt check; they never come back as weak background.
         or legacy_candidate_wrapper or diagnostic_artifact
+        # An endpoint that appears only in an exclusion clause is not ownership.
+        or (entity_fact_alignment["requested"] and not entity_fact_alignment["shared_anchors"])
+        or _named_only_in_exclusion(query, text)
+    )
+    scope_block = bool(
+        beyond_file_name
         # Proving the same work object lets a row without the filename compete
         # on direct relevance; it does not make it acceptable background.
         or (artifact_scope_alignment["requested"] and not artifact_scope_alignment["qualified"])
         or (path_scope_alignment["requested"] and not path_scope_alignment["qualified"])
-        # An endpoint that appears only in an exclusion clause is not ownership.
-        or (entity_fact_alignment["requested"] and not entity_fact_alignment["shared_anchors"])
-        or _named_only_in_exclusion(query, text)
     )
     hard_block = scope_block or bool(boundary and boundary[1])
 
@@ -2841,6 +2847,7 @@ def _decide(
         "decision": decision,
         "hard_block": hard_block,
         "scope_block": scope_block,
+        "file_name_block": scope_block and not beyond_file_name,
         "reason": reason,
         "source_class": cls,
         "strong_hits": strong_hits,

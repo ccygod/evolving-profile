@@ -20,12 +20,12 @@ def row(id, decision="qualified", type="world", text=None):
     return {"id": id, "type": type, "text": text or f"记忆{id}", "metadata": {"_ccy_admission": {"decision": decision, "reason": "规则"}}}
 
 
-def run(admitted, rejected, scores, *, prompt=PROMPT, shape="point", blocked=(), calls=None):
+def run(admitted, rejected, scores, *, prompt=PROMPT, shape="point", blocked=(), needs=None, calls=None):
     def score(query, texts):
         if calls is not None:
             calls.append(len(texts))
         return None if scores is None else [scores.get(t[2:], 0.0) for t in texts]
-    return rj.judge(prompt, admitted, rejected, shape=shape, score=score, blocked=lambda r: r["id"] in blocked)
+    return rj.judge(prompt, admitted, rejected, shape=shape, score=score, needs=lambda r: None if r["id"] in blocked else (needs or {}).get(r["id"], rj.MIN_SCORE))
 
 
 def ids(rows):
@@ -76,7 +76,7 @@ def test_the_question_is_the_users_own_words():
 
 
 def test_a_copy_of_the_prompt_is_dropped():
-    kept, out, _ = rj.judge(PROMPT, [row("copy", text=PROMPT[:30])], [], shape="point", blocked=lambda r: False,
+    kept, out, _ = rj.judge(PROMPT, [row("copy", text=PROMPT[:30])], [], shape="point", needs=lambda r: rj.MIN_SCORE,
                             score=lambda q, texts: [0.9] * len(texts))
     assert kept == [] and ids(out) == ["copy"]
 
@@ -106,3 +106,16 @@ def test_a_topic_guess_may_be_overruled_and_a_scope_boundary_may_not():
     assert guess["hard_block"] and not guess["scope_block"]
     log = admission_decision("EP系统还有没有优化方向", {"id": "candidate:1", "type": "world", "text": "Traceback (most recent call last) EP系统"})
     assert log["hard_block"] and log["scope_block"]
+
+
+def test_a_memory_that_does_not_mention_the_named_file_needs_a_high_score():
+    from lib.relevance import admission_decision
+    asked = "跑一下 ep-health-watch.py 和 quiet-failures.jsonl，看 EP 系统文件有没有问题"
+    other = admission_decision(asked, {"id": "m", "type": "world", "text": "EP有问题的话你直接修复，不要问我"})
+    assert other["decision"] == "rejected_artifact_scope_mismatch" and rj.bar(other) == rj.OTHER_FILE_SCORE
+    refused = [row("good", "rejected_artifact_scope_mismatch"), row("weak", "rejected_artifact_scope_mismatch")]
+    needs = {"good": rj.OTHER_FILE_SCORE, "weak": rj.OTHER_FILE_SCORE}
+    kept, out, _ = run([], refused, {"good": 0.8, "weak": 0.3}, prompt=asked, needs=needs)
+    assert ids(kept) == ["good"] and ids(out) == ["weak"]
+    log = admission_decision(asked, {"id": "candidate:1", "type": "world", "text": "Traceback (most recent call last) EP系统"})
+    assert rj.bar(log) is None

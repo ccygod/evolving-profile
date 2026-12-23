@@ -6311,7 +6311,7 @@ def merge_recall_responses(
                 score=lambda query, texts: relevance_judge.ask_api(
                     str(plan["_judge_url"]), query, texts,
                     relevance_judge.TIMEOUT_SECONDS if ranking_deadline_at is None else ranking_deadline_at - time.monotonic()),
-                blocked=lambda row: bool(relevance_admission_decision(semantic_admission_query, row).get("scope_block", True)),
+                needs=lambda row: relevance_judge.bar(relevance_admission_decision(semantic_admission_query, row)),
             )
         except Exception as judge_error:  # noqa: BLE001 - the rules' decision stands
             judge_receipt = {"status": "failed", "error": type(judge_error).__name__}
@@ -9104,6 +9104,7 @@ class MemoryQueryController:
             "claim_receipt": claim_receipt,
             "query_contract": claim_receipt["query_contract"],
             "retrieval_contract": retrieval_contract,
+            "relevance_judge": merged["query_controller"].get("relevance_judge") or {},
             "evidence_quality": evidence_quality,
             "relation_closure": closure,
             "graph_route": plan.get("graph_route"),

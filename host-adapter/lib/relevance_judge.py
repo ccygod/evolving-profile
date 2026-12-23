@@ -33,6 +33,7 @@ from .memory_background import background
 ENV_KEY = "EVOLVING_PROFILE_RELEVANCE_JUDGE"
 ROUTE = "/internal/relevance"
 MIN_SCORE = 0.1
+OTHER_FILE_SCORE = 0.5  # for a memory refused because the prompt names a file it does not mention
 MAX_ITEMS = 8
 MAX_ITEMS_BROAD = 14
 BROAD_SHAPES = frozenset({"inventory", "timeline", "synthesis"})
@@ -49,6 +50,7 @@ BELOW = "rejected_by_judge"
 _RECENT: OrderedDict[tuple[str, str], float] = OrderedDict()
 _RECENT_MAX = 512
 _JUDGED_TYPES = frozenset({"world", "experience", "observation"})
+_REOPENABLE = frozenset({"rejected", "rejected_artifact_scope_mismatch", "rejected_path_scope_mismatch"})
 _RULE_DECISIONS = frozenset({"qualified", "qualified_semantic"})
 
 _PASTE = re.compile(r"<pasted_content.*?</pasted_content[^>]*>", re.S)
@@ -72,6 +74,13 @@ def question(prompt: Any) -> str:
 def worth_judging(prompt: Any) -> bool:
     """A short prompt counts when it names something; "go on, all of it" only finds other times that was said."""
     return len(re.sub(r"\s", "", str(prompt or ""))) >= MIN_PROMPT_CHARS or names_something(prompt)
+
+
+def bar(decision: dict[str, Any]) -> float | None:
+    """The score that overrules this refusal, or None when no score may."""
+    if decision.get("file_name_block"):
+        return OTHER_FILE_SCORE
+    return None if decision.get("scope_block", True) else MIN_SCORE
 
 
 def _flat(text: Any) -> str:
@@ -118,7 +127,7 @@ def judge(
     *,
     shape: str,
     score: Callable[[str, list[str]], list[float] | None],
-    blocked: Callable[[dict[str, Any]], bool],
+    needs: Callable[[dict[str, Any]], float | None],
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, Any]]:
     """``(admitted, rejected, receipt)``; both lists come back unchanged when nothing was scored."""
     if not worth_judging(prompt):
@@ -129,10 +138,14 @@ def judge(
     ours = [i for i in admitted if judged(i, _RULE_DECISIONS)][:MAX_TEXTS]
     asked = _flat(prompt)
     seen = {" ".join(_text(i).split()) for i in admitted}
-    spare = []
+    spare, line = [], {}
     for item in rejected:
         flat = " ".join(_text(item).split())
-        if judged(item, frozenset({"rejected"})) and flat and flat not in seen and not blocked(item):
+        if not judged(item, _REOPENABLE) or not flat or flat in seen:
+            continue
+        needed = needs(item)
+        if needed is not None:
+            line[id(item)] = needed
             seen.add(flat)
             spare.append(item)
     spare.sort(key=lambda i: -float((i.get("scores") or {}).get("final") or 0.0))
@@ -159,7 +172,7 @@ def judge(
         item, value, by_rule = pool[index], round(cache[texts[index]], 4), index < len(ours)
         if len(_flat(item.get("text"))) >= 12 and _flat(item.get("text")) in asked:
             value = 0.0  # an earlier copy of these very words tells nothing new
-        if value >= MIN_SCORE and (place < limit or by_rule):
+        if value >= line.get(id(item), MIN_SCORE) and (place < limit or by_rule):
             if by_rule:
                 kept.append(_with(item, judge_score=value))
             else:
