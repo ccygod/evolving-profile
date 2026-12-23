@@ -122,6 +122,8 @@ from lib.memory_router_v4 import load_policy as load_memory_policy_v4
 from lib.memory_router_v4 import resolve_client_adapter
 from lib.memory_packet import build_memory_packet
 from lib import pack_dedupe
+from lib import prompt_scope
+from lib.recall_progress import partial_text
 from lib.relevance import (
     POLICY as RELEVANCE_POLICY,
     admission_decision as relevance_admission_decision,
@@ -403,9 +405,9 @@ _EMIT_LOCK = threading.Lock()
 _EMITTED = False
 
 
-def recall_status_notice(state: str) -> str:
+def recall_status_notice(state: str, text: str = "") -> str:
     """没查成时告诉模型，否则它会把"没有记忆"当成"没有记录"。"""
-    text = ("本轮记忆召回超时，不代表没有记录；需要时调 user_recall。" if state == "timeout" else
+    text = text or ("本轮记忆召回超时，不代表没有记录；需要时调 user_recall。" if state == "timeout" else
             "本轮记忆服务不可用，没有完成检索，不代表没有记录；需要时调 user_recall。")
     try:
         from lib.instruction_entry import surface_mode, route_tool_names
@@ -413,6 +415,12 @@ def recall_status_notice(state: str) -> str:
     except Exception as quiet_exc:  # noqa: BLE001
         _note_quiet("recall.recall_status_notice", quiet_exc)
     return f'<ep_recall_status state="{state}">{text}</ep_recall_status>'
+
+
+def unfinished_search_notice(controller_receipt) -> str:
+    """Some searches were cut off by the controller's deadline: name what is missing instead of implying nothing exists."""
+    text = partial_text(controller_receipt)
+    return recall_status_notice("partial", text) + "\n" if text else ""
 
 
 def failure_state(error) -> str:
@@ -657,7 +665,7 @@ def publish_empty_injection(payload: dict, config: dict, controller_receipt: dic
     payload["guidance_receipt"] = guidance_receipt(
         controller_receipt, candidate_items, [], deferred_items=deferred_items
     )
-    return publish_injection("", payload, config)
+    return publish_injection(unfinished_search_notice(controller_receipt), payload, config)
 
 
 def pack_switch_kwargs(config: dict) -> dict:
@@ -3624,7 +3632,8 @@ def main():
     # model selection and Hook-side admission could still see only a terse
     # follow-up such as “继续/精简点”, undoing the Controller's Full Prompt
     # resolution and producing a misleadingly small Packet.
-    semantic_query = query
+    # A long paste must not pose as the question; the controller scopes its own copy the same way.
+    semantic_query = prompt_scope.scope(query).text
     current_time = format_current_time()
     recall_settings = adaptive_recall_settings(semantic_query, config)
     # Propagate the caller-selected latency class into the controller.  Without
@@ -4802,7 +4811,7 @@ def main():
         f"<evolving_profile_memories>\n"
         f"{preamble}\n"
         f"Current time - {current_time}\n\n"
-        f"{delivery_guard}\n"
+        f"{delivery_guard}\n{unfinished_search_notice(controller_receipt)}"
         f"{handoff_section}{source_guard_section}{live_context_reactivation_section}\n{memories_formatted}{mental_model_section}"
         f"{evidence_section}{negative_calibration_section}{evidence_status}{query_receipt_section}\n"
         f"</evolving_profile_memories>"

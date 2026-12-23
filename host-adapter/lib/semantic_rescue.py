@@ -54,6 +54,7 @@ def rescue(
     *,
     decide: Callable[[str, dict[str, Any]], dict[str, Any]],
     policy: str,
+    max_items: int = MAX_ITEMS,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Return ``(rescued, still_rejected)``; ``admitted`` is only read."""
     rejected = list(rejected)
@@ -68,7 +69,7 @@ def rescue(
     )
     chosen: dict[int, dict[str, Any]] = {}
     for i in order:
-        if len(chosen) >= MAX_ITEMS:
+        if len(chosen) >= max_items:
             break
         item, score = rejected[i], similarity(rejected[i]) or 0.0
         metadata = dict(item.get("metadata") or {})
