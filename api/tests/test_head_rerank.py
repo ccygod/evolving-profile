@@ -333,3 +333,14 @@ def test_load_ahead_returns_at_once_and_loads_only_an_unloaded_model(monkeypatch
         if thread.name == "head-rerank-load":
             thread.join()
     assert loads == [1]
+
+
+def test_score_texts_scores_in_tens_and_gives_up_as_a_whole(monkeypatch, fake_model):
+    monkeypatch.setenv(head_rerank.ENV_SWITCH, "true")
+    texts = [f"text {n}" for n in range(23)]
+    scores = head_rerank.score_texts("q", texts, 5.0)
+    assert len(scores) == 23 and [len(c) for c in fake_model.calls] == [10, 10, 3]
+    with head_rerank._predict_lock:  # another query holds the model
+        assert head_rerank.score_texts("q", texts, 0.01) is None
+    monkeypatch.setenv(head_rerank.ENV_SWITCH, "false")
+    assert head_rerank.score_texts("q", texts, 5.0) is None

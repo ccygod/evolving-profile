@@ -1,0 +1,75 @@
+"""The cross-encoder has the last word on relevance; hard refusals keep theirs. All fixtures are invented."""
+import sys
+from pathlib import Path
+
+import pytest
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+from lib import relevance_judge as rj  # noqa: E402
+
+PROMPT = "给星河学院老师做培训这件事，要不要在发言里提一下我们以前讲过哪些课"
+
+
+@pytest.fixture(autouse=True)
+def fresh():
+    rj._RECENT.clear()
+
+
+def row(id, decision="qualified", type="world", text=None):
+    return {"id": id, "type": type, "text": text or f"记忆{id}", "metadata": {"_ccy_admission": {"decision": decision, "reason": "规则"}}}
+
+
+def run(admitted, rejected, scores, *, prompt=PROMPT, shape="point", blocked=(), calls=None):
+    def score(query, texts):
+        if calls is not None:
+            calls.append(len(texts))
+        return None if scores is None else [scores.get(t[2:], 0.0) for t in texts]
+    return rj.judge(prompt, admitted, rejected, shape=shape, score=score, blocked=lambda r: r["id"] in blocked)
+
+
+def ids(rows):
+    return [r["id"] for r in rows]
+
+
+def test_a_refused_observation_that_answers_goes_first_and_noise_leaves():
+    kept, out, receipt = run([row("noise"), row("ok")], [row("obs", "rejected", "observation"), row("far", "rejected")],
+                             {"obs": 0.9, "ok": 0.4, "noise": 0.01, "far": 0.05})
+    assert ids(kept) == ["obs", "ok"] and set(ids(out)) == {"far", "noise"}
+    assert kept[0]["metadata"]["_ccy_admission"]["decision"] == rj.DECISION and rj.is_judged(kept[1])
+    assert next(r for r in out if r["id"] == "noise")["metadata"]["_ccy_admission"]["decision"] == rj.BELOW
+    assert receipt == {"status": "judged", "candidates": 4, "kept": 2, "promoted": 1, "dropped": 1}
+
+
+def test_hard_refusals_and_dedicated_rules_are_not_reopened():
+    special = [row("policy", type="direct_policy"), row("identity", "qualified_identity_correction")]
+    refused = [row("conflict", "rejected_current_conflict"), row("echo", "rejected_question_echo"), row("scope", "rejected")]
+    kept, out, _ = run(special + [row("ok")], refused, {"ok": 0.5, "conflict": 1, "echo": 1, "scope": 1}, blocked={"scope"})
+    assert ids(kept) == ["policy", "identity", "ok"] and ids(out) == ["conflict", "echo", "scope"]
+
+
+def test_promotions_are_capped_and_rule_rows_over_the_line_stay():
+    many = [row(f"r{n}", "rejected") for n in range(20)]
+    scores = {f"r{n}": 0.9 for n in range(20)} | {"mine": 0.2}
+    assert len(run([row("mine")], many, scores)[0]) == rj.MAX_ITEMS + 1
+    assert len(run([row("mine")], many, scores, shape="inventory")[0]) == rj.MAX_ITEMS_BROAD + 1
+
+
+def test_without_scores_or_for_a_short_prompt_the_rules_stand():
+    admitted, rejected = [row("a")], [row("b", "rejected")]
+    for kwargs, status in (({"scores": None}, "no_scores"), ({"scores": {"b": 1}, "prompt": "按顺序修并上线"}, "short_prompt")):
+        kept, out, receipt = run(admitted, rejected, **kwargs)
+        assert (kept, out) == (admitted, rejected) and receipt["status"] == status
+
+
+def test_a_pair_is_scored_once_and_copies_are_not_promoted():
+    calls = []
+    for _ in range(2):
+        kept, _, _ = run([row("a", text="记忆同")], [row("b", "rejected", text="记忆同")], {"同": 0.8}, calls=calls)
+    assert ids(kept) == ["a"] and calls == [1]
+
+
+def test_the_question_is_the_users_own_words():
+    text = '<pasted_content id="1">很长的日志</pasted_content> "/Users/someone/方案.docx" 看看这份方案的预算写得对不对 https://example.org/x'
+    assert rj.question(text) == "看看这份方案的预算写得对不对"
+    assert "很长的日志" in rj.question('<pasted_content id="1">很长的日志</pasted_content>')

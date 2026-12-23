@@ -428,6 +428,30 @@ def score_head(
     return reorder(list(range(n)), scores, mode())
 
 
+def score_texts(query: str, texts: list[str], timeout: float) -> list[float] | None:
+    """How well each text answers ``query`` (0 to 1), or None when not all could be scored in time.
+
+    The model is taken for ten texts at a time, so a search that waits to order its head gets its turn.
+    """
+    if not enabled() or not texts:
+        return None
+    deadline = time.monotonic() + timeout
+    scores: list[float] = []
+    for start in range(0, len(texts), 10):
+        if not _predict_lock.acquire(timeout=max(0.0, deadline - time.monotonic())):
+            return None
+        try:
+            model = _load()
+            if model is None or time.monotonic() >= deadline:
+                return None
+            pairs = [(query, text[:DOC_CHAR_LIMIT]) for text in texts[start : start + 10]]
+            scores.extend(float(s) for s in model.predict(pairs, batch_size=32, show_progress_bar=False))
+        finally:
+            _mark_used()
+            _predict_lock.release()
+    return scores
+
+
 def apply_order(scored_results: list, new_order: list[int]) -> dict[str, Any]:
     """Apply ``score_head``'s order in place.
 

@@ -37,6 +37,7 @@ WAIT_SECONDS = 120.0
 REQUEST_TIMEOUT = 120.0
 RETRY_AFTER_SECONDS = 60
 ROUTE = "/internal/encode"
+RELEVANCE_ROUTE = "/internal/relevance"  # the controller asks here which candidates answer the prompt
 MAX_TEXTS = 256  # per request; the client splits longer lists on E5 group boundaries
 
 
@@ -150,7 +151,12 @@ def register(app: Any, get_embeddings: Any) -> None:
     from fastapi import HTTPException
     from pydantic import BaseModel, Field
 
-    from .search import dense_v2
+    from .search import dense_v2, head_rerank
+
+    class RelevanceRequest(BaseModel):
+        query: str = Field(min_length=1, max_length=2000)
+        texts: list[str] = Field(min_length=1, max_length=64)
+        timeout: float = Field(default=4.0, gt=0, le=15)
 
     class EncodeRequest(BaseModel):
         model: Literal["e5", "semantic_v2", "semantic_v3"]
@@ -159,8 +165,19 @@ def register(app: Any, get_embeddings: Any) -> None:
 
     # FastAPI resolves string annotations in module globals; this class is local.
     globals()["EncodeRequest"] = EncodeRequest
+    globals()["RelevanceRequest"] = RelevanceRequest
     pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="encoder")
     arms = {a.arm: a for a in dense_v2.ARMS}
+    judges = ThreadPoolExecutor(max_workers=2, thread_name_prefix="relevance")
+
+    @app.post(RELEVANCE_ROUTE, include_in_schema=False)
+    async def internal_relevance(body: RelevanceRequest) -> dict[str, Any]:
+        loop = asyncio.get_running_loop()
+        try:
+            return {"scores": await loop.run_in_executor(judges, head_rerank.score_texts, body.query, body.texts, body.timeout)}
+        except Exception as exc:
+            logger.warning("relevance request failed (%d texts)", len(body.texts), exc_info=True)
+            raise HTTPException(status_code=500, detail=f"relevance_failed: {type(exc).__name__}") from exc
 
     def run(body: Any, backend: Any) -> list[list[float]]:
         if body.model == "e5":

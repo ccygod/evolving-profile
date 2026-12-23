@@ -375,6 +375,7 @@ python3 host-adapter/mechanism-registry.py check     # 找"有开关没登记 / 
 | `EVOLVING_PROFILE_SPEECH_ACT_RANK` | `on` | 自动（钩子）召回把只问过一次的提问、催促排到其他候选之后，并为前 3 条各带出同一轮里助手的回报（标明未经用户确认），不丢弃；用户问“我当时怎么说的”时不调整。`order` 只调顺序不查库；`off` 关（登记名 `hook_speech_act_rank`） | `off` |
 | `EVOLVING_PROFILE_MEMORY_BACKGROUND` | `on` | 用户的短句记忆（80 字以内）送达时附上提炼时写的一句说明，标明是 AI 概括、非原话；只用空余篇幅，30 字以内的碎句例外（登记名 `memory_remark_background`） | `off` |
 | `EVOLVING_PROFILE_BARE_COMMAND` | `on` | 没有自带对象的短指令（“按顺序修并上线”）只送同会话、同项目或同主题的记忆，其余带编号记为暂缓；提问、点名了对象的话和删除类指令不收窄（登记名 `hook_bare_command`） | `off` |
+| `EVOLVING_PROFILE_RELEVANCE_JUDGE` | `on` | 自动（钩子）召回由本机重排模型最后裁定相关性：取 0.1 分以上最高的 8 条（盘点类 14 条），只因“不相关”被规则拒掉的也能入选；范围、来源、冲突类拒绝不变；拿不到分数时按规则（登记名 `hook_relevance_judge`） | `off` |
 | `EVOLVING_PROFILE_RELEVANCE_SUBTOKENS` | **开** | 相关度比对时把带下划线、连字符的复合词拆成子词，提问里只写其中一段也能对上 | `0`：按整词比对 |
 | `EVOLVING_PROFILE_FOLD_SAME_TEXT` | **开** | 规范化空白后正文相同的候选只留一条（置信最高、名次最靠前），其余记 `same_text_count` 与最多 5 个 `same_text_ids`；只在返回集合内部折叠 | `0`：回到只留第一条 |
 | `EP_DESKTOP_SESSIONS_DIR` | 未设（= 桌面端会话记录的系统默认目录） | Claude 桌面端桥接取模型标识的第三个来源：桌面端自己的会话记录（每会话一个 `local_*.json`，只读）；目录或格式不对静默跳过 | 目录不存在即不用 |

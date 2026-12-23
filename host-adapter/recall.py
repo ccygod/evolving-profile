@@ -328,6 +328,11 @@ def _arranged_entry(combined: str, binding: str, *, record: bool, end: str = "")
                 if not limit or size(whole, unit) <= limit - frame:
                     body = whole
                     ledger.mark(name, digest)
+            try:
+                from lib.injection_polish import polish
+                body = polish(body, ledger)
+            except Exception as quiet_exc:  # noqa: BLE001  整理失败就发原样
+                _note_quiet("recall.injection_polish", quiet_exc)
             fitted_body, fit = _fit(body, limit - frame if limit else limit, ledger=ledger, unit=unit)
             if fit and fit.get("steps"):
                 try:
@@ -933,6 +938,7 @@ def annotate_hook_relevance(query: str, results: list, evidence_results: list) -
     try:
         from lib import recall_relevance as rr
         from lib import recall_delivery as rd
+        from lib.relevance_judge import is_judged
         from lib.semantic_rescue import is_rescued
         mode = rr.hook_relevance_mode()
         summary["mode"] = mode
@@ -954,7 +960,7 @@ def annotate_hook_relevance(query: str, results: list, evidence_results: list) -
                           "lexical_overlap_terms": info["lexical_overlap_terms"], "zero_overlap": info["zero_overlap"]}
                 item = dict(item)
                 summary["candidates"] += 1
-                if mode in ("demote", "demote_all") and text and not is_rescued(item) and (info["zero_overlap"] if mode == "demote" else info["classifier_unrelated"]):
+                if mode in ("demote", "demote_all") and text and not is_rescued(item) and not is_judged(item) and (info["zero_overlap"] if mode == "demote" else info["classifier_unrelated"]):
                     number += 1
                     demoted += 1
                     record.update(demoted=True, demoted_number=number, original_text_sha256=hashlib.sha256(text.encode("utf-8")).hexdigest(),

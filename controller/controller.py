@@ -69,7 +69,7 @@ from lib.governance import (  # noqa: E402
     apply_recall_governance,
     requires_historical_bank_recall,
 )
-from lib import prompt_scope, semantic_rescue, speech_act  # noqa: E402
+from lib import prompt_scope, relevance_judge, semantic_rescue, speech_act  # noqa: E402
 from lib.quiet_failures import note as _note_quiet  # noqa: E402
 from lib.feature_outcomes import note_receipt as _note_outcomes  # noqa: E402
 from lib.admission_contract import CONTEXT_FIELDS, decision_key, make_decision  # noqa: E402
@@ -6302,6 +6302,17 @@ def merge_recall_responses(
     relevance_admitted.extend(
         item for item in governed_rescued if result_key(item) not in known_after_governance
     )
+    judge_receipt: dict[str, Any] = {}
+    if plan.get("_hook_request") and plan.get("_judge_url") and relevance_judge.enabled():
+        try:
+            relevance_admitted, relevance_rejected, judge_receipt = relevance_judge.judge(
+                plan.get("raw_user_prompt") or semantic_admission_query, relevance_admitted, relevance_rejected,
+                shape=str(plan.get("primary_shape") or ""),
+                score=lambda query, texts: relevance_judge.ask_api(str(plan["_judge_url"]), query, texts),
+                blocked=lambda row: bool(relevance_admission_decision(semantic_admission_query, row).get("hard_block", True)),
+            )
+        except Exception as judge_error:  # noqa: BLE001 - the rules' decision stands
+            judge_receipt = {"status": "failed", "error": type(judge_error).__name__}
     speech_act_receipt: dict[str, Any] = {}
     if plan.get("_hook_request"):
         relevance_admitted, speech_act_receipt = speech_act.arrange(
@@ -6410,6 +6421,7 @@ def merge_recall_responses(
             "scope_claim": plan["scope_claim"],
             "result_count": len(selected),
             "speech_act": speech_act_receipt,
+            "relevance_judge": judge_receipt,
             "relevance_admission": {
                 "candidate_count": len(controller_input_items),
                 "fused_candidate_count": len(ranked),
@@ -8024,6 +8036,7 @@ class MemoryQueryController:
         # bind admission decisions to this concrete Hook turn.
         plan["_runtime_context"] = runtime_context
         plan["_hook_request"] = client == "codex-hook"
+        plan["_judge_url"] = getattr(self, "upstream_url", "")
         plan["_bank_id"] = bank_id
         # From this point on, every Hindsight-facing lane must use the same
         # resolved Full Prompt as the primary facets.  ``query`` is still the

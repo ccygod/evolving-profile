@@ -58,7 +58,7 @@ def test_annotate_puts_stable_prefix_first_candidates_middle_guardrails_last():
     with tempfile.TemporaryDirectory() as root:
         out = emit(A, 70, 's1', root, 'annotate')
     names = [n for n, _ in il.split_blocks(out)]
-    assert names[:5] == ['ep_prompt_binding', 'evolving_profile_memory_use_instruction', 'evolving_profile_guidance_entry:navigation',
+    assert names[:5] == ['ep_prompt_binding', 'ep_unchanged', 'evolving_profile_guidance_entry:navigation',
                          'evolving_profile_navigation_map', 'ep_knowledge_plane']
     assert names[-2:] == ['evolving_profile_memory_route', 'ep_end'] and out.endswith(f'<ep_end check_id="{A}"/>')
     assert A in out[:300]  # 绑定在开头，尾部截断不丢
@@ -74,7 +74,7 @@ def test_annotate_prefix_is_byte_stable_and_deduped_across_turns():
         third = emit('c' * 32, 130, 's1', root, 'annotate')
         other_session = emit(B, 95, 's2', root, 'annotate')
     # 第二轮起固定块换成常量标记；第二、三轮的固定前缀逐字节相同
-    assert 'deduped="与本会话此前送达的版本相同' in second and '轻量地图' not in second
+    assert '<ep_unchanged>' in second and '目录地图' in second and '轻量地图' not in second
     # 除第一行的 check_id 绑定外，固定前缀逐字节相同
     prefix = lambda text: text.split('\n', 1)[1].split('<evolving_profile_guidance_entry version="v" mode="forced_task_guidance_check">')[0]  # noqa: E731
     assert prefix(second) == prefix(third)
@@ -203,7 +203,7 @@ def test_instruction_sent_once_per_session_then_one_line_marker():
     assert '虚构的使用说明正文' in first
     for later in (second, third, after_next):
         assert '虚构的使用说明正文' not in later
-        assert '<evolving_profile_memory_use_instruction version="v9" sha256="abc123" deduped=' in later
+        assert '<ep_unchanged>使用说明' in later
     assert '虚构的使用说明正文' in after
     assert len(first) - len(second) > 1800  # 每轮省下整段说明书
 
@@ -255,13 +255,13 @@ def test_block_shortened_by_host_fit_is_not_recorded_as_delivered():
         again = emit_limited(B, "s1", root, 2500)  # 还是放不下：只给"已送达精简版"的一行，不再整段发一遍又被裁
         assert '<evolving_profile_navigation_map deduped="本会话此前已送达精简版' in again and 'catalog_list' in again
         second = emit_limited(B, 's1', root, 100000)  # 第二轮不限长：地图必须完整送出，不能是"已送达"标记
-        assert second.count('主题域说明') == 30 and '<evolving_profile_navigation_map deduped=' not in second
+        assert second.count('主题域说明') == 30 and '目录地图' not in second.split('</ep_unchanged>')[0]
         third = emit_limited(A, 's1', root, 100000)  # 完整送达后才进入标记
-        assert '<evolving_profile_navigation_map deduped=' in third
+        assert '目录地图' in third.split('</ep_unchanged>')[0]
 
 
 def test_block_delivered_in_full_then_unchanged_is_still_marked_when_fit_does_not_touch_it():
     with tempfile.TemporaryDirectory() as root:
         emit_limited(A, 's1', root, 100000)
         again = emit_limited(B, 's1', root, 100000)
-        assert '<evolving_profile_navigation_map deduped=' in again
+        assert '目录地图' in again.split('</ep_unchanged>')[0]

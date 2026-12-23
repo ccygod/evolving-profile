@@ -125,3 +125,13 @@ def test_idle_model_is_closed_and_loaded_again(monkeypatch):
     assert arm not in dense_v2._models and closed == [1]
     dense_v2._embed(["b"])
     assert len(loads) == 2
+
+
+def test_relevance_route_returns_scores_or_none(served, monkeypatch):
+    from evolving_profile_api.engine.search import head_rerank
+
+    monkeypatch.setattr(head_rerank, "score_texts", lambda query, texts, timeout: [0.5] * len(texts) if query == "q" else None)
+    post = lambda **body: es._client.post(es.RELEVANCE_ROUTE, json=body)  # noqa: E731
+    assert post(query="q", texts=["a", "b"]).json() == {"scores": [0.5, 0.5]}
+    assert post(query="busy", texts=["a"]).json() == {"scores": None}
+    assert post(query="q", texts=[]).status_code == 422
