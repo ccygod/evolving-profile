@@ -669,6 +669,12 @@ def build_production_jobs(data_root: str | Path, *, bank_id: str | None = None) 
         ScheduledJob("injection-delivery", 21600.0, lambda: _run_cmd(
             [py, str(host_adapter / "lib" / "delivery_check.py"), "--hours", "24"],
             cwd=host_adapter, timeout=300, whole_json=True), lane=MAINTENANCE),
+        # Restores the newest backup into a throwaway server once a month. The script decides: not due is "idle",
+        # a bad moment (backup near, machine busy, second disk away) is "postponed" and looked at again an hour
+        # later. A lane of its own, because a run takes minutes; it stops itself before this timeout, which
+        # would leave its server and directory behind until the next run removes them.
+        ScheduledJob("restore-drill", 3600.0, lambda: _run_cmd(
+            [py, str(root / "bin" / "ep-restore-drill.py"), "--state-root", str(root), "--if-due"], timeout=6600), lane="restore-drill"),
         # Hosts without a native retain hook (Antigravity) reach the Bank through the ledger.
         ScheduledJob("ledger-bank-bridge", 900.0, lambda: _run_cmd([py, "-m", "v6.ledger_bank_bridge"], timeout=600), lane="bank-write"),
         ScheduledJob("incremental-sync", 3600.0, lambda: _run_cmd([py, "-m", "v6.incremental_sync"], timeout=300), lane=MAINTENANCE),

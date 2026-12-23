@@ -1354,6 +1354,9 @@ def check_backup():
     second = second_disk_problem()
     if second:
         alerts.append(alert("backup:second_disk_stale", "warn", second))
+    drill = restore_drill_problem()
+    if drill:
+        alerts.append(alert(*drill))
     if cloud_copy_unproven():
         alerts.append(alert("backup:offsite_unproven", "warn",
                             "the cloud mirror is a folder on this disk; nothing shows it was ever uploaded"))
@@ -1380,6 +1383,35 @@ def second_disk_problem(now=None):
         return None
     since = f"{age:.0f} days ago" if row.get("last_success_at") else "never"
     return f"last good copy on the second disk: {since} ({row.get('status')}: {str(row.get('detail') or '')[:100]})"
+
+
+RESTORE_DRILL_MAX_DAYS = 40
+
+
+def restore_drill_problem(now=None):
+    """(id, level, message) when nothing recent shows that a backup can be restored; None when it does or the drill
+    is not installed. See ep-restore-drill.py; the v6 daemon runs it once a month."""
+    if not (EP / "bin" / "ep-restore-drill.py").is_file():
+        return None
+    row = {}
+    try:
+        row = json.loads((EP / "control-plane" / "restore-drill.json").read_text())
+    except FileNotFoundError:
+        pass  # never run, reported below
+    except (OSError, ValueError):
+        return "backup:restore_drill_unknown", "warn", "the report of the last restore drill cannot be read"
+    if row.get("status") == "failed":
+        return ("backup:restore_drill_failed", "critical", f"the restore drill at {row.get('at')} of backup "
+                f"{(row.get('backup') or {}).get('stamp')} failed: {str(row.get('detail') or '')[:140]}")
+    postponed = row.get("postponed") or {}
+    why = f"; postponed: {postponed['reason']}" if postponed.get("reason") else ""
+    if not row.get("last_success_at"):
+        return ("backup:restore_drill_never", "warn", "no backup has been restored as a test yet; it happens by itself "
+                f"when the machine is quiet, or run bin/ep-restore-drill.py{why}")
+    age = ((now or time.time()) - row["last_success_at"]) / 86400
+    if age <= RESTORE_DRILL_MAX_DAYS:
+        return None
+    return "backup:restore_drill_stale", "warn", f"the last successful restore drill was {age:.0f} days ago{why}"
 
 
 def cloud_copy_unproven() -> bool:

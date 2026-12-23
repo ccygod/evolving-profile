@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from datetime import datetime
+from pathlib import Path
 
 from v6 import daemon as daemon_module
 from v6.daemon import ScheduledJob, SchedulerDaemon, build_production_jobs
@@ -97,6 +98,20 @@ def test_low_frequency_jobs_are_registered_and_read_only_where_promised(tmp_path
         jobs[name].handler()
         assert calls["cmd"][1].endswith(name + ".py") and calls["whole_json"] is True
     assert {jobs[n].lane for n in ("process-journal-compact", "scenario-hub-audit", "process-memory-audit")} == {"maintenance"}
+
+
+def test_restore_drill_has_its_own_lane_and_time_to_clean_up(tmp_path, monkeypatch):
+    calls = {}
+    monkeypatch.setattr(daemon_module, "_run_cmd", lambda cmd, **kw: calls.update({"cmd": cmd, **kw}) or {"status": "postponed"})
+    jobs = build_production_jobs(tmp_path, bank_id="b")
+    drill = next(j for j in jobs if j.name == "restore-drill")
+    assert [j.name for j in jobs if j.lane == drill.lane] == ["restore-drill"]
+    assert drill.handler()["status"] == "postponed"
+    assert calls["cmd"][1:] == [str(tmp_path / "bin" / "ep-restore-drill.py"), "--state-root", str(tmp_path), "--if-due"]
+    # The script stops itself first: killed from outside it could not clean up.
+    limit = int(next(x for x in (Path(__file__).parents[2] / "scripts/ep-restore-drill.py").read_text().splitlines()
+                     if x.startswith("TIME_LIMIT_SECONDS")).split("=")[1].split("#")[0])
+    assert calls["timeout"] >= limit + 600
 
 
 def test_report_printed_over_many_lines_is_kept_as_the_summary():
