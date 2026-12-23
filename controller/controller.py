@@ -4891,68 +4891,6 @@ def personal_identity_correction_alignment(query: str, candidate: str) -> dict[s
     }
 
 
-def long_task_delivery_alignment(query: str, candidate: str) -> dict[str, Any]:
-    """Match the durable long-task delivery contract without broad task leakage."""
-    question = re.sub(r"\s+", "", full_prompt_text(query))
-    text = re.sub(r"\s+", "", str(candidate or ""))
-    requested = "长任务" in question and any(
-        marker in question for marker in ("推进", "交付", "怎么做", "如何", "应该")
-    )
-    chain = {
-        "similar_case_scan": any(marker in text for marker in ("同类扫描", "同类问题")),
-        "root_cause": "根因" in text or "根因修复" in text,
-        "regression": any(marker in text for marker in ("回归验证", "回归复测")),
-        "autonomous_progress": any(marker in text for marker in ("主动报告阶段", "当前动作", "剩余工作", "最终复核")),
-    }
-    qualified = requested and "长任务" in text and sum(chain.values()) >= 3
-    return {
-        "qualified": qualified,
-        "requested": requested,
-        "chain": chain,
-        "chain_strength": sum(chain.values()),
-    }
-
-
-def promote_long_task_delivery_contract(
-    query: str,
-    ranked: list[dict[str, Any]],
-    admitted: list[dict[str, Any]],
-    rejected: list[dict[str, Any]],
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """Keep one minimum-evidence closure for an explicit long-task request."""
-    delivery_matches: list[tuple[float, dict[str, Any], dict[str, Any]]] = []
-    for row in ranked:
-        item = dict(row.get("item") or {})
-        if not item or source_class(item) in {"raw_evidence", "direct_policy"}:
-            continue
-        alignment = long_task_delivery_alignment(
-            query, str(item.get("text") or item.get("content") or "")
-        )
-        if alignment.get("qualified"):
-            delivery_matches.append((
-                float(alignment.get("chain_strength") or 0) * 10.0
-                + float(row.get("score") or 0),
-                item,
-                alignment,
-            ))
-    if not delivery_matches:
-        return admitted, rejected
-    _, item, alignment = max(delivery_matches, key=lambda value: value[0])
-    key = result_key(item)
-    if key in {result_key(value) for value in admitted}:
-        return admitted, rejected
-    metadata = dict(item.get("metadata") or {})
-    metadata["_ccy_admission"] = {
-        "decision": "qualified_long_task_delivery_contract",
-        "reason": "当前问题明确询问长任务推进与交付；候选同时给出同类扫描、根因修复、回归验证和进度透明要求。",
-        "long_task_delivery": alignment,
-        "policy": RELEVANCE_POLICY,
-        "fixed_item_limit": False,
-    }
-    item["metadata"] = metadata
-    return admitted + [item], [value for value in rejected if result_key(value) != key]
-
-
 def is_entity_governance_query(query: str) -> bool:
     """Whether the question is about the *governance mechanism* itself.
 
@@ -4965,10 +4903,14 @@ def is_entity_governance_query(query: str) -> bool:
     return sum(marker in compact for marker in ("实体", "别名", "全称", "规范名", "实体治理", "冲突记录")) >= 2
 
 
-def is_injection_coverage_query(query: str) -> bool:
-    """Recognize the durable no-fixed-cap / coverage-closure policy question."""
-    compact = re.sub(r"\s+", "", full_prompt_text(query))
-    return "注入" in compact and sum(marker in compact for marker in ("固定", "条数", "上限", "相关性", "覆盖", "闭包", "闭合")) >= 2
+def final_rejection(item: dict[str, Any]) -> bool:
+    """Whether the relevance decision ruled the row out on scope or source."""
+    admission = (item.get("metadata") or {}).get("_ccy_admission") or {}
+    task_scope = admission.get("task_scope_alignment") or {}
+    return bool(
+        admission.get("hard_block", True)
+        or (task_scope.get("source_task_requested") and not task_scope.get("source_content_relation"))
+    )
 
 
 def admit_controller_results(query: str, ranked: list[dict[str, Any]], plan: dict[str, Any]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
@@ -5006,6 +4948,12 @@ def admit_controller_results(query: str, ranked: list[dict[str, Any]], plan: dic
     # question-only echoes.
     admitted, question_echo_rejected = filter_question_echo_evidence(intent, admitted)
     rejected.extend(question_echo_rejected)
+    # The lanes below may add rows that were merely judged unrelated.
+    # They never reopen a final scope/source rejection or a question echo.
+    sealed = {result_key(item) for item in question_echo_rejected} | {
+        result_key(item) for item in rejected if final_rejection(item)
+    }
+    ranked = [row for row in ranked if result_key(dict(row["item"])) not in sealed]
     # Evolution queries ask for a connected sequence, so a record describing
     # the same named system at a different stage may have low lexical overlap
     # with the final wording. Promote only the conjunction of an explicit
@@ -5065,13 +5013,9 @@ def admit_controller_results(query: str, ranked: list[dict[str, Any]], plan: dic
             evolution_rejected.append(blocked)
         admitted = evolution_retained
         rejected.extend(evolution_rejected)
-    # A bounded question about a named component's introduction/upgrade stage
-    # has the same evidence need as a timeline *slot*, but does not necessarily
-    # mention an origin-to-present span.  The ordinary lexical gate is too
-    # strict here: an authoritative record can explain the component's routing
-    # or recall effect without repeating the user's words "what problem did it
-    # solve".  Promote only records that independently name the component and
-    # prove both an operational mechanism and an outcome/guardrail.
+    # A bounded question about a named component's introduction/upgrade stage:
+    # a row already kept as weak background becomes direct evidence when it
+    # names the component and proves both a mechanism and an outcome.
     if named_mechanism_stage_question(intent):
         # Current-policy weak background may already be in admitted. Upgrade
         # its relationship receipt only when the same stage verifier proves
@@ -5089,33 +5033,6 @@ def admit_controller_results(query: str, ranked: list[dict[str, Any]], plan: dic
                              reason="同一命名机制已独立说明运行关系及结果/验证；升级关系准入回执，不宣称事实或宿主送达已核验。")
             metadata["_ccy_admission"] = admission
             admitted[index] = {**existing, "metadata": metadata}
-        known = {result_key(item) for item in admitted}
-        promoted: list[dict[str, Any]] = []
-        for row in ranked:
-            item = dict(row["item"])
-            key = result_key(item)
-            if key in known or source_class(item) == "raw_evidence":
-                continue
-            alignment = mechanism_stage_evidence_alignment(
-                intent, str(item.get("text") or item.get("content") or "")
-            )
-            if not alignment["qualified"]:
-                continue
-            metadata = dict(item.get("metadata") or {})
-            metadata["_ccy_admission"] = {
-                "decision": "qualified_mechanism_stage",
-                "reason": "该候选命中用户明确点名的机制，并独立说明其运行/召回机制及结果、边界或验证；可作为阶段证据注入。",
-                "mechanism_stage_alignment": alignment,
-                "policy": RELEVANCE_POLICY,
-                "fixed_item_limit": False,
-            }
-            item["metadata"] = metadata
-            promoted.append(item)
-            known.add(key)
-        if promoted:
-            promoted_keys = {result_key(item) for item in promoted}
-            rejected = [item for item in rejected if result_key(item) not in promoted_keys]
-            admitted.extend(promoted)
     # A terse request such as “周报也想办法预防再出问题” names a concrete
     # workflow but can share only two Chinese characters with its history.
     # Once the candidate pool proves that workflow has a failure/repair chain,
@@ -5127,7 +5044,7 @@ def admit_controller_results(query: str, ranked: list[dict[str, Any]], plan: dic
         result_key(dict(row["item"])): recurrence_prevention_alignment(intent, str((row["item"] or {}).get("text") or (row["item"] or {}).get("content") or ""))
         for row in ranked
     }
-    if any(value.get("qualified") for value in recurrence_by_key.values()):
+    if any((recurrence_by_key.get(result_key(item)) or {}).get("qualified") for item in admitted):
         retained: list[dict[str, Any]] = []
         recurrence_rejected: list[dict[str, Any]] = []
         for item in admitted:
@@ -5148,27 +5065,21 @@ def admit_controller_results(query: str, ranked: list[dict[str, Any]], plan: dic
             item["metadata"] = metadata
             recurrence_rejected.append(item)
         admitted = retained
-        rejected.extend(recurrence_rejected)
-        # A candidate can already have failed the ordinary relevance gate
-        # before this workflow-closure guard runs.  Preserve the more useful
-        # cause in its receipt as well: the status page must explain that it
-        # was excluded because it belongs to a different workflow, rather
-        # than leaving the user with an opaque generic "rejected" label.
-        for item in rejected:
-            evidence = recurrence_by_key.get(result_key(item)) or recurrence_prevention_alignment(
-                intent, str(item.get("text") or item.get("content") or "")
-            )
-            if evidence.get("qualified"):
-                continue
+        # Rows already judged unrelated stay out of the semantic rescue as well.
+        # The original reason is kept; scope codes are left alone.
+        for index, item in enumerate(rejected):
             metadata = dict(item.get("metadata") or {})
             admission = dict(metadata.get("_ccy_admission") or {})
+            if admission.get("decision") != "rejected" or (recurrence_by_key.get(result_key(item)) or {}).get("qualified"):
+                continue
             admission.update({
                 "decision": "rejected_recurrence_subject_mismatch",
-                "reason": "本题已定位到同一工作流的故障/修复链；候选虽谈及失败或防错，但未命中该工作流主体，不能跨流程注入。",
-                "recurrence_prevention_alignment": evidence,
+                "gate_reason": admission.get("reason"),
+                "reason": "本题已定位到同一工作流的故障/修复链；该候选未通过相关性判断，也未命中该工作流主体，不能跨流程注入。",
             })
             metadata["_ccy_admission"] = admission
-            item["metadata"] = metadata
+            rejected[index] = {**item, "metadata": metadata}
+        rejected.extend(recurrence_rejected)
     # An identity/alias question needs evidence *about the relation*, not every
     # historical item that happens to mention one endpoint.  This is a semantic
     # admission rule rather than an item limit: any number of records can pass
@@ -5205,9 +5116,6 @@ def admit_controller_results(query: str, ranked: list[dict[str, Any]], plan: dic
             promoted_keys = {result_key(item) for item in promoted}
             rejected = [item for item in rejected if result_key(item) not in promoted_keys]
             admitted.extend(promoted)
-    admitted, rejected = promote_long_task_delivery_contract(
-        intent, ranked, admitted, rejected
-    )
     endpoints = explicit_identity_endpoints(intent)
     # A named-system taxonomy question explicitly asks for definitions,
     # aliases, upstream/downstream roles and non-equivalence boundaries.  It
@@ -5241,81 +5149,6 @@ def admit_controller_results(query: str, ranked: list[dict[str, Any]], plan: dic
             identity_rejected.append(item)
         admitted = retained
         rejected.extend(identity_rejected)
-    # A mechanism-level alias-governance question has no named endpoint, so
-    # the identity guard above must not reduce it to unrelated policy snippets.
-    # Promote every structured candidate that actually establishes at least two
-    # governance anchors.  This is proposition gating, not a result-count
-    # override: records on canonical names, aliases, evidence provenance,
-    # conflict/merge handling or entity normalization all remain eligible;
-    # generic "data governance" records do not.
-    if is_entity_governance_query(intent):
-        governance_anchors = ("实体", "别名", "全称", "规范名", "归并", "合并", "证据", "冲突", "来源", "字符串替换", "命名")
-        known = {result_key(item) for item in admitted}
-        promoted: list[dict[str, Any]] = []
-        for row in ranked:
-            item = dict(row["item"])
-            key = result_key(item)
-            if key in known or source_class(item) in {"raw_evidence", "direct_policy"}:
-                continue
-            text = _entity_normalize(str(item.get("text") or item.get("content") or ""))
-            hits = sorted({anchor for anchor in governance_anchors if anchor in text})
-            if len(hits) < 2:
-                continue
-            metadata = dict(item.get("metadata") or {})
-            metadata["_ccy_admission"] = {
-                "decision": "qualified_entity_governance_relation",
-                "reason": "本题询问实体别名治理机制；该候选同时说明命名/别名与证据、归并或冲突处理关系。",
-                "entity_governance_anchors": hits,
-                "policy": RELEVANCE_POLICY,
-                "fixed_item_limit": False,
-            }
-            item["metadata"] = metadata
-            promoted.append(item)
-            known.add(key)
-        if promoted:
-            promoted_keys = {result_key(item) for item in promoted}
-            rejected = [item for item in rejected if result_key(item) not in promoted_keys]
-            admitted.extend(promoted)
-    # The question "do not use a fixed injection count" is a current durable
-    # policy, not merely a historical description of an older 4/6/8 rule.
-    # Admit every record that proves the coverage/relevance/closure mechanism;
-    # favour current-policy language so an old implementation note can only be
-    # presented as historical context, never as the operative instruction.
-    if is_injection_coverage_query(intent):
-        anchors = ("注入", "固定", "条数", "上限", "相关性", "覆盖", "闭包", "闭合", "关联")
-        current_markers = ("不设", "反对", "不靠", "覆盖完整性", "停止标准")
-        known = {result_key(item) for item in admitted}
-        promoted: list[dict[str, Any]] = []
-        for row in ranked:
-            item = dict(row["item"])
-            key = result_key(item)
-            if key in known or source_class(item) == "raw_evidence":
-                continue
-            text = _entity_normalize(str(item.get("text") or item.get("content") or ""))
-            hits = sorted({anchor for anchor in anchors if anchor in text})
-            if len(hits) < 3:
-                continue
-            metadata = dict(item.get("metadata") or {})
-            current = any(marker in text for marker in current_markers)
-            metadata["_ccy_admission"] = {
-                "decision": "qualified_injection_coverage_policy",
-                "reason": "本题要求取消固定条数，以相关性、覆盖完整性和关联闭包决定注入；该候选直接说明该机制。",
-                "injection_coverage_anchors": hits,
-                "current_policy_language": current,
-                "policy": RELEVANCE_POLICY,
-                "fixed_item_limit": False,
-            }
-            item["metadata"] = metadata
-            # Preserve every relevant history item, but rank the operative rule
-            # first so the injected context cannot accidentally revive the old
-            # fixed-count implementation.
-            item.setdefault("scores", {})["final"] = float((item.get("scores") or {}).get("final") or item.get("score") or 0.0) + (0.35 if current else 0.0)
-            promoted.append(item)
-            known.add(key)
-        if promoted:
-            promoted_keys = {result_key(item) for item in promoted}
-            rejected = [item for item in rejected if result_key(item) not in promoted_keys]
-            admitted.extend(sorted(promoted, key=lambda item: not bool(((item.get("metadata") or {}).get("_ccy_admission") or {}).get("current_policy_language"))))
     # For a topic-free calendar-period review, calendar membership *is* the
     # requested relevance criterion. Promote only timestamped structured-memory
     # candidates from that exact month; raw archives still require an explicit
@@ -6425,33 +6258,30 @@ def merge_recall_responses(
         if str(item.get("type") or "") in {"mental_model", "direct_policy"}
         and str(((item.get("metadata") or {}).get("_ccy_admission") or {}).get("decision") or "") == "qualified"
     ]
-    # The recheck below asks for the same word anchor these rows were rescued from.
-    governed_rescued = [item for item in governed if semantic_rescue.is_rescued(item)]
-    governed_primary = [
-        item for item in governed if item not in governed_sidecars and not semantic_rescue.is_rescued(item)
+    # admit_controller_results already decided relevance; governance may drop a
+    # superseded row but nothing re-judges the rest.  Only rows that gate never
+    # saw are decided here: authority rows added by governance, and stable
+    # observations, whose sidecar gate does not check path/document scope.
+    undecided = [
+        item for item in governed if item not in governed_sidecars and (
+            result_key(item) not in before_keys
+            or ((item.get("metadata") or {}).get("_ccy_admission") or {}).get("stable_guidance_sidecar")
+        )
     ]
-    relevance_admitted, governance_admission_rejected = relevance_admit_items(
+    decided_late, late_rejected = relevance_admit_items(
         semantic_admission_query,
-        governed_primary,
+        undecided,
         deep=bool(plan.get("explicit_deep_recall") or plan.get("primary_shape") in {"inventory", "synthesis", "timeline"}),
         preserve_controller_decision=True,
     )
-    # The final generic recheck deliberately rejects broad stale predictions.
-    # An explicit long-task delivery contract is a stricter structural rule
-    # with four independently required actions, so restore that one minimum
-    # closure after the generic pass rather than losing it on cache recovery.
-    relevance_admitted, governance_admission_rejected = promote_long_task_delivery_contract(
-        semantic_admission_query,
-        [
-            {
-                "item": item,
-                "score": float(((item.get("scores") or {}).get("final")) or item.get("score") or 0.0),
-            }
-            for item in governed_primary
-        ],
-        relevance_admitted,
-        governance_admission_rejected,
-    )
+    relevance_rejected.extend(late_rejected)
+    late_by_key = {result_key(item): item for item in decided_late}
+    undecided_keys = {result_key(item) for item in undecided}
+    relevance_admitted = [
+        late_by_key.get(result_key(item), item) for item in governed
+        if item not in governed_sidecars
+        and (result_key(item) in late_by_key or result_key(item) not in undecided_keys)
+    ]
     # Live authority is generated only after a dedicated recognizer matches;
     # it therefore precedes ordinary semantic evidence and participates in the
     # same dynamic token budget without being dependent on embedding scores.
@@ -6459,6 +6289,9 @@ def merge_recall_responses(
         item for item in relevance_admitted
         if result_key(item) not in {result_key(value) for value in governed_runtime_authorities}
     ]
+    # Rescued background keeps its place behind ordinary matches.
+    governed_rescued = [item for item in relevance_admitted if semantic_rescue.is_rescued(item)]
+    relevance_admitted = [item for item in relevance_admitted if not semantic_rescue.is_rescued(item)]
     known_after_governance = {result_key(item) for item in relevance_admitted}
     for item in governed_sidecars:
         if result_key(item) not in known_after_governance:
@@ -6467,7 +6300,6 @@ def merge_recall_responses(
     relevance_admitted.extend(
         item for item in governed_rescued if result_key(item) not in known_after_governance
     )
-    relevance_rejected.extend(governance_admission_rejected)
     selected: list[dict[str, Any]] = []
     deferred_for_budget: list[dict[str, Any]] = []
     used_chars = 0

@@ -16,7 +16,7 @@ from typing import Any, Iterable
 
 # Bump whenever admission semantics change.  Controller-side cached decisions
 # from an older policy must never silently cross the Hook boundary.
-POLICY = "v18_structural_reply_and_task_scope"
+POLICY = "v19_single_boundary_decision"
 
 WEAK_TERMS = {
     "这个", "那个", "这些", "问题", "什么", "怎么", "如何", "为什么", "是不是",
@@ -651,13 +651,22 @@ def provenance_structured_alignment(query: str, text: str) -> dict[str, Any]:
     # family (but at least one) instead.
     required_hits = 2 if len(requested_families) >= 2 else 1
     shared = sorted(set(requested_families) & set(candidate_families))
+    passes = (not requested) or len(shared) >= required_hits
+    literal_hits: list[str] = []
+    if requested and not requested_families:
+        # The claim is outside the four families above, so they cannot judge
+        # it.  Require literal pieces of the claim itself instead of rejecting
+        # every structured row.
+        _, literal_hits = provenance_excerpt(query, text)
+        passes = len(literal_hits) >= 2 or any(len(value) >= 4 for value in literal_hits)
     return {
         "requested": requested,
+        "literal_hits": literal_hits,
         "requested_families": requested_families,
         "candidate_families": candidate_families,
         "shared_families": shared,
         "required_hits": required_hits,
-        "passes": (not requested) or len(shared) >= required_hits,
+        "passes": passes,
     }
 
 
@@ -895,99 +904,6 @@ def continuation_policy_alignment(query: str, text: str) -> dict[str, Any]:
         "query_hits": q_hits,
         "candidate_hits": candidate_hits,
         "candidate_groups": candidate_groups,
-    }
-
-
-def active_validation_alignment(query: str, text: str, memory_type: str = "") -> dict[str, Any]:
-    """Keep reusable execution-chain evidence for an active validation task.
-
-    A validation continuation often names the *task* (for example CASE-01)
-    and its acceptance contract, but not every implementation node.  Requiring
-    three nodes in the user sentence made the generic gate reject genuinely
-    useful historical runbooks such as ``Hook/Controller/Hindsight`` or
-    ``Hook/Bank/Packet/receipt``.  This bridge is intentionally narrower than a
-    semantic-score rescue:
-
-    * the query must contain at least two active-validation markers and two
-      lifecycle/action markers;
-    * the candidate must contain at least three delivery-chain nodes and two
-      concrete verification/control markers; and
-    * only procedural memory types are eligible.
-
-    It is ontology-level evidence, not a CASE or prompt allowlist.  A generic
-    runtime/configuration note that merely lists the same component names does
-    not pass without evidence of testing, comparison, repair, rollback or an
-    actual delivery result.
-    """
-    q = compact(intent_text(query))
-    t = compact(text)
-    active_markers = (
-        "真实窗口", "真实交互", "验证任务", "执行契约", "台账", "userpromptsubmit",
-        "四路核对", "bankoracle", "状态页视觉", "同题回放", "换新题", "不要停止",
-        "继续执行", "不中断", "强制执行机制", "case-",
-    )
-    lifecycle_markers = (
-        "执行", "测试", "验证", "核对", "回归", "复测", "根因", "修复",
-        "修正", "回退", "回滚", "对比", "补充", "闭环", "实际注入", "回执",
-        "未召回", "未投递", "筛除", "真实0", "失败", "异常",
-    )
-    chain_nodes = (
-        "hook", "controller", "hindsight", "bank", "packet", "回执", "状态页",
-        "实际链路", "userpromptsubmit", "memorypacket", "9998", "mcp",
-    )
-    evidence_markers = (
-        "真实测试", "测试", "执行证据", "独立检索", "对比", "根因", "修复", "回放",
-        "换新题", "复测", "验证", "回执", "闭环", "实际注入", "未召回",
-        "被筛除", "未投递", "失败", "异常", "覆盖", "未覆盖", "诊断", "截图",
-        "实际召回", "召回", "注入", "真实", "实际调用", "正确", "回退", "回滚", "验收", "链路",
-    )
-    strong_result_markers = {
-        "真实测试", "测试", "执行证据", "独立检索", "对比", "根因", "修复", "回放",
-        "复测", "回执", "闭环", "实际注入", "未召回", "未投递", "失败",
-        "异常", "未覆盖", "诊断", "截图", "实际召回", "正确", "回退", "回滚", "验收",
-    }
-    q_active = [marker for marker in active_markers if marker in q]
-    q_lifecycle = [marker for marker in lifecycle_markers if marker in q]
-    candidate_nodes = [marker for marker in chain_nodes if marker in t]
-    candidate_evidence = [marker for marker in evidence_markers if marker in t]
-    candidate_strong_results = [marker for marker in candidate_evidence if marker in strong_result_markers]
-    case_tokens = list(dict.fromkeys(re.findall(r"case[-_][a-z0-9]+", q)))
-    case_subject_match = bool(case_tokens and any(token in t for token in case_tokens))
-    case_evidence = bool(case_subject_match and len(candidate_evidence) >= 2)
-    # A concise incident/visual-evidence record may name only one node (for
-    # example “真实 Hook 未覆盖” or “9998 截图”).  Keep it when it carries a
-    # concrete result, but do not let a generic component/configuration note
-    # through.  This is deliberately independent of any project or CASE name.
-    evidence_bridge = bool(
-        candidate_nodes
-        and len(candidate_evidence) >= 3
-        and candidate_strong_results
-    )
-    kind = str(memory_type or "").casefold()
-    eligible_type = kind in {"experience", "world", "observation", "mental_model"}
-    requested = len(q_active) >= 2 and len(q_lifecycle) >= 2
-    qualified = bool(
-        requested
-        and eligible_type
-        and (
-            (len(candidate_nodes) >= 3 and len(candidate_evidence) >= 2)
-            or case_evidence
-            or evidence_bridge
-        )
-    )
-    return {
-        "requested": requested,
-        "eligible_type": eligible_type,
-        "query_active_markers": q_active[:8],
-        "query_lifecycle_markers": q_lifecycle[:8],
-        "candidate_chain_nodes": candidate_nodes[:10],
-        "candidate_evidence_markers": candidate_evidence[:10],
-        "candidate_strong_result_markers": candidate_strong_results[:10],
-        "query_case_tokens": case_tokens[:6],
-        "case_subject_match": case_subject_match,
-        "case_evidence": case_evidence,
-        "evidence_bridge": evidence_bridge,
-        "qualified": qualified,
     }
 
 
@@ -1901,158 +1817,6 @@ def proposition_alignment(query: str, text: str, query_concepts: set[str], candi
     }
 
 
-_REAL_DIALOGUE_CHANNEL_TERMS = (
-    "真实对话", "真实交互", "真实回复", "真实输入", "实际输入", "可见输入",
-    "对话框", "对话窗口", "窗口中", "窗口里", "用户发送", "用户输入",
-    "输入内容", "对话记录", "跨对话", "另一个对话", "用户问题", "语义查询",
-    "userpromptsubmit", "真实hook", "真实触发路径", "交互",
-)
-_REAL_DIALOGUE_RESULT_TERMS = (
-    "测试", "验证", "回放", "触发", "真实", "实际", "回复", "回答",
-    "未覆盖", "不真实", "失败", "根因", "问题根源", "结果",
-)
-
-
-def recent_activity_alignment(query: str, text: str) -> dict[str, Any]:
-    """Admit a concrete recent-entry inventory record.
-
-    A request such as “查看最近十几条我主动正常的条目” is neither small
-    talk nor an open-ended semantic question: it asks for a bounded inventory
-    of recent user-visible entries.  The ordinary topic gate has no stable
-    subject token for this wording and used to reject the exact Bank rows.
-    Keep the lane structural and conservative: the query needs a recency cue,
-    an entry/count cue and an inspection action; a candidate needs the same
-    entry/recency/result evidence.  No date, project or fixed count is baked
-    into the rule.
-    """
-    q = compact(intent_text(query))
-    t = compact(text)
-    recency_terms = ("最近", "近期", "今天", "昨日", "昨天", "本周", "本月", "when:")
-    entry_terms = ("条目", "记录", "回合", "对话", "prompt", "问题")
-    inspect_terms = ("查看", "查找", "检查", "审查", "看看", "有没有问题", "是否有问题", "正常")
-    query_recency = [term for term in recency_terms if term in q]
-    query_entry = [term for term in entry_terms if term in q]
-    query_inspect = [term for term in inspect_terms if term in q]
-    requested = bool(query_recency and query_entry and query_inspect)
-    candidate_recency = [term for term in recency_terms if term in t]
-    candidate_entry = [term for term in entry_terms if term in t]
-    candidate_inspect = [term for term in inspect_terms if term in t]
-    # Preserve qualifiers that make an inventory request concrete.  A broad
-    # recent-status row (for example "用户反馈服务正常") is not evidence for
-    # the user's request to inspect *their actively created normal entries*.
-    # Match only qualifiers that the query actually asserted; this keeps the
-    # lane general for other bounded inventories without baking in a project,
-    # date, or fixed count.
-    qualifier_pairs = (
-        ("主动", "主动"),
-        ("正常", "正常"),
-        ("用户", "用户"),
-        ("问题", "问题"),
-    )
-    qualifier_mismatch = [
-        query_term for query_term, candidate_term in qualifier_pairs
-        if query_term in q and candidate_term not in t
-    ]
-    candidate_negative = bool(re.search(
-        r"(?:没有|未有|无|未涉及|不含|不包含).{0,10}(?:条目|记录|回合|对话|prompt|问题)",
-        t,
-    ))
-    # Require all three evidence families.  A memory that merely says
-    # “recently updated” or “check the problem” without describing an entry
-    # remains outside this lane and can use the normal semantic gate.
-    qualified = bool(
-        requested
-        and candidate_recency
-        and candidate_entry
-        and candidate_inspect
-        and not qualifier_mismatch
-        and not candidate_negative
-    )
-    return {
-        "requested": requested,
-        "query_recency_markers": query_recency,
-        "query_entry_markers": query_entry,
-        "query_inspection_markers": query_inspect,
-        "candidate_recency_markers": candidate_recency,
-        "candidate_entry_markers": candidate_entry,
-        "candidate_inspection_markers": candidate_inspect,
-        "candidate_qualifier_mismatch": qualifier_mismatch,
-        "candidate_negative_scope": candidate_negative,
-        "qualified": qualified,
-    }
-
-
-def real_dialogue_alignment(query: str, text: str) -> dict[str, Any]:
-    """Recognize evidence from an actual visible conversation test.
-
-    The production Hook may receive a long Full Prompt that also asks for a
-    status/Packet audit.  The audit relation is not an exclusive topic gate:
-    a memory explaining the *real user-visible transport* is independently
-    useful.  Admission still requires a conjunction on both sides: the query
-    must ask for a real dialogue/input test, and the candidate must preserve
-    at least two channel markers plus two test/result markers.  Computer Use,
-    a product name, or a bare ``Hook`` therefore cannot pass by itself.
-    """
-    q = compact(intent_text(query))
-    t = compact(text)
-    query_channel = [term for term in _REAL_DIALOGUE_CHANNEL_TERMS if compact(term) in q]
-    query_result = [term for term in _REAL_DIALOGUE_RESULT_TERMS if compact(term) in q]
-    explicit_real = any(term in q for term in ("真实", "实际", "可见", "窗口", "对话框", "交互"))
-    requested = bool(query_channel and query_result and explicit_real)
-
-    candidate_channel = [term for term in _REAL_DIALOGUE_CHANNEL_TERMS if compact(term) in t]
-    candidate_result = [term for term in _REAL_DIALOGUE_RESULT_TERMS if compact(term) in t]
-    # ``Hook``/``语义查询`` are transport markers only when the candidate also
-    # says that the path was real or triggered.  This avoids admitting generic
-    # adapter plumbing that happens to mention a Hook.
-    transport_support = bool(
-        any(term in t for term in ("真实hook", "真实触发路径", "userpromptsubmit"))
-        and any(term in t for term in ("测试", "触发", "未覆盖", "不真实", "实际"))
-    )
-    if transport_support:
-        candidate_channel = list(dict.fromkeys(candidate_channel + ["真实 Hook 传输"])).copy()
-    channel_count = len(set(candidate_channel))
-    result_count = len(set(candidate_result))
-    # At least one query/candidate marker must be from each semantic family;
-    # this is a category conjunction, not an item-count exception.
-    qualified = bool(
-        requested
-        and channel_count >= 2
-        and result_count >= 2
-        and bool(candidate_channel)
-        and bool(candidate_result)
-    )
-    return {
-        "requested": requested,
-        "query_channel_markers": query_channel,
-        "query_result_markers": query_result,
-        "candidate_channel_markers": list(dict.fromkeys(candidate_channel)),
-        "candidate_result_markers": list(dict.fromkeys(candidate_result)),
-        "qualified": qualified,
-    }
-
-
-_SUBJECT_INFRASTRUCTURE = {
-    "memory", "system", "agent", "codex", "openclaw", "hermes", "trainer",
-    "hindsight", "agentmemory", "hook", "adapter", "controller", "bank",
-    "packet", "memorypacket", "full", "prompt", "状态页", "链路", "回执", "注入", "检索",
-    "测试", "验证", "当前", "实际", "真实", "用户", "助手", "对话",
-    "过程", "内容", "事实", "关键", "几个", "这些", "它们", "全部",
-    "computeruse",
-}
-_SUBJECT_STOP = set(WEAK_TERMS) | _SUBJECT_INFRASTRUCTURE | {
-    "先", "再", "并", "及", "以及", "包括", "是否", "进入", "生成", "形成",
-    "处理", "核对", "可见", "正确", "现状", "区别", "差异", "官方", "历史",
-    "开发", "流程", "数据", "接入", "说明", "需要", "进行", "方式", "这种",
-    "让我", "告诉", "已经", "刚才", "现在", "之前", "后续", "其中", "一个",
-    "架构", "状态", "可见", "通道", "回复", "输入", "方式", "验证", "检查",
-    "回退", "复测", "复核", "异常", "最短", "完整", "方案", "规则", "任务",
-    "开始", "进行", "执行", "说明", "给出", "要做", "真实", "输入", "验收",
-    "窗口", "窗口中", "窗口里", "对话框", "交互", "用户问题", "语义查询",
-    "对话记录", "另一个", "方法", "这种", "后续", "不用", "容来", "来测",
-    "式测", "种方", "入内", "方架", "发流", "史数", "据接", "否进", "页可",
-}
-
 # Span splitting must not turn generic grammar into a named subject.  Before
 # this boundary existed, ``人工智能实训平台`` produced ``人工`` and a URL
 # produced ``http``/``https``; either could make an unrelated proxy, package
@@ -2074,148 +1838,6 @@ _GENERIC_SUBJECT_LATIN = {
     "doc", "docx", "ppt", "pptx", "xls", "xlsx", "file", "files", "config", "proxy",
     "default", "latest", "source", "release", "package", "archive",
 }
-
-
-def _subject_anchor_is_robust(anchor: str) -> bool:
-    """Return whether an extracted anchor carries identity signal."""
-    value = compact(anchor)
-    if not value or value in _GENERIC_SUBJECT_ANCHORS or value in _GENERIC_SUBJECT_LATIN:
-        return False
-    if re.fullmatch(r"v?\d+(?:\.\d+)*", value):
-        return False
-    if re.fullmatch(r"[a-z]{1,3}\d*", value) and value not in {"icu", "wps", "vpn"}:
-        return False
-    if re.search(r"[\u4e00-\u9fff]", value):
-        # Two-character aliases remain useful when they occur as complete
-        # spans (小黛、豆包); the extractor below never emits arbitrary
-        # two-character windows from a longer sentence.
-        return len(value) >= 2
-    return len(re.sub(r"[^a-z0-9]", "", value)) >= 4
-
-
-def _explicit_subject_anchors(value: str) -> list[str]:
-    """Extract reusable named anchors without hard-coding project names.
-
-    Latin identifiers are stable entity aliases (PCB, Doubao, v2, ...).
-    Chinese spans keep explicit short aliases and longer noun chunks, rather
-    than every two-character window, so generic grammar cannot become an
-    anchor.
-    """
-    raw = str(value or "")
-    normalized = compact(intent_text(raw))
-    anchors: list[str] = []
-    for token in re.findall(r"[a-z][a-z0-9_.-]{2,}|v\d+", normalized):
-        if (
-            token not in _SUBJECT_INFRASTRUCTURE
-            and token not in _SUBJECT_STOP
-            and _subject_anchor_is_robust(token)
-        ):
-            anchors.append(token)
-            # A version suffix is not a different entity for exact candidate
-            # matching: “Hindsight v2” should still match a proposition that
-            # says “Hindsight” and then supplies the version in its text.
-            if token.startswith("hindsight"):
-                anchors.append("hindsight")
-    for span in re.findall(r"[\u4e00-\u9fff]{2,}", normalized):
-        # Keep an explicit two-character span (for example ``小黛`` or
-        # ``豆包``), and keep longer noun spans intact after splitting on
-        # grammatical characters.  Enumerating every two-character window
-        # turns ``文件夹`` into the false anchor ``件夹`` and ``人工智能`` into
-        # the generic anchor ``人工``.
-        if len(span) == 2:
-            if span not in _SUBJECT_STOP and _subject_anchor_is_robust(span):
-                anchors.append(span)
-            continue
-        function_chars = "的了是有这那其和与及并在为将被把从到对等先再还它我他她中里要实际后续不用途来式测种方入内框话"
-        parts = [part for part in re.split(f"[{re.escape(function_chars)}]+", span) if part]
-        for part in parts:
-            if part in _SUBJECT_STOP or not _subject_anchor_is_robust(part):
-                continue
-            anchors.append(part)
-    # Deduplicate overlapping fragments while retaining short aliases.  The
-    # query may say “豆包历史数据” whereas a stored proposition only says
-    # “豆包”; dropping the two-character alias would create a false miss.
-    unique = sorted(set(anchors), key=lambda x: (-len(x), x))
-    chosen: list[str] = []
-    for anchor in unique:
-        if any(anchor in other or other in anchor for other in chosen):
-            if len(anchor) != 2:
-                continue
-            # Keep a named two-character alias even when a longer phrase
-            # subsumes it; generic two-character grammar has already been
-            # removed by the stopword/function-character checks above.
-            if anchor not in chosen:
-                chosen.append(anchor)
-            continue
-        chosen.append(anchor)
-    if any(anchor.startswith("hindsight") for anchor in anchors) and "hindsight" not in chosen:
-        chosen.append("hindsight")
-    return chosen[:24]
-
-
-_SUBJECT_PROPOSITION_MARKERS = (
-    "架构", "机制", "职责", "策略", "流程", "开发", "模型", "版本", "召回",
-    "注入", "写入", "接入", "同步", "数据", "历史", "官方", "差异", "区别",
-    "现状", "错误", "真实链路", "触发", "回执", "retain", "stop", "api",
-)
-
-
-def _subject_is_infrastructure(anchor: str) -> bool:
-    value = compact(anchor)
-    return value in _SUBJECT_INFRASTRUCTURE or value.startswith("hindsight") or value.startswith("agentmemory")
-
-
-def subject_evidence_alignment(query: str, text: str) -> dict[str, Any]:
-    """Admit explicit subject propositions inside a multi-intent audit.
-
-    A Full Prompt may ask both ``what facts are relevant`` and ``whether the
-    Packet receipt is complete``.  The delivery-audit predicate must not erase
-    the first part.  This lane requires a named subject anchor plus at least
-    two proposition markers in the candidate.  A pure chain audit with only
-    Hindsight/Hook/Bank nouns is intentionally left to the stricter procedure
-    gate.
-    """
-    q = compact(intent_text(query))
-    t = compact(text)
-    all_query = _explicit_subject_anchors(query)
-    non_infra_query = [
-        x for x in all_query
-        if not _subject_is_infrastructure(x) and _subject_anchor_is_robust(x)
-    ]
-    shared = [
-        anchor for anchor in all_query
-        if _subject_anchor_is_robust(anchor) and anchor in t
-    ]
-    propositions = [marker for marker in _SUBJECT_PROPOSITION_MARKERS if marker in t]
-    # A multi-intent Full Prompt can contain a broad subject clause and a
-    # concrete cross-task handoff clause.  The subject lane must not bypass the
-    # handoff scope guard: otherwise a generic policy that happens to mention
-    # “文件” plus “机制/模型” can enter before the stricter continuity branch.
-    handoff = continuity_task_alignment(query, text)
-    requested = bool(
-        all_query
-        and any(marker in q for marker in ("现状", "区别", "差异", "历史", "流程", "接入", "关键事实", "包括"))
-        and any(marker in q for marker in ("验证", "核对", "检查", "进入", "生成", "形成", "注入", "召回"))
-    )
-    # A query that asks for a named non-infrastructure subject can use that
-    # subject's evidence even when its Full Prompt also carries a chain audit.
-    # Hindsight-only chain prompts remain governed by procedure_evidence.
-    qualified = bool(
-        requested
-        and shared
-        and len(propositions) >= 2
-        and (non_infra_query or "hindsight" not in shared)
-        and (not handoff.get("required") or handoff.get("passes"))
-    )
-    return {
-        "requested": requested,
-        "query_subject_anchors": all_query,
-        "non_infrastructure_subjects": non_infra_query,
-        "candidate_subject_hits": shared,
-        "candidate_proposition_markers": propositions,
-        "continuity_task_alignment": handoff,
-        "qualified": qualified,
-    }
 
 
 def is_association_closure_query(query: str) -> bool:
@@ -2352,75 +1974,6 @@ _ENTITY_FACT_RESULT_TERMS = (
     "可读", "可用", "风险", "待处理", "未完成",
 )
 
-# A concise question such as “Trainer 怎么回事、刚才回复有问题” is neither
-# a graph/constellation design question nor a named migration/alias question.
-# It asks for the historical incident evidence of a named service.  The old
-# gate had no lane for this shape, so Bank returned the right Trainer failure
-# records but the Hook reduced them to a semantic near-miss and injected zero
-# (or an unrelated legacy candidate).  Keep this lane deliberately
-# proposition-based: a named endpoint plus an explicit incident predicate in
-# the query, and the same endpoint plus both an incident and an outcome/state
-# marker in the candidate.  It does not use a project allow-list or a fixed
-# count, and legacy ``candidate:`` wrappers are still rejected earlier.
-_NAMED_ISSUE_QUERY_MARKERS = (
-    "怎么回事", "有问题", "出问题", "不回复", "没回复", "不响应", "无响应",
-    "卡住", "卡顿", "出错", "故障", "异常", "失败", "不正常", "原因", "排查",
-)
-_NAMED_ISSUE_CANDIDATE_MARKERS = (
-    "问题", "故障", "异常", "失败", "错误", "bug", "出错", "卡住", "卡顿",
-    "不回复", "没回复", "不响应", "无响应", "未保存", "无法", "丢失", "警告",
-    "session start", "failed", "回复", "回答", "复习", "归档",
-)
-_NAMED_ISSUE_OUTCOME_MARKERS = (
-    "原因", "导致", "根因", "修复", "恢复", "解决", "状态", "结果", "当前",
-    "不再", "仍", "无法", "未保存", "丢失", "失败", "错误", "卡住", "回复",
-    "回答", "检查", "验证", "独立服务", "路由",
-)
-
-
-def named_service_issue_alignment(query: str, text: str) -> dict[str, Any]:
-    """Admit historical incident evidence for a named service/entity.
-
-    This is intentionally narrower than “entity name + semantic similarity”.
-    It is activated only by an explicit incident predicate and requires the
-    candidate to state both the incident and an outcome/state.  Thus a generic
-    Trainer architecture row or a random project note cannot enter merely
-    because it mentions ``trainer``; concise canonical failure/repair records
-    can enter even when they omit graph vocabulary.
-    """
-    q = compact(intent_text(query))
-    t = compact(text)
-    query_entities = [entity for entity in ENTITY_ONLY_TERMS if entity in q]
-    query_incident_markers = [marker for marker in _NAMED_ISSUE_QUERY_MARKERS if marker in q]
-    # “为什么 + Trainer + 回复/异常” is an incident request even when the
-    # colloquial phrase does not contain the exact “怎么回事” family.
-    explicit_incident = bool(query_incident_markers) or (
-        "为什么" in q and any(marker in q for marker in ("回复", "回答", "状态", "问题", "异常", "失败"))
-    )
-    shared_entities = [entity for entity in query_entities if entity in t]
-    candidate_incident_markers = [marker for marker in _NAMED_ISSUE_CANDIDATE_MARKERS if marker in t]
-    candidate_outcome_markers = [marker for marker in _NAMED_ISSUE_OUTCOME_MARKERS if marker in t]
-    # Require at least one concrete incident marker and one independent
-    # outcome/state marker.  A single token such as “回复” or “状态” alone is
-    # not enough; overlapping markers count once per family.
-    qualified = bool(
-        shared_entities
-        and explicit_incident
-        and candidate_incident_markers
-        and candidate_outcome_markers
-        and len(set(candidate_incident_markers) & {"问题", "故障", "异常", "失败", "错误", "bug", "出错", "卡住", "卡顿", "不回复", "没回复", "不响应", "无响应", "未保存", "无法", "丢失", "警告", "session start", "failed"}) >= 1
-    )
-    return {
-        "requested": bool(query_entities and explicit_incident),
-        "query_entities": query_entities,
-        "query_incident_markers": query_incident_markers,
-        "shared_entities": shared_entities,
-        "candidate_incident_markers": candidate_incident_markers,
-        "candidate_outcome_markers": candidate_outcome_markers,
-        "qualified": qualified,
-    }
-
-
 _EXPLICIT_PREFERENCE_MARKERS = (
     "不要", "不用", "不擅长", "不希望", "偏好", "倾向", "尽量避免", "不以",
     "优先", "更适合", "不想",
@@ -2431,23 +1984,16 @@ _PREFERENCE_ANCHORS = (
 )
 
 
-def explicit_preference_alignment(query: str, text: str, memory_type: str = "") -> dict[str, Any]:
-    """Admit a durable preference that directly constrains the current task.
+def explicit_preference_alignment(query: str, text: str) -> dict[str, Any]:
+    """Scope a request that states a choice or exclusion (for example "no CNN").
 
-    Stable preferences are answer evidence when the user states a concrete
-    choice/boundary (for example, not centering CNN and preferring less common
-    research directions).  The generic semantic gate used to reject these
-    rows because ``cnn`` was the only STRONG lexical anchor.  This lane is
-    intentionally conjunctive: explicit preference wording in the query,
-    an actionable research/selection context, the same non-generic anchor in
-    the candidate, and a preference assertion in the candidate.  It does not
-    grant a topic or project allow-list and does not admit a generic model
-    description without the preference relation.
+    A candidate repeating only one model or tool name from such a request does
+    not show the wanted direction; research requests need two shared anchors.
+    This check only sets a boundary.  It never admits a candidate by itself.
     """
     q = compact(intent_text(query))
     t = compact(text)
     query_markers = [marker for marker in _EXPLICIT_PREFERENCE_MARKERS if marker in q]
-    candidate_markers = [marker for marker in _EXPLICIT_PREFERENCE_MARKERS if marker in t]
     q_anchors = [anchor for anchor in _PREFERENCE_ANCHORS if anchor in q]
     shared_anchors = [anchor for anchor in q_anchors if anchor in t]
     # Research/deployment prompts are multi-intent even when the user only
@@ -2466,31 +2012,14 @@ def explicit_preference_alignment(query: str, text: str, memory_type: str = "") 
     action_requested = any(marker in q for marker in (
         "找", "检索", "研究", "方向", "论文", "路径", "落地", "分析", "推荐", "选择", "写",
     ))
-    # A stored preference can be phrased as “要求…”, “应重点…” or “建议…”
-    # without repeating the exact negative particle from the user's sentence.
-    candidate_assertion = bool(candidate_markers or any(marker in t for marker in (
-        "要求", "偏好", "应重点", "重点寻找", "优先", "建议", "不以", "避免",
-    )))
-    kind = str(memory_type or "").casefold()
-    eligible_type = kind in {"world", "experience", "observation", "mental_model"}
     requested = bool(query_markers and q_anchors and action_requested)
-    qualified = bool(
-        requested
-        and eligible_type
-        and candidate_assertion
-        and len(shared_anchors) >= minimum_shared_anchors
-    )
     return {
         "requested": requested,
-        "eligible_type": eligible_type,
         "query_preference_markers": query_markers[:8],
-        "candidate_preference_markers": candidate_markers[:8],
         "query_anchors": q_anchors[:12],
         "shared_anchors": shared_anchors[:12],
         "research_scoped": research_scoped,
         "minimum_shared_anchors": minimum_shared_anchors,
-        "candidate_assertion": candidate_assertion,
-        "qualified": qualified,
     }
 
 
@@ -2605,135 +2134,6 @@ def named_entity_fact_alignment(query: str, text: str) -> dict[str, Any]:
     }
 
 
-def injection_audit_alignment(query: str, text: str) -> dict[str, Any]:
-    """Require a real delivery/audit proposition for a status-injection turn.
-
-    Status questions often contain broad type words such as “观察” and a
-    number (“0 条”).  Those are candidate-generation vocabulary, not enough to
-    put unrelated observation-storage or API details into the answer context.
-    The gate is intentionally narrow: it activates only when the *query*
-    jointly asks about injection plus a status/Packet/Hook/Full-Prompt/chain
-    audit.  It has no item limit and does not suppress relevant observations;
-    an observation may still pass when it states the same delivery/audit
-    proposition.
-    """
-    q = compact(intent_text(query))
-    t = compact(text)
-    query_terms = {
-        "状态页": "状态页" in q,
-        "注入": "注入" in q,
-        "packet": "memorypacket" in q or "packet" in q,
-        "hook": "hook" in q,
-        "回执": "回执" in q,
-        "full_prompt": "fullprompt" in q,
-        "链路": "链路" in q,
-        "候选": "候选" in q,
-    }
-    # Merely listing “实际注入治理/状态页” as two stages in a historical
-    # timeline is not itself a delivery audit.  The former rule activated on
-    # any three co-occurring nouns, so a perfectly valid evolution question
-    # was reinterpreted as a status-page audit and its stage evidence was
-    # rejected with the misleading “候选/投递/实际注入” reason.  Require a
-    # delivery predicate (zero-count diagnosis, candidate-vs-packet
-    # reconciliation, explicit receipt/transport comparison, etc.) before
-    # enabling this narrow veto.  Topic lists continue through ordinary
-    # evolution/subject admission and can still admit real injection-governance
-    # records when their stage proposition is independently evidenced.
-    delivery_predicates = (
-        "实际注入为0", "实际注入是0", "注入为0", "注入是0", "注入零",
-        "实际注入数量", "注入数量", "候选很多但实际", "候选数和实际注入",
-        "检索候选和实际注入", "实际注入与", "注入回执", "投递回执",
-        "未投递", "未注入", "为什么注入", "为何注入", "注入正常吗",
-        "注入是否", "注入链路", "链路断", "链路缺", "对账",
-    )
-    explicit_delivery_predicate = any(marker in q for marker in delivery_predicates)
-    audit_structure = any(marker in q for marker in (
-        "审计", "核对", "对账", "回执", "投递", "为什么", "为何",
-        "是否一致", "链路", "问题在哪", "不应该", "正常吗", "区分",
-    ))
-    association_request = is_association_closure_query(query)
-    concrete_delivery_markers = (
-        "实际注入", "注入为0", "注入是0", "候选很多但实际", "投递回执", "注入回执",
-        "状态页", "未投递", "未注入", "对账", "正常吗", "链路断", "链路缺",
-    )
-    mixed_delivery_audit = any(marker in q for marker in concrete_delivery_markers)
-    required = bool(
-        query_terms["注入"]
-        and sum(query_terms.values()) >= 3
-        and (explicit_delivery_predicate or audit_structure and "实际注入治理" not in q)
-        and not (association_request and not mixed_delivery_audit)
-    )
-    candidate_terms = [label for label, present in {
-        "状态页": "状态页" in t,
-        "注入": "注入" in t,
-        "packet": "memorypacket" in t or "packet" in t,
-        "hook": "hook" in t,
-        "回执": "回执" in t,
-        "full_prompt": "fullprompt" in t,
-        "链路": "链路" in t,
-        "候选": "候选" in t,
-    }.items() if present]
-    # “候选” alone is merely a queue/storage word (for example a model-profile
-    # processing backlog).  A status-injection audit needs a delivery/audit
-    # predicate, not a coincidental mention of a candidate count.
-    delivery_terms = [term for term in candidate_terms if term != "候选"]
-    relation_markers = [
-        marker for marker in ("分开", "分别", "区分", "区别", "未投递", "未注入", "不能称", "不要把", "混在", "每一步", "阶段")
-        if marker in t
-    ]
-    return {
-        "required": required,
-        "candidate_terms": candidate_terms,
-        "passes": bool(delivery_terms) if required else True,
-        "relation_markers": relation_markers,
-        "qualified": bool(required and len(delivery_terms) >= 2 and relation_markers),
-        "association_closure_request": association_request,
-        "suppressed_by_association_closure": bool(association_request and not mixed_delivery_audit),
-    }
-
-
-def observation_framework_alignment(query: str, text: str, item_type: str) -> dict[str, Any]:
-    """Admit reusable observations/models that explain a zero-injection diagnosis.
-
-    Delivery-audit admission is intentionally strict for ordinary records, but
-    it used to run before any lane for reusable guidance.  That made a model
-    explaining *why* the admission gate rejects observations impossible to
-    inject unless it repeated every transport surface.  This lane is narrow:
-    the query must explicitly diagnose a zero/low-injection problem and ask
-    about observation/model admission, while the candidate must state a
-    mechanism relation (not merely contain ``Hindsight`` or ``观察``).
-    """
-    q = compact(intent_text(query))
-    t = compact(text)
-    kind = str(item_type or "").casefold()
-    zero_markers = (
-        "注入0", "注入为0", "注入是0", "候选很多但实际", "一个该召回的都没有",
-        "该召回的都没有", "注入都是0", "注入全是0", "记忆注入为0",
-    )
-    requested = bool(
-        kind in {"observation", "mental_model"}
-        and any(marker in q for marker in zero_markers)
-        and any(marker in q for marker in ("观察", "心智模型", "框架", "准入", "门禁", "召回"))
-    )
-    mechanism_terms = (
-        "候选", "准入", "packet", "hook", "投递", "状态页", "注入", "上下文",
-        "门禁", "相关性", "过滤", "边界", "拒绝", "证明", "命中",
-    )
-    relation_terms = (
-        "原因", "区分", "解释", "应", "不能", "不应", "优先", "通过", "避免",
-        "保留", "误拒", "机制", "关系",
-    )
-    mechanism_hits = [term for term in mechanism_terms if term in t]
-    relation_hits = [term for term in relation_terms if term in t]
-    qualified = bool(requested and len(set(mechanism_hits)) >= 2 and relation_hits)
-    return {
-        "requested": requested,
-        "mechanism_hits": mechanism_hits,
-        "relation_hits": relation_hits,
-        "qualified": qualified,
-    }
-
-
 _RELATION_TOKEN_STOP = {
     "memory", "system", "agent", "controller", "hook", "bank", "mcp", "md",
     "full", "prompt", "current", "status", "api", "http", "https",
@@ -2748,56 +2148,40 @@ def _named_relation_tokens(value: str) -> list[str]:
     return list(dict.fromkeys(tokens))[:12]
 
 
-def system_comparison_alignment(query: str, text: str) -> dict[str, Any]:
-    """Recognize a named-system role/replacement comparison without a model.
+def _named_only_in_exclusion(query: str, text: str) -> bool:
+    """True when every named system shared with the query is only ruled out.
 
-    Two shared named endpoints plus an explicit comparison relation are
-    required.  A health/config record about only one system therefore cannot
-    pass merely because it shares a product name.
+    "Gamma cleanup finished, not involving Alpha or Beta" mentions Alpha
+    without being about it.  Only a marker attached to the name counts; a
+    clause that says something else is irrelevant does not.
     """
-    q = compact(intent_text(query)); t = compact(text)
-    # File-format words are document scope, not independent systems.  If they
-    # are counted as endpoints, a normal Word/DOCX table-edit request with the
-    # operation word ``替换`` is misrouted into the system-comparison lane and
-    # can admit an unrelated topology/configuration memory.  Keep this
-    # exclusion ontology-level; actual named systems (Codex, Hindsight,
-    # Hermes, etc.) remain eligible.
-    file_format_tokens = {
-        "doc", "docx", "word", "ppt", "pptx", "pdf", "xls", "xlsx", "csv",
-        "md", "txt", "zip", "py", "js", "mjs", "sh",
-    }
-    query_tokens = [
-        token for token in _named_relation_tokens(q)
-        if token not in file_format_tokens
-    ]
-    shared = [token for token in query_tokens if token in t]
-    explicit_comparison = any(marker in q for marker in (
-        "比较", "对比", "各自", "区别", "差异", "排行榜", "分别",
-        "指什么", "是什么", "别名", "简称", "全称", "上下游",
-        "不能混为一谈", "边界", "组件", "职责", "替代", "取代",
-    ))
-    # ``替换`` is also ordinary document-edit language.  Treat it as a
-    # system comparison only when the query still names two non-file-format
-    # endpoints; otherwise the document-change gate owns the decision.
-    replacement_comparison = "替换" in q and len(query_tokens) >= 2
-    requested = bool(len(query_tokens) >= 2 and (explicit_comparison or replacement_comparison))
-    relation_markers = [
-        marker for marker in (
-            "角色", "主记忆", "冷档案", "替换", "排行榜", "迁移", "更适合", "定位",
-            "承担", "相比", "对比", "负责", "职责", "中间层", "底座", "内核",
-            "编排", "编排层", "数据面", "接入层", "入口", "数据库", "不自行",
-            "不替代", "不拥有", "不是", "仅", "只作为", "分层", "输入", "输出",
-            "流程", "边界", "上下游", "组件",
-        )
-        if marker in t
-    ]
-    return {
-        "requested": requested,
-        "query_systems": query_tokens,
-        "shared_systems": shared,
-        "relation_markers": relation_markers,
-        "qualified": bool(requested and len(shared) >= 2 and relation_markers),
-    }
+    q = compact(intent_text(query))
+    if not any(marker in q for marker in _NAMED_COMPARISON_MARKERS):
+        return False
+    names = _named_relation_tokens(q)
+    if len(names) < 2:
+        return False
+    shared = False
+    for clause in re.split(r"[，,。！？!?；;\n]+", str(text or "")):
+        value = compact(clause)
+        for name in names:
+            index = value.find(name)
+            if index < 0:
+                continue
+            shared = True
+            if not (
+                re.search(r"未涉及|不涉及|不属于|未包含|不包含", value[:index])
+                or re.match(r".{0,8}(?:无关|不相关)", value[index + len(name):])
+            ):
+                return False
+    return shared
+
+
+_NAMED_COMPARISON_MARKERS = (
+    "比较", "对比", "各自", "区别", "差异", "分别", "指什么", "是什么", "别名",
+    "简称", "全称", "上下游", "不能混为一谈", "边界", "组件", "职责", "替代",
+    "取代", "替换",
+)
 
 
 _SYSTEM_NAME_ALIASES = {
@@ -2964,38 +2348,6 @@ def is_system_taxonomy_query(query: str) -> bool:
     return len(tokens) >= 2
 
 
-def shared_memory_alignment(query: str, text: str) -> dict[str, Any]:
-    """Recognize multi-agent shared-memory mechanism propositions.
-
-    This is intentionally conjunctive: the question must name at least two
-    agent endpoints and cross-session/project memory; a candidate must name
-    those endpoints plus a concrete shared mechanism such as the same Bank,
-    Controller, Hook or shared core.  A one-agent provider fact is insufficient.
-    """
-    q = compact(intent_text(query)); t = compact(text)
-    query_tokens = _named_relation_tokens(q)
-    infrastructure = {"hindsight", "agentmemory"}
-    endpoints = [token for token in query_tokens if token not in infrastructure]
-    shared_endpoints = [token for token in endpoints if token in t]
-    requested = bool(
-        len(endpoints) >= 2
-        and any(marker in q for marker in ("跨会话", "跨项目", "长期记忆", "共同", "共享"))
-        and any(marker in q for marker in ("记忆", "memory", "hindsight"))
-    )
-    mechanism_markers = [
-        marker for marker in ("共享", "共同", "同一个", "同一", "统一", "核心库", "bank", "controller", "hook", "适配器", "权威源")
-        if marker in t
-    ]
-    memory_anchor = any(marker in t for marker in ("hindsight", "记忆", "memory", "bank"))
-    return {
-        "requested": requested,
-        "query_endpoints": endpoints,
-        "shared_endpoints": shared_endpoints,
-        "mechanism_markers": mechanism_markers,
-        "qualified": bool(requested and len(shared_endpoints) >= 2 and mechanism_markers and memory_anchor),
-    }
-
-
 def _personal_health_domain_mismatch(query: str, text: str) -> bool:
     """Distinguish a person's health decision from a CRM healthcare segment."""
     q = compact(query)
@@ -3023,6 +2375,17 @@ def admission_decision(
     deep: bool = False,
     preserve_controller_decision: bool = False,
 ) -> dict[str, Any]:
+    """The single place that decides admit / reject / why for one candidate.
+
+    Three steps, each run once and never reopened by a later one:
+
+    1. ``boundaries``: ordered scope and source checks; the one that applies
+       names the reason and the decision code.  A ``final`` boundary ends the
+       matter.  A non-final one only means "not a direct answer".
+    2. Direct relevance: topic anchors, concept relation, semantic score.
+    3. Recall-first fallback: a candidate with a real topic or relation signal
+       is kept as weak background unless a final boundary applied.
+    """
     from .content import normalize_question_reply
     from .recall_relevance import task_scope_alignment
     query = normalize_question_reply(query)
@@ -3039,6 +2402,7 @@ def admission_decision(
     candidate_concepts = _concept_labels(text)
     matched_concepts = sorted(query_concepts & candidate_concepts)
     cls = source_class(item)
+    raw = cls == "raw_evidence"
     score = _semantic_score(item)
     metadata = item.get("metadata") or {}
     previous = metadata.get("_ccy_admission") or {}
@@ -3086,24 +2450,11 @@ def admission_decision(
     entity_hits = [x for x in strong_hits if x in ENTITY_ONLY_TERMS]
     subject_concepts = query_concepts - {"来源核对"}
     alignment = proposition_alignment(query, text, query_concepts, candidate_concepts, strong_hits)
-    real_dialogue = real_dialogue_alignment(query, text)
-    recent_activity = recent_activity_alignment(query, text)
-    subject_evidence = subject_evidence_alignment(query, text)
     association_alignment = association_closure_alignment(query, text)
     entity_fact_alignment = named_entity_fact_alignment(query, text)
-    named_issue_alignment = named_service_issue_alignment(query, text)
-    preference_alignment = explicit_preference_alignment(
-        query, text, str(item.get("type") or item.get("memory_type") or "")
-    )
-    audit_alignment = injection_audit_alignment(query, text)
-    observation_framework = observation_framework_alignment(
-        query, text, str(item.get("type") or item.get("memory_type") or "")
-    )
-    comparison_alignment = system_comparison_alignment(query, text)
+    preference_alignment = explicit_preference_alignment(query, text)
     system_taxonomy_request = is_system_taxonomy_query(query)
     taxonomy_alignment = system_taxonomy_alignment(query, text)
-    shared_alignment = shared_memory_alignment(query, text)
-    recurrence_alignment = recurrence_prevention_alignment(query, text)
     handoff_alignment = continuity_task_alignment(query, text)
     continuation_alignment = continuation_policy_alignment(query, text)
     document_change_alignment = document_change_scope_alignment(query, text)
@@ -3130,98 +2481,6 @@ def admission_decision(
             "验收", "来源", "时间", "范围", "边界", "原因", "规律", "因果", "反例",
         ))
     )
-    active_validation = active_validation_alignment(
-        query, text, str(item.get("type") or item.get("memory_type") or "")
-    )
-    # Stable preferences and mental models are intentionally broader than a
-    # factual entity lookup.  When the user explicitly asks how a deliverable
-    # should reflect long-formed working preferences, a model/observation that
-    # states a concrete quality or evidence standard is useful even if it does
-    # not repeat the temporary deliverable's exact noun.  This remains a
-    # conjunctive rule: explicit preference intent + model/observation source
-    # + a quality/verification proposition are all required.
-    preference_request = bool(
-        any(marker in compact(query) for marker in ("长期偏好", "长期形成", "工作偏好", "一贯偏好", "稳定偏好"))
-        and any(marker in compact(query) for marker in ("报告", "呈现", "验证", "证据", "验收", "给我看"))
-    )
-    preference_source = str(item.get("type") or item.get("memory_type") or "").casefold() in {"mental_model", "observation"}
-    preference_quality_hits = [marker for marker in ("证据", "验证", "验收", "真实", "审计", "质量", "可见", "回执", "端到端", "结论") if marker in compact(text)]
-    # The Controller can select a heading-bounded mental-model section that
-    # defines what *real completion* means.  The Hook rechecks every section
-    # at its own boundary, but must preserve that same narrow acceptance rule:
-    # a request rejecting unit-test-only evidence needs a model that explicitly
-    # couples runtime evidence with root-cause repair/end-to-end regression.
-    # Requiring this full conjunction avoids admitting generic quality prose.
-    q_for_acceptance = compact(query)
-    real_chain_request = (
-        any(marker in q_for_acceptance for marker in ("真实链路", "端到端", "真实交互", "运行时"))
-        and any(marker in q_for_acceptance for marker in ("单测", "测试", "验收", "回归", "证据"))
-    )
-    real_completion_guidance = (
-        preference_source
-        and any(marker in compact(text) for marker in ("真实完成", "端到端", "运行时行为"))
-        and any(marker in compact(text) for marker in ("根因", "回归", "测试结果", "硬证据"))
-    )
-    evidence_standard_request = (
-        any(marker in q_for_acceptance for marker in ("测试通过", "单测", "测试"))
-        and any(marker in q_for_acceptance for marker in ("真实证据", "可核对", "证据", "验收", "汇报"))
-        and any(marker in q_for_acceptance for marker in ("稳定观察", "多次", "后续", "影响"))
-    )
-    # Cross-task questions about which memory layer to trust are taxonomy
-    # questions, not project-change questions.  The governing model is useful
-    # only if both sides explicitly name at least three of the four layers and
-    # the model states their update/append/boundary semantics.
-    memory_layers = ("世界事实", "事实", "经历", "观察", "心智模型")
-    taxonomy_request = (
-        sum(marker in q_for_acceptance for marker in memory_layers) >= 3
-        and any(marker in q_for_acceptance for marker in ("边界", "当前", "旧结论", "跨任务", "优先"))
-    )
-    taxonomy_guidance = (
-        preference_source
-        and sum(marker in compact(text) for marker in memory_layers) >= 3
-        and any(marker in compact(text) for marker in ("更新", "追加", "不可改写", "版本化", "底层证据", "置信度"))
-    )
-    # A question about an old failure, a later repair and present usability is
-    # often intentionally generic: it asks for the governing temporal rule,
-    # not for one named incident.  Exact-entity matching therefore used to
-    # discard the four-layer model that explains how historical experiences,
-    # current facts and invalidation interact.  Keep this bridge narrow: it
-    # needs both sides of the temporal conflict in the request and an abstract
-    # multi-layer memory rule in the candidate.  It does not admit arbitrary
-    # project incidents merely because they contain the word "修复".
-    q_compact = compact(query)
-    temporal_conflict_request = (
-        any(marker in q_compact for marker in ("旧", "曾", "之前", "过去", "失败"))
-        and any(marker in q_compact for marker in ("后来", "新", "修复", "当前", "现在", "能不能用"))
-        and any(marker in q_compact for marker in ("冲突", "时间", "证据", "有效", "失效"))
-    )
-    temporal_conflict_source = str(item.get("type") or item.get("memory_type") or "").casefold() in {"mental_model", "world"}
-    layer_markers = ("世界事实", "经历", "观察", "心智模型")
-    temporal_conflict_guidance = (
-        temporal_conflict_request
-        and temporal_conflict_source
-        and sum(marker in compact(text) for marker in layer_markers) >= 2
-        and any(marker in compact(text) for marker in ("可更新", "失效", "当前状态", "冲突", "更新"))
-    )
-    # Procedure questions can name a chain of system nodes rather than a
-    # single entity (for example Hook → Controller → Bank → Packet → status
-    # page).  Such a request needs actual historical run evidence, not only a
-    # standing policy.  Two nodes are too permissive: generic migration plans
-    # often happen to mention Bank plus the status page, yet cannot prove the
-    # requested execution chain.  Require at least three named nodes and a
-    # real verification, failure or rollback step.
-    procedure_nodes = ("hook", "controller", "bank", "packet", "状态页", "回执")
-    procedure_request = (
-        sum(marker in q_compact for marker in procedure_nodes) >= 3
-        and any(marker in q_compact for marker in ("流程", "步骤", "核对", "验收", "复测", "回退", "异常"))
-    )
-    candidate_compact = compact(text)
-    procedure_evidence = (
-        procedure_request
-        and str(item.get("type") or item.get("memory_type") or "").casefold() in {"experience", "world"}
-        and sum(marker in candidate_compact for marker in procedure_nodes) >= 3
-        and any(marker in candidate_compact for marker in ("验证", "回执", "复测", "回退", "失败", "异常", "实际注入", "端到端"))
-    )
     # v5 keeps the mismatch diagnostic but no longer treats absent ontology
     # labels as a hard veto.  Relation evidence (for example “同步进入课程、
     # 工位和验收体系”) can prove the same proposition even when a candidate
@@ -3244,245 +2503,98 @@ def admission_decision(
         and not matched_concepts
         and not alignment["relation_support"]
     )
-
-    qualified = False
-    reason = ""
     raw_excerpt, proposition_hits = ("", [])
     proposition = ""
-    if cls == "raw_evidence":
+    if raw:
         proposition = provenance_proposition(query)
         raw_excerpt, proposition_hits = provenance_excerpt(query, text)
 
-    # Full Prompt is multi-intent: a status/Packet audit is a delivery
-    # predicate, not an exclusive topic filter.  Preserve explicit subject
-    # propositions first; a pure Hindsight/Hook chain audit still requires the
-    # stricter procedure evidence below.
-    subject_lane = bool(
-        subject_evidence["qualified"]
-        and not system_taxonomy_request
-        and not (
-            procedure_request
-            and not procedure_evidence
-            and not subject_evidence["non_infrastructure_subjects"]
-        )
+    # A candidate that already proved the same work object and operation may
+    # omit the literal filename or path from its summary.
+    document_edit_matches = document_change_alignment["required"] and document_change_alignment["passes"]
+    same_work_object = bool(
+        document_edit_matches
+        or (handoff_alignment["required"] and handoff_alignment["passes"])
     )
-    # ``candidate:...`` rows with an embedded old conversation are timeout
-    # fallbacks, not canonical Bank claims.  They must never reach the Packet
-    # merely because the quoted assistant text repeats a document/system name
-    # or carries a stale controller-side qualified marker.  Canonical Bank
-    # rows and concise, non-wrapper candidate summaries continue through the
-    # ordinary relevance lanes below.
-    if named_target_missing and cls != "raw_evidence":
-        reason = "当前问题明确询问 AgentMemory；候选未提及 AgentMemory 本身，不能用仅描述 Codex/Hindsight 的背景替代目标系统证据。"
-    elif diagnostic_artifact and cls != "raw_evidence":
-        reason = (
-            "候选是日志、脚本输出或机器状态工件，不是语义记忆；仅保留在原始审计候选中，"
-            "不能跨越 Memory Packet 注入边界。"
-        )
-    elif legacy_candidate_wrapper and cls != "raw_evidence":
-        reason = (
-            "候选是旧对话包装而非 canonical Bank 记忆；仅保留为超时对账候选，"
-            "不能跨越实际注入边界。"
-        )
-    elif observation_framework["qualified"]:
-        qualified = True
-        reason = (
-            "候选属于观察/心智模型，并明确解释零注入诊断中的准入、过滤或投递机制；"
-            "通过专用框架准入，不要求复述临时实体。"
-        )
-    elif (
-        artifact_scope_alignment["requested"]
-        and not artifact_scope_alignment["qualified"]
-        and not (document_change_alignment["required"] and document_change_alignment["passes"])
-        and not (handoff_alignment["required"] and handoff_alignment["passes"])
-    ):
-        # A concrete package/document identifier is a scope boundary of its
-        # own.  Do this before named-subject, semantic and prequalified rescue
-        # lanes so a generic ``zip``/``app`` overlap cannot admit a different
-        # artifact.  Document-change and handoff lanes are exempt only after
-        # their own conjunctive scope checks have already proved the same work
-        # object and operation.
-        reason = (
-            "当前问题指定了具体文件/应用工件；候选未命中同一文件名或足够独立的工件标识，"
-            "不能仅凭 zip、app、安装包等泛扩展名注入。"
-        )
-    elif (
-        path_scope_alignment["requested"]
-        and not path_scope_alignment["qualified"]
-        and not (document_change_alignment["required"] and document_change_alignment["passes"])
-        and not (handoff_alignment["required"] and handoff_alignment["passes"])
-    ):
-        reason = (
-            "当前问题指定了具体路径/任务工件；候选既未命中同一路径主体，"
-            "也未覆盖足够的同类媒体/文档操作分面，不能仅凭父目录或泛主题注入。"
-        )
-    elif current_operation_alignment["requested"] and not current_operation_alignment["qualified"]:
-        # A concrete UI action can contain unrelated project/network context
-        # in its Full Prompt. Reject any candidate that does not prove the
-        # same target and action family before semantic/prequalified rescue can
-        # use Chrome/Codex as a spurious anchor.
-        reason = (
-            "当前问题是具体界面/窗口操作；候选没有证明同一界面目标和操作动作，"
-            "不能仅凭 Chrome/Codex 等共现词或 Full Prompt 背景注入。"
-        )
-    elif current_operation_alignment["requested"] and current_operation_alignment["candidate_ui_action"]:
-        qualified = True
-        reason = (
-            "候选命中当前 Full Prompt 的界面目标与操作动作；"
-            "作为同一窗口操作的工作集事实注入。"
-        )
-    elif named_issue_alignment["qualified"]:
-        qualified = True
-        reason = (
-            "候选命中本题点名服务/实体的历史故障或回复问题，并保留原因、结果或当前状态；"
-            "作为命名服务事件证据注入。"
-        )
-    elif preference_alignment["qualified"]:
-        qualified = True
-        reason = (
-            "候选记录了与当前任务直接相关的稳定偏好/选择边界，并同时命中具体主题锚点；"
-            "作为跨任务决策约束注入。"
-        )
-    elif entity_fact_alignment["qualified"]:
-        qualified = True
-        reason = (
-            "候选命中本题点名实体/别名及其具体动作、范围和结果；"
-            "虽未重复图谱术语，仍作为命名实体事实纳入关联闭包。"
-        )
-    elif association_alignment["requested"] and association_alignment["qualified"]:
-        qualified = True
-        reason = (
-            "候选命中图谱/星座或实体关系，并补充命题覆盖、来源时序或泛节点抑制证据；"
-            "通过关联闭包准入，不按狭义实际注入审计裁剪。"
-        )
-    elif association_alignment["requested"] and not association_alignment["mixed_delivery_audit"]:
-        reason = (
-            "当前问题要求解释关联闭包；候选没有同时提供结构关系与覆盖/证据或泛节点抑制，"
-            "不能只凭词面、向量近邻或单一组件名注入。"
-        )
-    elif system_taxonomy_request and taxonomy_alignment["qualified"]:
-        qualified = True
-        reason = "候选命中本题点名系统的定义/角色/上下游或边界证据；通过系统关系准入，不按泛主题注入。"
-    elif system_taxonomy_request:
-        reason = "本题要求点名系统的定义与关系；候选没有同时命中至少一个点名系统和两个独立结构关系，不能注入。"
-    elif subject_lane:
-        qualified = True
-        reason = (
-            "候选命中 Full Prompt 明确主题及其命题证据；状态页审计关系只约束链路解释记录，"
-            "不阻断该主题事实。"
-        )
-    elif real_dialogue["qualified"]:
-        qualified = True
-        reason = "候选命中真实可见对话的输入通道与测试/回复证据；作为真实交互验证依据注入。"
-    elif recent_activity["qualified"]:
-        qualified = True
-        reason = (
-            "候选同时保留近期范围、具体条目/记录和检查结果；"
-            "作为用户要求的近期活动盘点证据注入。"
-        )
-    elif operational_audit and legacy_candidate_identity and cls != "raw_evidence":
-        # ``candidate:…`` is the upstream fallback's embedded/unsaved chat
-        # shape, not a canonical Bank memory id.  It is useful as an audit
-        # oracle candidate, but injecting it would reintroduce old chat or
-        # command output merely because it contains the chain vocabulary.
-        # Canonical memories and explicitly requested raw evidence continue
-        # through the normal structural gates.
-        reason = (
-            "当前是注入审计；该结果是无 canonical Bank 身份的候选包装，"
-            "只能作为对账候选，不能直接跨越实际注入边界。"
-        )
-    elif operational_audit and operational_alignment["qualified"]:
-        # An operational audit is a multi-surface proposition.  Let a
-        # candidate through only when it explains a connected path (or the
-        # Full Prompt/context evidence method) rather than because a stale
-        # Controller prequalified it on a generic word such as “bank”.
-        qualified = True
-        reason = (
-            "候选覆盖多个检索/投递/回执证据面并保留关系；作为本次运行审计的结构化链路证据注入。"
-        )
-    elif operational_audit and cls != "raw_evidence":
-        # This guard must run before the generic prequalified/semantic rescue
-        # branches below.  Otherwise a Controller-side provisional decision
-        # can re-admit an unrelated project/plugin memory after the Hook has
-        # correctly recognized the audit as a structured reconciliation.
-        reason = (
-            "当前是注入审计：要求对齐日志、Bank 与实际投递；候选未覆盖足够的独立证据面或链路关系，"
-            "不能仅凭产品名、主题词或旧控制器预判注入。"
-        )
-    elif audit_alignment["required"] and not audit_alignment["qualified"]:
-        reason = (
-            "当前问题是状态页实际注入审计；候选只共享观察、数字或泛词，"
-            "没有同时解释候选、投递和实际注入之间的区分关系，不能注入。"
-        )
-    elif _personal_health_domain_mismatch(query, text):
-        reason = "当前问题是个人健康决策；候选没有健康决策语义，或只把医疗作为CRM/市场行业词，不能注入。"
-    elif is_transfer_event_query(query) and not any(marker in compact(text) for marker in (
-        "迁移", "迁出", "迁入", "搬迁", "转移", "移动", "复制", "重绑", "改为", "旧目录", "新目录", "migrat", "moved", "transfer",
-    )):
-        reason = "本题追溯来源到目标的迁移事件；仅含旧路径或文件交付地址，不能证明迁移动机、过程或验收。"
-    elif handoff_alignment["required"] and not handoff_alignment["passes"] and not procedure_evidence:
-        reason = (
-            "这是一个具体跨任务交接；候选只与工具/当前状态泛相关，"
-            "没有命中该任务要求的迁移、回退或未完成状态链。"
-        )
-    elif handoff_alignment["required"] and handoff_alignment["passes"]:
-        # A named handoff candidate that proves the requested lifecycle and
-        # artifact is already a direct answer relation. Do not force it
-        # through the generic two-anchor/semantic-score branch: concise
-        # migration records often contain exactly the task name, state and
-        # rollback boundary, while the user's Full Prompt carries the richer
-        # disambiguating context. The structural gate above still prevents
-        # generic Codex/Hindsight configuration rows from entering.
-        qualified = True
-        reason = "候选命中 Full Prompt 指定的跨任务主体、迁移/回退生命周期和工件范围；作为交接事实注入。"
-    elif document_change_alignment["required"] and document_change_alignment["passes"]:
-        # The document-scope predicate is itself an admission lane.  The old
-        # implementation only emitted a rejection reason for the failing
-        # branch; a passing row fell through to concept/semantic matching and
-        # was rejected as if it were unrelated.  That turned concrete table
-        # restores and linked page edits into false zero-injection packets.
-        # Promote only after the conjunctive document + element + action/
-        # propagation check above; no filename or project-specific exception
-        # is introduced here.
-        qualified = True
-        reason = (
-            "候选命中 Full Prompt 指定的文档范围、修改元素及操作/联动关系；"
-            "作为文档变更证据注入。"
-        )
-    elif document_change_alignment["required"] and not document_change_alignment["passes"]:
-        reason = (
-            "当前问题是指定文档中某一元素的联动修改；候选只共享项目或领域，"
-            "没有同时证明文档/页面范围、被修改元素与修改或联动关系。"
-        )
-    elif procurement_alignment["requested"] and procurement_alignment["qualified"]:
-        qualified = True
-        reason = (
-            "候选同时命中采购来源/文件、筛选规则及当前要求的服务、时间、金额或数量分面；"
-            "作为可复用的招标筛选规则注入。"
-        )
-    elif procurement_alignment["requested"] and not procurement_alignment["qualified"]:
-        reason = (
-            "当前问题要求一组具体采购筛选规则；候选没有同时证明来源/文件、筛选动作"
-            "和至少一个相同范围分面，不能因只出现‘招标文件’而注入。"
-        )
-    elif component_only_candidate:
-        reason = (
-            "用户明确要求不要只罗列组件；该候选只描述 Hindsight/Hook/Controller 等组件，"
-            "没有提供观察、心智模型、证据、范围或有效性命题，不能作为本题答案依据。"
-        )
-    elif (
-        provenance_alignment["requested"]
-        and cls != "raw_evidence"
-        and not provenance_alignment["passes"]
-        and not operational_audit
-    ):
-        reason = (
-            "当前问题要求原话、时间或来源；该结构化记录没有保留足够的具体命题分面，"
-            "不能把宽泛架构说明伪装成原话证据或定位线索。"
-        )
-    elif cls == "raw_evidence" and not explicit_raw:
-        reason = "这是原始对话/原话证据，但当前问题没有要求核对用户原话、来源或出处。"
-    elif cls == "raw_evidence":
+    preference_scope_missing = bool(
+        preference_alignment["requested"] and preference_alignment["research_scoped"]
+        and len(preference_alignment["shared_anchors"]) < preference_alignment["minimum_shared_anchors"]
+        and not alignment["relation_support"]
+    )
+    operational_audit_unmet = operational_audit and not raw and not operational_alignment["qualified"]
+    # (applies, final, decision code, reason).  A final match outranks every
+    # non-final one; otherwise the first match wins.
+    boundaries = (
+        (task_scope["blocked"], True, "rejected",
+         "候选未建立所请求来源的主体，或属于另一个明确工作流的硬性规则；通用操作词及语义分不能越过该范围。"),
+        (preference_scope_missing, True, "rejected",
+         "当前要求带选择边界的研究或实现路径；候选只重复单个模型/工具名，未建立方向、论文或实现关系，不能作为弱相关背景恢复。"),
+        (named_target_missing and not raw, True, "rejected",
+         "当前问题明确询问 AgentMemory；候选未提及 AgentMemory 本身，不能用仅描述 Codex/Hindsight 的背景替代目标系统证据。"),
+        (diagnostic_artifact and not raw, True, "rejected",
+         "候选是日志、脚本输出或机器状态工件，不是语义记忆；仅保留在原始审计候选中，不能跨越 Memory Packet 注入边界。"),
+        (legacy_candidate_wrapper and not raw, True, "rejected",
+         "候选是旧对话包装而非 canonical Bank 记忆；仅保留为超时对账候选，不能跨越实际注入边界。"),
+        (artifact_scope_alignment["requested"] and not artifact_scope_alignment["qualified"] and not same_work_object,
+         True, "rejected_artifact_scope_mismatch",
+         "当前问题指定了具体文件/应用工件；候选未命中同一文件名或足够独立的工件标识，不能仅凭 zip、app、安装包等泛扩展名注入。"),
+        (path_scope_alignment["requested"] and not path_scope_alignment["qualified"] and not same_work_object,
+         True, "rejected_path_scope_mismatch",
+         "当前问题指定了具体路径/任务工件；候选既未命中同一路径主体，也未覆盖足够的同类媒体/文档操作分面，不能仅凭父目录或泛主题注入。"),
+        (current_operation_alignment["requested"] and not current_operation_alignment["qualified"],
+         True, "rejected_current_operation_scope_mismatch",
+         "当前问题是具体界面/窗口操作；候选没有证明同一界面目标和操作动作，不能仅凭 Chrome/Codex 等共现词或 Full Prompt 背景注入。"),
+        (association_alignment["requested"] and not association_alignment["qualified"]
+         and not association_alignment["mixed_delivery_audit"], False, "rejected",
+         "当前问题要求解释关联闭包；候选没有同时提供结构关系与覆盖/证据或泛节点抑制，不能只凭词面、向量近邻或单一组件名注入。"),
+        (system_taxonomy_request and not taxonomy_alignment["qualified"], False, "rejected",
+         "本题要求点名系统的定义与关系；候选没有同时命中至少一个点名系统和两个独立结构关系，不能注入。"),
+        (operational_audit and legacy_candidate_identity and not raw, not operational_alignment["qualified"], "rejected",
+         "当前是注入审计；该结果是无 canonical Bank 身份的候选包装，只能作为对账候选，不能直接跨越实际注入边界。"),
+        (operational_audit_unmet, True, "rejected",
+         "当前是注入审计：要求对齐日志、Bank 与实际投递；候选未覆盖足够的独立证据面或链路关系，不能仅凭产品名、主题词或旧控制器预判注入。"),
+        (_personal_health_domain_mismatch(query, text), False, "rejected",
+         "当前问题是个人健康决策；候选没有健康决策语义，或只把医疗作为CRM/市场行业词，不能注入。"),
+        (document_change_alignment["required"] and not document_change_alignment["passes"],
+         True, "rejected_document_change_scope_mismatch",
+         "当前问题是指定文档中某一元素的联动修改；候选只共享项目或领域，没有同时证明文档/页面范围、被修改元素与修改或联动关系。"),
+        (handoff_alignment["required"] and not handoff_alignment["passes"], False, "rejected",
+         "这是一个具体跨任务交接；候选只与工具/当前状态泛相关，没有命中该任务要求的迁移、回退或未完成状态链。"),
+        # Editing a tender document is not a search for tender rules.
+        (procurement_alignment["requested"] and not procurement_alignment["qualified"] and not document_edit_matches,
+         True, "rejected_procurement_scope_mismatch",
+         "当前问题要求一组具体采购筛选规则；候选没有同时证明来源/文件、筛选动作和至少一个相同范围分面，不能因只出现‘招标文件’而注入。"),
+        (component_only_candidate, True, "rejected",
+         "用户明确要求不要只罗列组件；该候选只描述 Hindsight/Hook/Controller 等组件，没有提供观察、心智模型、证据、范围或有效性命题，不能作为本题答案依据。"),
+        (provenance_alignment["requested"] and not provenance_alignment["passes"] and not raw and not operational_audit,
+         True, "rejected_provenance_proposition_mismatch",
+         "当前问题要求原话、时间或来源；该结构化记录没有保留足够的具体命题分面，不能把宽泛架构说明伪装成原话证据或定位线索。"),
+        (raw and not explicit_raw, False, "rejected",
+         "这是原始对话/原话证据，但当前问题没有要求核对用户原话、来源或出处。"),
+        (continuation_alignment["requested"] and not continuation_alignment["qualified"] and not raw, False, "rejected",
+         "当前问题要求长任务续办的上下文恢复；候选未同时提供续办、上下文/边界和方法三类证据，不能仅凭 Full Prompt 或上下文词面注入。"),
+    )
+    applied = [row for row in boundaries if row[0]]
+    boundary = next((row for row in applied if row[1]), applied[0] if applied else None)
+    hard_block = bool(
+        (boundary and boundary[1])
+        # Raw rows skip these two boundaries above only to reach the stricter
+        # local-excerpt check; they never come back as weak background.
+        or legacy_candidate_wrapper or diagnostic_artifact
+        # Proving the same work object lets a row without the filename compete
+        # on direct relevance; it does not make it acceptable background.
+        or (artifact_scope_alignment["requested"] and not artifact_scope_alignment["qualified"])
+        or (path_scope_alignment["requested"] and not path_scope_alignment["qualified"])
+        # An endpoint that appears only in an exclusion clause is not ownership.
+        or (entity_fact_alignment["requested"] and not entity_fact_alignment["shared_anchors"])
+        or _named_only_in_exclusion(query, text)
+    )
+
+    qualified = False
+    rejected_decision = "rejected"
+    if boundary:
+        _, _, rejected_decision, reason = boundary
+    elif raw:
         # Raw archives are evidence only when one local source window proves the
         # *concrete proposition*.  A bank/source name, a broad domain concept,
         # or a high normalized retrieval rank cannot substitute for this gate.
@@ -3500,63 +2612,27 @@ def admission_decision(
             if qualified else
             "虽然要求了原话/来源，但该局部原文没有命中要核对的具体命题；来源名或宽泛主题不算证据。"
         )
-    elif recurrence_alignment["qualified"]:
+    elif operational_audit:
+        # An operational audit is a multi-surface proposition.  Only a
+        # candidate explaining a connected path gets past the boundary above.
         qualified = True
         reason = (
-            "用户要求预防同一工作流再次出问题；候选同时命中该工作流主题和故障/修复/校验链，"
-            "作为防复发依据注入。"
+            "候选覆盖多个检索/投递/回执证据面并保留关系；作为本次运行审计的结构化链路证据注入。"
         )
-    elif recurrence_alignment["requested"]:
+    elif document_edit_matches:
+        # The boundary above already required matching document scope, element
+        # and edit relation; summaries of such edits rarely share a long phrase.
+        qualified = True
         reason = (
-            "当前问题要求防止某一明确工作流复发；候选没有同时命中该工作流主体和故障/修复/校验链，"
-            "不能因泛称‘机制、验收或失败’跨工作流注入。"
+            "候选命中 Full Prompt 指定的文档范围、修改元素及操作/联动关系；"
+            "作为文档变更证据注入。"
         )
-    elif audit_alignment["qualified"]:
-        qualified = True
-        reason = "候选同时命中多项真实交付阶段和分账/回执关系，可用于解释检索、注入与回答使用如何区分。"
-    elif comparison_alignment["qualified"]:
-        qualified = True
-        reason = "候选同时命中用户点名的多个系统及其角色、替换或比较关系；不依赖单一产品名近邻。"
-    elif shared_alignment["qualified"]:
-        qualified = True
-        reason = "候选同时命中多个 Agent 端点和共享 Bank/Controller/Hook 机制，可回答跨会话、跨项目共同记忆如何成立。"
-    elif preference_request and preference_source and preference_quality_hits:
-        qualified = True
-        reason = "用户明确要求按长期工作偏好设计验证呈现；该稳定观察/心智模型独立给出质量、证据或验收标准，可作为通用决策边界注入。"
-    elif real_chain_request and real_completion_guidance:
-        qualified = True
-        reason = "用户要求超越单测的真实链路验收；该心智模型同时给出运行时证据、根因修复与端到端回归标准，可作为验收框架注入。"
-    elif evidence_standard_request and real_completion_guidance:
-        qualified = True
-        reason = "用户要求把反复验证的真实证据标准归纳为稳定观察；该心智模型给出硬证据、根因修复与回归验收的完整标准，可作为长期验收框架注入。"
-    elif taxonomy_request and taxonomy_guidance:
-        qualified = True
-        reason = "用户在跨任务判断四层记忆的用途与时序边界；该心智模型明确区分事实更新、经历追加、观察归纳与模型版本化，可作为分类裁决框架注入。"
-    elif temporal_conflict_guidance:
-        qualified = True
-        reason = "用户询问旧失败、后修复与当前可用性的时序冲突；该四层记忆规则说明历史经历、当前事实和失效更新如何共同裁决，可作为通用边界注入。"
-    elif continuation_alignment["qualified"] and str(item.get("type") or item.get("memory_type") or "").casefold() in {"experience", "world", "observation", "mental_model"}:
+    elif continuation_alignment["qualified"]:
         qualified = True
         reason = (
             "用户询问长任务续办的上下文恢复方法；候选同时覆盖续办信号、上下文/任务边界和具体方法，"
             "作为通用长上下文策略依据注入。"
         )
-    elif continuation_alignment["requested"]:
-        reason = (
-            "当前问题要求长任务续办的上下文恢复；候选未同时提供续办、上下文/边界和方法三类证据，"
-            "不能仅凭 Full Prompt 或上下文词面注入。"
-        )
-    elif procedure_evidence:
-        qualified = True
-        reason = "用户点名多个链路节点并要求验收、回退或复测；该历史经历独立覆盖链路节点及实际验证/异常处置，可作为流程证据注入。"
-    elif active_validation["qualified"]:
-        qualified = True
-        if active_validation["case_evidence"]:
-            reason = "当前是持续中的真实窗口验证任务；候选命中同一活动 CASE 并保留可复核测试/状态证据，作为案例依据注入。"
-        elif active_validation["evidence_bridge"] and len(active_validation["candidate_chain_nodes"]) < 3:
-            reason = "当前是持续中的真实窗口验证任务；候选虽只点名部分链路节点，但保留了明确测试结果、根因、修复、截图或回执证据，作为通用诊断依据注入。"
-        else:
-            reason = "当前是持续中的真实窗口验证任务；候选覆盖至少三个执行链路节点，并保留测试、对比、根因、修复或回执等可复核证据，作为通用流程依据注入。"
     elif prequalified and not (
         topical_hits
         or entity_hits
@@ -3676,47 +2752,6 @@ def admission_decision(
         topical_hits or matched_concepts or alignment["relation_support"]
         or task_scope['subject_hits'] or task_scope['transferable_source_method']
     )
-    # A named endpoint occurring only in an explicit exclusion clause is
-    # evidence of non-membership, not a weaker positive membership claim.
-    # Reuse the current named-system projection and ordinary clause scope;
-    # no query/entity list is introduced into the fallback.
-    boundary_subjects = set(comparison_alignment.get("shared_systems") or []) | set(taxonomy_alignment.get("shared_systems") or [])
-    positive_scope_text = compact(" ".join(
-        clause for clause in re.split(r"[，,。！？!?；;\n]+", text)
-        if not re.search(r"未涉及|不涉及|不属于|未包含|不包含|无关|不相关", clause)
-    ))
-    excluded_named_subject = bool(
-        boundary_subjects
-        and (comparison_alignment["requested"] or taxonomy_alignment["requested"] or entity_fact_alignment["requested"])
-        and not any(compact(subject) in positive_scope_text for subject in boundary_subjects)
-    )
-    preference_scope_missing = bool(
-        preference_alignment["requested"] and preference_alignment["research_scoped"]
-        and len(preference_alignment["shared_anchors"]) < preference_alignment["minimum_shared_anchors"]
-        and not alignment["relation_support"]
-    )
-    if preference_scope_missing:
-        qualified = False
-        reason = "当前要求带选择边界的研究或实现路径；候选只重复单个模型/工具名，未建立方向、论文或实现关系，不能作为弱相关背景恢复。"
-    denied_structural_boundary = bool(
-        (operational_audit and cls != "raw_evidence" and not operational_alignment["qualified"])
-        or (audit_alignment["required"] and not audit_alignment["qualified"])
-        # Reuse the existing clause-aware positive/negated named anchors.
-        # An excluded endpoint or parent-name substring is not ownership.
-        or (entity_fact_alignment["requested"] and not entity_fact_alignment["shared_anchors"])
-        or excluded_named_subject
-        or preference_scope_missing
-    )
-    hard_block = bool(
-        task_scope['blocked'] or denied_structural_boundary
-        or legacy_candidate_wrapper or diagnostic_artifact or named_target_missing or component_only_candidate
-        or (document_change_alignment["required"] and not document_change_alignment["passes"])
-        or (artifact_scope_alignment["requested"] and not artifact_scope_alignment["qualified"])
-        or (path_scope_alignment["requested"] and not path_scope_alignment["qualified"])
-        or (current_operation_alignment["requested"] and not current_operation_alignment["qualified"])
-        or (procurement_alignment["requested"] and not procurement_alignment["qualified"])
-        or (provenance_alignment["requested"] and cls != "raw_evidence" and not provenance_alignment["passes"] and not operational_audit)
-    )
     if not qualified and not weak_signal and not hard_block and all(
         re.search(r'先.{2,100}再|\bfirst\b.{2,100}\bthen\b', value, re.I)
         for value in (query, text)
@@ -3730,9 +2765,6 @@ def admission_decision(
             procedure_relation['reasons'] == ['meaningful_short_subject_or_independent_cjk_anchors']
             and len(procedure_relation['match_signals'].get('independent_short_cjk_anchors', [])) >= 2
         )
-    if task_scope['blocked']:
-        qualified = False
-        reason = '候选未建立所请求来源的主体，或属于另一个明确工作流的硬性规则；通用操作词及语义分不能越过该范围。'
     if task_scope['source_task_requested']:
         # Owner extraction is an audit hint only. Evaluate actual body/task
         # relation instead of treating a missing owner template as mismatch.
@@ -3744,45 +2776,7 @@ def admission_decision(
         qualified = True
         weak_related = True
         reason = "召回优先策略：存在部分主题、关系或语义信号，作为弱相关背景候选保留；不作为已核实事实。"
-    decision = "qualified" if qualified else "rejected"
-    if not qualified and document_change_alignment["required"] and not document_change_alignment["passes"]:
-        decision = "rejected_document_change_scope_mismatch"
-    if (
-        not qualified
-        and artifact_scope_alignment["requested"]
-        and not artifact_scope_alignment["qualified"]
-        and not (document_change_alignment["required"] and document_change_alignment["passes"])
-        and not (handoff_alignment["required"] and handoff_alignment["passes"])
-    ):
-        decision = "rejected_artifact_scope_mismatch"
-    if (
-        not qualified
-        and path_scope_alignment["requested"]
-        and not path_scope_alignment["qualified"]
-        and not (document_change_alignment["required"] and document_change_alignment["passes"])
-        and not (handoff_alignment["required"] and handoff_alignment["passes"])
-    ):
-        decision = "rejected_path_scope_mismatch"
-    if (
-        not qualified
-        and current_operation_alignment["requested"]
-        and not current_operation_alignment["qualified"]
-    ):
-        decision = "rejected_current_operation_scope_mismatch"
-    if (
-        not qualified
-        and procurement_alignment["requested"]
-        and not procurement_alignment["qualified"]
-    ):
-        decision = "rejected_procurement_scope_mismatch"
-    if (
-        not qualified
-        and provenance_alignment["requested"]
-        and cls != "raw_evidence"
-        and not provenance_alignment["passes"]
-        and not operational_audit
-    ):
-        decision = "rejected_provenance_proposition_mismatch"
+    decision = "qualified" if qualified else rejected_decision
     return {
         "decision": decision,
         "hard_block": hard_block,
@@ -3799,21 +2793,13 @@ def admission_decision(
         "relevance_strength": "weak" if weak_related else ("direct" if qualified else "none"),
         "recall_first_policy": True,
         "proposition_alignment": alignment,
-        "real_dialogue_alignment": real_dialogue,
-        "recent_activity_alignment": recent_activity,
-        "subject_evidence_alignment": subject_evidence,
         "association_closure_alignment": association_alignment,
         "named_entity_fact_alignment": entity_fact_alignment,
-        "named_service_issue_alignment": named_issue_alignment,
         "explicit_preference_alignment": preference_alignment,
-        "injection_audit_alignment": audit_alignment,
         "operational_audit_alignment": operational_alignment,
         "legacy_candidate_identity": legacy_candidate_identity,
         "legacy_candidate_wrapper": legacy_candidate_wrapper,
-        "system_comparison_alignment": comparison_alignment,
         "system_taxonomy_alignment": taxonomy_alignment,
-        "shared_memory_alignment": shared_alignment,
-        "recurrence_prevention_alignment": recurrence_alignment,
         "continuity_task_alignment": handoff_alignment,
         "continuation_policy_alignment": continuation_alignment,
         "document_change_scope_alignment": document_change_alignment,
@@ -3822,7 +2808,6 @@ def admission_decision(
         "current_operation_scope_alignment": current_operation_alignment,
         "procurement_scope_alignment": procurement_alignment,
         "provenance_structured_alignment": provenance_alignment,
-        "active_validation_alignment": active_validation,
         "evidence_role": "raw_proof" if cls == "raw_evidence" else ("structured_lead" if "来源核对" in query_concepts and qualified else "memory"),
         "authority_verified": bool(direct or cls == "trusted_rule"),
         "explicit_user_source_request": explicit_raw,
