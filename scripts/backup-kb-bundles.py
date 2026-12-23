@@ -3,18 +3,13 @@
 
 Writes <state-root>/knowledge-plane/bundles/<safe-id>.bundle (temp file, `git bundle verify`, atomic replace;
 a failed run never replaces an older good bundle), <safe-id>.uncommitted.tar.gz with files not yet committed, and <state-root>/knowledge-plane/bundle-status.json, which
-ep-health-watch's backup check reads. Code repos listed in <state-root>/config/backup-code-repos.json
-({"repos": [{"id", "path"}]}) are packed too: <safe-id>.base.bundle with everything, rebuilt monthly, and
-<safe-id>.bundle with what came after it, so the daily backup does not store the whole history every day.
-To restore: `git clone <base>`, then `git fetch <bundle> '+refs/*:refs/*'`. One failing repo never fails the others; exit code is 0 unless
+ep-health-watch's backup check reads. One failing repo never fails the others; exit code is 0 unless
 --strict is given."""
 from __future__ import annotations
 import argparse, hashlib, json, os, re, subprocess, sys, tarfile, time
 from pathlib import Path
 
 SCHEMA = "evolving-profile.kb-bundles.v1"
-CODE_REPOS = "config/backup-code-repos.json"
-BASE_MAX_AGE = 30 * 86400
 
 
 def safe_name(mount_id: str) -> str:
@@ -27,13 +22,6 @@ def safe_name(mount_id: str) -> str:
 def load_mounts(state_root: Path) -> list[dict]:
     cfg = json.loads((state_root / "knowledge-plane" / "config.json").read_text(encoding="utf-8"))
     return [m for m in cfg.get("mounts", []) if isinstance(m, dict) and m.get("path")]
-
-
-def load_code_repos(state_root: Path) -> list[dict]:
-    path = state_root / CODE_REPOS
-    if not path.exists():
-        return []
-    return [r for r in json.loads(path.read_text(encoding="utf-8")).get("repos", []) if isinstance(r, dict) and r.get("path")]
 
 
 def _git(repo: Path, *args: str) -> subprocess.CompletedProcess:
@@ -94,53 +82,6 @@ def bundle_one(mount: dict, out_dir: Path) -> dict:
     return entry
 
 
-def _write_bundle(repo: Path, final: Path, *selection: str) -> bool:
-    """Create, verify, then replace; False when there is nothing to pack."""
-    tmp = final.with_name(f".{final.name}.tmp")
-    try:
-        made = _git(repo, "bundle", "create", str(tmp), "--all", *selection)
-        if made.returncode != 0:
-            if "empty bundle" in made.stderr:
-                return False
-            raise RuntimeError("bundle_create_failed: " + made.stderr.strip()[:200])
-        if _git(repo, "bundle", "verify", str(tmp)).returncode != 0:
-            raise RuntimeError("bundle_verify_failed")
-        os.replace(tmp, final)
-        return True
-    finally:
-        tmp.unlink(missing_ok=True)
-
-
-def bundle_code_repo(spec: dict, out_dir: Path) -> dict:
-    """A monthly bundle of everything and a daily one of what came after it."""
-    name, repo = safe_name(str(spec.get("id") or "")), Path(str(spec["path"])).expanduser()
-    entry = {"id": str(spec.get("id") or ""), "bundle": f"{name}.bundle", "status": "ok", "error": ""}
-    base, later = out_dir / f"{name}.base.bundle", out_dir / entry["bundle"]
-    try:
-        if _git(repo, "rev-parse", "--verify", "-q", "HEAD").returncode != 0:
-            raise RuntimeError("not_a_git_repo_with_commits")
-        out_dir.mkdir(parents=True, exist_ok=True)
-        tips: list[str] = []
-        if base.exists() and time.time() - base.stat().st_mtime < BASE_MAX_AGE:
-            heads = _git(repo, "bundle", "list-heads", str(base))
-            tips = sorted({line.split()[0] for line in heads.stdout.splitlines() if line.strip()})
-            # A tip dropped from the repo since cannot be excluded any more: start over.
-            if any(_git(repo, "cat-file", "-e", tip).returncode != 0 for tip in tips):
-                tips = []
-        if not tips:
-            _write_bundle(repo, base)
-            later.unlink(missing_ok=True)
-        elif not _write_bundle(repo, later, "--not", *tips):
-            later.unlink(missing_ok=True)
-        entry["base_bytes"] = base.stat().st_size
-        entry["bytes"] = later.stat().st_size if later.exists() else 0
-        entry.update(pack_uncommitted(repo, out_dir / f"{name}.uncommitted.tar.gz"))
-    except Exception as exc:
-        entry["status"] = "failed"
-        entry["error"] = f"{type(exc).__name__}: {exc}"[:240]
-    return entry
-
-
 def write_status(state_root: Path, entries: list[dict], config_error: str) -> dict:
     status = {"schema": SCHEMA, "at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
               "config_error": config_error, "mounts": entries,
@@ -166,17 +107,13 @@ def main(argv=None) -> int:
         config_error = ""
     except Exception as exc:
         mounts, config_error = [], f"{type(exc).__name__}: {exc}"[:200]
-    try:
-        code_repos = load_code_repos(root)
-    except Exception as exc:
-        code_repos, config_error = [], (config_error + f" {CODE_REPOS}: {type(exc).__name__}: {exc}").strip()[:200]
     if args.dry_run:
         print(json.dumps({"dry_run": True, "config_error": config_error, "mounts": [
             {"id": m.get("id"), "repo_exists": Path(str(m["path"])).expanduser().is_dir(),
-             "target": str(out_dir / f"{safe_name(str(m.get('id') or ''))}.bundle")} for m in [*mounts, *code_repos]]},
+             "target": str(out_dir / f"{safe_name(str(m.get('id') or ''))}.bundle")} for m in mounts]},
             ensure_ascii=False, indent=2))
         return 0
-    entries = [bundle_one(m, out_dir) for m in mounts] + [bundle_code_repo(r, out_dir) for r in code_repos]
+    entries = [bundle_one(m, out_dir) for m in mounts]
     status = write_status(root, entries, config_error)
     print(json.dumps(status, ensure_ascii=False))
     return 1 if args.strict and status["failed"] else 0
