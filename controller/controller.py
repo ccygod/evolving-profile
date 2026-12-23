@@ -69,12 +69,13 @@ from lib.governance import (  # noqa: E402
     apply_recall_governance,
     requires_historical_bank_recall,
 )
-from lib import semantic_rescue  # noqa: E402
+from lib import prompt_scope, semantic_rescue  # noqa: E402
 from lib.quiet_failures import note as _note_quiet  # noqa: E402
 from lib.feature_outcomes import note_receipt as _note_outcomes  # noqa: E402
 from lib.admission_contract import CONTEXT_FIELDS, decision_key, make_decision  # noqa: E402
 from recall import filter_question_echo_evidence  # noqa: E402
 from fast_bank import FastMemoryBank  # noqa: E402
+import recall_pass  # noqa: E402
 import recent_index  # noqa: E402
 
 try:
@@ -92,8 +93,8 @@ except ImportError:  # pragma: no cover - production runtime includes tiktoken
 # Bump the execution identity when delivery semantics change.  This prevents a
 # background-only packet written by the pre-foreground-completion controller
 # from being reused as if it had crossed the current Hook boundary.
-VERSION = "1.49.0"
-VERSION_LABEL = "1.49.0-brand-supersession"
+VERSION = "1.50.0"
+VERSION_LABEL = "1.50.0-prompt-scope"
 HOME = Path.home()
 DEFAULT_CONTRACT = STATE_ROOT / "memory-contract-v5.json"
 DEFAULT_CODEX_RUNTIME_CONFIG = STATE_ROOT / "codex.json"
@@ -3006,7 +3007,7 @@ def build_plan(
     # instructions.  Once the working-set gate has established that the user is
     # continuing the visible task, they must not independently open a broad
     # memory route.
-    shapes = detect_shapes(query)
+    shapes = ["point"] if runtime_context.get("material_only") else detect_shapes(query)
     # Keep conceptual graph/constellation questions out of the narrow
     # concrete-delivery audit lane.  Full Prompts commonly mention “注入、
     # 来源、时间、冲突” while asking how to build the association closure;
@@ -6331,7 +6332,7 @@ def merge_recall_responses(
         task_context=plan.get("contextual_intent"),
     )
     relevance_admitted, relevance_rejected = admit_direct_policy_sidecar(
-        semantic_admission_query, ranked, relevance_admitted, relevance_rejected
+        prompt_scope.whole_prompt(plan, semantic_admission_query), ranked, relevance_admitted, relevance_rejected
     )
     relevance_admitted, relevance_rejected = admit_stable_mental_model_sidecar(
         semantic_admission_query, ranked, relevance_admitted, relevance_rejected,
@@ -6341,6 +6342,7 @@ def merge_recall_responses(
         rescued, relevance_rejected = semantic_rescue.rescue(
             semantic_admission_query, relevance_admitted, relevance_rejected,
             decide=relevance_admission_decision, policy=RELEVANCE_POLICY,
+            max_items=recall_pass.rescue_items(plan),
         )
         relevance_admitted = relevance_admitted + rescued
     # Apply the same current-state/supersession ledger for every controller
@@ -7092,10 +7094,18 @@ class MemoryQueryController:
         # working-set instruction into a broad memory read or change source
         # access.  Codex/Hermes may supply a validated semantic plan on a
         # later/explicit pass; otherwise Qwen reviews only uncertain structure.
-        deterministic_plan = build_plan(
-            query, role, self.policy, self.config, client=client, bank_id=bank_id,
-            recall_profile=recall_profile, runtime_context=runtime_context,
-        )
+        def make_plan(semantic_plan: dict[str, Any] | None = None) -> dict[str, Any]:
+            # A long paste is searched by its key points; only the user's own words choose the route.
+            return prompt_scope.plan_scoped(
+                lambda text, context: build_plan(
+                    text, role, self.policy, self.config, client=client, bank_id=bank_id,
+                    recall_profile=recall_profile, runtime_context=context, semantic_plan=semantic_plan,
+                ),
+                query, runtime_context,
+                lambda text: compact_query(text, int(self.config.get("maxQueryTokens", SAFE_QUERY_TOKEN_LIMIT))),
+            )
+
+        deterministic_plan = make_plan()
         trigger = semantic_planner_needed(query)
         allowed_agent_sources = set(
             (self.config.get("semanticPlanner") or {}).get("agentPlan", {}).get("acceptedSources") or []
@@ -7116,11 +7126,7 @@ class MemoryQueryController:
             selected_semantic_plan = self.semantic_planner.plan(query, trigger)
         plan = deterministic_plan
         if selected_semantic_plan is not None and deterministic_plan.get("memory_action") != "noop_long_term":
-            plan = build_plan(
-                query, role, self.policy, self.config, client=client, bank_id=bank_id,
-                recall_profile=recall_profile, runtime_context=runtime_context,
-                semantic_plan=selected_semantic_plan,
-            )
+            plan = make_plan(selected_semantic_plan)
         planner = dict(plan.get("planner") or {})
         planner["trigger"] = trigger
         planner["agent_plan_received"] = bool(agent_plan)
@@ -7930,6 +7936,7 @@ class MemoryQueryController:
                     # not synchronously run the 180–300s official/graph lane
                     # and make the real Hook appear hung.
                     and not receipt.get("fast_recovered")
+                    and not receipt.get("one_pass")
                 )
                 if needs_foreground_completion:
                     # The normal Hook contract is synchronous.  Complete the
@@ -8162,6 +8169,13 @@ class MemoryQueryController:
         }
         agent_plan = body.get("agent_plan") if isinstance(body.get("agent_plan"), dict) else None
         plan = self.plan(query, role, client, bank_id, recall_profile=recall_profile, runtime_context=runtime_context, agent_plan=agent_plan)
+        one_pass = recall_pass.starts_full(
+            plan, self.config, foreground=foreground_completion,
+            transport_limited=bool(headers.get("X-Memory-Transport-Timeout-Ms")),
+        )
+        if one_pass:
+            plan = self.plan(query, role, client, bank_id, recall_profile="deep", runtime_context=runtime_context, agent_plan=agent_plan)
+        plan["one_pass"] = one_pass
         # The public plan remains a plain JSON response.  Retain only the
         # bounded request identity internally so merge_recall_responses can
         # bind admission decisions to this concrete Hook turn.
@@ -8787,7 +8801,7 @@ class MemoryQueryController:
             })
         direct_policy_receipt: dict[str, Any] = {"enabled": False, "reason": "本轮不需要直接政策侧车。"}
         if guidance_enabled:
-            direct_policy_items, direct_policy_receipt = self.direct_policy_sidecar(semantic_query, plan)
+            direct_policy_items, direct_policy_receipt = self.direct_policy_sidecar(prompt_scope.whole_prompt(plan, semantic_query), plan)
             if direct_policy_items:
                 responses.append(("stable_guidance_direct_policies", {"results": direct_policy_items, "entities": {}}))
             facet_traces.append({
@@ -9113,6 +9127,8 @@ class MemoryQueryController:
             ),
             "continuation_mode": continuation_mode,
             "foreground_completion": foreground_completion,
+            "one_pass": one_pass,
+            "prompt_scope": plan.get("prompt_scope"),
             "foreground_continuation": foreground_continuation,
             "coverage_required": bool(plan.get("coverage_required")),
             "foreground_parent_execution_id": str(headers.get("X-Memory-Foreground-Parent-Execution-Id") or ""),
@@ -9237,6 +9253,8 @@ class MemoryQueryController:
             "continuation_status": (merged.get("query_controller") or {}).get("continuation_status"),
             "continuation_mode": continuation_mode,
             "foreground_completion": foreground_completion,
+            "one_pass": one_pass,
+            "prompt_scope": plan.get("prompt_scope"),
             "foreground_continuation": foreground_continuation,
             "coverage_required": bool(plan.get("coverage_required")),
             "foreground_parent_execution_id": str(headers.get("X-Memory-Foreground-Parent-Execution-Id") or ""),

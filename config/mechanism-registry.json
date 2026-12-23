@@ -5101,6 +5101,111 @@
       }
     },
     {
+      "id": "recall_prompt_scope",
+      "name": "大段粘贴只取要点去检索",
+      "category": "读路径",
+      "locations": [
+        {
+          "file": "host-adapter/lib/prompt_scope.py",
+          "symbol": "scope"
+        }
+      ],
+      "does": "用户原话决定查哪一类；粘贴的长文、日志、表格只提要点作检索词，用户的长期规则仍按全文匹配",
+      "compensates": "粘贴内容里的词被当成提问意图和实体，一次检索拆成十几次查询",
+      "kind": "model_workaround",
+      "class": "crutch",
+      "class_basis": "rule:model_workaround",
+      "judgement": "限制",
+      "switch": {
+        "type": "env",
+        "key": "EP_PROMPT_SCOPE",
+        "off": "0"
+      },
+      "default_on_tiers": [
+        "strong",
+        "medium",
+        "weak"
+      ],
+      "tier_note": "与模型无关",
+      "origin": "2026-12-22 提问前检索太慢",
+      "last_verified": "2026-12-22",
+      "verified_basis": "27 条真实慢提问改前改后逐条对照",
+      "fire_point": {
+        "wired": false,
+        "why": "收窄情况已写进控制器审计的 prompt_scope"
+      }
+    },
+    {
+      "id": "recall_one_pass",
+      "name": "需要多方面覆盖的提问一遍查完",
+      "category": "读路径",
+      "locations": [
+        {
+          "file": "controller/recall_pass.py",
+          "symbol": "starts_full"
+        }
+      ],
+      "does": "这类提问第一遍就用大额度，不再把同样的查询重跑一遍",
+      "compensates": "第二遍结果多半因覆盖仍不完整而整份丢弃，用户白等",
+      "kind": "model_workaround",
+      "class": "crutch",
+      "class_basis": "rule:model_workaround",
+      "judgement": "限制",
+      "switch": {
+        "type": "env",
+        "key": "EP_RECALL_ONE_PASS",
+        "off": "0"
+      },
+      "default_on_tiers": [
+        "strong",
+        "medium",
+        "weak"
+      ],
+      "tier_note": "与模型无关",
+      "origin": "2026-12-22 提问前检索太慢",
+      "last_verified": "2026-12-22",
+      "verified_basis": "12 月下旬 180 对记录与 27 条对照",
+      "fire_point": {
+        "wired": false,
+        "why": "每次执行已写进控制器审计的 one_pass"
+      }
+    },
+    {
+      "id": "recall_partial_notice",
+      "name": "检索没查完时写明缺哪些方面",
+      "category": "读路径",
+      "locations": [
+        {
+          "file": "host-adapter/lib/recall_progress.py",
+          "symbol": "partial_text"
+        }
+      ],
+      "does": "有查询因截止时间没返回时，在送达内容里说明没查完、缺哪些方面、可用哪个工具补查",
+      "compensates": "模型把没查完当成没有记录",
+      "kind": "model_workaround",
+      "class": "crutch",
+      "class_basis": "rule:model_workaround",
+      "judgement": "限制",
+      "switch": {
+        "type": "env",
+        "key": "EP_RECALL_PARTIAL_NOTICE",
+        "off": "0"
+      },
+      "default_on_tiers": [
+        "strong",
+        "medium",
+        "weak"
+      ],
+      "tier_note": "与模型无关",
+      "origin": "2026-12-22 提问前检索太慢",
+      "last_verified": "2026-12-22",
+      "verified_basis": "单元测试；线上尚未观察",
+      "fire_point": {
+        "wired": false,
+        "why": "提示随送达内容落在会话记录里"
+      }
+    },
+    {
       "id": "facet_no_rewrite",
       "name": "多分面不再逐个改写",
       "category": "读路径",
