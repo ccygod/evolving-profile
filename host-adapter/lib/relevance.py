@@ -2625,10 +2625,15 @@ def _decide(
         (continuation_alignment["requested"] and not continuation_alignment["qualified"] and not raw, False, "rejected",
          "当前问题要求长任务续办的上下文恢复；候选未同时提供续办、上下文/边界和方法三类证据，不能仅凭 Full Prompt 或上下文词面注入。"),
     )
+    # Final here, but only a guess at the topic from words.  A model that reads both texts may overrule
+    # these; the boundaries about scope, source and work object it may not.
+    topic_guesses = sum(map(bool, (
+        preference_scope_missing, named_target_missing and not raw, component_only_candidate, operational_audit_unmet,
+    )))
     applied = [row for row in boundaries if row[0]]
     boundary = next((row for row in applied if row[1]), applied[0] if applied else None)
-    hard_block = bool(
-        (boundary and boundary[1])
+    scope_block = bool(
+        sum(1 for row in applied if row[1]) > topic_guesses
         # Raw rows skip these two boundaries above only to reach the stricter
         # local-excerpt check; they never come back as weak background.
         or legacy_candidate_wrapper or diagnostic_artifact
@@ -2640,6 +2645,7 @@ def _decide(
         or (entity_fact_alignment["requested"] and not entity_fact_alignment["shared_anchors"])
         or _named_only_in_exclusion(query, text)
     )
+    hard_block = scope_block or bool(boundary and boundary[1])
 
     qualified = False
     rejected_decision = "rejected"
@@ -2834,6 +2840,7 @@ def _decide(
     return {
         "decision": decision,
         "hard_block": hard_block,
+        "scope_block": scope_block,
         "reason": reason,
         "source_class": cls,
         "strong_hits": strong_hits,

@@ -57,7 +57,7 @@ def test_promotions_are_capped_and_rule_rows_over_the_line_stay():
 
 def test_without_scores_or_for_a_short_prompt_the_rules_stand():
     admitted, rejected = [row("a")], [row("b", "rejected")]
-    for kwargs, status in (({"scores": None}, "no_scores"), ({"scores": {"b": 1}, "prompt": "按顺序修并上线"}, "short_prompt")):
+    for kwargs, status in (({"scores": None}, "no_scores"), ({"scores": {"b": 1}, "prompt": "怎么又停了，全部继续！！！"}, "short_prompt")):
         kept, out, receipt = run(admitted, rejected, **kwargs)
         assert (kept, out) == (admitted, rejected) and receipt["status"] == status
 
@@ -86,8 +86,23 @@ def test_only_related_files_are_offered():
     files = ["培训大纲.md", "无关脚本.py"]
     assert rj.related_files(PROMPT, files, str, score) == ["培训大纲.md"]
     assert rj.related_files(PROMPT, files, str, lambda q, t: None) == files
-    assert rj.related_files("大纲在哪", files, str, score) == files
+    assert rj.related_files("继续", files, str, score) == files
 
 
 def test_no_question_is_asked_when_the_recall_is_out_of_time():
     assert rj.ask_api("http://127.0.0.1:1", "q", ["t"], timeout=0.2) is None
+
+
+def test_a_short_prompt_that_names_something_is_judged():
+    for prompt in ("继续看整个EP系统还有没有建议优化的方向", "里面一截图就被锁定了，有什么办法", "input数据文件夹在哪"):
+        assert ids(run([], [row("b", "rejected")], {"b": 0.9}, prompt=prompt)[0]) == ["b"], prompt
+    for prompt in ("全都按你建议的赶紧开工", "问题解决了，干得漂亮", "你说的我看不懂，通俗点并举个例子", "先暂停，后面我说继续再继续"):
+        assert not rj.worth_judging(prompt), prompt
+
+
+def test_a_topic_guess_may_be_overruled_and_a_scope_boundary_may_not():
+    from lib.relevance import admission_decision
+    guess = admission_decision("继续看整个EP系统还有没有优化方向，不用Web端", {"id": "m", "type": "world", "text": "整个EP系统有哪些可以优化的地方，架构层面给出更好的建议"})
+    assert guess["hard_block"] and not guess["scope_block"]
+    log = admission_decision("EP系统还有没有优化方向", {"id": "candidate:1", "type": "world", "text": "Traceback (most recent call last) EP系统"})
+    assert log["hard_block"] and log["scope_block"]

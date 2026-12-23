@@ -1,18 +1,19 @@
 """Automatic recall: a model that reads question and memory together has the last word on relevance.
 
 The word-overlap rules in ``relevance.py`` and the topic word list for observations decided what was
-delivered. Measured on 64 real prompts (2026-12-05 to 12-22, 701 candidates labelled blind): the rules
-told useful from useless no better than chance (0.48; 1 is perfect), the local cross-encoder that
-already orders the head of every search scored 0.85. Delivering its choice instead raised the useful
-rows from 23 to 68 and the prompts helped from 13 to 35 of 37.
+delivered. Measured on 64 real prompts (2026-12-05 to 12-22, 701 candidates labelled blind): the local
+cross-encoder that already orders the head of every search tells useful from useless with 0.85 (1 is
+perfect, 0.5 is chance). Against the rules of that day its choice raised the useful rows delivered from
+35 to 68 and the prompts helped from 20 to 34 of 37.
 
 ``judge`` runs once per hook recall, after every rule and the governance ledger. It scores what was
 admitted and what was refused only for being unrelated, then keeps
   * the best ``MAX_ITEMS`` at or above ``MIN_SCORE``, and
   * further rows the rules had admitted, if they reach ``MIN_SCORE`` too.
-It never touches scope, source, conflict or echo refusals, policies, authorities, or rows admitted by a
+It may reopen a boundary that only guessed the topic (``scope_block`` false), and never touches scope,
+source, conflict or echo refusals, policies, authorities, or rows admitted by a
 dedicated rule (identity, evolution, direct evidence). Without scores (model busy, unloaded, too slow)
-the rules' decision stands. Very short prompts are left to ``bare_command`` and the rules.
+the rules' decision stands. So it does for a short prompt that names nothing.
 
 The numbers belong to bge-reranker-v2-m3 reading at most ``DOC_CHARS`` of a memory. Measure again when
 the model changes. EVOLVING_PROFILE_RELEVANCE_JUDGE: on (default) / off.
@@ -26,6 +27,7 @@ import urllib.request
 from collections import OrderedDict
 from typing import Any, Callable
 
+from .bare_command import names_something
 from .memory_background import background
 
 ENV_KEY = "EVOLVING_PROFILE_RELEVANCE_JUDGE"
@@ -65,6 +67,11 @@ def question(prompt: Any) -> str:
     if len(own) < 12:
         own = " ".join(re.sub(r"https?://\S+|<[^>]+>", " ", text).split())
     return own[:QUERY_CHARS]
+
+
+def worth_judging(prompt: Any) -> bool:
+    """A short prompt counts when it names something; "go on, all of it" only finds other times that was said."""
+    return len(re.sub(r"\s", "", str(prompt or ""))) >= MIN_PROMPT_CHARS or names_something(prompt)
 
 
 def _flat(text: Any) -> str:
@@ -114,7 +121,7 @@ def judge(
     blocked: Callable[[dict[str, Any]], bool],
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, Any]]:
     """``(admitted, rejected, receipt)``; both lists come back unchanged when nothing was scored."""
-    if len(re.sub(r"\s", "", str(prompt or ""))) < MIN_PROMPT_CHARS:
+    if not worth_judging(prompt):
         return admitted, rejected, {"status": "short_prompt"}
     def judged(item: dict[str, Any], decisions: frozenset[str]) -> bool:
         return str(item.get("type") or "") in _JUDGED_TYPES and _admission(item).get("decision") in decisions
@@ -176,7 +183,7 @@ def related_files(
 
     All of them when the prompt is short or nothing could be scored.
     """
-    if not rows or len(re.sub(r"\s", "", str(prompt or ""))) < MIN_PROMPT_CHARS:
+    if not rows or not worth_judging(prompt):
         return rows
     scores = score(question(prompt), [describe(row)[:DOC_CHARS] for row in rows])
     return rows if scores is None else [row for row, value in zip(rows, scores) if value >= MIN_SCORE]

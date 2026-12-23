@@ -1326,7 +1326,7 @@ def check_backup():
         kb = json.loads((EP / "knowledge-plane" / "bundle-status.json").read_text(encoding="utf-8"))
         if kb.get("failed"):
             alerts.append(alert("backup:kb_bundles_failed", "warn",
-                                f"knowledge repos not bundled into the last backup: {', '.join(map(str, kb['failed']))[:160]}"))
+                                f"repos not bundled into the last backup: {', '.join(map(str, kb['failed']))[:160]}"))
     except FileNotFoundError:
         pass  # no knowledge repositories mounted
     except (OSError, ValueError) as exc:

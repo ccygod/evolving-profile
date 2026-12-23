@@ -40,6 +40,9 @@ _WORD = re.compile(r"[A-Za-z][A-Za-z0-9_.\-]{2,}|\d{3,}|[㐀-鿿]{3,}")
 # Common to nearly every conversation about work: sharing one of these says nothing.
 _COMMON = re.compile(r"[的了是在和就都也很吗呢吧啊你我他它这那要把给让]|(?:用户|助手|内容|问题|项目|系统|文件|功能|修改|处理|完成|确认|推荐|建议|顺序|上线|测试|检查|继续|开始|需要|可以|没有|一个|两个|现在|本机|数据|记录|版本|更新|优化|方案|整理|执行|使用|相关|其他|全部|所有|直接)")
 
+# Praise, impatience, "explain that again": about the last answer, which the assistant can see.
+_SMALL_TALK = re.compile(r"问题解决|解决了|干得|漂亮|不错|厉害|谢谢|辛苦|通俗|举|一?点|例子?|具体|详细|解释|讲解?|说|懂|明白|忘|清楚|意思|事儿?|情况|怎么样|是不是|刚才|回事|时候|授权|没错|错了?|剩余|工作|升级|发现|运行|暂?停|后面|前面|中间|最后|结果|直接|问")
+
 
 def enabled(env: dict[str, str] | None = None) -> bool:
     value = str((os.environ if env is None else env).get(ENV_KEY) or "on").strip().lower()
@@ -56,6 +59,12 @@ def is_bare(prompt: object) -> bool:
         return False
     left = re.sub(r"[\W_]+", "", _ACT.sub("", text.casefold()))
     return len(left) <= 2 and not re.search(r"[a-z]{2,}", left)
+
+
+def names_something(prompt: object) -> bool:
+    """True when, besides what to do and small talk, some words are left that say what it is about."""
+    left = _COMMON.sub("", _ACT.sub("", _QUESTION.sub("", _SMALL_TALK.sub("", str(prompt or "").casefold()))))
+    return len(re.sub(r"[\W_]+", "", left)) >= 2
 
 
 def _terms(text: str) -> set[str]:
