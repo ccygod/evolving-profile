@@ -10,8 +10,9 @@ from collections import OrderedDict
 from typing import Any, Iterable
 
 try:  # 作为 lib 包导入（宿主）或直接导入（测试）都能用
-    from . import pack_dedupe
+    from . import memory_background, pack_dedupe
 except ImportError:  # pragma: no cover
+    import memory_background  # type: ignore
     import pack_dedupe  # type: ignore
 
 
@@ -142,7 +143,8 @@ def _assemble_block(bundle: dict[str, Any], head: str, statements: list[str], ma
     """首行 + 陈述行 + 折叠标注；超出单条限长时在句子/段落边界截断。旧排版与句内表态排版共用。"""
     near = bundle.get("near_dup")  # 只有 pack_near_dup_fold 打开且确有折叠时才有
     note = pack_dedupe.near_dup_note(near["count"], near["ids"]) if near else ""
-    tail = f"\n  {note}" if note else ""
+    tail = f"\n    {memory_background.LABEL}：{bundle['background']}" if bundle.get("background") else ""
+    tail += f"\n  {note}" if note else ""
     rendered_statements = "\n".join(f"  - {statement}" for statement in statements)
     if max_chars is not None and len(head) + len(rendered_statements) + len(tail) > max_chars:
         # 单条限长：先整条放入能放下的陈述，放不下的那条在句子/段落边界截断；末尾标明可回读
@@ -284,6 +286,10 @@ def build_memory_packet(
         statement = _text(raw)
         if statement not in bundle["evidence_summaries"]:
             bundle["evidence_summaries"].append(statement)
+        if not bundle.get("background") and len(bundle["evidence_summaries"]) == 1:
+            about = memory_background.background(raw)
+            if about:
+                bundle["background"] = about
         if occurred and occurred not in bundle["time_values"]:
             bundle["time_values"].append(occurred)
         for slot in _slot_values(raw, metadata, role):
@@ -343,6 +349,17 @@ def build_memory_packet(
     budget = max_rendered_chars if max_rendered_chars is not None else 32768
     quota = pack_dedupe.quota_chars(budget, item_quota_ratio) if item_quota else None
     used = len(header) + len(footer)
+    # Background lines use the room that is left: a remark a reader can follow alone never pushes
+    # out another memory for the sake of its own explanation.
+    described = [bundle for bundle in bundles if bundle.get("background")]
+    if described:
+        explained = {id(bundle): bundle.pop("background") for bundle in described}
+        spare = budget - used - sum(len(render_block(bundle, quota)) + 2 for bundle in bundles)
+        for bundle in described:
+            cost = len(explained[id(bundle)]) + len(memory_background.LABEL) + 6
+            if spare >= cost or memory_background.is_fragment(bundle["summary"]):
+                bundle["background"] = explained[id(bundle)]
+                spare -= cost
     rendered: list[str] = []
     deferred: list[dict[str, Any]] = []
     transported_ids: list[str] = []

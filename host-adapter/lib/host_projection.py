@@ -16,6 +16,11 @@ from __future__ import annotations
 import json
 import os
 
+try:
+    from . import memory_background
+except ImportError:  # pragma: no cover
+    import memory_background  # type: ignore
+
 # Receipts, identities and scoring internals: recorded by EP, not acted on.
 # Deliberately kept: ``plane``/``stage`` (which memory layer a result came from,
 # so external or agent-process results are never read as user history),
@@ -86,6 +91,9 @@ def _memory(row):
     item = _pick(row, _MEMORY_FIELDS)
     metadata = row.get('metadata') if isinstance(row.get('metadata'), dict) else {}
     item.update(_pick(metadata, _MEMORY_METADATA_FIELDS))
+    about = memory_background.background(row)
+    if about:
+        item['background'] = about
     relevance = row.get('relevance')
     level = relevance.get('level') if isinstance(relevance, dict) else relevance
     if level not in _EMPTY:

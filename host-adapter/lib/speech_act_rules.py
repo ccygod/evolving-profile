@@ -67,6 +67,10 @@ _NUMBERED = re.compile(r"(?m)^\s*(?:\d{1,2}[.、）)]|[-*•]|[（(][a-z\d][)）
 _GIST_KEEPS = re.compile(
     r"规则|决定|选择|确定|同意|批准|纠正|更正|今后|以后|长期|偏好|原则|不要|不得|禁止|必须|不再|认为|事实|计划|定为|采用|改为|有效|现行|约束|标准")
 
+# The extractor often says so outright: "a one-off instruction for this draft".
+_GIST_ONE_SHOT = re.compile(r"一次性(?:的)?(?:指令|要求|请求|操作|任务|修改|询问|提问)|\bone-off (?:instruction|request)\b", re.I)
+_GIST_DENIES = re.compile(r"(?:不(?:代表|构成|属于|作为|推断|推定|视为|应|能|宜|得(?:推|视))|未(?:说明|表明|构成)|并?非)[^，。；）)]*")
+
 
 def _sentences(text: str) -> list[str]:
     parts = [p.strip() for p in re.findall(r"[^。！!？?；;\n]+[。！!？?；;]*", text) if re.search(r"\w", p)]
@@ -99,9 +103,12 @@ def classify(text: object, gist: object = None) -> str | None:
         asks = bool(sentences) and all(_QUESTION.search(s) for s in sentences)
         clear = _STANDING_CLEAR.search(body) and len(body) <= MAX_CHARS
         return STANDING if clear and not asks and not quoted else None
+    said = _GIST_DENIES.sub("", gist) if isinstance(gist, str) else ""
+    if _GIST_ONE_SHOT.search(said) and len(body) <= MAX_CHARS and not _LITERAL.search(body) and not _GIST_KEEPS.search(said):
+        return ONE_SHOT
     if len(body) > MAX_CHARS or _KEEP.search(body) or _LITERAL.search(body) or len(_NUMBERED.findall(body)) > 1:
         return None
-    if isinstance(gist, str) and _GIST_KEEPS.search(re.sub(r"不(?:代表|构成|属于|作为)[^，。；]*", "", gist)):
+    if _GIST_KEEPS.search(said):
         return None
     if _told(body) > MAX_TOLD_CHARS:
         return None

@@ -25,3 +25,13 @@ def test_document_scope_mismatch_is_background_when_the_subject_matches():
     assert same["decision"] == "qualified" and same["relevance_strength"] == "weak" and not same["hard_block"]
     other = decide(query, "周末去湖边散步。")
     assert other["decision"] == "rejected_document_change_scope_mismatch"
+
+
+def test_a_short_remark_is_also_judged_by_what_it_was_about():
+    remark = {"source_role": "user", "model_gist": "星河学院实训平台那次接待的就餐人数为六人，车辆安排不变。"}
+    query = "星河学院实训平台那次接待，吃饭一共几个人"
+    said = "吃饭是6个人，车没问题，其他先这样"
+    assert not decide(query, said)["decision"].startswith("qualified")
+    explained = decide(query, said, metadata=remark)
+    assert explained["decision"].startswith("qualified") and explained["matched_on"] == "remark_background"
+    assert not decide("展厅灯光用什么颜色", said, metadata=remark)["decision"].startswith("qualified")
