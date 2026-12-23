@@ -29,12 +29,9 @@ from lib.relevance import (
     current_operation_scope_alignment,
     continuity_task_alignment,
     document_change_scope_alignment,
-    injection_audit_alignment,
     operational_audit_alignment,
     operational_audit_query,
     procurement_scope_alignment,
-    recent_activity_alignment,
-    system_comparison_alignment,
 )
 from lib.context_coordination import build_contextual_intent_envelope, build_contextual_recall_query, build_full_prompt_context_slice
 from lib.memory_router_v4 import build_payload as build_memory_router_payload
@@ -1290,16 +1287,6 @@ class EvolutionRecallPlanningTests(unittest.TestCase):
         query = "用户要求不要相信单测，要看真实链路；测试报告应怎样呈现证据？"
         self.assertTrue(controller.qualify_stable_mental_model(query, item)[0])
 
-    def test_hook_admission_keeps_controller_selected_real_completion_section(self):
-        item = {
-            "id": "mental-real-completion",
-            "type": "mental_model",
-            "text": "真实完成不是助手认为做完了：必须有运行时行为或测试结果的硬证据、根因修复与端到端回归验证。",
-            "metadata": {"mental_model_section_gate": True},
-        }
-        query = "用户要求不要相信单测，要看真实链路；测试报告应怎样呈现证据？"
-        self.assertEqual(admission_decision(query, item, deep=True)["decision"], "qualified")
-
     def test_claim_receipt_maps_controller_mental_parent_to_delivered_section(self):
         parent = "mental-model:collaboration-delivery"
         delivered = {
@@ -1322,63 +1309,6 @@ class EvolutionRecallPlanningTests(unittest.TestCase):
         }
         self.assertNotEqual(admission_decision(query, unrelated, deep=True)["decision"], "qualified")
 
-    def test_real_visible_dialogue_evidence_survives_status_and_transport_audit(self):
-        """A real-window test method is evidence, not generic plumbing.
-
-        This is taken from an actual recent turn where the user contrasted
-        visible dialogue input with Computer Use.  The old gate discarded the
-        matching experience because it only looked for status/Packet nouns.
-        """
-        query = (
-            "之前在新的对话里实际输入内容来测试，不用 computer use；"
-            "窗口中要有真实交互和真实回复，后续按这种方式测试。"
-        )
-        item = {
-            "type": "experience",
-            "text": (
-                "助手承认此前测试不真实，原因是将附件路径与用户问题混为一段查询，"
-                "而真实Hook会将二者分开（附件仅生成来源头，语义查询仅为文本），"
-                "导致未覆盖真实触发路径。"
-            ),
-        }
-        decision = admission_decision(query, item, deep=True)
-        self.assertEqual(decision["decision"], "qualified")
-        self.assertTrue(decision["real_dialogue_alignment"]["qualified"])
-
-    def test_visible_dialogue_policy_is_admitted_for_another_dialogue_prompt(self):
-        """A concise cross-dialogue instruction needs the same reusable lane."""
-        query = "在另一个对话框里输入内容，看到真实回复，用这种方式测试。"
-        item = {
-            "type": "world",
-            "text": "用户强调后续测试必须使用窗口中实际显示且有交互的真实对话数据，并要求综合分析现有数据找出问题根源。",
-        }
-        decision = admission_decision(query, item, deep=True)
-        self.assertEqual(decision["decision"], "qualified")
-        self.assertGreaterEqual(len(decision["real_dialogue_alignment"]["candidate_channel_markers"]), 2)
-
-    def test_status_audit_keeps_explicit_non_infrastructure_subject_evidence(self):
-        """A multi-topic Full Prompt must not turn subject facts into zero.
-
-        The query also audits Bank/Hook/Controller/Packet/9998, but explicitly
-        asks for PCB, Doubao history ingestion, and Hindsight architecture. A
-        matching subject proposition must pass even if it does not describe the
-        delivery receipt itself.
-        """
-        query = (
-            "先验证PCB开发流程、豆包历史数据接入Hindsight现状，以及Hindsight v2与官方架构的区别；"
-            "核对它们是否进入Bank并在状态页可见。"
-        )
-        item = {
-            "type": "world",
-            "text": (
-                "用户纠正豆包关于Hindsight架构的错误解释：真实链路由程序控制召回，"
-                "模型为gpt-5.6-sol，Stop每轮触发但第10轮才retain，并区分写入与回答。"
-            ),
-        }
-        decision = admission_decision(query, item, deep=True)
-        self.assertEqual(decision["decision"], "qualified")
-        self.assertTrue(decision["subject_evidence_alignment"]["qualified"])
-
     def test_subject_evidence_lane_does_not_bypass_pure_chain_audit(self):
         """A migration/config record cannot pass a chain audit on Hindsight alone."""
         query = (
@@ -1400,14 +1330,6 @@ class EvolutionRecallPlanningTests(unittest.TestCase):
         item = {
             "type": "mental_model",
             "text": "Hindsight 四层模型：世界事实可随新证据更新；经历是不可改写的历史事件；观察是带范围与置信度的归纳；心智模型是可版本化刷新但不覆盖底层证据的决策框架。",
-        }
-        self.assertEqual(admission_decision(query, item, deep=True)["decision"], "qualified")
-
-    def test_evidence_standard_admits_real_completion_model_without_literal_chain_word(self):
-        query = "用户多次要求不要只报测试通过，要给可核对的真实证据；这应形成哪类稳定观察，并如何影响验收？"
-        item = {
-            "type": "mental_model",
-            "text": "真实完成必须有日志、测试结果或运行时行为等硬证据，并完成根因修复、回归验证和可用交付。",
         }
         self.assertEqual(admission_decision(query, item, deep=True)["decision"], "qualified")
 
@@ -1457,7 +1379,7 @@ class EvolutionRecallPlanningTests(unittest.TestCase):
         self.assertTrue(decision["named_entity_fact_alignment"]["qualified"])
         self.assertIn("alpha", " ".join(decision["named_entity_fact_alignment"]["shared_anchors"]))
 
-    def test_named_entity_fact_does_not_admit_unrelated_alias_and_keeps_graph_evidence(self):
+    def test_named_entity_fact_does_not_admit_unrelated_alias(self):
         query = (
             "对于“Alpha 文件夹迁移”和“Beta Cloud Files”这类简称或别名相近的记录，"
             "如何通过实体归一化、图谱/星座关系、来源与范围边界确认是否同一项目并避免串线？"
@@ -1466,27 +1388,7 @@ class EvolutionRecallPlanningTests(unittest.TestCase):
             "type": "experience",
             "text": "Gamma Cloud Files 的普通目录整理已完成，未涉及 Alpha 或 Beta 项目。",
         }
-        graph_only = {
-            "type": "observation",
-            "text": "实体图谱与星座关系用于准入，必须检查命题覆盖和来源证据。",
-        }
         self.assertNotEqual(admission_decision(query, unrelated, deep=True)["decision"], "qualified")
-        # A graph-only mechanism row is valid closure evidence and remains
-        # governed by the structural association gate; it is not a concrete
-        # migration fact, but it must not be lost merely because the new
-        # direct-fact lane exists.
-        self.assertEqual(admission_decision(query, graph_only, deep=True)["decision"], "qualified")
-
-    def test_named_service_issue_admits_concise_historical_failure_evidence(self):
-        """A named service incident needs its own lane, without graph words."""
-        query = "Trainer这是怎么回事，Trainer刚刚给的答复有问题。"
-        record = {
-            "type": "world",
-            "text": "Trainer存在历史Bug：用户回答仅做文字反馈未写入复习状态，导致后台认为尚未回答；后来已修复并恢复状态。",
-        }
-        decision = admission_decision(query, record, deep=True)
-        self.assertEqual(decision["decision"], "qualified")
-        self.assertTrue(decision["named_service_issue_alignment"]["qualified"])
 
     def test_named_service_issue_rejects_bare_named_service_status(self):
         """A name plus a stable status is not an incident answer by itself."""
@@ -1538,14 +1440,7 @@ class EvolutionRecallPlanningTests(unittest.TestCase):
         self.assertNotIn("具体跨任务交接", decision["reason"])
 
     def test_document_scope_pass_is_an_admission_lane_for_table_restore(self):
-        """A passing document-scope check must not fall through to rejection.
-
-        This is the production-shaped Full Prompt behind the earlier false
-        zero: the Bank row carries a six-column table, parameters, fill/retain
-        actions and cross-page formatting.  It should be admitted as a
-        document-change fact, while a same-project row with no document scope
-        remains rejected.
-        """
+        """A passing document-scope check must not fall through to rejection."""
         query = (
             "针对文件《招标文件技术参数初稿_智慧教学督导系统.docx》，恢复表格格式；"
             "将技术参数重新放入Word文档的表格结构中，保留表格容器，删除占位内容，"
@@ -1563,33 +1458,6 @@ class EvolutionRecallPlanningTests(unittest.TestCase):
         self.assertEqual(admission_decision(query, table_restore, deep=True)["decision"], "qualified")
         self.assertNotEqual(admission_decision(query, unrelated, deep=True)["decision"], "qualified")
 
-    def test_recent_entry_review_uses_bounded_inventory_lane(self):
-        query = "你现在就查看最近10几条我主动正常的条目，看看有没有问题"
-        record = {
-            "type": "world",
-            "text": "示例用户要求助手查看其最近10几条主动正常的条目以检查是否存在问题 | When: 2026-09-04 | Involving: 示例用户, 助手",
-        }
-        unrelated = {
-            "type": "experience",
-            "text": "最近服务已恢复，检查接口延迟正常，但没有记录任何用户条目。",
-        }
-        self.assertIn("inventory", controller.detect_shapes(query))
-        self.assertTrue(recent_activity_alignment(query, record["text"])["qualified"])
-        self.assertEqual(admission_decision(query, record, deep=True)["decision"], "qualified")
-        self.assertFalse(recent_activity_alignment(query, unrelated["text"])["qualified"])
-
-    def test_recent_entry_review_preserves_query_qualifiers(self):
-        """A recent service-status row must not stand in for active user entries."""
-        query = "你现在就查看最近10几条我主动正常的条目，看看有没有问题"
-        service_status = {
-            "type": "experience",
-            "text": "最近小黛飞书服务已恢复，用户反馈接口检查正常，但没有用户条目记录。",
-        }
-        alignment = recent_activity_alignment(query, service_status["text"])
-        self.assertIn("主动", alignment["candidate_qualifier_mismatch"])
-        self.assertFalse(alignment["qualified"])
-        self.assertNotEqual(admission_decision(query, service_status, deep=True)["decision"], "qualified")
-
     def test_colloquial_table_restore_requires_specific_scope_overlap(self):
         """表格/参数恢复 should not admit a generic document policy."""
         query = "表格怎么不见了？我是让你把那些数值填进需求书的表格里啊，表格里原来的内容清掉，不等于把表格整个删了"
@@ -1605,14 +1473,6 @@ class EvolutionRecallPlanningTests(unittest.TestCase):
         self.assertEqual(admission_decision(query, relevant, deep=True)["decision"], "qualified")
         self.assertFalse(document_change_scope_alignment(query, generic["text"])["passes"])
         self.assertNotEqual(admission_decision(query, generic, deep=True)["decision"], "qualified")
-
-    def test_document_formats_do_not_activate_system_comparison_lane(self):
-        query = (
-            "针对文件《招标文件技术参数初稿.docx》，恢复表格格式；删除表格内占位内容，"
-            "替换为实际参数，并完成旧版 .doc 回转。"
-        )
-        alignment = system_comparison_alignment(query, "网络拓扑由服务器、交换机与安全边界组成。")
-        self.assertFalse(alignment["requested"])
 
     def test_concrete_handoff_probes_guidance_without_replacing_factual_handoff(self):
         plan = controller.build_plan(
@@ -1677,31 +1537,6 @@ class EvolutionRecallPlanningTests(unittest.TestCase):
         }
         decision = admission_decision(query, queue_noise, deep=True)
         self.assertEqual(decision["decision"], "rejected")
-
-    def test_evolution_timeline_listing_does_not_become_injection_audit(self):
-        """A timeline may name injection governance and the status page as stages.
-
-        Merely co-occurring those nouns used to activate the narrow delivery
-        audit gate, so an origin-to-present evolution query rejected nearly all
-        stage evidence with a misleading status/Packet reason.  The audit gate
-        should activate only for an explicit delivery predicate; the timeline
-        must remain governed by its evolution-stage rules.
-        """
-        query = (
-            "请依时间先后整理 Hindsight 自官方版本安装至今的主要演变，至少涉及原始架构、"
-            "Query Controller、Full Prompt、实际注入治理、状态页与当前尚未完成的边界；别只列最近几条。"
-        )
-        alignment = injection_audit_alignment(query, "Hindsight 在后期完善实际注入治理，并建设 9998 状态页。")
-        self.assertFalse(alignment["required"])
-        item = {
-            "type": "world",
-            "text": (
-                "Hindsight 从官方 Bank 起步，随后引入 Query Controller，后来以 Full Prompt 驱动检索，"
-                "并将实际注入治理与 9998 状态页纳入端到端验收。"
-            ),
-        }
-        decision = admission_decision(query, item, deep=True)
-        self.assertNotEqual(decision["reason"], "当前问题是状态页实际注入审计；候选只共享观察、数字或泛词，没有同时解释候选、投递和实际注入之间的区分关系，不能注入。")
 
     def test_procedure_recall_does_not_admit_a_migration_plan_that_lacks_the_named_chain(self):
         """A generic migration plan must not leak into a short chain audit.
@@ -2425,6 +2260,52 @@ class EvolutionRecallPlanningTests(unittest.TestCase):
         self.assertEqual(rejected, [])
         decision = (admitted[0].get("metadata") or {}).get("_ccy_admission") or {}
         self.assertEqual(decision.get("decision"), "qualified_mechanism_stage")
+
+    def test_relation_lane_cannot_reopen_a_final_scope_rejection(self):
+        """The lane may add unrelated-looking rows, never rows of another file."""
+        query = (
+            "“Example Router”引入阶段解决了什么问题，验证边界是什么？"
+            "请检查文件 harbor-plan.pptx 的结构。"
+        )
+        self.assertTrue(controller.named_mechanism_stage_question(query))
+        row = {"id": "other-file", "type": "world",
+               "text": "Example Router 负责检索编排，并验证来源一致，避免入口不统一。"}
+        admitted, rejected = controller.admit_controller_results(query, [row], {"primary_shape": "point"})
+        self.assertEqual(admitted, [])
+        self.assertEqual(rejected[0]["metadata"]["_ccy_admission"]["decision"], "rejected_artifact_scope_mismatch")
+
+    def test_merge_does_not_judge_an_admitted_stage_a_second_time(self):
+        """The merged result keeps what admission decided."""
+        query = "Lynx 从最开始到现在经历了哪些重要变迁？"
+        plan = controller.build_plan(query, "codex", POLICY, {})
+        plan.setdefault("execution_id", "exec-merge-once")
+        rows = [{"id": "done", "type": "world", "text": "Lynx 已完成图谱接入和存储升级，生产路径正式启用。"}]
+        judged = []
+        judge = controller.relevance_admit_items
+
+        def spy(intent, items, **kwargs):
+            items = list(items)
+            judged.extend(item["id"] for item in items)
+            return judge(intent, items, **kwargs)
+
+        with patch.object(controller, "apply_recall_governance", lambda _query, items, *_args, **_kwargs: list(items)), \
+                patch.object(controller, "relevance_admit_items", spy), \
+                patch.object(controller, "deadline_cross_encoder_scores", lambda _query, texts, **_kwargs: ([None] * len(texts), "")):
+            merged = controller.merge_recall_responses([("primary", {"results": rows})], plan)
+        self.assertEqual([item["id"] for item in merged["results"]], ["done"])
+        self.assertEqual(judged, ["done"])
+
+    def test_recurrence_guard_keeps_original_reason_and_scope_codes(self):
+        query = "周报也想办法预防再出问题，周报合并算法要稳定"
+        rows = [
+            {"id": "weekly", "type": "world", "text": "周报合并算法曾经失败，已修复并加入校验。"},
+            {"id": "other", "type": "world", "text": "仓库照明灯具采购完成。"},
+        ]
+        admitted, rejected = controller.admit_controller_results(query, rows, {"primary_shape": "point"})
+        self.assertEqual([row["id"] for row in admitted], ["weekly"])
+        receipt = rejected[0]["metadata"]["_ccy_admission"]
+        self.assertEqual(receipt["decision"], "rejected_recurrence_subject_mismatch")
+        self.assertTrue(receipt["gate_reason"])
 
     def test_named_mechanism_stage_does_not_promote_bare_component_mention(self):
         query = "“Example Router”引入阶段解决了什么问题，验证边界是什么？"

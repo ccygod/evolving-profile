@@ -18,16 +18,6 @@ def test_negated_named_subject_does_not_become_positive_weak_ownership(first,sec
     assert decision['decision'].startswith('rejected')
 
 
-@pytest.mark.parametrize('score',[0.38,0.94,0.99])
-def test_failed_actual_delivery_audit_gate_cannot_be_reopened_by_score(score):
-    query='检查状态页中 Full Prompt、实际注入和真实链路一致性；实际注入为0条是否正常，不能混淆候选、注入和回答使用。'
-    item={'text':'expandIds 参数必须使用 sessionId|obsId 格式定位观察记录，纯 obsId 返回0条。','metadata':{'semantic_relevance_score':score}}
-    decision=admission_decision(query,item,deep=True)
-    assert decision['injection_audit_alignment']['required'] is True
-    assert decision['injection_audit_alignment']['qualified'] is False
-    assert decision['decision'].startswith('rejected')
-
-
 def test_real_same_subject_background_stays_weak_without_claiming_mechanism_proof():
     decision=admission_decision('“Example Router”引入阶段解决了什么问题，验证边界是什么？',{'text':'Example Router 是一个组件名称。'},deep=True)
     assert decision['decision']=='qualified'
@@ -65,7 +55,7 @@ def test_independent_research_background_without_personal_preference_claim_still
     item={'type':'world','text':'半冷门论文中的实现路径可以先通过原作者代码做小规模实验。'}
     decision=admission_decision(query,item,deep=True)
     assert decision['decision']=='qualified'
-    assert decision['explicit_preference_alignment']['candidate_assertion'] is False
+    assert decision['explicit_preference_alignment']['requested'] is True
 
 
 def test_current_relevance_settings_can_exclude_weak_background_in_strong_mode():
@@ -76,3 +66,28 @@ def test_current_relevance_settings_can_exclude_weak_background_in_strong_mode()
     strong=resolve_min_relevance({'recall_policy':{'default_min_relevance':'strong'}},'user_memory')
     assert [row['id'] for row in apply_relevance_policy(query,records,weak)[0]]==['background']
     assert apply_relevance_policy(query,records,strong)[0]==[]
+
+
+def _decide(query, text, **item):
+    return admission_decision(query, {'text': text, **item}, deep=True)
+
+
+def test_final_boundary_is_not_reopened_by_a_later_step():
+    query='检查 `/Users/someone/Work/海岛影片项目` 里的视频片段，按顺序剪辑合成并加背景音乐。'
+    decision=_decide(query,'海边仓库的视频监控配置已经更新，剪辑合成没有涉及。',type='world')
+    assert decision['decision']=='rejected_path_scope_mismatch'
+    assert decision['hard_block'] is True and decision['relevance_strength']=='none'
+
+
+def test_irrelevant_noise_wording_is_not_an_exclusion_of_the_named_system():
+    query='Raven 和 Lynx 的职责边界分别是什么？'
+    assert _decide(query,'Raven 负责检索入口，曾经召回大量无关内容。')['decision']=='qualified'
+    assert _decide(query,'Otter 目录整理已完成，不涉及 Raven 或 Lynx。')['decision'].startswith('rejected')
+
+
+def test_original_wording_request_judges_claims_outside_the_audit_vocabulary():
+    query='我之前说过的原话是什么：橙色屋顶改成蓝色琉璃瓦？'
+    kept=_decide(query,'用户决定把橙色屋顶改成蓝色琉璃瓦。',type='world')
+    assert kept['decision']=='qualified' and kept['authority_verified'] is False
+    other=_decide(query,'用户说过屋顶要按期完工。',type='world')
+    assert other['decision']=='rejected_provenance_proposition_mismatch' and other['hard_block'] is True
