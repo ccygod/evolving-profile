@@ -5269,7 +5269,7 @@
       "tier_note": "数值属于 bge-reranker-v2-m3，换模型要重新测",
       "origin": "2026-12-23 架构复查",
       "last_verified": "2026-12-23",
-      "verified_basis": "64 个真实提问、701 条候选盲标：区分力 0.48→0.85，有用条目 23→69，覆盖提问 13→35/37",
+      "verified_basis": "64 个真实提问、701 条候选盲标：区分力 0.48→0.85，有用条目 23→68，覆盖提问 13→35/37",
       "fire_point": {
         "wired": false,
         "why": "每轮的保留、补入、去掉条数写进控制器回执 query_controller.relevance_judge"

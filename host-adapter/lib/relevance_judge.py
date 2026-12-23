@@ -4,7 +4,7 @@ The word-overlap rules in ``relevance.py`` and the topic word list for observati
 delivered. Measured on 64 real prompts (2026-12-05 to 12-22, 701 candidates labelled blind): the rules
 told useful from useless no better than chance (0.48; 1 is perfect), the local cross-encoder that
 already orders the head of every search scored 0.85. Delivering its choice instead raised the useful
-rows from 23 to 69 and the prompts helped from 13 to 35 of 37.
+rows from 23 to 68 and the prompts helped from 13 to 35 of 37.
 
 ``judge`` runs once per hook recall, after every rule and the governance ledger. It scores what was
 admitted and what was refused only for being unrelated, then keeps
