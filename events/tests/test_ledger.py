@@ -437,3 +437,33 @@ def test_wp222_new_prefixes_loaded_and_classified():
 
 def test_ledger_version_is_5():
     assert L.LEDGER_VERSION == 5
+
+
+def _resumed():
+    return [user("go", turn_key="A"), asst("waiting for the background run", turn_key="A"),
+            asst("all done", turn_key="B"), asst("sub answer", turn_key="C", side=True),
+            user("next", turn_key="D"), asst("ok", turn_key="D")]
+
+
+def test_claude_turn_resumed_by_background_task_ends_with_the_last_answer():
+    for host in ("claude-code", "claude-desktop"):
+        turns = L.build_session(host, "s", _resumed(), NOW, WT)["turns"]
+        assert [t["final_answer"] for t in turns] == ["all done", "ok"]
+        assert [t["user_request"] for t in turns] == ["go", "next"]
+
+
+def test_other_hosts_still_treat_an_unanchored_group_as_a_sub_thread():
+    turns = L.build_session("codex", "s", _resumed(), NOW, WT)["turns"]
+    assert turns[0]["final_answer"] == "waiting for the background run"
+
+
+def test_claude_events_before_the_first_request_stay_unanswered():
+    turns = L.build_session("claude-code", "s", [asst("pre", turn_key="X"), user("one", turn_key="A"),
+                                                 asst("a", turn_key="A")], NOW, WT)["turns"]
+    assert turns[0]["status"] == "no_answer" and turns[1]["final_answer"] == "a"
+
+
+def test_a_usage_limit_notice_is_not_the_final_answer():
+    b = build([user("go"), asst("real answer"), asst("You've hit your 5-hour limit \u00b7 resets 11:30am")])
+    assert b["turns"][0]["final_answer"] == "real answer"
+    assert build([user("go"), asst("API Error: 500")])["turns"][0]["final_answer"] == "API Error: 500"

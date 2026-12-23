@@ -1,6 +1,7 @@
 """Deterministic work-ledger generator (WP-206). No LLM calls, never writes ep_events.events."""
 import argparse
 import os
+import re
 import sys
 from collections import Counter
 from datetime import datetime, timedelta, timezone
@@ -236,9 +237,16 @@ def _status(own, actions, final, is_last, last_event_at, as_of):
     return "completed"
 
 
+_HOST_NOTICE = re.compile(r"\s*(You've hit your .{0,40}limit|API Error\b)")
+
+
 def build_turn(host, sid, turn_seq, evs, own, results, by_adj, is_last, last_event_at, as_of, write_tools):
     row = {"host": host, "session_id": sid, "turn_seq": turn_seq, "ledger_version": LEDGER_VERSION,
            "turn_key": next((e["turn_key"] for e in evs if e.get("turn_key") is not None), None)}
+    # Claude marks sub-threads explicitly, so an unanchored main-line group is the same turn resumed after
+    # a background task (the notification itself is not an event): its text can be the real final answer.
+    if own and host.startswith("claude"):
+        own = [e for e in evs if not e.get("is_sidechain")]
     kinds = [(classify(e), e) for e in own if _is_user_msg(e)]
     pick = (next((x for x in kinds if x[0][0] in ("human", "wrapped")), None)
             or next((x for x in kinds if x[0][0] == "agent"), None))
@@ -246,6 +254,8 @@ def build_turn(host, sid, turn_seq, evs, own, results, by_adj, is_last, last_eve
     row["user_request_event_id"] = pick[1]["event_id"] if pick else None
     finals = [e for e in own if e["event_type"] == "assistant_final" and _nonempty(e)]
     msgs = [e for e in own if e["event_type"] == "assistant_message" and _nonempty(e)]
+    # A usage-limit or API-error notice from the host is not an answer unless there is nothing else.
+    msgs = [e for e in msgs if not _HOST_NOTICE.match(e["body"])] or msgs
     fin = finals[-1] if finals else (msgs[-1] if msgs else None)
     row["final_answer"] = fin.get("body") if fin else None
     row["final_answer_event_id"] = fin["event_id"] if fin else None
