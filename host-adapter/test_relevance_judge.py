@@ -75,9 +75,15 @@ def test_the_question_is_the_users_own_words():
     assert "很长的日志" in rj.question('<pasted_content id="1">很长的日志</pasted_content>')
 
 
-def test_files_are_judged_and_copies_of_the_prompt_are_dropped():
-    files = [row("hit", "qualified_artifact", text="[交付产物 · MD] 培训大纲"), row("miss", "qualified_artifact", text="[交付产物 · PY] 无关脚本")]
-    copy = row("copy", text=PROMPT[:30])
-    kept, out, _ = rj.judge(PROMPT, files + [copy], [], shape="point", blocked=lambda r: False,
-                            score=lambda q, texts: [0.9 if "大纲" in t or "培训这件事" in t else 0.0 for t in texts])
-    assert ids(kept) == ["hit"] and set(ids(out)) == {"miss", "copy"}
+def test_a_copy_of_the_prompt_is_dropped():
+    kept, out, _ = rj.judge(PROMPT, [row("copy", text=PROMPT[:30])], [], shape="point", blocked=lambda r: False,
+                            score=lambda q, texts: [0.9] * len(texts))
+    assert kept == [] and ids(out) == ["copy"]
+
+
+def test_only_related_files_are_offered():
+    score = lambda q, texts: [0.9 if "大纲" in t else 0.0 for t in texts]  # noqa: E731
+    files = ["培训大纲.md", "无关脚本.py"]
+    assert rj.related_files(PROMPT, files, str, score) == ["培训大纲.md"]
+    assert rj.related_files(PROMPT, files, str, lambda q, t: None) == files
+    assert rj.related_files("大纲在哪", files, str, score) == files

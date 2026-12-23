@@ -7829,7 +7829,7 @@ class MemoryQueryController:
                         "continuation_status": "not_continued",
                         "foreground_partial": True,
                     })
-                self._apply_v6_trust_and_state(result, body, lanes)
+                self._apply_v6_trust_and_state(result, body, lanes, judge_files=headers.get("X-Memory-Client") == "codex-hook")
                 self._foreground_reuse_put(foreground_key, result)
                 slot["result"] = result
                 return result
@@ -7923,7 +7923,7 @@ class MemoryQueryController:
         )
         return cur.fetchall()
 
-    def _apply_v6_trust_and_state(self, result: dict[str, Any], body: dict[str, Any], lanes: Any = None) -> None:
+    def _apply_v6_trust_and_state(self, result: dict[str, Any], body: dict[str, Any], lanes: Any = None, *, judge_files: bool = False) -> None:
         """EP v6.1 post-pass: soft-demote unconfirmed assistant statements / fragments and attach active entity_state hints.
 
         ``lanes`` is the running ``_v6_database_rows(body)``; without it the rows are read here."""
@@ -7959,6 +7959,14 @@ class MemoryQueryController:
                     {"entity_type": r[0], "entity_key": r[1], "status": r[2], "summary": r[3], "updated_at": r[4]}
                     for r in entity_rows
                 ]
+            if art_rows and judge_files and relevance_judge.enabled():
+                try:
+                    art_rows = relevance_judge.related_files(
+                        body.get("raw_user_prompt") or body.get("query"), art_rows, lambda r: f"{r[1]} {r[5]}",
+                        lambda query, texts: relevance_judge.ask_api(self.upstream_url, query, texts),
+                    )
+                except Exception as exc:  # the rows stay as they were
+                    self._note_optional_lane_failure(result, "artifact_relevance", exc)
             if art_rows:
                 result["artifact_hits"] = [
                     {"id": f"artifact:{r[0]}", "file_name": r[1], "file_path": r[2], "ext": r[3], "project_key": r[4], "snippet": r[5], "mentioned_at": r[6]}

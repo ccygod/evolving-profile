@@ -113,10 +113,7 @@ def judge(
     def judged(item: dict[str, Any], decisions: frozenset[str]) -> bool:
         return str(item.get("type") or "") in _JUDGED_TYPES and _admission(item).get("decision") in decisions
 
-    def artifact(item: dict[str, Any]) -> bool:  # a file produced earlier, found by words in its path
-        return str(item.get("text") or "").startswith("[交付产物")
-
-    ours = [i for i in admitted if judged(i, _RULE_DECISIONS) or artifact(i)]
+    ours = [i for i in admitted if judged(i, _RULE_DECISIONS)]
     asked = _flat(prompt)
     seen = {" ".join(_text(i).split()) for i in admitted}
     spare = []
@@ -164,3 +161,16 @@ def judge(
     others = [i for i in admitted if id(i) not in ours_ids]
     receipt = {"status": "judged", "candidates": len(pool), "kept": len(kept), "promoted": len(promoted), "dropped": len(dropped)}
     return others + kept, [i for i in rejected if id(i) not in promoted] + dropped, receipt
+
+
+def related_files(
+    prompt: Any, rows: list[Any], describe: Callable[[Any], str], score: Callable[[str, list[str]], list[float] | None],
+) -> list[Any]:
+    """The files produced earlier that belong to this prompt; they were found by words in their path alone.
+
+    All of them when the prompt is short or nothing could be scored.
+    """
+    if not rows or len(re.sub(r"\s", "", str(prompt or ""))) < MIN_PROMPT_CHARS:
+        return rows
+    scores = score(question(prompt), [describe(row)[:DOC_CHARS] for row in rows])
+    return rows if scores is None else [row for row, value in zip(rows, scores) if value >= MIN_SCORE]
