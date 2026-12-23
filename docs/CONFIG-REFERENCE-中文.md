@@ -371,6 +371,7 @@ python3 host-adapter/mechanism-registry.py check     # 找"有开关没登记 / 
 | `EVOLVING_PROFILE_FACADE_CHANNEL_LOG` | **开** | 每次入口调用除主记录外，按通道追加一行 `record_type=facade_channel` 的子记录（耗时、返回条数、是否超时与失败；参数只记名字、类型、长度） | `0`：只写主记录 |
 | `EVOLVING_PROFILE_COVERAGE_STRICT` | **开** | 钩子路由的强提示（"必须穷举检索"）门槛：只有"枚举词加过往活动词"、"时间段加盘点动词加对象"、"一共多少个会话或项目"、会话定位等问法才给强路由，其余降为一行弱提示（登记名 `coverage_route_strict`） | `0`：回到旧门槛（盘点词加历史词即强路由，误触发多） |
 | `EVOLVING_PROFILE_HOOK_RELEVANCE` | `demote` | 钩子注入候选与主动检索共用相关度分类：`demote`（默认）标注并把"分类器判无关且词面零重合"的候选预览压到 48 字、加"弱关联"编号、排后，不丢弃；`demote_all` 把分类器判无关的都降级（更激进，会误降相关候选，默认不用）；`annotate` 只标注不降级；`off` 关（登记名 `hook_relevance_annotate`） | `off` |
+| `EVOLVING_PROFILE_SPEECH_ACT_RANK` | `on` | 自动（钩子）召回把只问过一次的提问、催促排到其他候选之后，并为前 3 条各带出同一轮里助手的回报（标明未经用户确认），不丢弃；用户问“我当时怎么说的”时不调整。`order` 只调顺序不查库；`off` 关（登记名 `hook_speech_act_rank`） | `off` |
 | `EVOLVING_PROFILE_RELEVANCE_SUBTOKENS` | **开** | 相关度比对时把带下划线、连字符的复合词拆成子词，提问里只写其中一段也能对上 | `0`：按整词比对 |
 | `EVOLVING_PROFILE_FOLD_SAME_TEXT` | **开** | 规范化空白后正文相同的候选只留一条（置信最高、名次最靠前），其余记 `same_text_count` 与最多 5 个 `same_text_ids`；只在返回集合内部折叠 | `0`：回到只留第一条 |
 | `EP_DESKTOP_SESSIONS_DIR` | 未设（= 桌面端会话记录的系统默认目录） | Claude 桌面端桥接取模型标识的第三个来源：桌面端自己的会话记录（每会话一个 `local_*.json`，只读）；目录或格式不对静默跳过 | 目录不存在即不用 |

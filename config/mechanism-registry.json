@@ -5101,6 +5101,41 @@
       }
     },
     {
+      "id": "hook_speech_act_rank",
+      "name": "一次性提问排到结论之后",
+      "category": "读路径",
+      "locations": [
+        {
+          "file": "host-adapter/lib/speech_act.py",
+          "symbol": "arrange"
+        }
+      ],
+      "does": "钩子召回中，把用户只问过一次的提问、催促排到其他候选之后，并为前 3 条各带出同一会话同一轮里助手的回报；不丢弃任何候选",
+      "compensates": "用户再次问同类问题时，最相似的往往是旧提问而不是当时的答案",
+      "kind": "model_workaround",
+      "class": "crutch",
+      "class_basis": "rule:model_workaround",
+      "judgement": "限制",
+      "switch": {
+        "type": "env",
+        "key": "EVOLVING_PROFILE_SPEECH_ACT_RANK",
+        "off": "off"
+      },
+      "default_on_tiers": [
+        "strong",
+        "medium",
+        "weak"
+      ],
+      "tier_note": "与模型无关；判断规则见 speech_act_rules.py，写入侧用同一份规则打标",
+      "origin": "2026-12-22 送达内容抽样",
+      "last_verified": "2026-12-22",
+      "verified_basis": "334 份真实送达回执离线回放，逐条核对被降的提问",
+      "fire_point": {
+        "wired": false,
+        "why": "每轮降了哪些、带出哪些已写进控制器回执 query_controller.speech_act"
+      }
+    },
+    {
       "id": "facet_no_rewrite",
       "name": "多分面不再逐个改写",
       "category": "读路径",

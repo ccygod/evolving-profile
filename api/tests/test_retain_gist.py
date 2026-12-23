@@ -43,3 +43,13 @@ def test_quote_stays_the_stored_text():
     raw = {"source_role": "user", "source_message_index": 0, "source_quote": "这个字都看不清了", "what": "周报卡片重量标签看不清"}
     text, kind, meta = sa.verify_attribution(chunk, raw, {"source_attribution_required": "role_quote_v1"})
     assert (text, kind) == ("这个字都看不清了", "world") and "model_gist" not in meta
+
+
+def test_speech_act_label_comes_from_wording_and_gist():
+    def label(text, role="user", **gist):
+        return sa.speech_act_metadata((text, "world", {"source_role": role}), gist)
+
+    assert label("你再看看这个导出有没有问题") == {"speech_act": "one_shot_request"}
+    assert label("以后都用中文写提交说明") == {"speech_act": "standing_instruction"}
+    assert label("你再看看这个导出", model_gist="用户决定改用新的导出格式") == {}
+    assert label("备份放在外接硬盘上") == {} == label("你再看看这个导出", role="assistant")
