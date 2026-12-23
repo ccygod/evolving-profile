@@ -1023,8 +1023,47 @@ def append_jsonl(path: Path, value: dict[str, Any]) -> None:
 _AUDIT_SHARED_ITEMS = ("rejected_items", "deferred_items")
 
 
+def _slim_admission(admission: dict[str, Any]) -> dict[str, Any]:
+    """Drop checks that did not apply and empty fields; name the skipped checks so nothing is hidden."""
+    slim: dict[str, Any] = {}
+    not_requested: list[str] = []
+    for name, value in admission.items():
+        if isinstance(value, dict):
+            if name.endswith("_alignment") and value.get("requested") is False:
+                not_requested.append(name)
+                continue
+            value = {key: item for key, item in value.items() if item not in ([], {}, "", None)}
+        slim[name] = value
+    if not_requested:
+        slim["checks_not_requested"] = sorted(not_requested)
+    return slim
+
+
+def _slim_audit_items(event: dict[str, Any]) -> dict[str, Any]:
+    """Slim every candidate's admission receipt (half of the ledger was empty check fields)."""
+    def items(value: Any) -> Any:
+        if not isinstance(value, list):
+            return value
+        return [{**item, "admission": _slim_admission(item["admission"])}
+                if isinstance(item, dict) and isinstance(item.get("admission"), dict) else item for item in value]
+
+    def section(value: Any) -> Any:
+        if not isinstance(value, dict):
+            return value
+        return {key: items(item) if key.endswith("_items") else item for key, item in value.items()}
+
+    out = dict(event)
+    if isinstance(event.get("pipeline_stages"), dict):
+        out["pipeline_stages"] = {key: section(value) for key, value in event["pipeline_stages"].items()}
+    if isinstance(event.get("relevance_admission"), dict):
+        out["relevance_admission"] = section(event["relevance_admission"])
+    return out
+
+
 def compact_audit_event(event: dict[str, Any]) -> dict[str, Any]:
-    """Store the rejected/deferred lists once; both views held equal copies (35% of the ledger)."""
+    """Store the rejected/deferred lists once (both views held equal copies, 35% of the ledger)
+    and leave out the empty parts of each candidate's admission receipt."""
+    event = _slim_audit_items(event)
     relevance = event.get("relevance_admission")
     stage = (event.get("pipeline_stages") or {}).get("controller_admission")
     if not isinstance(relevance, dict) or not isinstance(stage, dict):

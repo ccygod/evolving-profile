@@ -25,3 +25,15 @@ def test_different_lists_and_old_rows_are_kept_as_they_are():
     assert c.compact_audit_event(different) == different
     old = event([{"id": "a"}])
     assert c.expand_audit_event(old) == old
+
+
+def test_checks_that_did_not_apply_are_named_not_copied():
+    admission = {"decision": "rejected", "score": 0, "strong_hits": [],
+                 "a_alignment": {"requested": False, "hits": [], "markers": ["x"]},
+                 "b_alignment": {"requested": True, "qualified": False, "hits": [], "count": 0, "terms": ["y"]}}
+    original = event([{"id": "a", "admission": admission}])
+    stored = c.compact_audit_event(original)["pipeline_stages"]["controller_admission"]["rejected_items"][0]["admission"]
+    assert stored == {"decision": "rejected", "score": 0, "strong_hits": [],
+                      "b_alignment": {"requested": True, "qualified": False, "count": 0, "terms": ["y"]},
+                      "checks_not_requested": ["a_alignment"]}
+    assert original["pipeline_stages"]["controller_admission"]["rejected_items"][0]["admission"] == admission

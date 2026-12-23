@@ -195,9 +195,10 @@ def event_from_hook(hook_name: str, hook_input: dict[str, Any], origin_class='am
                 return json.loads(row['envelope_json'])
             now = _now()
             source_time = source.get('occurred_at') or source.get('timestamp')
+            tool_body = hook_name == 'PostToolUse' and hook_input.get('tool_response') is not None
             if hook_name == 'Stop':
                 body = source.get('last_assistant_message') or body_preview or ''
-            elif hook_name == 'PostToolUse' and hook_input.get('tool_response') is not None:
+            elif tool_body:
                 response_body = hook_input['tool_response']
                 body = response_body if isinstance(response_body, str) else json.dumps(response_body, ensure_ascii=False)
             elif hook_name == 'UserPromptSubmit':
@@ -220,7 +221,9 @@ def event_from_hook(hook_name: str, hook_input: dict[str, Any], origin_class='am
                 'source_sequence': source_sequence, 'origin_class': origin_class, 'event_type': event_type,
                 'occurred_at': source_time or now, 'recorded_at': now,
                 'body_ref': archived_tool_response or source.get('body_ref'), 'body_preview': body[:4096],
-                'body_text': body[:4096] if archived_tool_response is not None else body,
+                # A tool response is kept in full by source_payload or by the archive; repeating it
+                # here doubled every tool capture.
+                'body_text': body[:4096] if tool_body else body,
                 'source_uri': source.get('source_uri'), 'source_payload': source,
                 'parent_event_ids': source.get('parent_event_ids') or [],
                 'injected_memory_ids': source.get('injected_memory_ids') or [],

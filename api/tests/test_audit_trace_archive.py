@@ -274,3 +274,26 @@ def test_real_recall_still_goes_through_the_archive():
     finally:
         audit.compact_recall_response = original
     assert seen == {"called": True}
+
+
+def test_audit_row_drops_result_metadata_that_memory_units_already_holds():
+    from evolving_profile_api.engine.audit import recall_audit_payload
+
+    full = {"source": "codex", "project": "p", "source_record": {"path": "x" * 500}, "retention_item_ids": ["a"] * 20}
+    response = {
+        "results": [
+            {"id": "r1", "text": "t", "scores": {"final": 0.5}, "metadata": dict(full)},
+            {"text": "no id", "metadata": dict(full)},
+            {"id": "r3", "metadata": None},
+        ],
+        "entities": {"e": 1},
+    }
+    for metadata in ({}, {"synthetic": "eval"}):
+        slim, _ = recall_audit_payload({**response, "trace": None}, metadata, object())
+        assert slim["results"][0] == {
+            "id": "r1", "text": "t", "scores": {"final": 0.5}, "metadata": {"source": "codex", "project": "p"},
+        }
+        assert slim["results"][1]["metadata"] == full  # nothing else identifies this row
+        assert slim["results"][2]["metadata"] is None
+        assert slim["entities"] == {"e": 1}
+    assert response["results"][0]["metadata"] == full  # the reply sent to the client is untouched

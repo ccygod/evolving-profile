@@ -245,8 +245,35 @@ def recall_audit_payload(response: dict, metadata: dict, archive: Any) -> tuple[
     """
     if metadata.get("synthetic") and "trace" in response:
         trimmed = {key: value for key, value in response.items() if key != "trace"}
-        return trimmed, {"trace_archive": {"status": "skipped_synthetic", "synthetic": str(metadata["synthetic"])}}
-    return compact_recall_response(response, archive)
+        return slim_recall_results(trimmed), {
+            "trace_archive": {"status": "skipped_synthetic", "synthetic": str(metadata["synthetic"])}
+        }
+    hot_response, archive_metadata = compact_recall_response(response, archive)
+    return slim_recall_results(hot_response), archive_metadata
+
+
+# Result metadata worth keeping in the audit row; the rest (source record, authority, retained item
+# ids, hashes) is a copy of ``memory_units.metadata`` and can be looked up by the result's id.
+_AUDIT_RESULT_METADATA_KEYS = ("source", "project")
+
+
+def slim_recall_results(response: dict) -> dict:
+    """Drop the copied per-result metadata: it was about 70% of every recall audit row, and the
+    audit table is carried by the database and by each full backup.
+
+    Results without an id keep their metadata, because nothing else could identify them. The caller's
+    objects are not changed.
+    """
+    results = response.get("results")
+    if not isinstance(results, list):
+        return response
+    slim = []
+    for item in results:
+        if isinstance(item, dict) and item.get("id") and isinstance(item.get("metadata"), dict):
+            kept = {key: item["metadata"][key] for key in _AUDIT_RESULT_METADATA_KEYS if key in item["metadata"]}
+            item = {**item, "metadata": kept}
+        slim.append(item)
+    return {**response, "results": slim}
 
 
 def _synthetic_mark() -> str | None:

@@ -526,8 +526,11 @@ def check_storage_budget(env):
                 row.update(growth_7d_bytes=int(growth7), growth_basis_days=round(span, 1),
                            growth_pct_of_budget=round(100 * growth7 / cap, 1))
                 if growth7 > frac * cap:
+                    days_left = max(0.0, (cap - cur) / (growth7 / window_days))
+                    row["days_to_budget"] = round(days_left, 1)
                     alerts.append(alert(f"storage:{area}:fast_growth", "warn",
-                                        f"{area} grows ~{fmt_bytes(growth7)}/7d ({100 * growth7 / cap:.0f}% of its {fmt_bytes(cap)} budget, limit {frac:.0%})"))
+                                        f"{area} grows ~{fmt_bytes(growth7)}/7d ({100 * growth7 / cap:.0f}% of its {fmt_bytes(cap)} budget, limit {frac:.0%}); "
+                                        f"at this rate it reaches the budget in ~{days_left:.0f} days"))
             else:
                 row["growth"] = "insufficient_history(<1d)"
         else:
