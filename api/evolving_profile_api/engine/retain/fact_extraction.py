@@ -40,6 +40,7 @@ from .source_attribution import (
     requires_attribution,
     UNVERIFIED_PREFIX,
     source_quote_catalog,
+    speech_act_metadata,
     unverified_witness,
     validate_write_policy,
     verbatim_witnesses,
@@ -1926,7 +1927,7 @@ async def _extract_facts_from_chunk(
                     elif witness is not None:
                         gist = gist_metadata(what, _coerce_fact_text(get_value("where")))
                         combined_text, fact_type = witness[0], witness[1]
-                        fact_data["metadata"] = {**witness[2], **gist}
+                        fact_data["metadata"] = {**witness[2], **gist, **speech_act_metadata(witness, gist)}
                     fact = Fact(fact=combined_text, fact_type=fact_type, **fact_data)
                     chunk_facts.append(fact)
                 except Exception as e:
@@ -2842,7 +2843,7 @@ async def extract_facts_from_contents_batch_api(
                 elif witness is not None:
                     gist = {} if what == witness[0] else gist_metadata(what, _coerce_fact_text(get_value("where")))
                     combined_text, fact_type = witness[0], witness[1]
-                    fact_data["metadata"] = {**witness[2], **gist}
+                    fact_data["metadata"] = {**witness[2], **gist, **speech_act_metadata(witness, gist)}
                 fact = Fact(fact=combined_text, fact_type=fact_type, **fact_data)
                 chunk_facts.append(fact)
             except Exception as e:

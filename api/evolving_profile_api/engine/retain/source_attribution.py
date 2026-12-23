@@ -13,6 +13,9 @@ from typing import get_args
 
 from pydantic import ConfigDict, Field, create_model
 
+from .speech_act_rules import META_KEY as SPEECH_ACT_KEY
+from .speech_act_rules import classify as classify_speech_act
+
 
 HOST_HOOK_BATCH_SUFFIX = "-hook-token-batch"
 
@@ -512,6 +515,19 @@ def gist_metadata(what, where=None):
     if place and place not in text and not _NO_PLACE.fullmatch(place):
         text = f"{text}（{place}）"
     return {META_GIST: text[:GIST_MAX_CHARS]}
+
+
+def speech_act_metadata(witness, gist=None):
+    """``{speech_act: ...}`` when a user statement clearly only asked for something once, or set a lasting rule.
+
+    Decided from the wording and the paraphrase the extractor wrote anyway, without another model call;
+    ``{}`` whenever it is not clear. Automatic recall puts one-off requests behind what came of them.
+    """
+    text, _, metadata = witness
+    if metadata.get("source_role") != "user":
+        return {}
+    act = classify_speech_act(text, (gist or {}).get(META_GIST))
+    return {SPEECH_ACT_KEY: act} if act else {}
 
 
 def with_gist(text, metadata):

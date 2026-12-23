@@ -70,6 +70,7 @@ from lib.governance import (  # noqa: E402
     requires_historical_bank_recall,
 )
 from lib import semantic_rescue  # noqa: E402
+from lib import speech_act  # noqa: E402
 from lib.quiet_failures import note as _note_quiet  # noqa: E402
 from lib.feature_outcomes import note_receipt as _note_outcomes  # noqa: E402
 from lib.admission_contract import CONTEXT_FIELDS, decision_key, make_decision  # noqa: E402
@@ -6468,6 +6469,13 @@ def merge_recall_responses(
         item for item in governed_rescued if result_key(item) not in known_after_governance
     )
     relevance_rejected.extend(governance_admission_rejected)
+    speech_act_receipt: dict[str, Any] = {}
+    if plan.get("_hook_request"):
+        relevance_admitted, speech_act_receipt = speech_act.arrange(
+            semantic_admission_query, relevance_admitted, bank_id=str(plan.get("_bank_id") or ""),
+            allow_lookup=not plan.get("evaluation_as_of"), rejected=relevance_rejected,
+            blocked=lambda row: bool(relevance_admission_decision(semantic_admission_query, row).get("hard_block")),
+        )
     selected: list[dict[str, Any]] = []
     deferred_for_budget: list[dict[str, Any]] = []
     used_chars = 0
@@ -6568,6 +6576,7 @@ def merge_recall_responses(
             "coverage_dimensions": plan["coverage_dimensions"],
             "scope_claim": plan["scope_claim"],
             "result_count": len(selected),
+            "speech_act": speech_act_receipt,
             "relevance_admission": {
                 "candidate_count": len(controller_input_items),
                 "fused_candidate_count": len(ranked),
@@ -8074,6 +8083,9 @@ class MemoryQueryController:
                 def _demoted_key(row: Any) -> int:
                     if not isinstance(row, dict):
                         return 0
+                    placed = speech_act.delivery_rank(row)
+                    if placed is not None:
+                        return placed
                     meta = row.get("metadata") if isinstance(row.get("metadata"), dict) else {}
                     text = str(row.get("text") or "").lstrip()
                     if (
@@ -8167,6 +8179,7 @@ class MemoryQueryController:
         # bind admission decisions to this concrete Hook turn.
         plan["_runtime_context"] = runtime_context
         plan["_hook_request"] = client == "codex-hook"
+        plan["_bank_id"] = bank_id
         # From this point on, every Hindsight-facing lane must use the same
         # resolved Full Prompt as the primary facets.  ``query`` is still the
         # adapter's raw/expanded request and remains useful for legacy audit
