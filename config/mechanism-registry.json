@@ -5136,6 +5136,76 @@
       }
     },
     {
+      "id": "memory_remark_background",
+      "name": "短句附背景说明",
+      "category": "读路径",
+      "locations": [
+        {
+          "file": "host-adapter/lib/memory_background.py",
+          "symbol": "background"
+        }
+      ],
+      "does": "用户的短句记忆送达时，附上提炼时写好的那句说明，并标明是 AI 概括、非原话；钩子注入与工具返回都用；原话不动",
+      "compensates": "原话常是“同意下载”这类碎句，单独看不知道指什么",
+      "kind": "model_workaround",
+      "class": "crutch",
+      "class_basis": "rule:model_workaround",
+      "judgement": "限制",
+      "switch": {
+        "type": "env",
+        "key": "EVOLVING_PROFILE_MEMORY_BACKGROUND",
+        "off": "off"
+      },
+      "default_on_tiers": [
+        "strong",
+        "medium",
+        "weak"
+      ],
+      "tier_note": "与模型无关；只用空出来的篇幅，不挤掉别的记忆（30 字以内的碎句例外）",
+      "origin": "2026-12-23 架构复查",
+      "last_verified": "2026-12-23",
+      "verified_basis": "565 条真实短句逐条生成并抽查 32 条",
+      "fire_point": {
+        "wired": false,
+        "why": "附了哪些可从送达正文直接看到"
+      }
+    },
+    {
+      "id": "hook_bare_command",
+      "name": "纯动作短指令只带当前任务的记忆",
+      "category": "读路径",
+      "locations": [
+        {
+          "file": "host-adapter/lib/bare_command.py",
+          "symbol": "narrow"
+        }
+      ],
+      "does": "“按顺序修并上线”“改成 12 月 31 日”这类没有自带对象的短指令，只送同会话、同项目或同主题的记忆，其余记为暂缓；带对象的短句、提问、删除类指令不收窄",
+      "compensates": "这类话去全库检索，找回的是别的时候说过的同样的话",
+      "kind": "model_workaround",
+      "class": "crutch",
+      "class_basis": "rule:model_workaround",
+      "judgement": "限制",
+      "switch": {
+        "type": "env",
+        "key": "EVOLVING_PROFILE_BARE_COMMAND",
+        "off": "off"
+      },
+      "default_on_tiers": [
+        "strong",
+        "medium",
+        "weak"
+      ],
+      "tier_note": "与模型无关",
+      "origin": "2026-12-23 架构复查",
+      "last_verified": "2026-12-23",
+      "verified_basis": "105 条真实短句：38 条纯动作，逐条看过留下与收起的内容",
+      "fire_point": {
+        "wired": false,
+        "why": "每轮留几条、收几条写进 recall-semantic 的 bare_command"
+      }
+    },
+    {
       "id": "recall_prompt_scope",
       "name": "大段粘贴只取要点去检索",
       "category": "读路径",

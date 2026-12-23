@@ -3541,6 +3541,7 @@ def main():
     # much earlier in the task.  A raw==Full Prompt result is therefore a
     # model decision with an auditable source, never a heuristic shortcut.
     full_prompt_resolution = {"source": "native_agent_contract" if hook_input.get("memory_full_prompt") else "not_needed"}
+    anchor: dict = {}
     # A small model used to rewrite the question here. Measured on 40 real short follow-ups (2026-12-22) it lost to the rule
     # below: fewer questions with a useful memory (23 vs 29), 2.6 s more waiting, half its answers untraceable.
     if not agent_full_prompt:
@@ -4410,6 +4411,21 @@ def main():
         )
     authority_snapshots = [] if (is_shadow_replay() or noop_long_term or source_guard.get("active")) else select_deterministic_authority_snapshots(semantic_query, config)
     authority_snapshot_section = format_deterministic_authority_snapshots(authority_snapshots)
+    # "Do it in that order", "stop": the object is in the conversation the assistant already sees. Such words
+    # find other times they were said, so only memories of the work in hand go along; the rest is deferred.
+    bare_command_receipt = {}
+    try:
+        from lib import bare_command
+        if bare_command.is_bare(prompt):
+            about = {"session_id": str(session_id or ""), "cwd": str(hook_input.get("cwd") or ""),
+                     "about": str((anchor or {}).get("text") or "")}
+            results, _held = bare_command.narrow(prompt, results, **about)
+            evidence_results, _held_evidence = bare_command.narrow(prompt, evidence_results, **about)
+            bare_command_receipt = {"kept": len(results) + len(evidence_results), "held_back": len(_held) + len(_held_evidence)}
+            controller_deferred_candidates = controller_deferred_candidates + _held + _held_evidence
+    except Exception as quiet_exc:  # noqa: BLE001  收窄失败就照原样全给
+        _note_quiet("recall.bare_command", quiet_exc)
+
     if not results and not evidence_results and not mental_model_formatted and not authority_snapshot_section and not source_guard_section and not live_context_reactivation_section:
         append_recall_audit(config, {
             "profile": recall_settings["profile"], "query_chars": len(query), "intent_query_chars": len(intent_query),
@@ -4848,6 +4864,7 @@ def main():
         "profile": recall_settings["profile"], "budget": recall_settings["budget"],
         "max_tokens": recall_settings["max_tokens"], "query_chars": len(query), "intent_query_chars": len(intent_query),
         "primary_results": len(results), "shared_results": len(shared_results),
+        **({"bare_command": bare_command_receipt} if bare_command_receipt else {}),
         "evidence_results": len(evidence_results),
         "mental_model": (mental_model or {}).get("id"),
         "authority_snapshot_count": len(authority_snapshots),
