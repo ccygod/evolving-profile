@@ -490,7 +490,7 @@ def fit_budget(rows: list[dict], query: str, *, char_budget: int, preview_chars:
     return rows
 
 
-def confidence_header(rows: list[dict], discovered: int) -> dict:
+def confidence_header(rows: list[dict], discovered: int, *, judged: bool = False) -> dict:
     """包头：诚实说明这一页是什么。"""
     counts = {level: sum(1 for r in rows if r.get("confidence") == level) for level in ("high", "medium", "low")}
     if not rows:
@@ -503,6 +503,10 @@ def confidence_header(rows: list[dict], discovered: int) -> dict:
             f"前 {counts['high'] + counts['medium']} 条为高/中置信；其后 {counts['low']} 条为低置信候选，已标明降级原因，按需取用。")
     else:
         note = "以下均为高/中置信候选。"
+    if judged and rows:
+        related = counts["high"] + counts["medium"]
+        note = (f"置信度由重排模型读过问题和正文后给出：{related} 条相关，{counts['low']} 条看着关系不大（只留短预览，偶有漏判，前面不够用时可按编号回读）。" if related else
+                "重排模型认为以下候选都与问题关系不大，很可能没有这件事的记录；可换个说法再查一次。")
     return {"counts": counts, "all_low_confidence": bool(rows) and not counts["high"] and not counts["medium"], "note": note,
             "semantics": "confidence 是检索侧对内容关联的判断，不是事实核实；关键结论仍需 read_source 回读原文。"}
 

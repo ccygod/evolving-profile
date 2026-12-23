@@ -17,7 +17,8 @@ from lib.recall_source_context import enrich_source_context
 from lib.source_role_rank import rerank_by_source_role
 from lib.history_discovery import discover_history_sources, temporal_relation, hard_scope_denied
 from lib import recall_delivery
-from lib import pack_dedupe
+from lib import pack_dedupe, tool_judge
+from lib.quiet_failures import note as _note_quiet
 import time
 import urllib.parse
 import uuid
@@ -395,6 +396,14 @@ def search(bank,query,api,root=None,facets=None,budget='high',max_tokens=4096,pa
             ids,downgrade=annotate_extend(ids,supported,relation_audit)
             source_navigation={mid:locator for mid,locator in source_navigation.items() if mid not in downgrade}
             annotations.update({mid:{'relevance_level':value.get('level'),'relevance_reasons':value.get('reasons')} for mid,value in downgrade.items()})
+    judge_scores={}
+    if delivery_mode=='annotate' and tool_judge.enabled() and not (isinstance(relevance_policy,dict) and relevance_policy.get('plane')=='external_rag'):
+        try:
+            judge_scores=tool_judge.score(ids,{mid:str(row.get('text') or '') for mid,row in candidates.items()},
+                                          {mid:(record_facets.get(mid) or [query])[0] for mid in ids})
+        except Exception as quiet_exc:  # noqa: BLE001 — 打分失败时保持检索名次与原标注
+            _note_quiet('evidence_workspace.tool_judge',quiet_exc)
+        ids=tool_judge.order(ids,judge_scores)
     # Workspaces store IDs and bounded audit previews, not another source archive.
     lifecycle={}
     for receipt in receipts:
@@ -414,6 +423,7 @@ def search(bank,query,api,root=None,facets=None,budget='high',max_tokens=4096,pa
     if delivery_mode=='annotate':
         state.update(delivery_mode='annotate',downgrade=downgrade if relevance_policy is not None else {},
                      lifecycle={mid:meta for mid,meta in lifecycle.items() if meta},include_superseded=bool(include_superseded),as_of=as_of)
+        if judge_scores:state['judge_scores']=judge_scores
     partial_provider_failure = any(r['status'] == 'failed' for r in receipts)
     state['evidence_chain'] = evidence_chain_receipt(
         discovered=len(raw_ids), admitted=len(ids),
@@ -433,7 +443,9 @@ def _annotate_page(state,memories,page_size):
     for row in memories:
         recall_delivery.annotate_row(row,level=row.get('relevance_level'),admitted=bool(row.pop('_admitted',True)),
                                      reasons=row.get('relevance_reasons'),lifecycle_meta=lifecycle.get(row['id']))
-    ranks={mid:i for i,mid in enumerate(state.get('raw_memory_ids') or state.get('memory_ids') or [])}
+    scores=state.get('judge_scores') or {}
+    for row in memories:tool_judge.label(row,scores)
+    ranks={mid:i for i,mid in enumerate((state.get('memory_ids') if scores else None) or state.get('raw_memory_ids') or state.get('memory_ids') or [])}
     for position,row in enumerate(memories):row['_rank']=ranks.get(row['id'],position)  # 全部候选里的检索名次，翻页也不重数
     memories,dropped=recall_delivery.dedupe_verbatim(memories)
     if recall_delivery.confidence_order():memories=recall_delivery.order_by_confidence(memories)
@@ -444,13 +456,13 @@ def _annotate_page(state,memories,page_size):
     recall_delivery.fit_budget(memories,state['query'],char_budget=int(settings['char_budget']),
                                preview_chars=int(settings['preview_chars']),min_item_chars=int(settings['min_item_chars']),
                                low_preview_chars=settings.get('low_confidence_preview_chars'),
-                               low_top_rank=recall_delivery.low_conf_top_rank(settings))
+                               low_top_rank=0 if scores else recall_delivery.low_conf_top_rank(settings))
     for row in memories:
         row.pop('_full_text',None);row.pop('_rank',None)
         recall_delivery.lean_row(row)
     recall_delivery.annotate_utility(memories,host=os.environ.get('EVOLVING_PROFILE_HOST_ID'))
     discovered=len(state.get('raw_memory_ids') or state.get('memory_ids') or [])
-    header=recall_delivery.confidence_header(memories,discovered)
+    header=recall_delivery.confidence_header(memories,discovered,judged=bool(scores))
     header['authority']='每条都是未独立核验的来源陈述；记忆类型不代表说话人权威（source_authority 才是来源等级）。'
     page_meta={'header':header,'duplicates_hidden':dropped}
     if near_dup_folded:page_meta['near_dup_folded']=near_dup_folded
@@ -697,6 +709,7 @@ def read_page(bank,research_id,offset,api,root=None,page_size=8,relevance_policy
     if delivery is not None:
         result['confidence_summary']=delivery['header']
         result['delivery_mode']='annotate'
+        if state.get('judge_scores'):result['delivery_judged']=True
         if (state.get('delivery_settings') or recall_delivery.annotate_settings()).get('compact_rows'):
             result['delivery_compact_rows']=True
         if delivery['duplicates_hidden']:

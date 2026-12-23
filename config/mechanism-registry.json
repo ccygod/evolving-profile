@@ -5276,6 +5276,41 @@
       }
     },
     {
+      "id": "tool_judge",
+      "name": "主动检索由重排模型排序和标置信度",
+      "category": "读路径",
+      "locations": [
+        {
+          "file": "host-adapter/lib/tool_judge.py",
+          "symbol": "order"
+        }
+      ],
+      "does": "记忆工具（user_recall / user_research 等）搜到候选后，由本机重排模型给前 60 条打分：据此排序、标高/中/低置信；低置信的只留编号、日期和短预览，编号照给，一条不删；拿不到分数时保持检索名次和字面标注",
+      "compensates": "字面重合标注把多数相关条目标成低置信，相关条目排在后面，无关条目占篇幅",
+      "kind": "model_workaround",
+      "class": "crutch",
+      "class_basis": "rule:model_workaround",
+      "judgement": "限制",
+      "switch": {
+        "type": "env",
+        "key": "EVOLVING_PROFILE_TOOL_JUDGE",
+        "off": "off"
+      },
+      "default_on_tiers": [
+        "strong",
+        "medium",
+        "weak"
+      ],
+      "tier_note": "数值属于 bge-reranker-v2-m3，换模型要重新测",
+      "origin": "2026-12-23 架构复查",
+      "last_verified": "2026-12-23",
+      "verified_basis": "题库开发组 90 题：答案排第 1 的 37→48 题，前 3 名 61→69，前 6 名 68→75，通过 85→86",
+      "fire_point": {
+        "wired": false,
+        "why": "分数存在检索工作区 state.judge_scores，随每页返回体现为 confidence"
+      }
+    },
+    {
       "id": "recall_prompt_scope",
       "name": "大段粘贴只取要点去检索",
       "category": "读路径",

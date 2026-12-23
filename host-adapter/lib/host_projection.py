@@ -262,8 +262,18 @@ def project(tool: str, value):
         if isinstance(result.get('memories'), list):
             result['memories'] = [_memory(row) for row in result['memories']]
             result.pop('delivery_compact_rows', None)
+            judged = result.pop('delivery_judged', False)
+            low = [row for row in result['memories'] if judged and row.get('confidence') == 'low']
             if value.get('delivery_mode') == 'annotate' and value.get('delivery_compact_rows'):
-                header = _slim_annotate_rows(result['memories'])
+                header = _slim_annotate_rows([row for row in result['memories'] if not any(row is other for other in low)])
+                for row in low:
+                    # 关系不大的只留编号、日期和短句；其余字段按编号回读时都在
+                    for key in set(row) - {'id', 'text', 'mentioned_at', 'confidence'}:
+                        row.pop(key)
+                    if isinstance(row.get('mentioned_at'), str):
+                        row['mentioned_at'] = row['mentioned_at'][:10]
+                if low and header:
+                    header['row_format'] += 'confidence 为 low 的只有编号、日期和短句，不套用 row_defaults。'
                 summary = result.get('confidence_summary')
                 if isinstance(summary, dict) and header:
                     result['confidence_summary'] = {**summary, **header}

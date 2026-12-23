@@ -11,6 +11,8 @@ os.environ.setdefault('EVOLVING_PROFILE_SWITCH_FILE', 'off')
 # Both default to on in production; most tests inspect records.json directly, so they opt in explicitly.
 os.environ.setdefault('EVOLVING_PROFILE_PROCESS_JOURNAL', '0')
 os.environ.setdefault('EVOLVING_PROFILE_PROCESS_SEARCH_VIEW', '0')
+# 单元测试不连线上的打分服务；test_tool_judge.py 自己打开。
+os.environ['EVOLVING_PROFILE_TOOL_JUDGE'] = 'off'
 
 # runtime_settings 在相邻的 guidance/ 目录：干净 shell 里直接跑 pytest 也要能找到它
 _GUIDANCE = Path(__file__).resolve().parent.parent / 'guidance'
