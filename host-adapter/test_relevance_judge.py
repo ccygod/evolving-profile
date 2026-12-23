@@ -87,3 +87,7 @@ def test_only_related_files_are_offered():
     assert rj.related_files(PROMPT, files, str, score) == ["培训大纲.md"]
     assert rj.related_files(PROMPT, files, str, lambda q, t: None) == files
     assert rj.related_files("大纲在哪", files, str, score) == files
+
+
+def test_no_question_is_asked_when_the_recall_is_out_of_time():
+    assert rj.ask_api("http://127.0.0.1:1", "q", ["t"], timeout=0.2) is None

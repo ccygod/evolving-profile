@@ -3,8 +3,8 @@
 The word-overlap rules in ``relevance.py`` and the topic word list for observations decided what was
 delivered. Measured on 64 real prompts (2026-12-05 to 12-22, 701 candidates labelled blind): the rules
 told useful from useless no better than chance (0.48; 1 is perfect), the local cross-encoder that
-already orders the head of every search scored 0.82. Delivering its choice instead raised the useful
-rows from 23 to 68 and the prompts helped from 13 to 34 of 37.
+already orders the head of every search scored 0.85. Delivering its choice instead raised the useful
+rows from 23 to 69 and the prompts helped from 13 to 35 of 37.
 
 ``judge`` runs once per hook recall, after every rule and the governance ledger. It scores what was
 admitted and what was refused only for being unrelated, then keeps
@@ -36,9 +36,11 @@ MAX_ITEMS_BROAD = 14
 BROAD_SHAPES = frozenset({"inventory", "timeline", "synthesis"})
 MAX_CANDIDATES = 36  # about 40 ms each
 MIN_PROMPT_CHARS = 25
-QUERY_CHARS = 260
-DOC_CHARS = 240
+QUERY_CHARS = 160  # 260 and 240 were slower and no better (0.82 against 0.85)
+DOC_CHARS = 160
+MAX_TEXTS = 64  # the route takes no more
 TIMEOUT_SECONDS = 4.0
+MIN_SECONDS = 0.5
 DECISION = "qualified_judge"
 BELOW = "rejected_by_judge"
 # One recall merges its lanes more than once; a pair is scored the first time only.
@@ -84,10 +86,14 @@ def is_judged(item: dict[str, Any]) -> bool:
     return _admission(item).get("judge_score") is not None
 
 
-def ask_api(base_url: str, query: str, texts: list[str]) -> list[float] | None:
-    body = json.dumps({"query": query, "texts": texts, "timeout": TIMEOUT_SECONDS}, ensure_ascii=False).encode()
+def ask_api(base_url: str, query: str, texts: list[str], timeout: float = TIMEOUT_SECONDS) -> list[float] | None:
+    """Scores from the API, or None when it has none or ``timeout`` (what the caller has left) is too short."""
+    timeout = min(timeout, TIMEOUT_SECONDS)
+    if timeout < MIN_SECONDS:
+        return None
+    body = json.dumps({"query": query, "texts": texts, "timeout": timeout}, ensure_ascii=False).encode()
     request = urllib.request.Request(base_url.rstrip("/") + ROUTE, data=body, headers={"Content-Type": "application/json"})
-    with urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS + 0.5) as response:
+    with urllib.request.urlopen(request, timeout=timeout + 0.3) as response:
         scores = json.loads(response.read()).get("scores")
     return [float(s) for s in scores] if isinstance(scores, list) and len(scores) == len(texts) else None
 
@@ -113,7 +119,7 @@ def judge(
     def judged(item: dict[str, Any], decisions: frozenset[str]) -> bool:
         return str(item.get("type") or "") in _JUDGED_TYPES and _admission(item).get("decision") in decisions
 
-    ours = [i for i in admitted if judged(i, _RULE_DECISIONS)]
+    ours = [i for i in admitted if judged(i, _RULE_DECISIONS)][:MAX_TEXTS]
     asked = _flat(prompt)
     seen = {" ".join(_text(i).split()) for i in admitted}
     spare = []

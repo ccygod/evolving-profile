@@ -6308,7 +6308,9 @@ def merge_recall_responses(
             relevance_admitted, relevance_rejected, judge_receipt = relevance_judge.judge(
                 plan.get("raw_user_prompt") or semantic_admission_query, relevance_admitted, relevance_rejected,
                 shape=str(plan.get("primary_shape") or ""),
-                score=lambda query, texts: relevance_judge.ask_api(str(plan["_judge_url"]), query, texts),
+                score=lambda query, texts: relevance_judge.ask_api(
+                    str(plan["_judge_url"]), query, texts,
+                    relevance_judge.TIMEOUT_SECONDS if ranking_deadline_at is None else ranking_deadline_at - time.monotonic()),
                 blocked=lambda row: bool(relevance_admission_decision(semantic_admission_query, row).get("hard_block", True)),
             )
         except Exception as judge_error:  # noqa: BLE001 - the rules' decision stands
@@ -7963,7 +7965,7 @@ class MemoryQueryController:
                 try:
                     art_rows = relevance_judge.related_files(
                         body.get("raw_user_prompt") or body.get("query"), art_rows, lambda r: f"{r[1]} {r[5]}",
-                        lambda query, texts: relevance_judge.ask_api(self.upstream_url, query, texts),
+                        lambda query, texts: relevance_judge.ask_api(self.upstream_url, query, texts, 1.0),
                     )
                 except Exception as exc:  # the rows stay as they were
                     self._note_optional_lane_failure(result, "artifact_relevance", exc)
