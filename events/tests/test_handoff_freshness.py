@@ -33,7 +33,8 @@ def long_doc():
 
 def test_newest_turn_first_even_when_all_stamps_equal():
     c = ho.build_card(long_doc(), 10 ** 6)
-    assert c["goal"] == ["目标109", "目标78", "目标14", "目标3"]
+    assert [g.rsplit("）", 1)[-1] for g in c["goal"]] == ["目标109", "目标78", "目标14", "目标3"]
+    assert "第78轮提出" in c["goal"][1] and "提出" not in c["goal"][0]
     assert c["decisions"][0].startswith("决定99") and c["next_steps"][0].startswith("下一步101")
     assert c["constraints"] == ["子智能体最多 6 个"]
 

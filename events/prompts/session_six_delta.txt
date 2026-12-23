@@ -10,3 +10,4 @@
 1. update/close/supersede 的 anchors 必须原样抄自新回合的标记，没有新证据就不要动该条目；进行中的事项只有新回合明确说完成/放弃/暂停才改 state。
 2. 时间只抄原话到 when_raw，不要自己换算日期。
 3. 禁令（不要/禁止/不许）进 intent_invariants，kind 写 prohibition。
+4. 逐条检查当前纪要里 intent_invariants 的目标，以及 blockers_next 的阻塞与下一步：新回合表明已经达成、做完、解除或被用户换掉的，用 close（或 supersede）处理，不要留着；用户在新回合提出的新目标用 add 写入。禁令和约束只有用户明说取消才关闭。

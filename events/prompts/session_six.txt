@@ -3,11 +3,11 @@
 任务：为一个会话写六栏结构化纪要。只输出一个 JSON 对象，不加任何其他文字、不加代码围栏。键固定如下，六栏都必须出现；某栏确实没有内容时写空数组 []，不要省略键：
 {
  "project": "本会话主要服务的项目、客户单位或产品名称，必须原样取自材料；没有明确对象写空字符串",
- "intent_invariants": [{"kind":"goal|prohibition|constraint","text":"用户明说的目标/禁令/约束（只记用户说过的，不是你的推断）","anchors":["T:宿主/会话前8位/回合号"]}],
+ "intent_invariants": [{"kind":"goal|prohibition|constraint","text":"用户明说的目标/禁令/约束（只记用户说过的，不是你的推断）","status":"active|closed","anchors":["T:宿主/会话前8位/回合号"]}],
  "decisions": [{"text":"已做的决定","reason":"理由（材料里有才写，没有留空字符串）","anchors":["T:..."]}],
  "evidence_anchors": [{"anchor":"T:...","text":"该来源证明了什么，一句话"}],
  "rejected_paths": [{"text":"被否决的方案或做法","reason":"为什么否决","anchors":["T:..."]}],
- "blockers_next": [{"kind":"blocker|next","text":"阻塞项或下一步","anchors":["T:..."]}],
+ "blockers_next": [{"kind":"blocker|next","text":"阻塞项或下一步","status":"active|closed","anchors":["T:..."]}],
  "timeline": [{"state":"in_progress|done|paused|abandoned","text":"做到哪一步了","when_raw":"材料里出现的原始时间用语，如「下周三」「三天后」「月底前」；没有则省略此键","anchors":["T:..."]}]
 }
 硬性规则：
@@ -16,3 +16,4 @@
 3. 没做完的事 state 写 in_progress，不要因为会话结束就写 done；只有材料里有完成的证据才写 done。
 4. 禁令（用户说「不要」「禁止」「不许」）放 intent_invariants，kind 写 prohibition。
 5. 材料中「用户确认」一节的行属于用户编辑，不要改写。
+6. status：到材料的最后一个回合为止，目标已经达成、已被用户换掉或放弃，下一步已经做完，阻塞已经解除，写 closed，并在 anchors 里加上证明这一点的回合标记；没有证据就写 active。禁令和约束只有用户明说取消才写 closed。

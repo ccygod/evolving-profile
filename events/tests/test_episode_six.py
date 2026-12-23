@@ -171,10 +171,10 @@ def test_many_rejected_ops_trigger_rebuild_from_raw(tmp_path):
     run(tmp_path, seq_llm(good_doc()), store)
     items = items3() + [("T:codex/019ff45f/4", "回合4")]
     bad_ops = {"ops": [{"op": "close", "column": "timeline", "id": "NOPE", "anchors": ["T:codex/019ff45f/4"]}]}
-    llm = seq_llm(bad_ops, good_doc())
+    llm = seq_llm(bad_ops, bad_ops, good_doc())
     r = run(tmp_path, llm, store, items=items, now=NOW + timedelta(hours=1))
-    assert r["mode"] == "rebuild" and r["calls"] == 2
-    assert "回合4" in llm.calls[1][1]  # 重修读原始回合
+    assert r["mode"] == "rebuild" and r["calls"] == 3
+    assert "回合4" in llm.calls[2][1]  # 重修读原始回合
 
 
 def test_batching_uses_incremental_not_summary_of_summary(tmp_path, monkeypatch):
@@ -243,3 +243,59 @@ def test_handoff_card_by_session_id_new_and_legacy(tmp_path):
     assert c2["found"] and c2["degraded"] and c2["prohibitions"] == []
     assert not ho.handoff_card("nope", str(root))["found"]
     assert ho.main(["--session", "019ff45f", "--root", str(root), "--format", "json"]) == 0
+
+
+def test_rejected_ops_are_asked_again_once_and_only_they(tmp_path):
+    store = FakeStore()
+    run(tmp_path, seq_llm(good_doc()), store)
+    a4 = "T:codex/019ff45f/4"
+    items = items3() + [(a4, "回合4 改用方案C，实现完成")]
+    first = {"ops": [{"op": "update", "column": "timeline", "id": "L-1", "set": {"state": "done"}, "anchors": [a4]},
+                     {"op": "add", "column": "decisions", "item": {"text": "用方案C"}}]}
+    fixed = {"ops": [{"op": "add", "column": "decisions", "item": {"text": "用方案C", "anchors": [a4]}}]}
+    llm = seq_llm(first, fixed)
+    r = run(tmp_path, llm, store, items=items, now=NOW + timedelta(hours=1))
+    assert r["mode"] == "incremental" and r["status"] == "ok" and r["calls"] == 2
+    assert "栏内条目无证据锚点" in llm.calls[1][1] and '"L-1"' not in llm.calls[1][1].split("被拒收")[1]
+    d = es.extract_json(open(tmp_path / "session/2026-11/c.md", encoding="utf-8").read())
+    assert d["timeline"][0]["state"] == "done" and [x["text"] for x in d["decisions"]] == ["用方案B", "用方案C"]
+
+
+def test_ops_still_rejected_leave_their_reason_in_the_file(tmp_path):
+    store = FakeStore()
+    run(tmp_path, seq_llm(good_doc()), store)
+    a4 = "T:codex/019ff45f/4"
+    good = {"op": "update", "column": "timeline", "id": "L-1", "set": {"state": "done"}, "anchors": [a4]}
+    bad = {"op": "add", "column": "decisions", "item": {"text": "没有依据的决定"}}
+    r = run(tmp_path, seq_llm({"ops": [good, bad]}, {"ops": [bad]}), store, items=items3() + [(a4, "回合4")], now=NOW + timedelta(hours=1))
+    text = open(tmp_path / "session/2026-11/c.md", encoding="utf-8").read()
+    assert r["status"] == "schema_incomplete" and "没有依据的决定" in text.split("EP-EPISODE-RAW")[1]
+
+
+def test_a_finished_goal_leaves_the_card():
+    doc = good_doc()
+    doc["intent_invariants"].append({"kind": "goal", "text": "早已做完的目标", "status": "closed", "anchors": [A1]})
+    assert es.validate_doc(doc, ALLOWED)["ok"]
+    assert ho.build_card(es.normalize(doc, NOW))["goal"] == ["做出测评平台"]
+    for name in ("session_six", "session_six_delta"):
+        assert "目标" in e6.read_prompt(name) and "close" in e6.read_prompt(name)
+
+
+def test_card_says_which_goals_and_steps_are_old():
+    doc = es.normalize(good_doc(), NOW)
+    doc["covered"] = ["T:codex/019ff45f/%d" % n for n in range(1, 41)]
+    doc["intent_invariants"].append({"id": "I-9", "kind": "goal", "text": "新目标", "status": "active", "anchors": ["T:codex/019ff45f/38"]})
+    card = ho.build_card(doc)
+    assert card["goal"][0] == "新目标" and card["goal"][1].startswith("（第1轮提出，之后未更新") and card["goal"][1].endswith("做出测评平台")
+    assert card["next_steps"][0].startswith("（第3轮提出") and card["prohibitions"] == ["不要改线上库"]
+
+
+def test_card_keeps_the_last_request_when_the_summary_has_caught_up(tmp_path):
+    run(tmp_path, seq_llm(good_doc()), FakeStore())
+    asked = []
+
+    def tail(key, after_turn, after_time):
+        asked.append(after_turn)
+        return {"turns": [{"turn_seq": 3, "request": "继续修复", "answer": "修好了", "status": "done"}], "total": 1, "covered_to": 2} if after_turn == 2 else None
+    card = ho.handoff_card("codex:019ff45f", str(tmp_path), path_lookup=lambda s: "session/2026-11/c.md", tail_fetch=tail)
+    assert asked == [3, 2] and card["recent"] == ["第3轮 用户：继续修复 ｜答复：修好了"] and card["recent_note"] == ""

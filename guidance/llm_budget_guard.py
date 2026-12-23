@@ -22,6 +22,7 @@ the guard test in ``test_llm_single_entry.py`` fails when one does.
 from __future__ import annotations
 
 import email.utils
+import hashlib
 import importlib.util
 import json
 import os
@@ -222,6 +223,36 @@ def _request_identity(request) -> tuple[str, str]:
     return url, model
 
 
+PREFIX_KEY_CHARS = 4000  # same opening length as the API's engine/cache_affinity.py
+
+
+def add_prompt_cache_key(request) -> bool:
+    """Name the shared prompt opening, so the primary endpoint routes look-alike requests to one cache.
+
+    Without it the endpoint answered 0 of 5 repeats from cache, with it 5 of 5 (2026-12-22). Only for GPT models on
+    the primary member: other endpoints may refuse the field. Returns whether the field was added."""
+    url, model = _request_identity(request)
+    if not model.lower().startswith("gpt-") or identify_member(url, model)["slot"] != 0:
+        return False
+    body = json.loads(request.data)
+    messages = body.get("messages")
+    if "prompt_cache_key" in body or not isinstance(messages, list) or not messages or not isinstance(messages[0], dict):
+        return False
+    content = messages[0].get("content")
+    if not isinstance(content, str):
+        return False
+    opening = f"{model}\n{messages[0].get('role')}\n{content[:PREFIX_KEY_CHARS]}"
+    body["prompt_cache_key"] = hashlib.sha256(opening.encode("utf-8", "surrogatepass")).hexdigest()[:32]
+    request.data = json.dumps(body, ensure_ascii=False).encode("utf-8", "surrogatepass")
+    return True
+
+
+def _cached_tokens(usage) -> int:
+    usage = usage if isinstance(usage, dict) else {}
+    details = usage.get("prompt_tokens_details") or usage.get("input_tokens_details")
+    return _count(details.get("cached_tokens")) if isinstance(details, dict) else 0
+
+
 def record_usage(scope: str, model: str | None, usage: dict | None, *, status: str = "ok", path: Path | None = None,
                  priority: str | None = None, prompt_chars: int = 0, completion_chars: int = 0,
                  request_url: str | None = None, requested_model: str | None = None,
@@ -245,6 +276,8 @@ def record_usage(scope: str, model: str | None, usage: dict | None, *, status: s
     }
     if counts["estimated"]:
         row["estimated"] = True
+    if _cached_tokens(usage):
+        row["cached_tokens"] = _cached_tokens(usage)
     if not row["model"] and requested_model:
         row["model"] = requested_model
     elif requested_model and row["model"] != requested_model:
@@ -484,6 +517,8 @@ def call_model(request, timeout=None, *, caller: str, priority: str, path: Path 
     attempts = max(1, int(max_attempts if max_attempts is not None else (MAX_ATTEMPTS if background else 1)))
     send = opener or urllib.request.urlopen
     identity = _request_identity(request)
+    plain_body = getattr(request, "data", None)
+    keyed = add_prompt_cache_key(request)
     attempt = 0
     while True:
         attempt += 1
@@ -496,6 +531,10 @@ def call_model(request, timeout=None, *, caller: str, priority: str, path: Path 
         except Exception as error:
             record_usage(caller, None, None, status="error", path=path, priority=priority,
                          request_url=identity[0], requested_model=identity[1])
+            if keyed and getattr(error, "code", None) in (400, 422):
+                request.data, keyed = plain_body, False  # the field may be what was refused: ask once without it
+                attempt -= 1
+                continue
             retriable = is_retriable(error, retry_timeouts=retry_timeouts)
             if not background and is_retriable(error):
                 _mark_foreground("limited", clock)

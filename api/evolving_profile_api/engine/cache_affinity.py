@@ -157,6 +157,31 @@ def cache_affinity_id(messages: Any) -> str | None:
     return _first_message_fingerprint(messages)
 
 
+# Characters of the first message that name a shared prefix. OpenAI-style caches need about 1,024 identical
+# leading tokens, roughly this much English text; the fixed instructions sit there, the per-call material after.
+PREFIX_KEY_CHARS = 4000
+
+
+def prompt_prefix_key(request: dict[str, Any]) -> str | None:
+    """Key shared by every request that opens with the same instructions, whichever operation sends it.
+
+    OpenAI caches by prompt prefix and uses the key to route look-alike requests together. An operation-scoped
+    id defeats that here: consolidation and fact extraction make about one call per operation, so each call would
+    carry a key nobody else uses. Within an agent loop the opening is constant, so the loop shares a key as well.
+    """
+    messages = request.get("messages")
+    if not isinstance(messages, list) or not messages or not isinstance(messages[0], dict):
+        return None
+    content = messages[0].get("content")
+    if not isinstance(content, str):
+        try:
+            content = json.dumps(content, sort_keys=True, ensure_ascii=False, default=str)
+        except (TypeError, ValueError):
+            return None
+    opening = f"{request.get('model')}\n{messages[0].get('role')}\n{content[:PREFIX_KEY_CHARS]}"
+    return hashlib.sha256(opening.encode("utf-8", "surrogatepass")).hexdigest()[:32]
+
+
 def apply_cache_affinity(request: dict[str, Any], mode: CacheAffinityMode) -> None:
     """Add this request's cache-affinity hint to ``request`` in place.
 
@@ -172,7 +197,10 @@ def apply_cache_affinity(request: dict[str, Any], mode: CacheAffinityMode) -> No
     Never raises: when no id can be derived the request is left byte-identical
     to a pre-affinity one.
     """
-    affinity_id = cache_affinity_id(request.get("messages"))
+    if mode is CacheAffinityMode.OPENAI_PROMPT_CACHE_KEY:
+        affinity_id = prompt_prefix_key(request)
+    else:
+        affinity_id = cache_affinity_id(request.get("messages"))
     if affinity_id is None:
         return
 

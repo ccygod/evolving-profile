@@ -91,11 +91,13 @@ def build_new_doc(items, llm, now, ref, stats, user_lines=None, batches=None):
     system = read_prompt("session_six")
     parts = batches or sm.plan_batches(items, sm.INPUT_LIMIT)
     doc, v, raw, retried = full_pass(parts[0], llm, system, now, ref, stats, user_lines)
-    complete = v["ok"]
+    complete, refused = v["ok"], []
     for b in parts[1:]:
         r = incremental_pass(doc, b, llm, now, ref, stats, allowed_extra=sm._marker_ids(items))
         doc = r["doc"]
-        complete = complete and not r["rejected"]
+        refused += r["rejected"]
+    if refused:
+        complete, raw = False, "%s\n%s" % (raw, rejected_text(refused))
     return doc, complete, raw, retried
 
 
@@ -106,6 +108,21 @@ def incremental_pass(doc, new_items, llm, now, ref, stats, allowed_extra=None):
     slim = {c: [{k: v for k, v in it.items() if k in ("id", "kind", "state", "text", "reason", "status", "anchor", "when_raw")}
                 for it in doc.get(c, []) if it.get("status", "active") == "active"] for c in es.COLUMNS}
     user = "当前纪要条目：\n" + json.dumps(slim, ensure_ascii=False) + "\n\n" + sm._user_msg(new_items, [])
+    r = _ask_ops(doc, llm, system, user, allowed, now, ref, stats)
+    if not r["rejected"]:
+        return r
+    # 被拒的操作若就此丢掉，它对应的回合仍会记为已覆盖，以后不会再看：带着原因重试一次，只补被拒的部分。
+    again = _ask_ops(r["doc"], llm, system, user + "\n\n上一次输出里下面这些操作被拒收（其余已生效，不要重复）。请只重新输出修正后的这几条；"
+                     "确实没有依据的就不要再给，输出 {\"ops\":[]}：\n" + rejected_text(r["rejected"]), allowed, now, ref, stats)
+    return {"doc": again["doc"], "applied": r["applied"] + again["applied"], "rejected": again["rejected"],
+            "touched_columns": sorted(set(r["touched_columns"]) | set(again["touched_columns"]))}
+
+
+def rejected_text(rejected, limit=8):
+    return "\n".join("- %s：%s" % (why, json.dumps(op, ensure_ascii=False)[:400]) for op, why in rejected[:limit])
+
+
+def _ask_ops(doc, llm, system, user, allowed, now, ref, stats):
     stats["calls"] += 1
     obj = parse_json_text(llm(system, user))
     ops = obj.get("ops") if isinstance(obj, dict) else None
@@ -164,6 +181,7 @@ def generate_six(*, key, items, llm, store, root, rel_path, model, header, perio
                 mode, doc = "incremental", r["doc"]
                 doc["merges_since_rebuild"] = int(prev_doc.get("merges_since_rebuild", 0)) + 1
                 complete = not r["rejected"]
+                raw = rejected_text(r["rejected"]) or None  # 仍被拒的操作连同原因留在文件里，查得到
     elif prev_doc:
         mode = "rebuild"
     if doc is None:

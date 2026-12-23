@@ -628,3 +628,34 @@ async def test_end_to_end_failover_member_sends_the_affinity_header(clean_llm_en
         await member.call(messages=[{"role": "user", "content": "ping"}], max_retries=0)
 
     assert _HEX32.match(create.call_args.kwargs["extra_headers"][XAI_CONV_ID_HEADER])
+
+
+# ── The OpenAI key names the shared opening, not the operation ────────────────
+
+
+def _key(system: str, model: str = "gpt-x", user: str = "u") -> str:
+    request = {"model": model, "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]}
+    apply_cache_affinity(request, CacheAffinityMode.OPENAI_PROMPT_CACHE_KEY)
+    return request[OPENAI_PROMPT_CACHE_KEY_PARAM]
+
+
+def test_prompt_cache_key_is_shared_across_operations_with_the_same_opening():
+    opening = "r" * 4000
+    with _bound_trace("11111111-1111-1111-1111-111111111111"):
+        first = _key(opening + " facts of one batch", user="a")
+    with _bound_trace("22222222-2222-2222-2222-222222222222"):
+        second = _key(opening + " facts of another batch", user="b")
+    assert _HEX32.match(first)
+    assert first == second
+
+
+def test_prompt_cache_key_separates_different_instructions_and_models():
+    assert _key("consolidate") != _key("extract")
+    assert _key("consolidate") != _key("consolidate", model="gpt-y")
+
+
+@pytest.mark.parametrize("messages", [None, [], "bogus", ["not a dict"]])
+def test_prompt_cache_key_is_left_out_for_malformed_messages(messages):
+    request = {"messages": messages}
+    apply_cache_affinity(request, CacheAffinityMode.OPENAI_PROMPT_CACHE_KEY)
+    assert request == {"messages": messages}
