@@ -164,6 +164,8 @@ async def test_large_document_refresh_prompt_is_bounded_only_with_entries(
         monkeypatch.setenv(ENV_FLAG, "1")
     else:
         monkeypatch.delenv(ENV_FLAG, raising=False)
+    # What the prompt shows of a large document; keeping it from getting large is test_mental_model_compaction.
+    monkeypatch.setenv("EVOLVING_PROFILE_API_MENTAL_MODEL_DELTA_CEILING_RATIO", "0")
     bank_id = f"test-mm-entries-{uuid.uuid4().hex[:8]}"
     await memory.get_bank_profile(bank_id, request_context=request_context)
     content = _big_markdown()

@@ -202,6 +202,7 @@
       "vars": [
         {"name": "MEMORY_SUPERSESSION_ENABLED", "default": "false"},
         {"name": "MENTAL_MODEL_ENTRIES", "default": "false"},
+        {"name": "MENTAL_MODEL_DELTA_CEILING_RATIO", "default": "2.0"},
         {"name": "RECALL_CJK_BM25", "default": "false"},
         {"name": "NATIVE_CJK_BANKS", "default": ""},
         {"name": "RECALL_CJK_BM25_COLUMN", "default": "search_vector_cjk_v1"},

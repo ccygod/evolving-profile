@@ -825,6 +825,41 @@
       }
     },
     {
+      "id": "mental_model_compaction",
+      "name": "心智模型超限压缩",
+      "category": "API 检索",
+      "locations": [
+        {
+          "file": "api/evolving_profile_api/engine/reflect/compaction.py",
+          "symbol": "compact_document"
+        }
+      ],
+      "does": "增量刷新后的文档超过 max_tokens 的若干倍时，分段提炼成长期有效的内容再存；引用编号必须来自旧文，任何一步不合格就保留旧版",
+      "compensates": "增量刷新几乎只加不减，提示词里的篇幅预算管不住，文档涨到预算的十几倍",
+      "kind": "resource_limit",
+      "class": "crutch",
+      "class_basis": "default",
+      "judgement": "限制",
+      "switch": {
+        "type": "env",
+        "key": "EVOLVING_PROFILE_API_MENTAL_MODEL_DELTA_CEILING_RATIO",
+        "off": "0（默认 2.0，即 max_tokens 的 2 倍）"
+      },
+      "default_on_tiers": [
+        "strong",
+        "medium",
+        "weak"
+      ],
+      "tier_note": "针对 API 侧刷新模型，与宿主模型档无关",
+      "origin": "心智模型瘦身",
+      "last_verified": "2026-12-23",
+      "verified_basis": "单元测试与 5 篇真实文档离线试压",
+      "fire_point": {
+        "wired": false,
+        "why": "在 API 进程的 reflect 引擎里；每次压缩记在 llm_requests（operation=mental_model_compaction）和 reflect_response.compaction"
+      }
+    },
+    {
       "id": "episode_six_column_validation",
       "name": "纪要六栏校验",
       "category": "纪要",

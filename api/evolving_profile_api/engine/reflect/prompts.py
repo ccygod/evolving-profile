@@ -913,6 +913,15 @@ RULES
   and illustrative ✅/❌ comparisons are MORE valuable than abstract rules.
   When facts contain examples, include them. Never drop an example to make
   room for an abstract restatement of the same point.
+- **Only durable content enters.** Before adding, ask whether the fact will still
+  help answer the TOPIC in a different task months from now. Leave out one-time
+  requests, the settings of a single task (wording, layout, file names, counts,
+  versions), progress logs, finished work, and what an assistant claimed without
+  the person confirming it — even where the TOPIC allows recording them: the memory
+  store keeps every fact, and this document is not a log. When such a fact shows
+  a habit or rule the document already states, leave the document as it is; when
+  it changes the current state of ongoing work the document tracks, replace that
+  one entry instead of adding another.
 - Operations target sections by ``section_id`` and blocks by ``block_id``. Both
   are the ``id`` values printed in CURRENT DOCUMENT — **copy them exactly**,
   never invent one, never use a heading in place of an id, and never guess an
@@ -934,8 +943,8 @@ RULES
 - NEVER emit operations to "normalize" formatting (numbered → bulleted, casing
   changes, paragraph → list, etc).
 - Every operation MUST be justifiable by a specific fact in SUPPORTING FACTS.
-- Output ``{"operations": []}`` only if the new facts are already reflected
-  in the document (e.g., from a concurrent update).
+- Output ``{"operations": []}`` if the new facts are already reflected in the
+  document or none of them is durable. That is a normal, frequent answer.
 
 ALLOWED OPERATIONS (each line shows the JSON shape)
 - ``{"op": "append_block", "section_id": "...", "text": "..."}``

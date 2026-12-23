@@ -2377,8 +2377,10 @@ class TestDocumentBudget:
         request_context: RequestContext,
         patch_reflect,
         patch_llm_call,
+        monkeypatch,
     ):
-        """Going over is a warning, never a silent deletion of content."""
+        """With the ceiling off, going over is a warning, never a silent deletion of content."""
+        monkeypatch.setenv("EVOLVING_PROFILE_API_MENTAL_MODEL_DELTA_CEILING_RATIO", "0")
         bank_id = f"test-mm-over-budget-{uuid.uuid4().hex[:8]}"
         await memory.get_bank_profile(bank_id, request_context=request_context)
         long_body = " ".join(f"sentence number {i} about the API." for i in range(200))
