@@ -16,7 +16,7 @@ from typing import Any, Iterable
 
 # Bump whenever admission semantics change.  Controller-side cached decisions
 # from an older policy must never silently cross the Hook boundary.
-POLICY = "v19_single_boundary_decision"
+POLICY = "v20_background_over_document_scope"
 
 WEAK_TERMS = {
     "这个", "那个", "这些", "问题", "什么", "怎么", "如何", "为什么", "是不是",
@@ -1566,6 +1566,22 @@ def topic_bearing(value: str) -> bool:
     return False
 
 
+_LATIN_RUN = re.compile(r"[a-z][a-z0-9'_.-]*(?:[ \t]+[a-z][a-z0-9'_.-]*){3,}", re.I)
+_ATTRIBUTION_MARK = re.compile(r"\((?:not new user testimony|not user-confirmed)\)|^\s*(?:Source repetition|Assistant statement)\b", re.I | re.M)
+
+
+def _shared_latin_phrases(query: str, text: str, words: int = 4) -> list[str]:
+    """Runs of at least ``words`` identical consecutive English words, e.g. a quoted error message."""
+    def runs(value: str) -> list[list[str]]:
+        plain = _ATTRIBUTION_MARK.sub("\n", value).casefold()
+        return [[word.strip(".'-_") for word in m.group(0).split()] for m in _LATIN_RUN.finditer(plain)]
+    known = {tuple(run[i:i + words]) for run in runs(text) for i in range(len(run) - words + 1)}
+    if not known:
+        return []
+    return ["".join(run[i:i + words]) for run in runs(query) for i in range(len(run) - words + 1)
+            if tuple(run[i:i + words]) in known][:3]
+
+
 def _independent_hits(query: str, text: str) -> tuple[list[str], list[str]]:
     q = compact(intent_text(query))
     t = compact(text)
@@ -1601,6 +1617,10 @@ def _independent_hits(query: str, text: str) -> tuple[list[str], list[str]]:
         # ``https``; concrete domains and product identifiers remain eligible.
         if term not in WEAK_TERMS and term not in _GENERIC_SUBJECT_LATIN and term in t:
             candidates.append(term)
+
+    # The comparison text has no spaces, so a quoted English sentence runs into
+    # the next word and looks like a cut-off word below.  Compare those as words.
+    candidates.extend(_shared_latin_phrases(intent_text(query), text))
 
     # Longest exact common blocks provide a language-independent lexical
     # fallback without counting overlapping CJK trigrams as separate evidence.
@@ -2522,6 +2542,9 @@ def admission_decision(
         and not alignment["relation_support"]
     )
     operational_audit_unmet = operational_audit and not raw and not operational_alignment["qualified"]
+    # These two only judge the topic.  Several shared specific names already show
+    # the same subject, so such a row is background instead of being refused.
+    same_subject = len(topical_hits) >= 3
     # (applies, final, decision code, reason).  A final match outranks every
     # non-final one; otherwise the first match wins.
     boundaries = (
@@ -2555,19 +2578,21 @@ def admission_decision(
          "当前是注入审计：要求对齐日志、Bank 与实际投递；候选未覆盖足够的独立证据面或链路关系，不能仅凭产品名、主题词或旧控制器预判注入。"),
         (_personal_health_domain_mismatch(query, text), False, "rejected",
          "当前问题是个人健康决策；候选没有健康决策语义，或只把医疗作为CRM/市场行业词，不能注入。"),
+        # Not final: it knows "file, content, check", not which project.  Of the labelled
+        # rows it alone kept out, 11 of 18 were useful, so they stay as weak background.
         (document_change_alignment["required"] and not document_change_alignment["passes"],
-         True, "rejected_document_change_scope_mismatch",
+         False, "rejected_document_change_scope_mismatch",
          "当前问题是指定文档中某一元素的联动修改；候选只共享项目或领域，没有同时证明文档/页面范围、被修改元素与修改或联动关系。"),
         (handoff_alignment["required"] and not handoff_alignment["passes"], False, "rejected",
          "这是一个具体跨任务交接；候选只与工具/当前状态泛相关，没有命中该任务要求的迁移、回退或未完成状态链。"),
         # Editing a tender document is not a search for tender rules.
         (procurement_alignment["requested"] and not procurement_alignment["qualified"] and not document_edit_matches,
-         True, "rejected_procurement_scope_mismatch",
+         not same_subject, "rejected_procurement_scope_mismatch",
          "当前问题要求一组具体采购筛选规则；候选没有同时证明来源/文件、筛选动作和至少一个相同范围分面，不能因只出现‘招标文件’而注入。"),
         (component_only_candidate, True, "rejected",
          "用户明确要求不要只罗列组件；该候选只描述 Hindsight/Hook/Controller 等组件，没有提供观察、心智模型、证据、范围或有效性命题，不能作为本题答案依据。"),
         (provenance_alignment["requested"] and not provenance_alignment["passes"] and not raw and not operational_audit,
-         True, "rejected_provenance_proposition_mismatch",
+         not same_subject, "rejected_provenance_proposition_mismatch",
          "当前问题要求原话、时间或来源；该结构化记录没有保留足够的具体命题分面，不能把宽泛架构说明伪装成原话证据或定位线索。"),
         (raw and not explicit_raw, False, "rejected",
          "这是原始对话/原话证据，但当前问题没有要求核对用户原话、来源或出处。"),
@@ -2627,6 +2652,9 @@ def admission_decision(
             "候选命中 Full Prompt 指定的文档范围、修改元素及操作/联动关系；"
             "作为文档变更证据注入。"
         )
+    elif handoff_alignment["required"] and handoff_alignment["passes"]:
+        qualified = True
+        reason = "候选命中跨任务交接指定的主体、迁移/回退生命周期和工件范围；作为交接事实注入。"
     elif continuation_alignment["qualified"]:
         qualified = True
         reason = (
