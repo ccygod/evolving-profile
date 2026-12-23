@@ -1,4 +1,6 @@
 import importlib.util
+import json
+import plistlib
 import subprocess
 from pathlib import Path
 
@@ -64,3 +66,46 @@ def test_conflict_or_broken_file_writes_nothing(env, content):
     commit(a=content, new="N = 1\n")
     assert run("--apply") == 1
     assert (target / "a.py").read_text() == before and not (target / "new.py").exists()
+
+
+def test_module_added_later_is_copied_whole_and_not_deleted_under_a_running_service(env, tmp_path, monkeypatch, capsys):
+    target, commit, run = env
+    repo, live = deploy.ROOT, target.parents[1]
+    (repo / "v6").mkdir()
+    (repo / "v6/daemon.py").write_text("D = 1\n")
+    (repo / "v6/artifact_index.py").write_text("I = 1\n")
+    commit(a=BODY)
+    record = json.loads((live / deploy.STATE).read_text())
+    # the record an older version of the tool left: v6 was in the repository, but not deployed
+    deploy.write_state(live, {"commit": deploy.commit_id("HEAD")})
+    assert "v6/" not in record["modules"]
+    assert run() == 0 and not (live / "runtime/v6").exists()
+    assert run("--apply") == 0
+    assert (live / "runtime/v6/daemon.py").read_text() == "D = 1\n"
+    out = capsys.readouterr().out
+    assert "v6-daemon" in out and "v6-model-router" in out and "query-controller-shadow" in out
+    agents = tmp_path / "Library/LaunchAgents"
+    agents.mkdir(parents=True)
+    plist = agents / "com.evolving-profile.v6-daemon.plist"
+    monkeypatch.setenv("HOME", str(tmp_path))
+    plist.write_bytes(plistlib.dumps({"WorkingDirectory": str(live.resolve() / "runtime")}))
+    assert run("--rollback") == 1 and (live / "runtime/v6/daemon.py").exists()
+    plist.write_bytes(plistlib.dumps({"WorkingDirectory": "/elsewhere"}))
+    assert run("--rollback") == 0 and not (live / "runtime/v6/daemon.py").exists()
+    assert run("--apply") == 0 and (live / "runtime/v6/daemon.py").exists()  # still known as not deployed
+
+
+def test_script_new_in_the_repository_needs_an_explicit_replace(env, capsys):
+    target, commit, run = env
+    repo, live = deploy.ROOT, target.parents[1]
+    (live / "bin").mkdir()
+    (live / "bin/tool.py").write_text("BANK = 'mine'\n")
+    (repo / "scripts").mkdir()
+    (repo / "scripts/tool.py").write_text("import os\n")
+    commit(new="N = 1\n")
+    assert run("--apply") == 1 and "--replace" in capsys.readouterr().out
+    assert not (target / "new.py").exists() and "mine" in (live / "bin/tool.py").read_text()
+    assert run("--apply", "--replace", "scripts/absent.py") == 2
+    assert run("--apply", "--replace", "scripts/tool.py") == 0
+    assert (live / "bin/tool.py").read_text() == "import os\n"
+    assert run("--rollback") == 0 and "mine" in (live / "bin/tool.py").read_text()

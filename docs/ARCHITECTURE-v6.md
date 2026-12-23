@@ -22,6 +22,7 @@ EP v6 consolidates fragmented v5 polling workers, dual model configs, and duplic
 - Projects ordered events into bi-temporal O(1) project state (`valid_from`, `valid_to`, `hosts`, `session_count`, `latest_user_request`).
 
 ## 4. Strict Code / Data Separation (`v6/bootstrap.py`)
-- `EP_CODE_ROOT`: single Git checkout (zero personal data or secrets).
-- `EP_DATA_ROOT`: pure data/config/logs/backups directory (no copied `runtime/` Python trees).
+- `EP_CODE_ROOT`: the code the services load (zero personal data or secrets). On a fresh install this is the Git checkout; on an installation managed by `scripts/deploy-runtime.py` it is the deployed copy, `EP_DATA_ROOT/runtime`, so that half-finished edits in the checkout are never loaded.
+- `EP_DATA_ROOT`: data, config, logs and backups. The only code below it is what `deploy-runtime.py` wrote (`runtime/`, `events/`, `claude-code/`, `bin/`).
+- Moving the v6 services from a checkout to the deployed copy: `deploy-runtime.py --apply`, then `scripts/switch-v6-runtime.py` (check), `--apply`, and `--rollback` to undo.
 - Includes `verify_code_data_separation()` and `render_v6_daemon_plist()` for zero-drift cutover.

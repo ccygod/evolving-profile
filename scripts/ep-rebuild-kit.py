@@ -13,6 +13,8 @@ from pathlib import Path
 HOME = Path(os.environ.get("EP_KIT_HOME") or Path.home())
 STATE = HOME / ".evolving-profile"
 REPO = Path(os.environ.get("EP_CODE_ROOT") or HOME / "Projects/ep-v6")
+if not (REPO / ".git").exists():  # EP_CODE_ROOT 可能指向运行副本；git 会往上找到状态目录的仓库，打错包
+    REPO = HOME / "Projects/ep-v6"
 GLOBS = [(STATE, p) for p in ("profiles/*.env", "config/*.json", "config/*.env", "config/*.txt", "codex.json", "bin/*.py", "bin/*.zsh",
                               "memory-contract-v5.json", "memory-access-policy-v3.json", "entity-resolution-v2.json",
                               "runtime/config/*.json", "host-integrations/*.json", "claude-code/*.json", "runtime/postgres/data/*.conf")]

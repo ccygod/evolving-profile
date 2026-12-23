@@ -12,6 +12,10 @@ nothing that changed is skipped.
     python3 scripts/deploy-runtime.py --apply          # do it
     python3 scripts/deploy-runtime.py --rollback       # undo the last --apply
 
+A directory added to MODULES later is copied whole on the next --apply. A script that ran only from
+the installation and is new in the repository stops the deploy as long as the two differ; after
+comparing them, ``--replace scripts/NAME`` takes the repository's version (the old one is backed up).
+
 Only committed content is deployed, and only when scripts/arch-ratchet.py finds nothing that grew. If any file conflicts or a merged Python file does not
 compile, nothing is written. Services are never restarted; the ones affected are listed.
 """
@@ -21,6 +25,7 @@ import argparse
 import importlib.util
 import json
 import os
+import plistlib
 import shutil
 import subprocess
 import sys
@@ -40,9 +45,14 @@ MODULES = {
     "api/": ("runtime/api", ("api-shadow", "worker")),
     "events/": ("events", ()),
     "claude-code/": ("claude-code", ()),
+    "v6/": ("runtime/v6", ("v6-daemon", "v6-model-router")),
     # Operational scripts: only those the installation already carries.
     "scripts/": ("bin", ()),
 }
+# A resident service that also holds one file of another module in memory.
+FILE_JOBS = {"v6/artifact_index.py": ("query-controller-shadow",)}
+# Deploy records written before a module joined MODULES do not list modules; these were not deployed then.
+ADDED_LATER = ("v6/",)
 STATE = "state/runtime-deploy.json"
 
 
@@ -80,17 +90,31 @@ def merge(live: bytes, base: bytes, new: bytes) -> bytes | None:
     return result.stdout if result.returncode == 0 else None
 
 
-def plan(base: str, new: str, state_root: Path) -> tuple[list[dict], list[str]]:
+def new_modules(state: dict) -> tuple[str, ...]:
+    """Modules the installation does not carry yet: copied whole, not by what changed since the last deploy."""
+    known = state.get("modules")
+    return tuple(p for p in MODULES if (p in ADDED_LATER if known is None else p not in known))
+
+
+def plan(base: str, new: str, state_root: Path, whole: tuple[str, ...] = (),
+         replace: tuple[str, ...] = ()) -> tuple[list[dict], list[str]]:
     """(actions, problems). An action is {path, live, content}; content None removes the file."""
     actions, problems = [], []
-    changed = git("diff", "--name-only", "--no-renames", "-z", base, new).decode().split("\0")
-    for path in filter(None, changed):
+    changed = [p for p in git("diff", "--name-only", "--no-renames", "-z", base, new).decode().split("\0")
+               if p and not p.startswith(whole)]
+    if whole:
+        changed += filter(None, git("ls-tree", "-r", "-z", "--name-only", new, "--", *whole).decode().split("\0"))
+    # A file named by --replace may have entered the repository in an earlier commit.
+    changed += [p for p in replace if p not in changed]
+    for path in changed:
         live_file = live_path(path, state_root)
         if live_file is None:
             continue
-        before, after = blob(base, path), blob(new, path)
+        before, after = None if path.startswith(whole) else blob(base, path), blob(new, path)
         live = live_file.read_bytes() if live_file.exists() else None
-        if after is None:
+        if path in replace:
+            content = after
+        elif after is None:
             if live is None:
                 continue
             if live != before:
@@ -99,7 +123,8 @@ def plan(base: str, new: str, state_root: Path) -> tuple[list[dict], list[str]]:
             content = None
         elif live is None or before is None:
             if live is not None and live != after:
-                problems.append(f"{path}: new in the repository but a different local file exists")
+                problems.append(f"{path}: new in the repository but a different local file exists "
+                                "(compare them, then --replace it)")
                 continue
             content = after
         else:
@@ -153,7 +178,7 @@ def restore(backup: Path, state_root: Path) -> None:
             live.unlink(missing_ok=True)
 
 
-def apply(actions: list[dict], base: str, new: str, state_root: Path) -> Path:
+def apply(actions: list[dict], base: str, new: str, state_root: Path, modules: list[str] | None = None) -> Path:
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
     backup = state_root / "backups" / "runtime-deploy" / stamp
     rows = []
@@ -167,7 +192,7 @@ def apply(actions: list[dict], base: str, new: str, state_root: Path) -> Path:
         rows.append({"live": str(relative), "existed": existed})
     backup.mkdir(parents=True, exist_ok=True)
     (backup / "manifest.json").write_text(
-        json.dumps({"from": base, "to": new, "files": rows}, ensure_ascii=False, indent=2), encoding="utf-8")
+        json.dumps({"from": base, "to": new, "modules": modules, "files": rows}, ensure_ascii=False, indent=2), encoding="utf-8")
     try:
         for action in actions:
             if action["content"] is None:
@@ -193,9 +218,21 @@ def ratchet(commit: str) -> list[str]:
 
 
 def affected_jobs(actions: list[dict]) -> list[str]:
-    return sorted({job for action in actions for prefix, (_target, jobs) in MODULES.items()
+    extra = {job for action in actions for job in FILE_JOBS.get(action["path"], ())}
+    return sorted(extra | {job for action in actions for prefix, (_target, jobs) in MODULES.items()
                    if action["path"].startswith(prefix) and "/tests/" not in action["path"]
                    and not Path(action["path"]).name.startswith("test_") for job in jobs})
+
+
+def still_running_from(state_root: Path, backup: Path) -> list[str]:
+    """launchd jobs whose module this rollback would delete while they are configured to load it."""
+    gone = {Path(row["live"]).parts[:2] for row in json.loads((backup / "manifest.json").read_text(encoding="utf-8"))["files"]
+            if not row["existed"] and row["live"] in ("runtime/v6/daemon.py", "runtime/v6/model_router.py")}
+    if not gone:
+        return []
+    agents = Path.home() / "Library" / "LaunchAgents"
+    return [p.name for p in sorted(agents.glob("com.evolving-profile.v6-*.plist"))
+            if plistlib.loads(p.read_bytes()).get("WorkingDirectory") == str(state_root / "runtime")]
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -205,6 +242,8 @@ def main(argv: list[str] | None = None) -> int:
     mode.add_argument("--apply", action="store_true", help="write the files")
     mode.add_argument("--rollback", action="store_true", help="undo the last --apply")
     mode.add_argument("--adopt", metavar="COMMIT", help="record the commit the runtime already matches")
+    parser.add_argument("--replace", action="append", default=[], metavar="PATH",
+                        help="take the repository's version of this file although the local one differs (repeatable)")
     parser.add_argument("--state-root", type=Path,
                         default=Path(os.environ.get("EVOLVING_PROFILE_STATE_ROOT") or Path.home() / ".evolving-profile"))
     args = parser.parse_args(argv)
@@ -212,7 +251,8 @@ def main(argv: list[str] | None = None) -> int:
     state = read_state(state_root)
 
     if args.adopt:
-        write_state(state_root, {"commit": commit_id(args.adopt)})
+        present = [prefix for prefix, (target, _jobs) in MODULES.items() if (state_root / target).is_dir()]
+        write_state(state_root, {"commit": commit_id(args.adopt), "modules": present})
         print(f"adopted {commit_id(args.adopt)[:12]}")
         return 0
     if args.rollback:
@@ -220,8 +260,15 @@ def main(argv: list[str] | None = None) -> int:
             print("nothing to roll back")
             return 1
         backup = state_root / state["backup"]
+        users = still_running_from(state_root, backup)
+        if users:
+            print("nothing undone: this would delete code these services run (scripts/switch-v6-runtime.py --rollback first): "
+                  + ", ".join(users))
+            return 1
         restore(backup, state_root)
-        write_state(state_root, {"commit": json.loads((backup / "manifest.json").read_text(encoding="utf-8"))["from"]})
+        manifest = json.loads((backup / "manifest.json").read_text(encoding="utf-8"))
+        known = manifest.get("modules")
+        write_state(state_root, {"commit": manifest["from"], **({"modules": known} if known is not None else {})})
         print(f"restored {backup}")
         return 0
     if not state.get("commit"):
@@ -237,7 +284,12 @@ def main(argv: list[str] | None = None) -> int:
         if args.apply:
             print("nothing written")
             return 1
-    actions, problems = plan(base, new, state_root)
+    unknown = [p for p in args.replace if live_path(p, state_root) is None or blob(new, p) is None]
+    if unknown:
+        print("--replace names no deployable file: " + ", ".join(unknown))
+        return 2
+    whole = new_modules(state)
+    actions, problems = plan(base, new, state_root, whole, tuple(args.replace))
     print(f"{base[:12]} -> {new[:12]}: {len(actions)} file(s) to change")
     for action in actions:
         print(f"  {'remove' if action['content'] is None else 'write '} {action['path']}")
@@ -246,9 +298,9 @@ def main(argv: list[str] | None = None) -> int:
     if problems:
         print("nothing written; settle the conflicts in the live files or the repository first")
         return 1
-    if args.apply and (actions or base != new):
-        backup = apply(actions, base, new, state_root)
-        write_state(state_root, {"commit": new, "backup": str(backup.relative_to(state_root))})
+    if args.apply and (actions or base != new or whole):
+        backup = apply(actions, base, new, state_root, state.get("modules"))
+        write_state(state_root, {"commit": new, "modules": list(MODULES), "backup": str(backup.relative_to(state_root))})
         print(f"done; previous files in {backup}")
     jobs = affected_jobs(actions)
     if jobs:

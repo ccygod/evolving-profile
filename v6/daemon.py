@@ -405,7 +405,7 @@ def _code_dir(root: Path, name: str, legacy: Path) -> Path:
 
 def _run_mechanism_review(py: str, host_adapter: Path, root: Path) -> dict[str, Any]:
     script = host_adapter / "mechanism-review.py"
-    if not script.exists():  # this file runs from the source tree, host-adapter from the installed copy: it may lag behind
+    if not script.exists():  # host-adapter may come from another copy than this file, and lag behind
         return {"status": "skipped", "reason": "script_not_installed"}
     return _run_cmd([py, str(script), "--state-root", str(root), "tick"], cwd=host_adapter,
                     env={"EVOLVING_PROFILE_STATE_ROOT": str(root)}, timeout=3600)
