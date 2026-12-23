@@ -2395,6 +2395,32 @@ def admission_decision(
     deep: bool = False,
     preserve_controller_decision: bool = False,
 ) -> dict[str, Any]:
+    """``_decide`` on the words said; a short remark that fails is judged once more with what it was about.
+
+    "Six people for the meal" never says "expense claim", so the words alone cannot match a question
+    about the claim. The second look can only admit, and never past a hard block.
+    """
+    options = {"deep": deep, "preserve_controller_decision": preserve_controller_decision}
+    decision = _decide(query, item, **options)
+    if str(decision.get("decision") or "").startswith("qualified") or decision.get("hard_block"):
+        return decision
+    from .memory_background import background
+    about = background(item)
+    if not about:
+        return decision
+    explained = _decide(query, {**item, "text": f"{item.get('text') or item.get('content') or ''}\n{about}"}, **options)
+    if not str(explained.get("decision") or "").startswith("qualified"):
+        return decision
+    return {**explained, "matched_on": "remark_background"}
+
+
+def _decide(
+    query: str,
+    item: dict[str, Any],
+    *,
+    deep: bool = False,
+    preserve_controller_decision: bool = False,
+) -> dict[str, Any]:
     """The single place that decides admit / reject / why for one candidate.
 
     Three steps, each run once and never reopened by a later one:
