@@ -73,3 +73,11 @@ def test_the_question_is_the_users_own_words():
     text = '<pasted_content id="1">很长的日志</pasted_content> "/Users/someone/方案.docx" 看看这份方案的预算写得对不对 https://example.org/x'
     assert rj.question(text) == "看看这份方案的预算写得对不对"
     assert "很长的日志" in rj.question('<pasted_content id="1">很长的日志</pasted_content>')
+
+
+def test_files_are_judged_and_copies_of_the_prompt_are_dropped():
+    files = [row("hit", "qualified_artifact", text="[交付产物 · MD] 培训大纲"), row("miss", "qualified_artifact", text="[交付产物 · PY] 无关脚本")]
+    copy = row("copy", text=PROMPT[:30])
+    kept, out, _ = rj.judge(PROMPT, files + [copy], [], shape="point", blocked=lambda r: False,
+                            score=lambda q, texts: [0.9 if "大纲" in t or "培训这件事" in t else 0.0 for t in texts])
+    assert ids(kept) == ["hit"] and set(ids(out)) == {"miss", "copy"}

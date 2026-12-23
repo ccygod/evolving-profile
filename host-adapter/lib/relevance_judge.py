@@ -34,7 +34,7 @@ MIN_SCORE = 0.1
 MAX_ITEMS = 8
 MAX_ITEMS_BROAD = 14
 BROAD_SHAPES = frozenset({"inventory", "timeline", "synthesis"})
-MAX_CANDIDATES = 48
+MAX_CANDIDATES = 36  # about 40 ms each
 MIN_PROMPT_CHARS = 25
 QUERY_CHARS = 260
 DOC_CHARS = 240
@@ -63,6 +63,10 @@ def question(prompt: Any) -> str:
     if len(own) < 12:
         own = " ".join(re.sub(r"https?://\S+|<[^>]+>", " ", text).split())
     return own[:QUERY_CHARS]
+
+
+def _flat(text: Any) -> str:
+    return re.sub(r"\W+", "", str(text or "").replace("Source repetition (not new user testimony):", "")).casefold()
 
 
 def _admission(item: dict[str, Any]) -> dict[str, Any]:
@@ -109,7 +113,11 @@ def judge(
     def judged(item: dict[str, Any], decisions: frozenset[str]) -> bool:
         return str(item.get("type") or "") in _JUDGED_TYPES and _admission(item).get("decision") in decisions
 
-    ours = [i for i in admitted if judged(i, _RULE_DECISIONS)]
+    def artifact(item: dict[str, Any]) -> bool:  # a file produced earlier, found by words in its path
+        return str(item.get("text") or "").startswith("[交付产物")
+
+    ours = [i for i in admitted if judged(i, _RULE_DECISIONS) or artifact(i)]
+    asked = _flat(prompt)
     seen = {" ".join(_text(i).split()) for i in admitted}
     spare = []
     for item in rejected:
@@ -117,6 +125,7 @@ def judge(
         if judged(item, frozenset({"rejected"})) and flat and flat not in seen and not blocked(item):
             seen.add(flat)
             spare.append(item)
+    spare.sort(key=lambda i: -float((i.get("scores") or {}).get("final") or 0.0))
     spare = spare[: max(0, MAX_CANDIDATES - len(ours))]
     pool = ours + spare
     if not pool:
@@ -138,6 +147,8 @@ def judge(
     kept, dropped, promoted = [], [], set()
     for place, index in enumerate(order):
         item, value, by_rule = pool[index], round(cache[texts[index]], 4), index < len(ours)
+        if len(_flat(item.get("text"))) >= 12 and _flat(item.get("text")) in asked:
+            value = 0.0  # an earlier copy of these very words tells nothing new
         if value >= MIN_SCORE and (place < limit or by_rule):
             if by_rule:
                 kept.append(_with(item, judge_score=value))
