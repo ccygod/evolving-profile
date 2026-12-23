@@ -185,6 +185,18 @@ def make_block_id(text: str, existing: set[str]) -> str:
     return make_unique_id(f"b{digest}", existing)
 
 
+# Citations ------------------------------------------------------------------
+
+_CITED_ID_RX = re.compile(
+    r"(?<![0-9a-z-])[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?![0-9a-z-])", re.I | re.A
+)
+
+
+def cited_ids(text: str) -> set[str]:
+    """The memory ids a piece of the document cites. Only well-formed ones: no other can resolve."""
+    return {m.group(0).lower() for m in _CITED_ID_RX.finditer(text)}
+
+
 # Renderer -------------------------------------------------------------------
 
 

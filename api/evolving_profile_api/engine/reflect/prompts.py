@@ -921,7 +921,10 @@ RULES
   store keeps every fact, and this document is not a log. When such a fact shows
   a habit or rule the document already states, leave the document as it is; when
   it changes the current state of ongoing work the document tracks, replace that
-  one entry instead of adding another.
+  one entry instead of adding another. Always durable: who the person is, their
+  stable traits and temperament, why work is divided between people the way it
+  is, contact details that stay valid, and who is on the team. Leave none of it
+  out for being personal: the document belongs to the person it describes.
 - Operations target sections by ``section_id`` and blocks by ``block_id``. Both
   are the ``id`` values printed in CURRENT DOCUMENT — **copy them exactly**,
   never invent one, never use a heading in place of an id, and never guess an

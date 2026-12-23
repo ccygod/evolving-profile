@@ -17,14 +17,19 @@ from evolving_profile_api.engine.reflect.compaction import (
     ENV_CEILING_RATIO,
     NOTHING_DURABLE,
     CompactionError,
-    cited_ids,
     compact_document,
     document_ceiling,
+    drop_broken_ids,
     grounding_after_compaction,
 )
 from evolving_profile_api.engine.reflect.delta_ops import DeltaOperationList
 from evolving_profile_api.engine.reflect.prompts import STRUCTURED_DELTA_SYSTEM_PROMPT
-from evolving_profile_api.engine.reflect.structured_doc import StructuredDocument, render_document, split_markdown
+from evolving_profile_api.engine.reflect.structured_doc import (
+    StructuredDocument,
+    cited_ids,
+    render_document,
+    split_markdown,
+)
 from evolving_profile_api.engine.reflect.tokenization import count_cl100k_tokens
 from evolving_profile_api.engine.response_models import ReflectResult
 from evolving_profile_api.models import RequestContext
@@ -113,7 +118,6 @@ async def test_too_long_a_merge_is_condensed_again():
         (NOTHING_DURABLE, "empty"),
         ("- An invented source. [src9999]\n\n" + GOOD, "does not contain"),
         (f"- An invented id. [{uuid.uuid4()}]\n\n" + GOOD, "does not contain"),
-        ("- An abbreviated id. [f7bcc381-...]\n\n" + GOOD, "does not contain"),
         ("- Almost everything is gone. [src1]", "were kept"),
         ("## A\n\n" + "\n\n".join(f"- Rule {n} with no source at all, in one plain sentence." for n in range(12)), "every citation"),
         ("## A\n\n" + "\n\n".join(f"- Rule {n} that is simply copied over and over again. [src{n + 1}]" for n in range(55)), "still"),
@@ -144,6 +148,59 @@ async def test_citations_that_resolve_to_nothing_are_removed_first():
     call = _script(GOOD)
     await compact_document(_document(30), topic="t", ceiling_tokens=1000, call=call, known_ids={_id(0), _id(900)})
     assert "[src30]" in call.seen[0]["user"]
+
+
+OK_ID = "0ac43e65-c026-452e-b342-30db47c09c02"
+
+
+@pytest.mark.parametrize(
+    "broken",
+    [
+        "0ac43e65-c026-452e-b342-30db-47c0-9c02-b186f7e50ed4",  # groups too many
+        "5d5ff791-bbe1-4cec-a35e-a0963531093e5",  # one digit too many
+        "3e431fb7-0188-480e-ac30-e1b93c85163",  # one too few
+        "c423466-15ba-423-8a70-5f52444b3df1",
+        "abf8acb5b-269a-4a7d-b754-4dfcf87c88a5",
+        "65b17f9e-ac11-30d2c77e",
+        "88e4cf0c-95da-4741-ba6b-d48570e3f47v",  # a stray letter
+        "745ca693-8ea5-4972-678",
+        "f7bcc381-...",
+        "f7bcc381",
+    ],
+)
+async def test_broken_ids_go_on_the_way_in_and_on_the_way_out(broken):
+    assert drop_broken_ids(f"A point. [{broken}]") == "A point."
+    assert drop_broken_ids(f"A point. `[{broken}]`。") == "A point.。"
+    assert drop_broken_ids(f"A point [{OK_ID}, {broken}].") == f"A point [{OK_ID}]."
+    assert not cited_ids(broken)
+    doc = split_markdown(render_document(_document(60)) + f"\n\n- The last point. [{broken}]")
+    call = _script(f"- A point the model miscopied an id for. [{broken}]\n\n" + GOOD)
+    result = await compact_document(doc, topic="t", ceiling_tokens=1000, call=call)
+    assert broken not in call.seen[0]["user"] and "The last point." in call.seen[0]["user"]
+    assert broken not in result.markdown and "miscopied an id for." in result.markdown
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Due [2026-12-23], [20261223] or [2026-12-10-2026-12-20].",
+        "Call [022-1234-5678-90] or [18000000000]; see [12] and [a-b-c].",
+        "Commit [see 51bd655a, above] and [51bd655a](https://example.com).",
+        "- [x] done [TODO] [decade] [待核验] [api-shadow-2-worker]",
+        f"Valid [{OK_ID}] [world:{OK_ID}] [src12]",
+    ],
+)
+def test_ordinary_brackets_are_left_alone(text):
+    assert drop_broken_ids(text) == text
+
+
+def test_personal_traits_count_as_durable():
+    from evolving_profile_api.engine.reflect.compaction import MERGE_SYSTEM_PROMPT, SEGMENT_SYSTEM_PROMPT
+
+    for prompt in (SEGMENT_SYSTEM_PROMPT, MERGE_SYSTEM_PROMPT, STRUCTURED_DELTA_SYSTEM_PROMPT):
+        flat = " ".join(prompt.split())
+        assert "stable traits and temperament" in flat and "who is on the team" in flat and "being personal" in flat
+        assert "contact details that stay valid" in flat
 
 
 async def test_entry_metadata_follows_the_citations():

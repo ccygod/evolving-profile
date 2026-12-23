@@ -29,7 +29,15 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from .retractions import based_on_fact_ids, prune_based_on
-from .structured_doc import StructuredDocument, normalize_block_text, render_document, render_section, split_markdown
+from .structured_doc import (
+    _CITED_ID_RX,
+    StructuredDocument,
+    cited_ids,
+    normalize_block_text,
+    render_document,
+    render_section,
+    split_markdown,
+)
 from .tokenization import count_cl100k_tokens
 
 logger = logging.getLogger(__name__)
@@ -45,11 +53,14 @@ MAX_CONDENSE_ROUNDS = 2
 MIN_SHARE_OF_TARGET = 0.1
 NOTHING_DURABLE = "NOTHING_DURABLE"
 
-# Canonical ids, and the damaged ones earlier refreshes left behind (a group short of digits).
-_ID_RX = re.compile(r"(?<![0-9a-f-])[0-9a-f]{8}(?:-[0-9a-f]{2,12}){3,8}(?![0-9a-f-])", re.I)
 _TYPED_ID_RX = re.compile(r"\b(?:world|experience|observation|opinion):(?=[0-9a-f]{8}-)", re.I)
-# "[f7bcc381-...]" or "[f7bcc381]": an id somebody abbreviated. It resolves to nothing.
-_STUB_ID_RX = re.compile(r"(?<=[\[\s,，、;；])[0-9a-f]{8}(?:-?(?:\.{2,}|…+))?(?=[\],，、;；])", re.I)
+# Ids an earlier model miscopied ("0ac43e65-c026-452e-b342-30db-47c0-...") or abbreviated ("f7bcc381-...").
+# A letter and a digit are required, so dates, phone numbers and plain numbers are not taken for one.
+_BROKEN_ID_RX = re.compile(
+    r"(?=[^a-f]*[a-f])(?=\D*\d)(?:(?=.{30})[0-9a-f]{6,12}(?:-[0-9a-z]+){3,}|[0-9a-f]{6,12}(?:-[0-9a-f]+){2,}-?(?:\.{2,}|…+)?|[0-9a-f]{8}(?:-?(?:\.{2,}|…+))?)", re.I
+)
+_BRACKET_RX = re.compile(r"[ \t]*(`?)\[([^\[\]\n]+)\]\1(?!\()")
+_HANDLE_RX = re.compile(r"[a-z]+\d+", re.I | re.A)
 _EMPTY_CITATION_RX = re.compile(r"[ \t]*(?:`\[[\s,，、;；]*\]`|\[[\s,，、;；]*\](?!\())")
 
 # (system prompt, user prompt, stage name) -> raw model text
@@ -92,6 +103,11 @@ class CompactionResult:
 
 _DURABLE_RULES = """KEEP — what will still help in a different task months from now
 - identity, roles, responsibilities, and lasting relationships between people, organisations and products;
+- on the same level as identity: the person's stable traits and temperament, the reasons behind a lasting
+  division of work between people (who takes on what, and why), and who is on the team.
+  Name the trait or reason in the words of the text; its effect alone does not say it;
+- contact details that stay valid, the person's own first, with the number or address itself written out.
+  The document belongs to the person it describes: leave nothing out for being personal;
 - preferences, principles, ways of judging and working, decision criteria, boundaries and red lines, with
   the conditions and exceptions that change how they apply;
 - a correction the person made explicitly, when it changes a rule;
@@ -122,6 +138,8 @@ _CITATION_RULES = """CITATIONS
   its own brackets.
 - Copy marks exactly. Never write a mark that is not in the text you were given, and never attach a mark
   to a statement it did not support there.
+- Names stay as the text has them. Two organisations, people or projects are the same only where the text
+  says so; a parent company, a subsidiary and a brand are not other names for each other.
 - State only what the text supports. A rule drawn from several cases says no more than those cases show."""
 
 _FORMAT_RULES = """FORMAT
@@ -146,7 +164,8 @@ you leave out here cannot be recovered there.
 MERGE_SYSTEM_PROMPT = f"""You are merging distilled parts of one profile document into its final version.
 The parts overlap: write each point once and group points by theme under a handful of headings. The length
 limit is room to use: while it allows, every distinct durable point of the parts stays, in fewer words.
-Only when it runs out, keep the points that apply most widely and drop the most specific ones.
+Only when it runs out, keep the points that apply most widely and drop the most specific ones; identity,
+traits, reasons for a division of work, contact details and team members are the last to go.
 
 {_DURABLE_RULES}
 
@@ -177,8 +196,8 @@ class _Handles:
                 self._index[real] = len(self._ids)
             return f"{self.prefix}{self._index[real]}"
 
-        hidden = _ID_RX.sub(swap, _TYPED_ID_RX.sub("", text))
-        return _EMPTY_CITATION_RX.sub("", _STUB_ID_RX.sub("", hidden))
+        hidden = _CITED_ID_RX.sub(swap, drop_broken_ids(_TYPED_ID_RX.sub("", text)))
+        return _EMPTY_CITATION_RX.sub("", hidden)
 
     def used(self, text: str) -> set[str]:
         return {m.group(1).lstrip("0") for m in self._rx.finditer(text)}
@@ -187,8 +206,21 @@ class _Handles:
         return self._rx.sub(lambda m: self._ids[int(m.group(1)) - 1], text)
 
 
-def cited_ids(text: str) -> set[str]:
-    return {m.group(0).lower() for m in _ID_RX.finditer(text)}
+def drop_broken_ids(text: str) -> str:
+    """Remove ids that are no ids from citation brackets; a bracket holding anything else is left as it is."""
+
+    def fix(match: re.Match[str]) -> str:
+        parts = [p for p in re.split(r"[\s,，、;；]+", match.group(2)) if p]
+        broken = [p for p in parts if not cited_ids(p) and _BROKEN_ID_RX.fullmatch(p)]
+        kept = [p for p in parts if p not in broken]
+        if not broken or not all(cited_ids(p) or _HANDLE_RX.fullmatch(p) for p in kept):
+            return match.group(0)
+        if not kept:
+            return ""
+        before = match.group(0)[: match.group(0).index("[")]
+        return f"{before}[{', '.join(kept)}]{match.group(1)}"
+
+    return _BRACKET_RX.sub(fix, text)
 
 
 def grounding_after_compaction(based_on: dict[str, Any] | None, kept_ids: set[str]) -> dict[str, list[Any]]:
@@ -296,17 +328,16 @@ async def compact_document(
     async def ask(system: str, material: str, stage: str, *, tokens: int, max_entries: int, note: str = "") -> str:
         nonlocal calls
         calls += 1
-        answer = _clean(
-            await call(
-                system,
-                f"## TOPIC\n{topic}\n\n## LENGTH\n{_length_rule(tokens, max_entries)}.{note}\n\n## TEXT\n{material}",
-                stage,
-            )
+        raw = await call(
+            system,
+            f"## TOPIC\n{topic}\n\n## LENGTH\n{_length_rule(tokens, max_entries)}.{note}\n\n## TEXT\n{material}",
+            stage,
         )
+        answer = drop_broken_ids(_clean(raw))
         if not answer:
             raise CompactionError(f"{stage}: the model returned nothing")
         unknown = handles.used(answer) - handles.used(material)
-        if unknown or cited_ids(answer) or _STUB_ID_RX.search(answer):
+        if unknown or cited_ids(answer):
             raise CompactionError(f"{stage}: the answer cites {len(unknown) or 'raw'} source(s) the text does not contain")
         return answer
 
