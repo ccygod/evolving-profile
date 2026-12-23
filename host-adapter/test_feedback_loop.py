@@ -136,7 +136,8 @@ def _lookup(tmp_path, *ages, **override):
         store.record_event(task={"task_id": f"os-{i}"}, memory_id="b", family="claude", delta=-1, basis="user_correction", stable=False,
                            scope="correction", root_cause="memory", gate_note="", batch_id="t", at=(now - dt.timedelta(days=age)).isoformat())
     cfg = load_config()
-    cfg["correction_ranking"].update(override)
+    assert cfg["correction_ranking"]["enabled"] is False  # shipped as records only until attribution is proven
+    cfg["correction_ranking"].update({"enabled": True, **override})
     return store, UtilityLookup(store.path, cfg)
 
 
