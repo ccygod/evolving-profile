@@ -26,7 +26,7 @@ def layout(tmp_path, monkeypatch):
     for name in ("events", "claude-code"):
         shutil.copytree(REPO / name, root / name, ignore=skip)
     (root / "bin").mkdir()
-    for name in ("ep-injection-probe.py", "ep-random-audit.py", "ep-sample-gates-watch.py"):
+    for name in ("ep-injection-probe.py", "ep-random-audit.py", "ep-sample-gates-watch.py", "ep-restore-drill.py"):
         shutil.copy2(REPO / "scripts" / name, root / "bin" / name)
     (root / "bin/evolving-profile-controller-shadow.zsh").write_text(LAUNCHER)
     hook.write_text(HOOK)
