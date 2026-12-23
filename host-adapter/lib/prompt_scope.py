@@ -53,12 +53,12 @@ def enabled() -> bool:
 @dataclass(frozen=True)
 class Scope:
     own: str        # the user's own words; empty when the prompt is only material
-    points: str     # key points of the material; empty when nothing was set aside
+    points: str     # key points of the material; empty when nothing was set aside or it names no subject
     original_chars: int
 
     @property
     def narrowed(self) -> bool:
-        return bool(self.points)
+        return bool(self.points) or len(self.own) < self.original_chars
 
     @property
     def intent(self) -> str:
@@ -152,7 +152,7 @@ def scope(prompt: str) -> Scope:
         own, rest = _split_untagged(own)
         material.append(rest)
     points = key_points("\n".join(material), opening=not own) if material else ""
-    if not points:
+    if not points and (not material or not own):  # a bare activity log names no subject: the own words are enough
         return whole
     return Scope(own, points, len(text))
 

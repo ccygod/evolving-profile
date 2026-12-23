@@ -72,3 +72,11 @@ def test_switch(monkeypatch):
     prompt = f"看看这个\n{REPORT}\n行不行"
     plan, seen = plan_of(prompt)
     assert seen["text"] == prompt and "prompt_scope" not in plan and ps.whole_prompt(plan, "x") == "x"
+
+
+def test_a_log_without_a_subject_is_left_out_when_the_user_asked_something():
+    log = "\n".join(f"Ran list workspace files\n12:0{i % 10}:11 project read list" for i in range(40))
+    asked = ps.scope(f"看看它检索的方式有没有问题\n<pasted_content id=\"a\">\n{log}\n</pasted_content>")
+    assert asked.narrowed and asked.text == "看看它检索的方式有没有问题"
+    alone = ps.scope(f"<pasted_content id=\"a\">\n{log}\n</pasted_content>")
+    assert not alone.narrowed and "Ran list" in alone.text
