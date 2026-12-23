@@ -1,7 +1,8 @@
 """EP v6 Code/Data Separation Enforcer & LaunchAgent Generator.
 
-Guarantees EP_CODE_ROOT (Git repo) and EP_DATA_ROOT (~/.evolving-profile) stay strictly separated:
-no copied production Python trees under EP_DATA_ROOT/runtime, and no personal data/secrets inside EP_CODE_ROOT.
+Guarantees EP_CODE_ROOT (the code) and EP_DATA_ROOT (~/.evolving-profile) stay separated: no personal
+data or secrets inside EP_CODE_ROOT. The code is either a Git checkout, or the deployed copy in
+EP_DATA_ROOT/runtime that scripts/deploy-runtime.py writes; no other place under the data root.
 """
 from __future__ import annotations
 
@@ -28,7 +29,8 @@ def verify_code_data_separation(code_root: str | Path, data_root: str | Path) ->
         issues.append("code_root_equals_data_root")
     if data.is_relative_to(code):
         issues.append("data_root_nested_inside_code_root")
-    if code.is_relative_to(data):
+    deployed = code == data / "runtime"
+    if code.is_relative_to(data) and not deployed:
         issues.append("code_root_nested_inside_data_root")
     if not (code / "v6" / "daemon.py").is_file():
         issues.append("missing_v6_daemon_in_code_root")
@@ -37,7 +39,7 @@ def verify_code_data_separation(code_root: str | Path, data_root: str | Path) ->
 
     legacy_copied_runtime = data / "runtime" / "host-adapter"
     warnings: list[str] = []
-    if legacy_copied_runtime.is_dir():
+    if legacy_copied_runtime.is_dir() and not deployed:
         warnings.append("legacy_copied_runtime_present_in_data_root")
 
     return {

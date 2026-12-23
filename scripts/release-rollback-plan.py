@@ -45,6 +45,8 @@ SERVICE_MAP = (
     ("runtime/guidance/", "guidance worker 下次启动即用新代码（它由 evolving-profile-guidance-worker.zsh 按需启动，无常驻标签）", ()),
     ("runtime/host-adapter/", "钩子每次调用都是新进程；MCP 适配器下次请求前会自动重载；retention/context worker 若在跑需手动重启", ()),
     ("runtime/ham-os/", "钩子每次调用都是新进程；v6 守护进程如依赖请重启", ("com.evolving-profile.v6-daemon",)),
+    ("runtime/v6/", "重启调度守护进程与模型路由；artifact_index.py 还被 controller 载入", (
+        "com.evolving-profile.v6-daemon", "com.evolving-profile.v6-model-router", "com.evolving-profile.query-controller-shadow")),
     ("runtime/config/", "契约配置：钩子下次调用即读；常驻进程（controller、status、API）启动时读取，需重启", ("com.evolving-profile.query-controller-shadow", "com.evolving-profile.status-shadow")),
     ("/.evolving-profile/events/", "事件同步脚本每次运行都是新进程，不需要重启", ()),
     ("/.evolving-profile/bin/", "launchd 定时任务每次运行都是新进程（健康巡检、轮转、备份），不需要重启", ()),

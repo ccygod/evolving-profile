@@ -118,7 +118,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--legacy-state", action="append", required=True, type=Path)
     ap.add_argument("--state", type=Path, default=root / "state" / "ledger-bank-bridge.json")
     ap.add_argument("--transcripts", default=str(Path.home() / ".workbuddy/projects/**/*.jsonl"))
-    ap.add_argument("--events-dir", type=Path, default=Path(__file__).resolve().parents[1] / "events")
+    installed = root / "events"  # the deployed copy keeps events/ beside runtime/, a checkout keeps it beside v6/
+    ap.add_argument("--events-dir", type=Path,
+                    default=installed if installed.is_dir() else Path(__file__).resolve().parents[1] / "events")
     ap.add_argument("--apply", action="store_true")
     args = ap.parse_args(argv)
     marks, counts = watermarks(sorted(glob.glob(args.transcripts, recursive=True)), legacy_offsets(args.legacy_state),

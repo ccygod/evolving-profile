@@ -7,7 +7,9 @@ import time
 import unittest
 from pathlib import Path
 
-SCRIPT = Path(__file__).resolve().parents[2] / 'bin' / 'ep-rotate-logs.py'
+HERE = Path(__file__).resolve()  # installed: <state root>/runtime/host-adapter beside bin/; checkout: beside scripts/
+SCRIPT = next((p for p in (HERE.parents[2] / 'bin' / 'ep-rotate-logs.py', HERE.parents[1] / 'scripts' / 'ep-rotate-logs.py')
+               if p.is_file()), HERE.parents[2] / 'bin' / 'ep-rotate-logs.py')
 
 
 @unittest.skipUnless(SCRIPT.is_file(), 'tool not deployed')
