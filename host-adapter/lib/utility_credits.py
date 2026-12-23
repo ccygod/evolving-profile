@@ -42,6 +42,7 @@ CREATE INDEX IF NOT EXISTS pm_queue ON pair_meta(queue);
 """
 EXTRA_TABLES = ("debug_pair_results", "pair_meta", "mechanism_pairs")  # 末项由 lib/mechanism_ablation.py 建
 QUEUE_DEBUG = "debug"
+SCOPE_CORRECTION = "correction"  # 用户在真实对话里点名纠正（outcome_signals 写入），与夜间对照的 drop / set1 区分
 
 
 def replayed_check_ids_ro(db: Path | str) -> set:
@@ -106,12 +107,12 @@ class CreditStore:
         return cur.rowcount == 1
 
     def record_event(self, *, task: dict, memory_id: str, family: str, delta: int, basis: str, stable: bool, scope: str,
-                     root_cause: str | None, gate_note: str, batch_id: str) -> bool:
+                     root_cause: str | None, gate_note: str, batch_id: str, at: str | None = None) -> bool:
         score = tier_for(delta, basis, stable)
         event_id = f"{task['task_id']}:{memory_id}:{scope}"
         cur = self.conn.execute("INSERT OR IGNORE INTO memory_events VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,NULL)",
                                 (event_id, task["task_id"], memory_id, family, task.get("host"), score, TIERS[score], basis,
-                                 int(bool(stable)), scope, root_cause, gate_note, batch_id, now()))
+                                 int(bool(stable)), scope, root_cause, gate_note, batch_id, at or now()))
         self.conn.commit()
         return cur.rowcount == 1
 
@@ -133,6 +134,12 @@ class CreditStore:
         tables = ["pair_results", "memory_events"] + [t for t in EXTRA_TABLES if self._has_table(t)]
         for table in tables:
             n += self.conn.execute(f"UPDATE {table} SET revoked_at=? WHERE batch_id=? AND revoked_at IS NULL", (stamp, batch_id)).rowcount
+        self.conn.commit()
+        return n
+
+    def revoke_task(self, task_id: str) -> int:
+        """撤回一条信号或一次对照记下的全部记忆分（人工改判时用）。"""
+        n = self.conn.execute("UPDATE memory_events SET revoked_at=? WHERE task_id=? AND revoked_at IS NULL", (now(), task_id)).rowcount
         self.conn.commit()
         return n
 
@@ -216,7 +223,8 @@ class UtilityLookup:
         self.conn = None
         if self.path.exists():
             try:
-                self.conn = sqlite3.connect(f"file:{self.path}?mode=ro", uri=True)
+                # 主动检索按分面开线程，几个线程共用这条只读连接
+                self.conn = sqlite3.connect(f"file:{self.path}?mode=ro", uri=True, check_same_thread=False)
                 self.conn.row_factory = sqlite3.Row
             except sqlite3.Error:
                 self.conn = None
@@ -242,6 +250,25 @@ class UtilityLookup:
         return {"label": s["label"], "label_zh": TIER_LABELS_ZH.get(s["label"], "样本不足"), "n": s["n"], "mean": s["mean"],
                 "family": family or "all", "helpful_n": s["helpful_n"], "harmful_n": s["harmful_n"],
                 "note": "历史效用标注：仅供参考，不是过滤依据"}
+
+    def correction_multiplier(self, memory_id: str, at: _dt.datetime | None = None) -> float:
+        """被用户点名纠正过的记忆的排序乘数，1.0 = 不动。每条纠正按半衰期衰减，合计有上限，撤回的不算。
+
+        只认 scope=correction：夜间单删对照的负分多半是"和那一次提问无关"，不是记忆本身有错，不能全局降权。"""
+        c = self.cfg.get("correction_ranking") or {}
+        if self.conn is None or not c.get("enabled"):
+            return 1.0
+        at = at or _dt.datetime.now(_dt.timezone.utc)
+        try:
+            rows = self.conn.execute("SELECT at FROM memory_events WHERE revoked_at IS NULL AND scope=? AND score<0 AND memory_id=?",
+                                     (SCOPE_CORRECTION, memory_id)).fetchall()
+        except sqlite3.Error:
+            return 1.0
+        penalty = 0.0
+        for row in rows:
+            age = max(0.0, (at - _dt.datetime.fromisoformat(row["at"])).total_seconds() / 86400)
+            penalty += float(c["penalty"]) * 0.5 ** (age / float(c["half_life_days"]))
+        return 1.0 - min(float(c["max_penalty"]), penalty)
 
     def annotate(self, candidates: list[dict], family: str | None = None, *, id_key: str = "id") -> list[dict]:
         """给每个候选加 utility_hint（有数据才加）；返回同一个列表，条数与顺序不变。"""

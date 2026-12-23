@@ -66,6 +66,51 @@ def classify(*, signal_types: list[str] | None = None, correction_text: str | No
     return _result(UNDETERMINED, ["ambiguous_overlap" if (ans_mem and corr_mem) else "no_overlap"], None)
 
 
+# 用户明说"你记的 / 你依据的那条是错的、旧的"。只说"不对"不够：那多半是说这次做错了。
+FAULT_CUE_RE = re.compile(r"(过时|早就(不|改|换|停|没)|早已|已经(不是|不用|改了|换了|停用|废)|记错|记混|搞混|张冠李戴|"
+                          r"不是(这|那)个(项目|客户|公司|学校|人)|(那|这)(个|些|条)?(都)?是(以前|之前|过去|老版|旧版|别的)|"
+                          r"(记忆|EP ?里|历史记录).{0,10}(不对|错|不准)|\b(outdated|no longer|obsolete)\b)", re.I)
+WRONG_PATTERNS = {"wrong"}  # friction_rules 里"事实说错了"的那一类；漏做、重做、嫌长都不是记忆的错
+
+
+def _mentions(text: str, fragments: list) -> bool:
+    """纠正里提到了记忆的那处内容：有四个字以上的共同连续片段。"""
+    flat = re.sub(r"[^0-9a-z一-鿿]+", "", str(text or "").casefold())
+    for fragment in fragments or []:
+        piece = re.sub(r"[^0-9a-z一-鿿]+", "", str(fragment).casefold())
+        if any(piece[i:i + 4] in flat for i in range(len(piece) - 3)):
+            return True
+    return False
+
+
+def classify_passive(*, signal_type: str, pattern: str | None, correction_text: str | None, answer_text: str | None,
+                     memories: list[dict] | None, tool_error_class: str | None = None) -> dict:
+    """真实对话里的纠正（没有做过去掉记忆的对照）→ classify 的同款结果，另带 memory_id。
+
+    classify 只比词重合：主题相近就会判"记忆的错"。2026-12-22 逐条读了近两个月它判出的 19 条，没有一条真是记忆错了。
+    所以这里判"记忆的错"要同时满足：回答确实转述了某一条记忆（memory_use 的 cited / stated，且归得到单条）、
+    纠正说的是事实错或过时、纠正提到了那条记忆的那处内容。缺一条就归"未定"，不扣分。
+
+    memories：[{id, text, verdict, shared, evidence}]。"""
+    memories = [m for m in memories or [] if m.get("text")]
+    text = str(correction_text or "")
+    fault_cue = bool(FAULT_CUE_RE.search(text))
+    base = classify(signal_types=[signal_type], correction_text=None if fault_cue else text, answer_text=answer_text,
+                    memory_texts=[m["text"] for m in memories], tool_error_class=tool_error_class)
+    if not memories or (tool_error_class and tool_error_class in TOOL_ERROR_CLASSES) or base["cause"] == USER_CHANGED_MIND:
+        return {**base, "memory_id": None}
+    if not fault_cue and CHANGED_MIND_RE.search(text):  # 用户换了主意：即使回答照记忆来，也不是记忆错
+        return {**_result(USER_CHANGED_MIND, ["changed_mind_cue"], "not_rule"), "memory_id": None}
+    if signal_type == "correction" or fault_cue:
+        blamed = [m for m in memories if m.get("verdict") in ("cited", "stated") and not m.get("shared") and _mentions(text, m.get("evidence"))]
+        if len(blamed) == 1 and (fault_cue or pattern in WRONG_PATTERNS):
+            reasons = ["answer_restated_memory", "correction_names_it", "fault_cue" if fault_cue else "said_wrong"]
+            return {**_result(MEMORY, reasons, "rule_wrong"), "memory_id": blamed[0]["id"]}
+    if base["cause"] == MEMORY:
+        return {**_result(UNDETERMINED, ["topic_overlap_only"], None), "memory_id": None}
+    return {**base, "memory_id": None}
+
+
 def gate_delta(delta: int, rootcause: dict | None, *, measured: bool) -> tuple[int, str]:
     """把一次配对差值（+1 帮了 / 0 / -1 帮倒忙）过一遍根因分流，返回 (记入记忆分的值, 说明)。
 

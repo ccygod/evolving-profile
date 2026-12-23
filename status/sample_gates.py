@@ -334,7 +334,7 @@ def m_b7(ctx: Ctx) -> dict:
         with _ro(db) as conn:
             total, with_check, labeled = conn.execute(
                 "SELECT count(*), sum(CASE WHEN check_id IS NOT NULL AND check_id != '' THEN 1 ELSE 0 END), "
-                "sum(CASE WHEN root_cause IS NOT NULL AND root_cause != '' THEN 1 ELSE 0 END) FROM signals").fetchone()
+                "sum(CASE WHEN root_cause IS NOT NULL AND root_cause NOT IN ('', 'undetermined') THEN 1 ELSE 0 END) FROM signals").fetchone()
     except sqlite3.Error as error:
         return {"current": None, "unknown_reason": f"结果信号表读不了：{type(error).__name__}"}
     total, with_check, labeled = int(total or 0), int(with_check or 0), int(labeled or 0)

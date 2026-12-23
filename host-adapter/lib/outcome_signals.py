@@ -11,7 +11,8 @@ check_id 绑定：按 (会话, 提问指纹) 对 ``audit/prompt-ingress.jsonl``�
 
 存储：本地 SQLite ``<状态根>/eval/outcome-signals/signals.sqlite``，不碰 Postgres。
 每条信号只存指针（源文件、行号、会话、轮次）与少量结构化证据，不存大段原文。
-根因字段沿用 kb_note 四分法，本包只提供字段与写入接口，不自动判定。
+根因字段沿用 kb_note 四分法；提取时用 ``utility_rootcause.classify_passive`` 自动填（拿不准归 undetermined），
+人工用 ``root-cause`` 写的标签优先，重跑不覆盖。同时把"回答有没有用到送达的记忆"记进 memory_use 表。
 """
 from __future__ import annotations
 
@@ -27,7 +28,10 @@ import sys
 from pathlib import Path
 
 EXTRACTOR_VERSION = "b7.3"
-ROOT_CAUSES = ("not_followed", "rule_wrong", "rule_missing", "tool_defect", "not_rule")
+ROOT_CAUSES = ("not_followed", "rule_wrong", "rule_missing", "tool_defect", "not_rule", "undetermined")
+AUTO_BY = "auto:utility_rootcause.v1"
+# 说明这一轮出了问题的信号才判根因；肯定、已恢复、反复编辑不判
+CAUSED_TYPES = ("correction", "suspected_correction", "explicit_negative", "reask", "test_failed", "build_failed", "lint_failed", "silent_failure")
 CODING, DIALOG = "coding", "dialog"
 HIGH, MEDIUM, LOW = 0.9, 0.6, 0.3
 
@@ -368,7 +372,7 @@ def _signal(kind, category, session, turn, at, locator, confidence, rule, eviden
 def extract_file(adapter: str, host: str, path: str, *, git_lookup=_git_commit_age_days) -> tuple[list[dict], dict]:
     session = build_session(iter_events(adapter, host, path))
     info = {"host": session["host"] or host, "session_id": session["session_id"], "turns": len(session["turns"]),
-            "skip": session["skip"]}
+            "skip": session["skip"], "session": session}
     if session["skip"]:
         return [], info
     session["host"] = session["host"] or host
@@ -423,6 +427,10 @@ CREATE TABLE IF NOT EXISTS signals (
 CREATE INDEX IF NOT EXISTS signals_check ON signals(check_id);
 CREATE INDEX IF NOT EXISTS signals_session ON signals(session_id, turn_index);
 CREATE INDEX IF NOT EXISTS signals_at ON signals(at);
+CREATE TABLE IF NOT EXISTS memory_use (
+  check_id TEXT NOT NULL, memory_id TEXT NOT NULL, verdict TEXT NOT NULL, shared INTEGER, evidence TEXT,
+  host TEXT, session_id TEXT, turn_index INTEGER, at TEXT, method TEXT, judged_at TEXT, PRIMARY KEY (check_id, memory_id)
+);
 CREATE TABLE IF NOT EXISTS sources (
   path TEXT PRIMARY KEY, adapter TEXT, host TEXT, size INTEGER, mtime_ns INTEGER,
   session_id TEXT, turns INTEGER, skip TEXT, signals INTEGER, processed_at TEXT, extractor_version TEXT
@@ -442,11 +450,11 @@ def connect(db: Path | str | None = None) -> sqlite3.Connection:
 
 
 def store_file_signals(conn, path: str, signals: list[dict]) -> None:
-    """幂等写入：同一文件重跑时，旧信号里不再出现且没人标过根因的删除；保留已写的根因。"""
+    """幂等写入：同一文件重跑时，旧信号里不再出现且没人标过根因的删除（自动填的不算有人标过）；保留已写的根因。"""
     now = _dt.datetime.now(_dt.timezone.utc).isoformat(timespec="seconds")
     ids = [s["id"] for s in signals]
     placeholders = ",".join("?" * len(ids)) or "''"
-    conn.execute(f"DELETE FROM signals WHERE source_path=? AND root_cause IS NULL AND id NOT IN ({placeholders})", [path, *ids])
+    conn.execute(f"DELETE FROM signals WHERE source_path=? AND (root_cause IS NULL OR root_cause_by=?) AND id NOT IN ({placeholders})", [path, AUTO_BY, *ids])
     for s in signals:
         values = [json.dumps(s[f], ensure_ascii=False, default=str) if f == "evidence" else s.get(f) for f in _FIELDS]
         conn.execute(
@@ -457,12 +465,79 @@ def store_file_signals(conn, path: str, signals: list[dict]) -> None:
             [*values, EXTRACTOR_VERSION, now])
 
 
+# ---------------------------------------------------------------- 归因：用没用到记忆、纠正算谁的
+
+def attribute(conn, path: str, session: dict, signals: list[dict], ingress: dict, delivered: dict, *, credits=None) -> dict:
+    """一个会话文件：判每条送达记忆有没有用到，给出问题的信号填根因；确属某条记忆的错时记一笔负分。
+
+    delivered：check_id → [{id, text}]。credits：utility_credits.CreditStore，None 表示只记录、不入账。"""
+    import memory_use as MU
+    import utility_rootcause as RC
+    stats = {"judged_turns": 0, "judged_memories": 0, "used": 0, "root_causes": 0, "memory_faults": 0}
+    turns = {t["index"]: t for t in session["turns"]}
+    checks = {}
+    for index, turn in turns.items():
+        cid = ingress.get((str(session["session_id"] or ""), turn["fingerprint"]))
+        if cid and cid not in checks.values():  # 同一句话说了两遍时编号只认第一轮
+            checks[index] = cid
+    items = {i: delivered[c] for i, c in checks.items() if c in delivered}
+    verdicts = MU.judge_session(session, path, items)
+    now = _dt.datetime.now(_dt.timezone.utc).isoformat(timespec="seconds")
+    for index, rows in verdicts.items():
+        stats["judged_turns"] += 1
+        at = turns[index]["at"].isoformat(timespec="seconds") if turns[index]["at"] else None
+        for row in rows:
+            stats["judged_memories"] += 1
+            stats["used"] += row["verdict"] in MU.STRONG
+            conn.execute("INSERT OR REPLACE INTO memory_use VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                         (checks[index], row["id"], row["verdict"], int(row["shared"]), json.dumps(row["evidence"], ensure_ascii=False),
+                          session["host"], session["session_id"], index, at, MU.METHOD, now))
+    for signal in signals:
+        if signal["type"] not in CAUSED_TYPES:
+            continue
+        index = signal["turn_index"]
+        old = conn.execute("SELECT root_cause, root_cause_by FROM signals WHERE id=?", (signal["id"],)).fetchone()
+        if old is None or (old["root_cause"] and (old["root_cause_by"] != AUTO_BY or index not in items)):
+            continue  # 人工标过的不动；送达记录已轮转走时不把旧判断冲成"没有记忆"
+        judged = {r["id"]: r for r in verdicts.get(index, [])}
+        memories = [{**m, **judged.get(m["id"], {})} for m in items.get(index, [])]
+        results = [e.get("tool") or {} for e in turns[index]["events"] if e.get("event_type") == "tool_result"]
+        reply = turns.get((signal["evidence"] or {}).get("evidence_turn"))
+        cause = RC.classify_passive(
+            signal_type=signal["type"], pattern=(signal["evidence"] or {}).get("pattern"),
+            correction_text=reply["text"] if reply else None, answer_text="\n".join(turns[index]["answer"]), memories=memories,
+            tool_error_class=results[-1].get("error_class") if results and results[-1].get("ok") is False else None)
+        label = cause["kb_root_cause"] or "undetermined"
+        conn.execute("UPDATE signals SET root_cause=?, root_cause_note=?, root_cause_by=?, root_cause_at=? WHERE id=?",
+                     (label, json.dumps({k: cause[k] for k in ("cause", "reasons", "memory_id")}, ensure_ascii=False), AUTO_BY, now, signal["id"]))
+        stats["root_causes"] += 1
+        if cause["cause"] == RC.MEMORY:
+            stats["memory_faults"] += 1
+        if credits is not None:
+            _credit(credits, signal, cause, session, checks.get(index), old["root_cause"])
+    return stats
+
+
+def _credit(credits, signal: dict, cause: dict, session: dict, check_id: str | None, old_label: str | None) -> None:
+    import utility_rootcause as RC
+    from lib.utility_config import family_of_host, load_config
+    from lib.utility_credits import SCOPE_CORRECTION
+    delta, note = RC.gate_delta(-1, cause, measured=False)
+    if delta < 0 and cause["memory_id"]:
+        credits.record_event(task={"task_id": signal["id"], "check_id": check_id, "host": session["host"]}, memory_id=cause["memory_id"],
+                             family=family_of_host(load_config(), session["host"]), delta=delta, basis="user_correction", stable=False,
+                             scope=SCOPE_CORRECTION, root_cause=cause["cause"], gate_note=note, batch_id=f"correction:{(signal['at'] or '')[:10]}",
+                             at=signal["at"])
+    elif old_label == "rule_wrong":
+        credits.revoke_task(signal["id"])
+
+
 def extract(conn, sources=None, *, since: _dt.datetime | None = None, ingress: dict | None = None,
-            git_lookup=_git_commit_age_days, force: bool = False, log=None) -> dict:
-    """增量提取：文件 (大小, mtime) 与提取器版本都没变就跳过。可重复运行。"""
+            git_lookup=_git_commit_age_days, force: bool = False, log=None, delivered: dict | None = None, credits=None) -> dict:
+    """增量提取：文件 (大小, mtime) 与提取器版本都没变就跳过。可重复运行。给了 delivered 才做归因（见 attribute）。"""
     import glob
     stats = {"files_seen": 0, "files_processed": 0, "files_unchanged": 0, "files_failed": 0, "skipped_sessions": {},
-             "signals": 0, "bound_check_id": 0, "by_host_files": {}}
+             "signals": 0, "bound_check_id": 0, "by_host_files": {}, "attribution": {}}
     for adapter, host, pattern in (sources or default_sources()):
         for path in sorted(glob.glob(pattern, recursive=True)):
             try:
@@ -489,6 +564,14 @@ def extract(conn, sources=None, *, since: _dt.datetime | None = None, ingress: d
             if ingress:
                 stats["bound_check_id"] += bind_check_ids(signals, ingress)
             store_file_signals(conn, path, signals)
+            if delivered is not None and ingress and not info["skip"]:
+                try:
+                    for key, n in attribute(conn, path, info["session"], signals, ingress, delivered, credits=credits).items():
+                        stats["attribution"][key] = stats["attribution"].get(key, 0) + n
+                except Exception as error:  # 归因失败不影响信号本身入库
+                    stats["attribution_failed"] = stats.get("attribution_failed", 0) + 1
+                    if log:
+                        log(f"归因跳过 {Path(path).name}：{type(error).__name__}")
             conn.execute("INSERT OR REPLACE INTO sources VALUES (?,?,?,?,?,?,?,?,?,?,?)",
                          (path, adapter, info["host"], st.st_size, st.st_mtime_ns, info["session_id"], info["turns"],
                           info["skip"], len(signals), _dt.datetime.now(_dt.timezone.utc).isoformat(timespec="seconds"),
@@ -544,7 +627,7 @@ def summary(conn) -> dict:
 
 
 def set_root_cause(conn, signal_id: str, cause: str, *, note: str = "", by: str = "manual") -> bool:
-    """写根因标签（kb_note 四分法）。本包不自动判定，只提供接口。"""
+    """写根因标签（kb_note 四分法）。自动判定见 attribute；这里是人工改判。"""
     if cause not in ROOT_CAUSES:
         raise ValueError(f"root_cause 只能是 {ROOT_CAUSES}")
     cur = conn.execute("UPDATE signals SET root_cause=?, root_cause_note=?, root_cause_by=?, root_cause_at=? WHERE id=?",

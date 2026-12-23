@@ -29,6 +29,7 @@ _FALLBACK = {
     "credits": {"min_samples": 3, "strong_mean": 1.2, "weak_mean": 0.4},
     "demotion": {"suggest_enabled": True, "apply_enabled": False, "min_samples": 5, "cumulative_score_at_or_below": -4,
                  "fallback_enabled": True, "fallback_primary_confidence_below": 0.2, "fallback_limit": 3},
+    "correction_ranking": {"enabled": True, "penalty": 0.08, "half_life_days": 30, "max_penalty": 0.15},
     "report": {"min_samples_per_host": 30, "top_harmful": 10, "passive_min_turns_per_arm": 30},
     "thompson_ranking": {"enabled": False, "exploration_slots": 1, "explore_below_samples": 2, "prior_alpha": 2.0,
                          "prior_beta": 2.0, "requires_net_gate": True, "gate_open": False},

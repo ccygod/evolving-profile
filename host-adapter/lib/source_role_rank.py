@@ -47,7 +47,7 @@ def role_multiplier(item: dict[str, Any]) -> float:
     return ROLE_MULTIPLIERS.get(source_role(item), 1.0)
 
 
-def _base_scores(rows: list[dict[str, Any]]) -> list[float]:
+def rank_scores(rows: list[dict[str, Any]]) -> list[float]:
     finals = []
     for row in rows:
         scores = row.get("scores") if isinstance(row.get("scores"), dict) else {}
@@ -64,7 +64,7 @@ def _base_scores(rows: list[dict[str, Any]]) -> list[float]:
 def rerank_by_source_role(rows: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
     """Return rows re-ordered by upstream score x role multiplier (stable on ties)."""
     rows = list(rows)
-    base = _base_scores(rows)
+    base = rank_scores(rows)
     keyed = [(base[i] * role_multiplier(row), -i, row) for i, row in enumerate(rows)]
     keyed.sort(key=lambda entry: (entry[0], entry[1]), reverse=True)
     return [row for _, _, row in keyed]

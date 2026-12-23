@@ -77,6 +77,13 @@
     "fallback_primary_confidence_below": 0.2,
     "fallback_limit": 3
   },
+  "correction_ranking": {
+    "note": "用户在真实对话里点名纠正、且能归到单条记忆的错，才让那条记忆在主动检索里小幅后移：每条纠正减 penalty，按 half_life_days 减半，合计不超过 max_penalty。enabled=false 或 EP_UTILITY_ANNOTATE=0 立即恢复原顺序；ep signals root-cause 改判会撤回那一条。",
+    "enabled": true,
+    "penalty": 0.08,
+    "half_life_days": 30,
+    "max_penalty": 0.15
+  },
   "report": {
     "min_samples_per_host": 30,
     "top_harmful": 10,
