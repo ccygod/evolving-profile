@@ -3223,7 +3223,7 @@ export type MentalModelDryRunRefreshResult = {
      *
      * Why delta was requested but not applied, if that happened.
      */
-    mode_fallback_reason?: 'no_baseline_content' | 'source_query_changed' | 'structured_doc_unreadable' | 'delta_ops_failed' | 'delta_ops_all_skipped' | null;
+    mode_fallback_reason?: 'no_baseline_content' | 'source_query_changed' | 'structured_doc_unreadable' | 'delta_ops_failed' | 'delta_ops_all_skipped' | 'compaction_failed' | null;
     /**
      * Outcome
      *
@@ -3571,7 +3571,7 @@ export type MentalModelRefreshTrace = {
      *
      * Why delta was requested but not applied, if that happened.
      */
-    mode_fallback_reason?: 'no_baseline_content' | 'source_query_changed' | 'structured_doc_unreadable' | 'delta_ops_failed' | 'delta_ops_all_skipped' | null;
+    mode_fallback_reason?: 'no_baseline_content' | 'source_query_changed' | 'structured_doc_unreadable' | 'delta_ops_failed' | 'delta_ops_all_skipped' | 'compaction_failed' | null;
     /**
      * Outcome
      *
@@ -5004,7 +5004,7 @@ export type RefreshMentalModelOperationDetails = {
      *
      * Why the refresh refused to write, finer-grained than the outcome — it distinguishes an op call that failed from one whose operations were all rejected, and from a baseline document that could not be read. Null unless `outcome` is one of the `refresh_failed_*` values.
      */
-    failure_reason?: 'empty_candidate' | 'structured_doc_unreadable' | 'delta_ops_failed' | 'delta_ops_all_skipped' | 'delta_not_applied' | 'structured_output_failed' | null;
+    failure_reason?: 'empty_candidate' | 'structured_doc_unreadable' | 'delta_ops_failed' | 'delta_ops_all_skipped' | 'compaction_failed' | 'delta_not_applied' | 'structured_output_failed' | null;
 };
 
 /**

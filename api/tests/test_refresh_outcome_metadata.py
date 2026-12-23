@@ -308,6 +308,7 @@ def test_delta_failure_reason_narrows_the_fallback_vocabulary():
     assert _delta_failure_reason("structured_doc_unreadable") == "structured_doc_unreadable"
     assert _delta_failure_reason("delta_ops_failed") == "delta_ops_failed"
     assert _delta_failure_reason("delta_ops_all_skipped") == "delta_ops_all_skipped"
+    assert _delta_failure_reason("compaction_failed") == "compaction_failed"
     assert _delta_failure_reason("no_baseline_content") == "delta_not_applied"
     assert _delta_failure_reason("source_query_changed") == "delta_not_applied"
     assert _delta_failure_reason(None) == "delta_not_applied"
@@ -440,6 +441,15 @@ _OUTCOME_CASES = [
         expect_outcome="refresh_failed_delta_not_applied",
         expect_failure_reason="delta_ops_all_skipped",
         why="every op was rejected, so persisting would advance the watermark past facts that never landed",
+    ),
+    _OutcomeCase(
+        id="compaction_failed",
+        mode="delta",
+        reflect_text="# Team\n\nNarrow candidate.\n",
+        delta_returns=[{**_VALID_OP, "text": "Bob joined the team. " * 5000}],
+        expect_outcome="refresh_failed_delta_not_applied",
+        expect_failure_reason="compaction_failed",
+        why="the edited document crossed its ceiling and the stub returns no usable distilled text",
     ),
     _OutcomeCase(
         id="delta_baseline_unreadable",

@@ -44,6 +44,7 @@ ModeFallbackReason = Literal[
     "structured_doc_unreadable",
     "delta_ops_failed",
     "delta_ops_all_skipped",
+    "compaction_failed",
 ]
 
 # What a refresh did with the document, as the shared executor reports it — so
@@ -83,6 +84,7 @@ RefreshFailureReason = Literal[
     "structured_doc_unreadable",
     "delta_ops_failed",
     "delta_ops_all_skipped",
+    "compaction_failed",
     "delta_not_applied",
     "structured_output_failed",
 ]

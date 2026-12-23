@@ -28,7 +28,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
-from .structured_doc import Block, Section, StructuredDocument, render_document, render_section
+from .structured_doc import Block, Section, StructuredDocument, cited_ids, render_document, render_section
 
 PAGE_MAX_CHARS = 10_000
 FOCUS_MAX_CHARS = 10_000
@@ -166,17 +166,21 @@ def attribute_entries(
 ) -> int:
     """Stamp new or changed entries of ``after`` with the refresh's sources and time (in place).
 
-    An entry whose id and text are unchanged keeps its metadata; anything new or rewritten is
-    attributed to this refresh's supporting facts and its review mark is cleared.
+    An entry whose id and text are unchanged keeps its metadata. Anything new or rewritten loses its
+    review mark and gets the ids its text cites. When it cites none of this refresh's facts there is no
+    telling which of them it rests on, so all of them are recorded too: a source too many costs a needless
+    review, a missing one hides that the entry is outdated.
     """
     when_s = (when or datetime.now(UTC)).isoformat()
+    supporting = {str(i) for i in source_ids}
     old = {(s.id, b.id): b.text for s in before.sections for b in s.blocks}
     stamped = 0
     for section in after.sections:
         for block in section.blocks:
             if old.get((section.id, block.id)) == block.text:
                 continue
-            block.sources = sorted({str(i) for i in source_ids})[:200]
+            cited = cited_ids(block.text)
+            block.sources = sorted(cited) if cited & supporting else (sorted(cited) + sorted(supporting - cited))[:200]
             block.confirmed_at = when_s
             block.review = None
             stamped += 1

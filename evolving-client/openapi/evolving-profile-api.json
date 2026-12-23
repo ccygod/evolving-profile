@@ -12618,7 +12618,8 @@
                   "source_query_changed",
                   "structured_doc_unreadable",
                   "delta_ops_failed",
-                  "delta_ops_all_skipped"
+                  "delta_ops_all_skipped",
+                  "compaction_failed"
                 ]
               },
               {
@@ -13166,7 +13167,8 @@
                   "source_query_changed",
                   "structured_doc_unreadable",
                   "delta_ops_failed",
-                  "delta_ops_all_skipped"
+                  "delta_ops_all_skipped",
+                  "compaction_failed"
                 ]
               },
               {
@@ -15864,6 +15866,7 @@
                   "structured_doc_unreadable",
                   "delta_ops_failed",
                   "delta_ops_all_skipped",
+                  "compaction_failed",
                   "delta_not_applied",
                   "structured_output_failed"
                 ]

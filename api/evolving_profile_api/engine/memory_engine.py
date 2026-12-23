@@ -559,6 +559,7 @@ from .mental_model_refresh import (
 from .multi_llm import MultiLLMProvider
 from .query_analyzer import QueryAnalyzer
 from .reflect import run_reflect_agent
+from .reflect.compaction import CompactionResult, compact_document, document_ceiling, grounding_after_compaction
 from .reflect.retractions import (
     RetractedGrounding,
     based_on_fact_ids,
@@ -1652,7 +1653,7 @@ def _operation_details(operation_type: str, result_metadata: dict[str, Any]) -> 
 def _delta_failure_reason(fallback: ModeFallbackReason | None) -> RefreshFailureReason:
     """Narrow a delta run's fallback reason to the failure vocabulary.
 
-    Only the three reasons a delta can hit *after* it has been chosen are
+    Only the reasons a delta can hit *after* it has been chosen are
     reachable here — ``no_baseline_content`` and ``source_query_changed`` turn
     delta off before it runs, so a refresh carrying them is a legitimate full
     regeneration, not a failure. Anything else degrades to the generic value
@@ -1660,7 +1661,7 @@ def _delta_failure_reason(fallback: ModeFallbackReason | None) -> RefreshFailure
     """
     if fallback == "structured_doc_unreadable" or fallback == "delta_ops_failed":
         return fallback
-    if fallback == "delta_ops_all_skipped":
+    if fallback == "delta_ops_all_skipped" or fallback == "compaction_failed":
         return fallback
     return "delta_not_applied"
 
@@ -15665,6 +15666,7 @@ class MemoryEngine(MemoryEngineInterface):
                 # which crosses the 4096 default after a couple of hundred refreshes).
                 # The model is told where it stands so it can reclaim space from
                 # stale content; truncating here would delete knowledge instead.
+                from .reflect.mm_pages import FOCUS_MAX_CHARS
                 from .reflect.tokenization import count_cl100k_tokens
 
                 document_tokens = await asyncio.to_thread(count_cl100k_tokens, current_content)
@@ -15680,7 +15682,10 @@ class MemoryEngine(MemoryEngineInterface):
                     # E4: with entries on, size is handled by paging, not by asking one call to
                     # shrink a page it only sees part of ("reclaim space" on a 100k page with a
                     # ~3k output budget is what overran the cap and timed out).
-                    document_tokens=None if _mm_entries_on else document_tokens,
+                    # A page the bounded view shows whole (every page kept under its ceiling) is asked.
+                    document_tokens=document_tokens
+                    if not _mm_entries_on or len(current_content) <= FOCUS_MAX_CHARS
+                    else None,
                     document_budget=doc_max_tokens,
                 )
                 if _mm_entries_on:
@@ -15782,6 +15787,47 @@ class MemoryEngine(MemoryEngineInterface):
                         f"({exc}); delta operations were not applied"
                     )
                     mode_fallback_reason = "delta_ops_failed"
+
+                # The ceiling. Operations nearly always add, and asking for room in the prompt does not
+                # hold a document to its size, so one that crosses the ceiling is distilled here, before
+                # it is stored. A failure refuses the whole refresh: the stored document and the
+                # watermark stay, and the next refresh reads the same facts again.
+                ceiling = document_ceiling(doc_max_tokens)
+                if delta_applied and mode_fallback_reason is None and 0 < ceiling < final_tokens:
+                    try:
+                        compacted = await self._compact_document(
+                            bank_id,
+                            mental_model_id,
+                            final_structured,
+                            topic=source_query,
+                            ceiling_tokens=ceiling,
+                            based_on=reflect_response_payload["based_on"],
+                            request_context=request_context,
+                        )
+                    except ProviderRateLimitResetError:
+                        raise
+                    except Exception as exc:
+                        logger.warning(
+                            f"[MENTAL_MODELS] Compaction failed for {mental_model_id} at {final_tokens} tokens "
+                            f"(ceiling {ceiling}): {exc}; keeping the stored document"
+                        )
+                        warnings.append(
+                            f"The document reached ~{final_tokens} tokens, over its ceiling of {ceiling}, and "
+                            f"compacting it failed ({type(exc).__name__}: {exc})."
+                        )
+                        mode_fallback_reason = "compaction_failed"
+                        delta_applied = False
+                        final_structured = None
+                        # Nothing is written, so nothing was unsaid either: keep the evidence.
+                        retraction_handled = False
+                    else:
+                        final_structured = compacted.document
+                        final_content = compacted.markdown
+                        reflect_response_payload["based_on"] = grounding_after_compaction(
+                            reflect_response_payload["based_on"], compacted.cited_ids
+                        )
+                        reflect_response_payload["document_tokens"] = compacted.tokens_after
+                        reflect_response_payload["compaction"] = compacted.receipt()
 
             # The unsay ops edited the same document, in the same refresh, before the
             # new-facts ops did — so they belong in the same log, in that order.
@@ -15910,6 +15956,71 @@ class MemoryEngine(MemoryEngineInterface):
             final_structured=final_structured,
             delta_operations=delta_operations,
             outcome="content_written" if final_content.strip() != current_content else "content_unchanged",
+        )
+
+    async def _compact_document(
+        self,
+        bank_id: str,
+        mental_model_id: str,
+        document: StructuredDocument,
+        *,
+        topic: str,
+        ceiling_tokens: int,
+        based_on: dict[str, Any] | None,
+        request_context: "RequestContext",
+    ) -> CompactionResult:
+        """Distil a document to its ceiling (see ``reflect.compaction``). Raises; writes nothing."""
+        from .reflect.mm_pages import entries_enabled
+
+        resolved_config = await self._config_resolver.resolve_full_config(bank_id, request_context)
+        llm = self._reflect_llm_config.with_config(
+            resolved_config,
+            bank_id=bank_id,
+            operation="mental_model_compaction",
+            metadata={"mental_model_id": str(mental_model_id)},
+        )
+
+        async def call(system: str, user: str, stage: str) -> str:
+            answer = await llm.call(
+                messages=[{"role": "system", "content": system}, {"role": "user", "content": user}],
+                max_completion_tokens=get_config().reflect_max_completion_tokens,
+                temperature=get_config().llm_temperature_consolidation,
+                scope="mental_model_compaction",
+            )
+            return answer if isinstance(answer, str) else ""
+
+        result = await compact_document(
+            document,
+            topic=topic,
+            ceiling_tokens=ceiling_tokens,
+            call=call,
+            known_ids=set(based_on_fact_ids(based_on)),
+            entry_metadata=entries_enabled(),
+        )
+        logger.info(
+            f"[MENTAL_MODELS] Compacted {mental_model_id}: {result.tokens_before} -> {result.tokens_after} tokens, "
+            f"{result.segments} segment(s), {result.calls} call(s)"
+        )
+        return result
+
+    async def preview_mental_model_compaction(
+        self, bank_id: str, mental_model_id: str, *, request_context: "RequestContext"
+    ) -> CompactionResult | None:
+        """Distil the stored document of one model on request. Writes nothing; None when there is no such model."""
+        from .reflect.structured_doc import structured_document_from_stored
+
+        model = await self.get_mental_model(bank_id, mental_model_id, request_context=request_context)
+        if model is None:
+            return None
+        max_tokens = model.get("max_tokens") or 2048
+        return await self._compact_document(
+            bank_id,
+            mental_model_id,
+            structured_document_from_stored(model.get("structured_content"), model.get("content") or ""),
+            topic=model["source_query"],
+            ceiling_tokens=document_ceiling(max_tokens) or 2 * max_tokens,
+            based_on=(model.get("reflect_response") or {}).get("based_on"),
+            request_context=request_context,
         )
 
     async def refresh_mental_model(

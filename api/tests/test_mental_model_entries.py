@@ -19,6 +19,7 @@ from evolving_profile_api.engine.reflect.delta_ops import DeltaOperationList
 from evolving_profile_api.engine.reflect.mm_pages import (
     ENV_FLAG,
     PAGE_MAX_CHARS,
+    attribute_entries,
     count_entries,
     focused_document_json,
     mark_entries_for_review,
@@ -26,6 +27,7 @@ from evolving_profile_api.engine.reflect.mm_pages import (
     table_of_contents,
 )
 from evolving_profile_api.engine.reflect.structured_doc import (
+    Block,
     StructuredDocument,
     render_document,
     split_markdown,
@@ -93,6 +95,26 @@ def test_entries_citing_a_superseded_memory_are_flagged_for_review():
 
 
 # ----------------------------------------------------------------------------- engine
+
+
+def _attributed(text: str, facts: list[str]) -> list[str]:
+    before = split_markdown("## A\n\n- Old.\n")
+    after = before.model_copy(deep=True)
+    after.sections[0].blocks.append(Block(id="new", text=text))
+    assert attribute_entries(before, after, facts) == 1
+    assert after.sections[0].blocks[0].sources == []
+    return after.sections[0].blocks[1].sources
+
+
+def test_a_changed_entry_is_attributed_to_what_it_cites():
+    facts = [str(uuid.UUID(int=n)) for n in range(1, 151)]
+    older = str(uuid.UUID(int=999))
+    # Before, every changed entry was attributed to all 150, and superseding any of them flagged it.
+    assert _attributed(f"- A point. [{facts[3]}] [{older}]", facts) == [facts[3], older]
+    # Without a citation of this refresh's facts, nothing may go missing from the evidence.
+    assert _attributed("- A point without a source.", facts) == facts
+    assert set(_attributed(f"- An old entry reworded. [{older}]", facts)) == {*facts, older}
+    assert len(_attributed(f"- A point. [{older}]", [str(uuid.UUID(int=n)) for n in range(1, 400)])) == 200
 
 
 async def _seed_fact(memory: MemoryEngine, bank_id: str, text: str) -> str:
@@ -164,6 +186,8 @@ async def test_large_document_refresh_prompt_is_bounded_only_with_entries(
         monkeypatch.setenv(ENV_FLAG, "1")
     else:
         monkeypatch.delenv(ENV_FLAG, raising=False)
+    # What the prompt shows of a large document; keeping it from getting large is test_mental_model_compaction.
+    monkeypatch.setenv("EVOLVING_PROFILE_API_MENTAL_MODEL_DELTA_CEILING_RATIO", "0")
     bank_id = f"test-mm-entries-{uuid.uuid4().hex[:8]}"
     await memory.get_bank_profile(bank_id, request_context=request_context)
     content = _big_markdown()
