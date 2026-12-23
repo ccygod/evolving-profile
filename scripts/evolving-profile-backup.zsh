@@ -277,4 +277,11 @@ if [[ -r "$SETTINGS_PATH" ]] && [[ "$(jq -r '.cloud.enabled // false' "$SETTINGS
     jq -n --arg at "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" '{status:"preparation_failed",at:$at,cloud_readback:"pending"}' > "$cloud_receipt"
   fi
 fi
+# A second physical disk, when config/backup-second-disk.json names one. A disconnected disk (exit 3) is not a failed
+# backup; the health check reports the copy once it is too old.
+if [[ -r "$STATE_ROOT/bin/backup-second-disk.py" ]]; then
+  second_code=0
+  "$PY" "$STATE_ROOT/bin/backup-second-disk.py" --state-root "$STATE_ROOT" >> "$STATE_ROOT/logs/backup-second-disk.jsonl" || second_code=$?
+  (( second_code == 0 || second_code == 3 )) || { print -u2 "second disk copy failed"; skipped_parts+=(second_disk); }
+fi
 jq -n --arg mode "$MODE" --arg db "$db_final" --arg encrypted "$encrypted" --arg capture "$capture_encrypted" '{status:"completed",mode:$mode,database_backup:$db,encrypted_config_backup:$encrypted,encrypted_data_sidecars_backup:$encrypted,backup_scope:"data_only",content_kind:"data_only_sidecars",capture_backup:($capture|select(length>0)),encryption:"AES-256-CBC+PBKDF2-SHA256(iter=600000)",model_called:false}'

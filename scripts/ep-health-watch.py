@@ -1351,11 +1351,35 @@ def check_backup():
     if damaged:
         alerts.append(alert("state:unreadable", "critical",
                             f"state files cannot be read, so nothing is saved to them; repair or restore: {', '.join(damaged)[:160]}"))
+    second = second_disk_problem()
+    if second:
+        alerts.append(alert("backup:second_disk_stale", "warn", second))
     if cloud_copy_unproven():
         alerts.append(alert("backup:offsite_unproven", "warn",
                             "the cloud mirror is a folder on this disk; nothing shows it was ever uploaded"))
     return result(worst(alerts), alerts, last_status=last.get("status"), last_at=last.get("at"),
                   last_success_age_hours=age_h and round(age_h, 1))
+
+
+SECOND_DISK_MAX_DAYS = 3
+
+
+def second_disk_problem(now=None):
+    """Why the copy on the second disk cannot be relied on; None when it is recent or not configured."""
+    try:
+        if not json.loads((EP / "config" / "backup-second-disk.json").read_text()).get("enabled"):
+            return None
+    except FileNotFoundError:
+        return None
+    try:
+        row = json.loads((EP / "control-plane" / "backup-second-disk.json").read_text())
+    except (OSError, ValueError):
+        return "the second-disk copy has never run"
+    age = ((now or time.time()) - (row.get("last_success_at") or 0)) / 86400
+    if age <= SECOND_DISK_MAX_DAYS:
+        return None
+    since = f"{age:.0f} days ago" if row.get("last_success_at") else "never"
+    return f"last good copy on the second disk: {since} ({row.get('status')}: {str(row.get('detail') or '')[:100]})"
 
 
 def cloud_copy_unproven() -> bool:
