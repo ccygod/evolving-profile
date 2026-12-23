@@ -206,6 +206,7 @@ def submit_answer_feedback(session_id: str, messages: list[dict], config: dict) 
         "query_id": state["query_id"],
         "stage": "answer",
         "session_id": session_id,
+        "check_id": state.get("hook_invocation_id"),
         **classified,
         "answer_chars": len(answer),
         "answer_preview": answer[:320],

@@ -824,6 +824,9 @@ def persist_hook_state(name: str, value: dict) -> None:
     """Persist production state or an isolated replay receipt."""
     if not is_shadow_replay():
         if name.startswith("last_recall"):
+            # 回答与纠正回执靠这个编号认回本轮；补写上一轮状态（已带纠正标记）时不能盖成本轮的
+            if "hook_invocation_id" not in value and "correction_feedback_submitted" not in value:
+                value = {**value, **{"hook_invocation_id": i for i in [current_turn_ids().get("check_id")] if i}}
             # Reference-only trace (ids/scores/short previews); full detail only for
             # the newest 3 recalls per session (gzip ring) or degraded recalls.
             try:
@@ -1655,6 +1658,13 @@ def load_cached_mental_model(route: dict, config: dict) -> Optional[dict]:
     return model if isinstance(model, dict) else None
 
 
+def current_turn_ids() -> dict:
+    """本轮编号：check_id 就是 hook_invocation_id，各份审计都带上它才能串成一条链（lib/turn_chain.py）。"""
+    current = CURRENT_HOOK_INPUT or {}
+    check_id = str(current.get("hook_invocation_id") or "")
+    return {"check_id": check_id, "session_id": current.get("session_id")} if check_id else {}
+
+
 def append_recall_audit(config: dict, payload: dict) -> None:
     path = _ep_paths.resolve(config.get(
         "semanticAuditPath", "~/.evolving-profile/audit/recall-semantic.jsonl"
@@ -1663,7 +1673,7 @@ def append_recall_audit(config: dict, payload: dict) -> None:
         path = _ep_paths.audit_root() / "replay-semantic.jsonl"
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        payload = {"at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), **payload}
+        payload = {"at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), **current_turn_ids(), **payload}
         with path.open("a", encoding="utf-8") as handle:
             handle.write(json.dumps(payload, ensure_ascii=False) + "\n")
     except OSError:
@@ -3357,6 +3367,9 @@ def main():
             "session_id": session_id,
             # 不知道用户指的是哪一条，就不把上一轮整包记忆都记成"被纠正"。
             "corrected_ids": [],
+            # check_id 是被纠正的那一轮，correction_check_id 是用户说出纠正的这一轮
+            "check_id": previous_recall.get("hook_invocation_id"),
+            "correction_check_id": hook_invocation_id,
             "correction_preview": prompt[:240],
             "project_key": hashlib.sha256(str(hook_input.get("cwd") or "").encode("utf-8")).hexdigest()[:16] if hook_input.get("cwd") else "",
             "feedback_id": hashlib.sha256(
@@ -4393,6 +4406,7 @@ def main():
             "profile": recall_settings["profile"], "query_chars": len(query), "intent_query_chars": len(intent_query),
             "primary_results": 0, "evidence_results": 0, "mental_model": None,
             "sufficient": False, "elapsed_seconds": round(time.monotonic() - recall_started, 4),
+            "query_id": (controller_receipt or {}).get("query_id") or (query_plan or {}).get("query_id"),
         })
         if noop_long_term:
             context_memory_coordination = dict(context_memory_coordination)
@@ -4821,6 +4835,7 @@ def main():
     _observe("packet", memory_packet, relevance=hook_relevance_summary, contract=contract_enforcement, hedged=hedged_format)
 
     append_recall_audit(config, {
+        "query_id": (controller_receipt or {}).get("query_id") or (query_plan or {}).get("query_id"),
         "profile": recall_settings["profile"], "budget": recall_settings["budget"],
         "max_tokens": recall_settings["max_tokens"], "query_chars": len(query), "intent_query_chars": len(intent_query),
         "primary_results": len(results), "shared_results": len(shared_results),

@@ -593,6 +593,27 @@ def annotate_utility(rows: list, *, host: str | None = None, env=None, lookup=No
     return rows
 
 
+def rank_by_corrections(rows: list, *, env=None, lookup=None) -> list:
+    """被用户点名纠正过的记忆小幅后移（乘数见 UtilityLookup.correction_multiplier），条数不变。
+
+    一条都没有时原样返回同一个列表。关闭：config/utility.json correction_ranking.enabled=false，或 EP_UTILITY_ANNOTATE=0。"""
+    lookup = lookup if lookup is not None else utility_lookup(env)
+    if lookup is None or len(rows) < 2:
+        return rows
+    try:
+        factors = [lookup.correction_multiplier(str(r.get("id") or "")) for r in rows]
+        if all(f == 1.0 for f in factors):
+            return rows
+        from lib.source_role_rank import rank_scores
+        base = rank_scores(rows)
+        order = sorted(range(len(rows)), key=lambda i: (-base[i] * factors[i], i))
+        _fire("utility_annotate_read", True)
+        return [rows[i] for i in order]
+    except Exception as quiet_exc:  # noqa: BLE001
+        _note_quiet("recall_delivery.rank_by_corrections", quiet_exc)
+        return rows
+
+
 # ---------------------------------------------------------------- 钩子侧：零重合候选的降级预览
 
 DEMOTED_PREVIEW_CHARS = 48

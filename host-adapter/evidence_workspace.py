@@ -318,6 +318,7 @@ def search(bank,query,api,root=None,facets=None,budget='high',max_tokens=4096,pa
             # See lib/source_role_rank and scripts/recall-quality-eval.py before enabling.
             role_ranked=os.environ.get('EVOLVING_PROFILE_SOURCE_ROLE_RANK','0')=='1'
             if role_ranked:rows=rerank_by_source_role(rows)
+            rows=recall_delivery.rank_by_corrections(rows)
             ids=[];bad=[];snapshots=[]
             classification_rows=[]
             for row in rows:

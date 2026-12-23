@@ -223,6 +223,7 @@ python3 host-adapter/mechanism-registry.py check     # 找"有开关没登记 / 
 | `replay.first_delivery_leverage` | 关 | 把"新记忆首次送达"算作高杠杆轮次；现有回执太短，区分度不够 | — |
 | `judge.require_different_family` / `judge.swap_positions` | 开 / 开 | 裁判须与执行模型不同家族；A/B 位置互换各判一次 | — |
 | `demotion.suggest_enabled` / `demotion.apply_enabled` | 开 / 关 | 降级建议清单（关掉则清单为空）/ 是否真的降级（门槛：≥ 5 次样本、累计 ≤ -4） | 不出清单 / 不应用降级 |
+| `correction_ranking.enabled` / `penalty` / `half_life_days` / `max_penalty` | 开 / 0.08 / 30 / 0.15 | 用户在真实对话里点名说某条记忆错了或过时了，且能归到单条记忆时，那条记忆在主动检索里小幅后移；按半衰期恢复，不删不藏。`ep signals root-cause <信号ID> not_rule` 撤回单条 | 不调整顺序（`EP_UTILITY_ANNOTATE=0` 同样关闭） |
 | `thompson_ranking.enabled`（K5） | 关 | **未接线，翻了无效**（读路径与注入路径不调用，打开时提示一次）：后验采样排序，每轮至多 1 个探索位；还需 `gate_open` 且每条记忆 ≥ 3 次样本 | 排序不变 |
 | `policy_router.enabled`（K7） | 关 | **未接线，翻了无效**：策略路由，只影子记录"如果用会选哪个"；需 ≥ 200 条影子决策且优于固定策略 | 不路由 |
 | `arbiter.enabled`（K8） | 关 | **未接线，翻了无效**（没有训练实现）：本地树模型仲裁器；标签 ≥ 500 才允许训练 | 不使用 |
