@@ -147,11 +147,11 @@ def gate_prompt(items: list[dict]) -> str:
         "你核对“用户偏好”条文是否站得住。每项有 claim（条文、适用条件、例外）、quotes（支持它的原话，author_flag 是程序的初判）、"
         "withdrawn（以前撤下的条目）、existing（现有条目）。只根据 quotes 里的字面意思判断，不要替条文找理由。\n"
         "1. own_words：quotes 是不是用户本人对助手说的话。引用的说明文档、skill 或程序配置、别的智能体写的总结或交接、"
-        "第三人称转述“用户偏好……”，都不是。\n"
+        "第三人称转述“用户偏好……”，都不是。author_flag 为 unsure 的，只有看得出是本人口气（口语、第一人称、情绪）才算 true。\n"
         "2. standing：quotes 是否表达了以后还成立的要求、习惯或不满。考题式提问（“请说明……应如何”“我现在要验收……”）、"
         "只是请教或讨论、只对这一次有效的操作指令，都算 false。对做法的抱怨和纠正算 true。\n"
         "3. support：full＝条文每个实质主张都有原话支持；partial＝主体成立，但有原话没说的内容、范围或语气写过头；none＝不支持。"
-        "意思相同、用词不同算支持；合理概括适用条件不算写过头。\n"
+        "意思相同、用词不同算支持；适用条件的合理概括、与原话不矛盾的例外，都不算写过头。\n"
         "4. narrowed：support 为 partial 时，给出只保留有原话支持内容的 {text, applies_when, exceptions}，用平实的中文；否则为 null。\n"
         "5. same_as_withdrawn / same_as_existing：与哪一条说的是同一个要求（填 id），没有填 null。只是话题相近不算。\n"
         "只返回 JSON：{\"results\":[{\"id\":\"...\",\"own_words\":true,\"standing\":true,\"support\":\"full\",\"narrowed\":null,"
@@ -210,7 +210,8 @@ def judge(candidate: dict, quotes: list[dict], cfg: dict, *, withdrawn: list[dic
                           caller=CALLER, call=call)[0]
         if not _valid(again):
             return _pending("model_output_incomplete")
-        if again["support"] == "full" and again["own_words"] and again["standing"]:
+        # 引文没变，“是不是本人说的、是不是长期要求”第一次已经判过；这里只复核收窄后的条文。
+        if again["support"] == "full":
             return {"status": PASS, "reason": "narrowed_to_quotes", "candidate": reworded, "review": row}
         return {"status": HELD, "reason": "narrowed_text_still_unsupported", "review": again}
     except Exception as error:  # 预算触线、网关、解析失败都一样：没判断过，不是不通过

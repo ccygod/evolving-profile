@@ -77,7 +77,7 @@ def test_supported_text_passes_unchanged():
 
 
 def test_overstated_text_is_narrowed_and_checked_again():
-    model = _model({"support": "partial", "narrowed": {"text": "周报先写结论。", "applies_when": ["写周报时"], "exceptions": []}}, {})
+    model = _model({"support": "partial", "narrowed": {"text": "周报先写结论。", "applies_when": ["写周报时"], "exceptions": []}}, {"standing": False})
     result = gate.judge(CANDIDATE, QUOTES, CFG, call=model)
     assert result["status"] == gate.PASS and result["candidate"]["text"] == "周报先写结论。"
     assert model.seen[1]["claim"]["text"] == "周报先写结论。"
