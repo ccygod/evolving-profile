@@ -60,6 +60,8 @@ def _print_summary(result):
     s = result["summary"]
     m = s["matrix"]
     print(f"结论：{s['conclusion']}  题数 {len(result['questions'])}  用时 {result['meta']['seconds']}s  结果文件 {result.get('file', '(未写入)')}")
+    if s.get("silent_tools"):
+        print(f"  整类没有一题通过：{'、'.join(s['silent_tools'])}（工具坏了，或这批题的出处已失效；总分看不出来）")
     if s["anchors_failed"]:
         print(f"  锚点题未过（阻断）：{', '.join(s['anchors_failed'])}")
     if s["trap_alarms"]:

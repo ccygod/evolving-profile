@@ -1797,10 +1797,12 @@ def _returned_count(value, tool):
         unit = value['unit']
         return 1 if unit.get('id') or unit.get('unit_id') or unit.get('text') else 0
     if tool in {'agent_recall', 'agent_research', 'search_agent_process_memory', 'read_agent_process_memory'}:
+        # Corrections come back beside the records; an answer made of them alone was logged as empty.
+        fixes = len(value['error_fixes']) if isinstance(value.get('error_fixes'), list) else 0
         if type(value.get('returned_count')) is int:
-            return max(0, value['returned_count'])
+            return max(0, value['returned_count']) + fixes
         if isinstance(value.get('records'), list):
-            return len(value['records'])
+            return len(value['records']) + fixes
         if isinstance(value.get('record'), dict):
             return 1
     if tool.endswith(('user_preference','get_preference','read_preference','read_preference_unit')):

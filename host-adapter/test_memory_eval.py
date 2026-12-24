@@ -491,3 +491,14 @@ def test_rewrite_status_is_read_from_signals_and_capped_questions_are_listed():
     assert me._rewrite_status(calm) == "not_low_confidence"
     assert me._rewrite_status({}) is None
     assert me.LiveEnvironment._memories(capped, "", 0)["rewrite_status"] == "over_daily_cap"
+
+
+def test_a_tool_whose_questions_all_fail_is_named_even_when_the_total_is_fine():
+    def rows(passes):
+        return ([{"id": f"p{i}", "group": "dev", "tool": "agent_recall", "outcome": i < passes} for i in range(12)]
+                + [{"id": f"u{i}", "group": "dev", "tool": "user_recall", "outcome": True} for i in range(100)])
+    assert me.silent_tools(rows(0)) == ["agent_recall"] and me.silent_tools(rows(1)) == []
+    assert me.silent_tools(rows(0)[:9]) == []  # too few questions to say anything
+    qs = [q(id=f"d{i}") for i in range(10)]
+    result = me.summarize(me.run_questions(qs, {"user_recall": Scripted({f"d{i}": [MISS] for i in range(10)})}))
+    assert result["conclusion"] == "warn" and result["silent_tools"] == ["user_recall"]

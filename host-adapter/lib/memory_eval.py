@@ -902,6 +902,19 @@ def baseline_comparison(rows: list[dict]) -> dict:
             "verdict": v["decision"], "verdict_detail": v, "per_question": per_q}
 
 
+TOOL_SILENT_FROM = 10  # fewer judged questions than this say nothing about a whole tool
+
+
+def silent_tools(rows: list[dict]) -> list[str]:
+    """Tools whose questions all failed: the tool is down or its questions lost their sources. Either way the
+    total still looks fine (36 of 429 went from 25 passes to none and the run said ok)."""
+    judged: dict[str, list[bool]] = {}
+    for row in rows:
+        if row["group"] not in ("out_of_bank", "trap") and row.get("outcome") is not None:
+            judged.setdefault(str(row.get("tool") or ""), []).append(bool(row["outcome"]))
+    return sorted(tool for tool, seen in judged.items() if tool and len(seen) >= TOOL_SILENT_FROM and not any(seen))
+
+
 def summarize(rows: list[dict], *, noise_floor: dict | None = None, previous_available: bool = False) -> dict:
     anchors_failed = [r["id"] for r in rows if r["group"] == "anchor" and r["outcome"] is False]
     anchors_unverified = [r["id"] for r in rows if r["group"] == "anchor" and r["outcome"] is None]
@@ -920,13 +933,14 @@ def summarize(rows: list[dict], *, noise_floor: dict | None = None, previous_ava
         stable_c = sum(1 for r in rows if r["id"] in broken and r["flip"] == "stable_regression")
         unknown = any(r["flip"] == "broken_single" for r in rows if r["id"] in broken)
         vs_prev = stats.verdict(len(pairs["fixed"]), len(broken), stable_regressions=None if unknown else stable_c)
+    silent = silent_tools(rows)
     if anchors_failed:
         conclusion = "blocked"
-    elif trap_alarms:
+    elif trap_alarms or silent:
         conclusion = "warn"
     else:
         conclusion = "ok"
-    out = {"conclusion": conclusion, "anchors_failed": anchors_failed, "anchors_unverified": anchors_unverified,
+    out = {"conclusion": conclusion, "silent_tools": silent, "anchors_failed": anchors_failed, "anchors_unverified": anchors_unverified,
            "trap_alarms": trap_alarms, "trap_alarms_v2": trap_alarms_v2, "matrix": matrix(rows), "baseline": baseline_comparison(rows),
            "repeats": {**{k: len(v) for k, v in flips.items()}, "ids": flips, "repeated_questions": len(repeated),
                        "repeat_disagreement": repeat_disagree,
