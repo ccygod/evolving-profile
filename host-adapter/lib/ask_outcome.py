@@ -29,9 +29,9 @@ from .speech_act_rules import META_KEY, STANDING
 ENV_KEY = "EVOLVING_PROFILE_ASK_OUTCOME"
 MAX_ITEMS = 4
 # Bare requests (the user's own words, no answer known) were half of what was delivered and most of what was
-# beside the point. Of 236 labelled items this rule takes 31 unrelated and 4 useful ones away.
-MAX_BARE = 2
-BARE_ANYWAY = 0.9
+# beside the point. The limits were picked on 236 labelled items; statements among them are why it is not lower.
+MAX_BARE = 3
+BARE_ANYWAY = 0.8
 MAX_CHARS = 150
 MIN_SCORE = 0.3  # judge score of the request itself; below it the answer was mostly beside the point
 MIN_QUOTE_CHARS = 10  # shorter words ("go on") are in many turns

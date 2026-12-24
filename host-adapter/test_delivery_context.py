@@ -28,10 +28,10 @@ def on(monkeypatch):
 
 
 def test_only_the_closest_bare_requests_are_delivered(on):
-    items = [_said("a", 0.4), _said("b", 0.7), _said("c", 0.95), _said("d", 0.6), _said("e", 0.2, _ep_outcome="改好了"),
+    items = [_said("a", 0.4), _said("b", 0.7), _said("c", 0.95), _said("d", 0.6), _said("h", 0.5), _said("e", 0.2, _ep_outcome="改好了"),
              _said("f", 0.2, text="用户要求封面用蓝色 | When: 2026-01-01 | Involving: 用户"), {"id": "g", "text": "x", "metadata": {}}]
     kept, held = ao.hold_bare(items, "封面最后用了哪一版")
-    assert [i["id"] for i in kept] == ["b", "c", "d", "e", "f", "g"] and held == ["a"]
+    assert [i["id"] for i in kept] == ["b", "c", "d", "h", "e", "f", "g"] and held == ["a"]
 
 
 def test_asking_for_ones_own_words_holds_nothing_back(on):
