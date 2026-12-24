@@ -33,8 +33,9 @@ KEPT = STATE / "backups" / "console-previous.plist"
 def app_folder(standalone: Path) -> Path:
     """Where server.js lies: Next puts it at the top or under the name of the project."""
     found = [p.parent for p in standalone.rglob("server.js") if "node_modules" not in p.relative_to(standalone).parts]
-    if len(found) != 1:
-        raise SystemExit(f"expected one server.js in the build, found {len(found)}")
+    found.sort(key=lambda folder: len(folder.parts))  # an old release inside the project is traced along, further down
+    if not found or len(found) > 1 and len(found[0].parts) == len(found[1].parts):
+        raise SystemExit(f"cannot tell which server.js is the console: {[str(p) for p in found]}")
     return found[0]
 
 

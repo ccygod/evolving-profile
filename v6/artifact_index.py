@@ -150,6 +150,16 @@ def ensure_artifacts_schema(conn) -> None:
     conn.commit()
 
 
+LEDGER_FILES_SQL = """
+    SELECT DISTINCT ON (a.path) a.path,
+           COALESCE(w.turn_key, w.session_id || ':' || w.turn_seq::text),  -- rows from before the key existed have none
+           w.project_key, left(COALESCE(w.user_request, ''), 200), w.started_at
+    FROM ep_events.ledger_artifacts a
+    JOIN ep_events.work_ledger w USING (host, session_id, turn_seq)
+    WHERE NOT COALESCE(w.is_automated, false)
+    ORDER BY a.path, w.started_at DESC NULLS LAST"""
+
+
 def build_artifact_index(
     *,
     dsn: str | None = None,
@@ -195,15 +205,7 @@ def build_artifact_index(
             # name some of them.
             cur.execute("SELECT to_regclass('ep_events.ledger_artifacts') IS NOT NULL")
             if cur.fetchone()[0]:
-                cur.execute(
-                    """
-                    SELECT DISTINCT ON (a.path) a.path, w.turn_key, w.project_key, left(COALESCE(w.user_request, ''), 200), w.started_at
-                    FROM ep_events.ledger_artifacts a
-                    JOIN ep_events.work_ledger w USING (host, session_id, turn_seq)
-                    WHERE NOT COALESCE(w.is_automated, false)
-                    ORDER BY a.path, w.started_at DESC NULLS LAST
-                    """
-                )
+                cur.execute(LEDGER_FILES_SQL)
                 for path, turn_key, pkey, request, started_at in cur.fetchall():
                     item = ledger_deliverable(path)
                     if item and item[0] not in batch:

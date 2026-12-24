@@ -24,3 +24,9 @@ def test_files_of_the_ledger():
     assert ledger_deliverable("/Volumes/disk/new projects/a b.pptx") == ("/Volumes/disk/new projects/a b.pptx", "a b.pptx", "pptx")
     for skipped in ("/Users/me/work/tool.py", "notes.md", "/private/tmp/x/out.html", "/Users/me/x/node_modules/r.md", "/Users/me/noext", ""):
         assert ledger_deliverable(skipped) is None, skipped
+
+
+def test_a_ledger_row_without_a_turn_key_still_gets_a_source():
+    from v6.artifact_index import LEDGER_FILES_SQL
+
+    assert "COALESCE(w.turn_key" in LEDGER_FILES_SQL  # source_id is NOT NULL; 2,152 old rows have no key
