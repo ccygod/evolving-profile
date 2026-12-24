@@ -20,7 +20,7 @@ read, so a change under api/ is not covered. Fails when, on the new side,
   * a hook crashes or returns nothing where the old one answered;
   * a memory listed with ``expect`` is no longer delivered;
   * a prompt loses all its memories although one was clearly on the subject;
-  * clearly related memories (local reranker, STRONG or more) lost minus gained exceed MAX_NET_LOSS;
+  * clearly related memories (local reranker, STRONG or more, unless labelled otherwise) lost minus gained exceed MAX_NET_LOSS;
   * clearly more memories that do not help are delivered, by the labels in <state root>/eval/hook-replay/labels.jsonl
     and a text model fitted to them (over_delivery.py says how, and what it cannot see);
   * the typical hook takes far longer.
@@ -257,6 +257,8 @@ def reranker():
 def verdict(rows: list[dict], score, labels: list[dict] | None = None) -> dict:
     """``rows``: {prompt, expect, old, new} with the two answers. ``score(prompt, texts)`` gives 0..1 each or None."""
     fails, notes, lost, gained = [], [], [], []
+    # The reranker calls an old request "clearly related" to a new one like it; a person's label outranks it.
+    no_loss = {(row["prompt"], item["id"]) for row in labels or () for item in row["items"] if item["label"] != "D"}
     for row in rows:
         old, new, short = row["old"], row["new"], " ".join(row["prompt"].split())[:40]
         if new["crash"] and not old["crash"]:
@@ -274,7 +276,7 @@ def verdict(rows: list[dict], score, labels: list[dict] | None = None) -> dict:
         if values is None:
             notes.append(f"not scored: {short}")
             continue
-        strong = [old["memories"][k][:60] for k, v in zip(gone, values) if v >= STRONG]
+        strong = [old["memories"][k][:60] for k, v in zip(gone, values) if v >= STRONG and (row["prompt"], k) not in no_loss]
         lost += [f"{short} | {text}" for text in strong]
         gained += [f"{short} | {new['memories'][k][:60]}" for k, v in zip(come, values[len(gone):]) if v >= STRONG]
         if strong and not new["memories"]:

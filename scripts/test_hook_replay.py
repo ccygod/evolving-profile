@@ -150,3 +150,9 @@ def test_whole_blocks_are_read_from_an_injection():
             "\n- [观察｜claim=b｜时间=2026-05-04]\n  - 第二条\n</evolving_profile_memory_packet>\n- [x｜claim=c]\n  - 不算")
     found = hr.blocks(text)
     assert list(found) == ["a:1", "b"] and "当时的答复" in found["a:1"] and found["b"].endswith("第二条")
+
+
+def test_losing_a_memory_labelled_useless_is_no_loss():
+    rows = [row(answer("abz"), answer("z"))] * 2
+    said = [{"prompt": "q", "items": [{"id": k, "text": "t", "label": "N"} for k in "ab"]}]
+    assert not hr.verdict(rows, flat(0.9))["passed"] and hr.verdict(rows, flat(0.9), said)["passed"]
