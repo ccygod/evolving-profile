@@ -66,3 +66,32 @@ class NonTestimonyRangeTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+def _kept(text):
+    from lib.supplied_material import supplied_material_ranges
+    out, at = [], 0
+    for a, b in supplied_material_ranges(text):
+        out.append(text[at:a])
+        at = b
+    return "".join(out + [text[at:]])
+
+
+SPEECH = ["第%d页这里我觉得不太对，对吧？你看这个按钮点完之后没有反应，应该弹出一个完整的画面，颜色也要跟前面的统一起来。" % n for n in range(1, 31)]
+PASTE = ["本系统第%d部分采用分层架构，支持多终端接入，提供统一的权限管理与审计能力，并对关键指标进行持续监测和评估。" % n for n in range(1, 31)]
+
+
+def test_long_dictation_in_many_lines_stays_the_users_words():
+    text = "\n".join(line for pair in zip(SPEECH, ["标题要放在左上角，日期用今天的。"] * 30) for line in pair)
+    assert len(text) >= 1500 and _kept(text) == text
+
+
+def test_speech_next_to_a_paste_is_kept_and_the_paste_is_not():
+    text = "\n".join(PASTE + ["## 结论", "- 建议尽快实施"] + SPEECH[:8])
+    kept = _kept(text)
+    assert all(line in kept for line in SPEECH[:8]) and PASTE[3] not in kept and "建议尽快实施" not in kept
+
+
+def test_a_paste_with_a_stray_particle_is_still_a_paste():
+    text = "\n".join(PASTE[:15] + ["那个版本已经停用。"] + PASTE[15:])
+    assert "那个版本" not in _kept(text)
