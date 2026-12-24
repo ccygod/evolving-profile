@@ -138,7 +138,9 @@ class SessionCursor(Base):
 class SaidAtTest(unittest.TestCase):
     def test_the_day_is_the_persons_whatever_zone_the_machine_is_in(self):
         import os
+        import sys
         import time
+        sys.path.append(str(Path(__file__).resolve().parents[1]))
         rows = [{"source_messages": [{"source_record": {"recorded_at": "2030-05-02T01:00:00Z"}}]}]
         with patch.dict(os.environ, {"TZ": "America/Los_Angeles", "EVOLVING_PROFILE_TZ": ""}):
             time.tzset()
