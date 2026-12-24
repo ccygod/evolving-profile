@@ -55,6 +55,11 @@ def _spoken_ranges(text: str) -> list[list[int]]:
             groups[-1][1] = index
         else:
             groups.append([index, index])
+    if groups:  # a plain line or two before the first and after the last word of the speech
+        if groups[0][0] <= SPOKEN_GAP_LINES and not any(marked for *_x, marked in lines[:groups[0][0]]):
+            groups[0][0] = 0
+        if len(lines) - 1 - groups[-1][1] <= SPOKEN_GAP_LINES and not any(marked for *_x, marked in lines[groups[-1][1]:]):
+            groups[-1][1] = len(lines) - 1
     out = []
     for first, last in groups:
         said = lines[first:last + 1]

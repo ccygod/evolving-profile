@@ -244,3 +244,12 @@ def test_single_word_names_are_exempt_from_word_level_agreement():
     reject real variants with no long shared word to hide behind."""
     assert _tokens_are_compatible("nick", "nicolas"), "0.55 by sequence ratio — under the word cutoff"
     assert _tokens_are_compatible("iran", "iraq"), "not compatible in truth, but not this rule's job"
+
+
+def test_names_that_differ_in_their_number_are_different_things():
+    from evolving_profile_api.engine.entity_resolver import _find_intrabatch_similar_pairs
+
+    assert not _tokens_are_compatible("25 个会话", "45 个会话") and not _tokens_are_compatible("6.2", "6.2.6")
+    assert _tokens_are_compatible("release 6.2", "Release v6.2") and _tokens_are_compatible("mac mini", "mac mini 2030")
+    assert _find_intrabatch_similar_pairs(["25 sessions", "45 sessions"], 0.3) == []
+    assert _find_intrabatch_similar_pairs(["the sessions 25", "sessions 25"], 0.3)

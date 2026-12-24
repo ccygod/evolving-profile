@@ -125,6 +125,17 @@ def _tokens_match(a: str, b: str) -> bool:
     return a == b or a.startswith(b) or b.startswith(a) or SequenceMatcher(None, a, b).ratio() >= _MIN_TOKEN_SIMILARITY
 
 
+_NUMBER = re.compile(r"\d+(?:\.\d+)*")
+
+
+def _numbers_differ(a: str, b: str) -> bool:
+    """Two names that both carry numbers, and not the same ones: "25 sessions" and "45 sessions", 6.2 and 6.2.6.
+
+    Everything else in such names is alike, so any similarity calls them one entity."""
+    na, nb = _NUMBER.findall(a), _NUMBER.findall(b)
+    return bool(na) and bool(nb) and sorted(na) != sorted(nb)
+
+
 def _tokens_are_compatible(a: str, b: str) -> bool:
     """Whether two multi-word names agree word by word.
 
@@ -138,6 +149,8 @@ def _tokens_are_compatible(a: str, b: str) -> bool:
     token check, and imposing this on top would reject real variants that have no long shared word
     to hide behind ("Nick"/"Nicolas" is 0.55).
     """
+    if _numbers_differ(a, b):
+        return False
     ta, tb = _TRGM_WORD.findall(a.lower()), _TRGM_WORD.findall(b.lower())
     if len(ta) < 2 and len(tb) < 2:
         return True
@@ -203,7 +216,7 @@ def _find_intrabatch_similar_pairs(names: list[str], threshold: float) -> list[_
     for i in range(len(names)):
         ti = trigrams[i]
         for j in range(i + 1, len(names)):
-            if _trigram_set_similarity(ti, trigrams[j]) >= threshold:
+            if _trigram_set_similarity(ti, trigrams[j]) >= threshold and not _numbers_differ(names[i], names[j]):
                 pairs.append(_SimilarNamePair(name_a=names[i], name_b=names[j]))
     return pairs
 
