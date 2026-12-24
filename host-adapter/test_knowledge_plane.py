@@ -55,6 +55,7 @@ class KnowledgePlaneTest(unittest.TestCase):
         cfg["mounts"] = [{"id": "tv", "name": "tv", "path": str(self.vault), "role": "primary", "enabled": True,
                           "include": ["**/*.md"], "exclude": [], "readonly_dirs": ["raw/"], "health_cmd": ""}]
         cfg["retrieval"]["vector_enabled"] = False
+        cfg["write"]["intake_gate"] = False  # 入库前检查见 test_kb_intake.py
         cfg["write"]["auto_accept"] = False  # 老用例测的是手动审核流程；自动生效有专门用例
         self.assertTrue(self.kp.config_set(cfg)["ok"])
         self.kp.index_build(full=True, vectors=False)

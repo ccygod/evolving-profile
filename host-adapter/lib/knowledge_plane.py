@@ -50,6 +50,14 @@ except ImportError:  # 被当作顶层模块直接加载时
     _kb_roles = _ilu.module_from_spec(_spec)
     _spec.loader.exec_module(_kb_roles)
 try:
+    from . import kb_intake as _kb_intake
+except ImportError:  # 被当作顶层模块直接加载时
+    import importlib.util as _ilu
+    import os
+    _spec = _ilu.spec_from_file_location("kb_intake", os.path.join(os.path.dirname(os.path.abspath(__file__)), "kb_intake.py"))
+    _kb_intake = _ilu.module_from_spec(_spec)
+    _spec.loader.exec_module(_kb_intake)
+try:
     from . import platform_lock as _platform_lock
 except ImportError:  # 被当作顶层模块直接加载时
     import importlib.util as _ilu
@@ -181,6 +189,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # 默认关（用户决定，2026-12-16：信任 AI 的沉淀判断，不设人工闸门）。关掉后这些提案同样自动生效，
         # 仍保留：采纳前讲解、密钥与不可见字符检测、体检、生效后自动回归、可撤销。绕开提案直接改文件仍会被提交护栏拦下。
         "control_plane_gate": False,
+        # 沉淀入库前的程序检查（lib/kb_intake.py）：没读说明书、没留回执、没交原文核对的，写入前拦下并一次列全缺什么
+        "intake_gate": True,
         # 证据闸门：不设人工闸门之后，往元认知文档里“新增”条目要过的门槛（收窄、合并、停用不设门槛：
         # 多一条规则会稀释所有旧规则，少一条不会）。独立证据单位 = 同一宿主同一天，一天里纠正十次也只算一次；
         # 分数 = 每个单位里最重那条信号的权重之和（用户纠正 / 显式标记 2，事后改写 1，AI 自检 0.5）。
@@ -1404,6 +1414,12 @@ def read(kb_id: str | None = None, path: str | None = None, mount: str | None = 
            "kb_id": fm.get("id"), "frontmatter": fm, "body": body, "commit": _head_commit(str(root), row[1]),
            "obsidian_uri": f"obsidian://open?path={_quote(str(full))}", "tokens": _est_tokens(body),
            "conflict_rule": CONFLICT_RULE}
+    g = guide_ref(cfg)
+    if g and _is_guide_read({"kb_id": fm.get("id"), "path": row[1], "mount": m["id"]}, g):
+        shown = _kb_intake.pick_examples(_read_examples(root))
+        if shown:  # 样例跟着说明书一起给：另放一处就得靠 AI 记得去查
+            out["examples"] = {"note": "以前真实出过的错，好坏对照。动笔前逐条看，写完再拿它们查一遍。"
+                                       "只看某类材料的：kb_ledger action=examples、material_type=录音 等。", "items": shown}
     chk = _source_checks().get(f"{m['id']}:{row[1]}")
     if chk:
         out["source_check"] = {k: chk.get(k) for k in ("at", "checked", "ok", "missing", "unknown", "missing_ids")}
@@ -1990,6 +2006,7 @@ def _golden(for_update: bool = False) -> list[dict]:
 REPAIR_WINDOW_S = 300    # 换说法重查：同一宿主 5 分钟内、查询词重合过半、中间没有读文档（小样本检索评测的隐式信号）
 REPAIR_JACCARD = 0.4
 GOLDEN_SPLITS = ("dev", "holdout")
+GOLDEN_EDITORS = {"console", "test"}  # 能改、能删考题的只有人工入口
 GOLDEN_STRATA = ("exact", "colloquial", "confusable", "multi")  # 精确词 / 口语零词面 / 跨库易混与新旧干扰 / 跨篇综合
 
 
@@ -2088,7 +2105,11 @@ def golden_run(reason: str = "manual") -> dict:
         sub = [r for r in dev if r["stratum"] == st]
         strata[st] = {"cases": len(sub), "hit_at_3": round(sum(1 for r in sub if ok3(r["rank"])) / len(sub), 3)}
     m = _golden_metrics(dev)
-    summary = {"at": _now(), "reason": reason, **m, "strict_cases": sum(1 for r in dev if r["strict"]),
+    # 只拿两次都考过的题比：新加一道必对的题也会抬高总命中率，那不是变好
+    both = [r for r in dev if r["id"] in prev]
+    same = {"cases": len(both), "hit_at_1_was": sum(1 for r in both if prev[r["id"]] == 1), "hit_at_1_now": sum(1 for r in both if r["rank"] == 1),
+            "hit_at_3_was": sum(1 for r in both if ok3(prev[r["id"]])), "hit_at_3_now": sum(1 for r in both if ok3(r["rank"]))} if both else None
+    summary = {"at": _now(), "reason": reason, **m, "same_cases": same, "strict_cases": sum(1 for r in dev if r["strict"]),
                "flips": {"fixed": len(flips["fixed"]), "broken": len(flips["broken"]), "slipped": len(slipped)}, "strata": strata,
                "holdout": {**{k: v for k, v in _golden_metrics(hold).items() if k in ("cases", "hit_at_3", "mrr", "hit_at_3_count")},
                            "flips": hold_flips} if hold else None,
@@ -2108,7 +2129,7 @@ def _golden_after(reason: str) -> dict | None:
         if not _golden():
             return None
         r = golden_run(reason)
-        return {k: r.get(k) for k in ("at", "hit_at_1", "hit_at_3_count", "mrr", "flips", "no_answer")}
+        return {k: r.get(k) for k in ("at", "hit_at_1", "hit_at_3_count", "mrr", "same_cases", "flips", "no_answer")}
     except Exception as error:  # noqa: BLE001
         return {"error": f"{type(error).__name__}:{str(error)[:160]}"}
 
@@ -2938,7 +2959,22 @@ def _config_changes_of(text: str) -> list[dict]:
     return data.get("changes") if isinstance(data, dict) else data
 
 
-def _config_plan(changes: list[dict]) -> dict:
+def _golden_guard(op: str, before: dict | None, case: dict | None, docs: set) -> None:
+    """出方案的 AI 不能动考它的题：可以加新的公开题，不能删题、改旧题、往留出集里塞题。
+    唯一例外：旧题指向的文档已经改名或移走，允许只改期望路径。要改题由用户在控制台「检索质量」里做。"""
+    tail = "（考题不由出方案的 AI 改；题目确实有错时告诉用户，请他在控制台「知识库 → 检索质量」里改）"
+    if op == "golden_remove":
+        raise ValueError("golden_protected:不能删除考题" + tail)
+    if (case or {}).get("split", "dev") != (before or {}).get("split", "dev"):
+        raise ValueError("golden_protected:不能往留出集加题或改变题目分组" + tail)
+    if not before:
+        return
+    gone = bool(before.get("expect")) and not any(isinstance(e, dict) and (e.get("mount"), e.get("path")) in docs for e in before["expect"])
+    if not gone or case.get("no_answer") or (case.get("stratum") or "") != (before.get("stratum") or ""):
+        raise ValueError("golden_protected:不能改已有考题" + tail)
+
+
+def _config_plan(changes: list[dict], host: str = "console") -> dict:
     """确定性推演一组配置变更：返回新的已存配置、新黄金题集和逐项说明。不写盘。"""
     if not isinstance(changes, list) or not changes:
         raise ValueError("config_changes_required")
@@ -3043,6 +3079,8 @@ def _config_plan(changes: list[dict]) -> dict:
             if case.get("split", "dev") not in GOLDEN_SPLITS or (case.get("stratum") and case["stratum"] not in GOLDEN_STRATA):
                 raise ValueError("golden_bad_split_or_stratum")
             before = next((g for g in golden if g.get("query") == q), None)
+            if host not in GOLDEN_EDITORS:
+                _golden_guard(op, before, case, docs)
             golden = [g for g in golden if g.get("query") != q]
             golden.append({"id": hashlib.sha1(q.encode()).hexdigest()[:10], "query": q, "expect": exp, "note": case.get("note", ""),
                            "split": case.get("split", "dev"), "stratum": case.get("stratum", ""),
@@ -3057,6 +3095,8 @@ def _config_plan(changes: list[dict]) -> dict:
             before = next((g for g in golden if g.get("id") == ch.get("id")), None)
             if not before:
                 raise ValueError(f"golden_case_missing:{ch.get('id')}")
+            if host not in GOLDEN_EDITORS:
+                _golden_guard(op, before, None, docs)
             golden = [g for g in golden if g.get("id") != ch.get("id")]
             items.append({"op": op, "label": f"删除黄金题「{before.get('query')}」", "effect": "回归不再考这一题。",
                           "before": before, "after": None})
@@ -3071,7 +3111,7 @@ def _config_plan(changes: list[dict]) -> dict:
 
 def _accept_config(root: Path, m: dict, w: dict, src: Path, host: str, path: str) -> dict:
     text = src.read_text(encoding="utf-8", errors="ignore")
-    plan = _config_plan(_config_changes_of(text))
+    plan = _config_plan(_config_changes_of(text), host)
     before_cfg = CONFIG_PATH.read_text(encoding="utf-8") if CONFIG_PATH.exists() else None
     before_golden = GOLDEN_PATH.read_text(encoding="utf-8") if GOLDEN_PATH.exists() else None
     _ensure_root()
@@ -3680,19 +3720,57 @@ def _pending_items(cfg: dict) -> list[dict]:
 
 def propose(title: str, body: str, host: str = "console", target_kb_id: str | None = None, sources: list[str] | None = None,
             check_id: str | None = None, ops: list[dict] | None = None, explain: str | None = None,
-            config_changes: list[dict] | None = None, supersedes: str | None = None, doc_type: str | None = None) -> dict:
+            config_changes: list[dict] | None = None, supersedes: str | None = None, doc_type: str | None = None,
+            source_check: dict | None = None) -> dict:
+    body, source_check = _kb_intake.split_check(body or "", source_check)
+    refused, tell = _intake_gate(title, body, host, target_kb_id, sources, check_id, ops, config_changes, source_check)
+    if refused:
+        return refused
     res = _propose(title, body, host=host, target_kb_id=target_kb_id, sources=sources, check_id=check_id, ops=ops,
                    explain=explain, config_changes=config_changes, supersedes=supersedes, doc_type=doc_type)
     # 规则放在动作发生的地方才会被执行（2026-12-14 回放：写在说明书里的规则 6 次都没被打开）。
     # 这两句原本只在说明书 g-09 / g-28 / g-29 里，现在随提案结果一起返回。只提醒、不拦截（r-15：新护栏先只告警）。
+    if res.get("ok") and tell:
+        res["tell_user"] = tell
+        res["tell_user_note"] = "这些是原文里的期限或邀请，交差时单独列给用户，不要埋在正文里。"
     if res.get("ok") and host not in ("console", "test", "auto"):
         g = guide_ref()
         if g and not _guide_read_recently(host, check_id):
             res["reminder"] = (f"这次提案前没有读《{g['title']}》（{_guide_read_hint(g)}）。本条已按原样处理；"
                                "下一次提案前先读，尤其是“值不值得沉淀”的判断和“融合还是新建”。")
             audit("write", "propose_without_guide", host=host, path=res.get("path"), check_id=check_id or None)
-        res["self_check"] = "交差前自检：这次判断时，说明书有没有没覆盖、说得模糊或与实际冲突的地方？有就用 kb_note 记一条（kind=gap 或 conflict，rules 填条目编号），不要只写在回复里。"
+        res["self_check"] = "交差前自检：这次判断时，说明书有没有没覆盖、说得模糊或与实际冲突的地方？有就用 kb_note 记一条（kind=gap 或 conflict，rules 填条目编号），不要只写在回复里。用户改了你的整理稿，就用 kb_ledger 的 add_example 存一对好坏样例。"
     return res
+
+
+def _intake_gate(title, body, host, target_kb_id, sources, check_id, ops, config_changes, source_check) -> tuple[dict | None, list[str]]:
+    """写入前的检查。返回（拒绝结果或 None，要转告用户的期限与邀请）。还没有说明书的库不检查。"""
+    cfg = load_config()
+    if (host in _kb_intake.EXEMPT_HOSTS or config_changes is not None or not (body or "").strip()
+            or not (cfg.get("write") or {}).get("intake_gate", True)):
+        return None, []
+    g = guide_ref(cfg)
+    if not g:
+        return None, []
+    missing = []
+    if not _guide_read_recently(host, check_id):
+        missing.append(f"没有读《{g['title']}》：先 {_guide_read_hint(g)}")
+    material = None
+    if not ops:  # 按条修订规则另有证据闸门，只要求先读说明书
+        old = ""
+        rel = _target_rel(_primary(cfg), target_kb_id) if target_kb_id else None
+        if rel and (Path(_primary(cfg)["path"]).expanduser() / rel).is_file():
+            old = parse_frontmatter((Path(_primary(cfg)["path"]).expanduser() / rel).read_text(encoding="utf-8", errors="ignore"))[1]
+        big = not old or _kb_intake.changed_ratio(old, body) >= _kb_intake.BIG_CHANGE
+        if big or _kb_intake.RECEIPT_RE.search(old):
+            missing += _kb_intake.receipt_problems(body)
+        if big or source_check is not None:
+            material = _kb_intake.load_material(source_check, sources)
+            missing += _kb_intake.check_problems(body, source_check, material)
+    if missing:
+        audit("write", "propose_intake_refused", host=host, title=(title or "")[:120], missing=missing[:12], check_id=check_id or None)
+        return {"ok": False, "error": "intake_incomplete", "applied": False, "missing": missing, "how_to": _kb_intake.HOW_TO}, []
+    return None, _kb_intake.tell_user(source_check, material)
 
 
 DOC_TYPES = ("concept", "method", "domain", "rule", "source")
@@ -3805,7 +3883,7 @@ def _propose(title: str, body: str, host: str = "console", target_kb_id: str | N
     if config_changes is not None:
         if target_kb_id or ops:
             raise ValueError("config_proposal_is_standalone:配置类提案不能同时带 target_kb_id 或 ops")
-        _config_plan(config_changes)  # 先推演一遍，非法直接拒
+        _config_plan(config_changes, host)  # 先推演一遍，非法直接拒
     if target_kb_id:
         _rel0 = _target_rel(m, target_kb_id)
         if not _rel0:
@@ -4393,6 +4471,25 @@ def _correction_in(text: str) -> re.Match | None:
 CORRECTION_KB_WINDOW_S = 1800
 
 
+def _correction_key(text: Any) -> str:
+    return re.sub(r"\s+", "", str(text or ""))
+
+
+def _unique_corrections(rows: list[dict]) -> list[dict]:
+    """按原话去重，保留最早一条，times 记重复次数。没存原话的无从比较，各算各的。"""
+    out, seen = [], {}
+    for r in rows:
+        key = _correction_key(r.get("text"))
+        if key and key in seen:
+            seen[key]["times"] += 1
+            continue
+        row = {**r, "times": 1}
+        out.append(row)
+        if key:
+            seen[key] = row
+    return out
+
+
 def _capture_correction_candidate(text: str, host: str, check_id: str | None, triggered: bool) -> None:
     """用户的话像是在纠正，而且最近 30 分钟这个宿主用过知识库（或本轮点名了库）：记一条候选。
 
@@ -4415,6 +4512,9 @@ def _capture_correction_candidate(text: str, host: str, check_id: str | None, tr
             if not recent:
                 return
         keep_text = (load_config().get("privacy") or {}).get("log_query_text", True)
+        body = text.strip()[:240]
+        if keep_text and any(_correction_key(c.get("text")) == _correction_key(body) for c in _read_jsonl(CORRECTION_CANDIDATES_PATH, 500)):
+            return  # 同一句话因重发、续接多次经过钩子：只算一次
         _ensure_root()
         with CORRECTION_CANDIDATES_PATH.open("a", encoding="utf-8") as fh:
             fh.write(json.dumps({"at": _now(), "host": host, "check_id": check_id or None,
@@ -4773,6 +4873,7 @@ def _dt_min():
 
 
 LEDGER_PATH = "meta/规则台账.json"       # 每条元认知条目的类别、出生模型、起源案例（只存标签，计数现算）
+EXAMPLES_LOG = "meta/沉淀样例.jsonl"     # 好坏成对的提炼样例：读说明书时一起给出
 REPLAY_LOG = "meta/回放案例.jsonl"        # 起源案例：引出一条修订的那次失败，供“无补丁 / 有补丁”对照回放
 RULE_KINDS = {"domain_invariant", "model_workaround", "unlabeled"}
 RULE_ID_RE = re.compile(r"\[((?:g|r)-\d{2,3})\]")
@@ -4963,6 +5064,51 @@ REPLAY_CHECKS = {"contains", "not_contains", "read", "judge"}
 
 
 REPLAY_CASE_KINDS = {"origin", "task"}
+
+
+def _read_examples(root: Path) -> list[dict]:
+    return _read_jsonl(root / EXAMPLES_LOG, 5000)
+
+
+def sediment_examples(material_type: str = "", limit: int = 8) -> dict:
+    rows = _read_examples(Path(_primary(load_config())["path"]).expanduser())
+    return {"ok": True, "total": len(rows), "items": _kb_intake.pick_examples(rows, material_type, limit),
+            "repeated_mistakes": _kb_intake.repeated_mistakes(rows)}
+
+
+@_exclusive
+def sediment_example_add(bad: str, good: str, why: str, source: str, material_type: str = "通用", mistake: str = "",
+                         quote: str = "", host: str = "console") -> dict:
+    """存一对好坏样例：同一处内容，提炼坏了是什么样、提炼好了是什么样、差在哪。之后每次读说明书都会带上。"""
+    cfg = load_config()
+    if host not in ((cfg.get("routing") or {}).get("allowed_hosts") or []):
+        raise ValueError(f"host_not_allowed:{host}")
+    fields = {"material_type": material_type or "通用", "mistake": mistake, "quote": quote, "bad": bad, "good": good, "why": why, "source": source}
+    fields = {k: str(v or "").strip() for k, v in fields.items()}
+    problems = _kb_intake.example_problems(fields) + [f"{k} 超过 400 字" for k, v in fields.items() if len(v) > 400]
+    if problems:
+        raise ValueError("example:" + "；".join(problems))
+    if any(re.search(pat, v) for pat in (cfg.get("privacy") or {}).get("secret_patterns") or [] for v in fields.values()):
+        raise ValueError("secret_detected_refused")
+    root = Path(_primary(cfg)["path"]).expanduser()
+    rows = _read_examples(root)
+    if any(_kb_intake.norm(r.get("bad")) == _kb_intake.norm(fields["bad"]) for r in rows):
+        return {"ok": False, "error": "example_exists"}
+    eid = "s-" + hashlib.sha1((fields["bad"] + fields["good"]).encode()).hexdigest()[:8]
+    f = root / EXAMPLES_LOG
+    before = f.read_text(encoding="utf-8") if f.exists() else None
+    f.parent.mkdir(parents=True, exist_ok=True)
+    row = {"id": eid, "at": _now(), "host": host, **{k: v for k, v in fields.items() if v}}
+    _write_text(f, (before or "") + json.dumps(row, ensure_ascii=False) + "\n")
+    ok, commit, log = _commit(root, [EXAMPLES_LOG], f"kb(example): {eid} {fields['mistake'][:30]}", host=host)
+    if not ok:
+        if before is None:
+            f.unlink(missing_ok=True)
+        else:
+            _write_text(f, before)
+        return {"ok": False, "error": "pre_commit_refused", "log": log[-2000:]}
+    audit("write", "sediment_example", host=host, id=eid, mistake=fields["mistake"])
+    return {"ok": True, "id": eid, "commit": commit, "repeated_mistakes": _kb_intake.repeated_mistakes(rows + [row])}
 
 
 def replay_case_add(prompt: str, check: dict, rules: list[str] | None = None, note_id: str = "", base_commit: str = "",
@@ -5212,6 +5358,7 @@ def meta_review(days: int = 30) -> dict:
     cand = [c for c in _read_jsonl(CORRECTION_CANDIDATES_PATH, 500)
             if str(c.get("at", "")) >= since.isoformat() and c.get("check_id") not in noted
             and (not c.get("text") or _correction_in(c["text"]))]
+    cand = _unique_corrections(cand)
     # 4) 钩子点名质量：Agent 用了知识库、但钩子当轮没点名任何库 → 触发词漏了
     probes = {r.get("check_id"): r for r in rows if r.get("action") == "hook_probe" and r.get("check_id")}
     missed = []
@@ -5423,7 +5570,7 @@ def meta_review(days: int = 30) -> dict:
                      "reject_reasons": [r.get("reason") for r in rejects if r.get("reason")][:20],
                      "guide_read_before_propose": guide_compliance},
         "promotion_candidates": promo[:20],
-        "correction_candidates": [{k: c.get(k) for k in ("at", "host", "check_id", "text", "match")} for c in cand[-15:]],
+        "correction_candidates": [{k: c.get(k) for k in ("at", "host", "check_id", "text", "match", "times")} for c in cand[-15:]],
         "reading": {"agent_searches": len(searches), "zero_hit_queries": sorted(({"query": q, "count": n} for q, n in zero.items()), key=lambda x: -x["count"])[:15],
                     "low_confidence_queries": [{"query": q, "vector_top": v} for q, v in list(low_conf.items())[:15]],
                     "repair_requeries": repairs[:15], "golden_stale_changes": len(stale_golden),
@@ -5646,6 +5793,7 @@ ACTIONS = {
     "auto_reflect_status": auto_reflect_status, "auto_reflect_run": auto_reflect_run,
     "ledger_label": ledger_label,
     "replay_case_add": replay_case_add,
+    "sediment_example_add": sediment_example_add, "sediment_examples": sediment_examples,
     "paired_summary": paired_summary,
     "review_pending": review_pending,
     "meta_review": meta_review,

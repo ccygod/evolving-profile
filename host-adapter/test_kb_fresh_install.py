@@ -104,7 +104,11 @@ class FreshInstallFlowTest(unittest.TestCase):
         # 1) 读说明书 → 提一条沉淀：自动生效进 wiki/
         self.kp.read(kb_id="kb-meta-001", host="claude", check_id="c1")
         body = "# 周报写法\n\n周报只写结论与下周计划，数据放附表；每条结论配一句依据。适用于给上级的周报，不适用于项目日志。\n"
-        prop = self.kp.propose("周报写法", body, host="claude", check_id="c1", sources=["会话：示例"])
+        refused = self.kp.propose("周报写法", body, host="claude", check_id="c1", sources=["会话：示例"])
+        self.assertEqual(refused["error"], "intake_incomplete")  # 没留回执、没交原文核对：写入前就退回
+        body += ("\n## 沉淀回执\n\n1. 周报我该写几条？\n2. 数据我该放哪？\n3. 日志我该怎么写？\n\n什么情况算过时：换了汇报对象。\n\n沉淀日期：2026-12-24\n")
+        prop = self.kp.propose("周报写法", body, host="claude", check_id="c1", sources=["会话：示例"], source_check={
+            "material": "", "limits": [], "none_reason": "示例是操作要求，没有限定词", "mine": [], "deadlines": []})
         self.assertTrue(prop["ok"], prop)
         self.assertNotIn("reminder", prop)  # 本轮已读说明书
         accepted = next(Path(self.kb).glob("wiki/*周报*.md"))

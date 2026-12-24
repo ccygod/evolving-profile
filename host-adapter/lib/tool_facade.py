@@ -1354,8 +1354,8 @@ def ep_status(args, backend: Backend, *, verbose: bool = False, surface: dict | 
         calls = [{"kind": "kb", "tool": "kb_reflect", "args": _with_check({k: v for k, v in options.items() if k == "days"}, check_id)}]
     elif topic == "kb_ledger":
         action = options.get("action") or "read"
-        if action not in ("read", "stale_refs"):
-            raise FacadeArgumentError("options.action", "read or stale_refs here; labels and cases are writes: use ep_write target=kb_ledger")
+        if action not in ("read", "stale_refs", "examples"):
+            raise FacadeArgumentError("options.action", "read, stale_refs or examples here; labels, cases and add_example are writes: use ep_write target=kb_ledger")
         calls = [{"kind": "kb", "tool": "kb_ledger", "args": _with_check({**options, "action": action}, check_id)}]
     elif topic == "route":
         query = _text(args.get("query"), "query", allow_empty=False)

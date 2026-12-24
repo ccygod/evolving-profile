@@ -1018,12 +1018,15 @@ KB_READ_TOOL = {
 }
 KB_PROPOSE_TOOL = {
     'name': 'kb_propose',
-    'description': '向 EP 知识库提交沉淀或提炼提案。只在用户明确要求沉淀、提炼或整理进知识库时使用；调用前先用 kb_read 读主库的《沉淀与提炼说明书》（位置见 kb_status.guide），按其中的判断标准决定值不值得沉淀，并先用 kb_search 查现状决定融合还是新建。融合已有文档时填 target_kb_id，body 写修订后的完整正文；但目标若是带编号条目的元认知文档（如 [g-01]、[r-01]），只能用 ops 按条修订（ADD 新增 / NARROW 收窄 / MERGE 合并 / DEPRECATE 停用，每批最多 3 条；核心区的条目也按条改，理由要写得更足），此时 body 写修订理由与依据信号；整篇重写会被拒绝。改控制面文档或提交配置类提案（config_changes：钩子请求类型、触发词、黄金题）时必须附 explain（采纳前讲解），这类提案同样自动生效（不设人工闸门），生效后系统自动跑一次黄金题回归并把结果随提案返回。写入主库后自动生效：新建进 wiki/，或融合时整篇替换目标正文并保留其 kb_id（修订稿必须是完整正文）；过密钥检测与提交前体检，被拦下的留在 inbox 并返回原因；用户可在控制台 24 小时内撤销。返回里的 applied / target / apply_commit 说明生效位置。有自己写入流程的参考库不要用它：按 kb_status.ownership 写回各自的库（有配套 skill 的走该 skill 的流程）。',
+    'description': '向 EP 知识库提交沉淀或提炼提案。只在用户明确要求沉淀、提炼或整理进知识库时使用；调用前先用 kb_read 读主库的《沉淀与提炼说明书》（位置见 kb_status.guide），按其中的判断标准决定值不值得沉淀，并先用 kb_search 查现状决定融合还是新建。融合已有文档时填 target_kb_id，body 写修订后的完整正文；但目标若是带编号条目的元认知文档（如 [g-01]、[r-01]），只能用 ops 按条修订（ADD 新增 / NARROW 收窄 / MERGE 合并 / DEPRECATE 停用，每批最多 3 条；核心区的条目也按条改，理由要写得更足），此时 body 写修订理由与依据信号；整篇重写会被拒绝。改控制面文档或提交配置类提案（config_changes：钩子请求类型、触发词、黄金题）时必须附 explain（采纳前讲解），这类提案同样自动生效（不设人工闸门），生效后系统自动跑一次黄金题回归并把结果随提案返回。写入主库后自动生效：新建进 wiki/，或融合时整篇替换目标正文并保留其 kb_id（修订稿必须是完整正文）；过密钥检测与提交前体检，被拦下的留在 inbox 并返回原因；用户可在控制台 24 小时内撤销。知识文档写入前有程序检查：没读说明书、文末没有“## 沉淀回执”、没交 source_check 的会被退回并列出缺什么，补齐再交。考题（黄金题）只能新增，不能改或删已有的。返回里的 applied / target / apply_commit 说明生效位置。有自己写入流程的参考库不要用它：按 kb_status.ownership 写回各自的库（有配套 skill 的走该 skill 的流程）。',
     'inputSchema': {'type': 'object', 'additionalProperties': False, 'properties': {
         'title': {'type': 'string', 'minLength': 2, 'maxLength': 120}, 'body': {'type': 'string', 'minLength': 10},
         'supersedes_kb_id': {'type': 'string', 'description': '新文档取代某篇旧文档时填旧文档的 kb_id（与 target_kb_id 二选一）；需知识平面配置 governance.route_enabled 开启，生效后旧文档标为 superseded 并指向新文档，旧文档不删除，可在合并账本里一步撤销'},
         'target_kb_id': {'type': 'string', 'description': '融合修订时填目标文档的 kb_id（没有 kb_id 的文件，如宪章，写成 path:相对路径）；此时 body 为目标文档修订后的完整正文，采纳后替换其正文并保留 kb_id'},
         'sources': {'type': 'array', 'items': {'type': 'string'}, 'description': '可选：出处（文件路径、URL、会话说明）'},
+        'source_check': {'type': 'object', 'description': '新建或大改知识文档时必填的原文核对，程序会到原文和成稿里逐句找，找不到或限定词丢了就不收：'
+                         '{material: 原材料绝对路径（没有留空）, limits: [{quote: 原文带“可能、有些”等限定的原话, kept: 成稿里对应的那句}], none_reason: 原文确实没有限定词时写原因, '
+                         'mine: [成稿里自己加的判断或建议，原样抄], deadlines: [原文里带期限或邀请的原话]}。没有的写空列表。'},
         'doc_type': {'type': 'string', 'enum': ['concept', 'method', 'domain', 'rule', 'source'], 'description': '只在新建时填：concept 概念（默认）/ method 方法 / domain 领域长文 / rule 原子规则 / source 资料摘要'},
         'explain': {'type': 'string', 'description': '采纳前讲解（给用户看）。改控制面文档（说明书、防退化通则等）或配置类提案时必填，≥80 字；其他提案也建议写。按《高吸收讲解协议》写：一句话直观结论（这是什么）→ 为什么改（依据的信号）→ 采纳前 vs 采纳后同一个具体场景会有什么不同 → 若用比喻须写明它在哪里失效 → 风险、代价与怎么撤销。单轮新概念 ≤3 个，不要术语墙。'},
         'config_changes': {'type': 'array', 'maxItems': 20, 'description': '配置类提案（与 target_kb_id/ops 互斥）：钩子请求类型、触发词、黄金题的改动，自动生效、可撤销。每项：{"op":"intent_upsert","intent":{id,name,patterns,exclude,read:[{mount,path,section}],note}}｜{"op":"intent_remove","id":…}｜{"op":"triggers","mount":…,"add":[…],"remove":[…]}｜{"op":"golden_upsert","case":{query,expect:[{mount,path}],split:dev|holdout,stratum:exact 精确词|colloquial 口语|confusable 易混|multi 跨篇,note}}｜{"op":"golden_remove","id":…}|{"op":"alias_set","mount":…,"path":…,"aliases":[口语叫法，每篇≤8 条、每条≤40 字，空列表=清空]}|{"op":"override_set","mount":…,"path":路径或通配,"status":draft|active|stale|superseded,"volatility":high|medium|low|timeless,"note":…}（给外部库文档标状态，不改原文件）。库外题把 golden_upsert 的 case 写成 {query,no_answer:true}。body 写理由与依据。',
@@ -1077,12 +1080,13 @@ KB_LEDGER_TOOL = {
     'description': 'EP 知识库元认知的规则台账与起源案例。action=read（只读）：每条现行元认知条目（g-xx / r-xx）的类别、出生模型、起源案例、近期有害 / 有用信号与回放案例数；'
                    'action=label：给一条条目打类别标签（domain_invariant 你的私有约定 / model_workaround 弥补模型短板的补丁），只写标签文件、不改条目正文；'
                    'action=add_case：把一次失败存成起源案例（用户当时的原话 + 一条能机器判定的检查），以后修订相关条目时用 meta-replay.py 做“无补丁 / 有补丁”对照回放。'
+                   'action=add_example：存一对提炼的好坏样例（bad 写坏了的句子、good 改好的、why 差在哪、source 哪份材料；可加 quote 原话、material_type 材料类型、mistake 毛病名），以后读说明书时自动带上；用户改了你的整理稿就存。action=examples：按 material_type 取样例。'
                    'action=verify_sources：核对一篇文档（kb_id）引用的 arXiv 编号和 DOI 是否真实存在，只发送公开编号；只回答“文献存在吗”，不回答“它支持文中的说法吗”。二手调研入库后、据它改规则前先跑；'
                    'action=stale_refs：检查规则文件里写到的本库路径和 kb_id 还在不在。'
                    'read 的结果里：evidence 是把未处理信号折成的独立证据（同一宿主同一天只算一次）；replay_verified 是“去掉就复发”的回放案例数，是唯一能说明这条规则在起作用的计数；retire_candidates 是去掉也不再出错的条目。'
                    'kb_reflect 提示“没标类别”或“纠正还没有起源案例”时使用。',
     'inputSchema': {'type': 'object', 'additionalProperties': False, 'properties': {
-        'action': {'type': 'string', 'enum': ['read', 'label', 'add_case', 'verify_sources', 'stale_refs']},
+        'action': {'type': 'string', 'enum': ['read', 'label', 'add_case', 'add_example', 'examples', 'verify_sources', 'stale_refs']},
         'kb_id': {'type': 'string', 'description': 'verify_sources 用：要核对出处的文档'},
         'rule': {'type': 'string', 'description': 'label 用：条目编号，如 g-38'},
         'kind': {'type': 'string', 'enum': ['domain_invariant', 'model_workaround', 'unlabeled']},
@@ -1099,6 +1103,9 @@ KB_LEDGER_TOOL = {
         'base_commit': {'type': 'string', 'description': 'add_case 用：出事时的知识库提交；留空取当前'},
         'case_kind': {'type': 'string', 'enum': ['origin', 'task'], 'description': 'add_case 用：origin（默认，引出某条修订的失败，做无补丁 / 有补丁对照）或 task（一个历史任务，供 meta-replay.py --paired 做不带 / 带知识库的配对回放；检查要按回答判对错，不要用 read）'},
         'task_at': {'type': 'string', 'description': 'add_case 用：任务发生的时间（ISO）。没给 base_commit 时取这之前的最后一个提交，防止事后写的笔记泄题'},
+        **{k: {'type': 'string', 'maxLength': 400, 'description': f'add_example 用：{d}'} for k, d in
+           {'bad': '提炼坏了的句子', 'good': '改好的句子', 'why': '差在哪', 'source': '哪份材料', 'quote': '原话',
+            'material_type': '材料类型，如 录音、踩坑记录、报告、论文、政策、对话', 'mistake': '毛病名，同一种毛病用同一个名字，如 丢限定'}.items()},
         'days': {'type': 'integer', 'minimum': 1, 'maximum': 365, 'default': 180},
         'check_id': {'type': 'string'}}, 'required': ['action']},
     'annotations': {'readOnlyHint': False, 'destructiveHint': False, 'idempotentHint': False, 'openWorldHint': False},
@@ -1188,7 +1195,8 @@ def _kb_call(name, args):
     if name == 'kb_propose':
         return _kp.dispatch('propose', {'title': args.get('title'), 'body': args.get('body'), 'host': host,
                                         'target_kb_id': args.get('target_kb_id'), 'supersedes': args.get('supersedes_kb_id'), 'sources': args.get('sources'),
-                                        'check_id': check_id, 'ops': args.get('ops'), 'explain': args.get('explain'), 'config_changes': args.get('config_changes'), 'doc_type': args.get('doc_type')})
+                                        'check_id': check_id, 'ops': args.get('ops'), 'explain': args.get('explain'), 'config_changes': args.get('config_changes'), 'doc_type': args.get('doc_type'),
+                                        'source_check': args.get('source_check')})
     if name == 'kb_reflect':
         return _kp.meta_review(days=int(args.get('days') or 30))
     if name == 'kb_note':
@@ -1203,6 +1211,10 @@ def _kb_call(name, args):
                                                     'note_id': args.get('note_id') or '', 'base_commit': args.get('base_commit') or '', 'host': host,
                                                     'mode': args.get('mode') or 'cold', 'context': args.get('context') or None,
                                                     'kind': args.get('case_kind') or 'origin', 'task_at': args.get('task_at') or ''})
+        if action == 'add_example':
+            return _kp.dispatch('sediment_example_add', {**{k: args.get(k) or '' for k in ('bad', 'good', 'why', 'source', 'quote', 'material_type', 'mistake')}, 'host': host})
+        if action == 'examples':
+            return _kp.dispatch('sediment_examples', {'material_type': args.get('material_type') or ''})
         if action == 'verify_sources':
             return _kp.dispatch('verify_sources', {'kb_id': args.get('kb_id'), 'host': host})
         if action == 'stale_refs':
