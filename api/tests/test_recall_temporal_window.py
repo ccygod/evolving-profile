@@ -116,7 +116,8 @@ async def test_without_a_window_the_query_text_is_still_analysed(monkeypatch):
 
     store, _ = await _run(monkeypatch, analyzer=analyzer, temporal_window=None)
 
-    assert store.temporal_window == (datetime(1999, 1, 1), datetime(1999, 12, 31))
+    # Dates read out of the text are days in EP's time zone; without one the store would take them as UTC.
+    assert [d.isoformat() for d in store.temporal_window] == ["1999-01-01T00:00:00+08:00", "1999-12-31T00:00:00+08:00"]
     assert analyzer.calls == 1
 
 

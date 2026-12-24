@@ -290,7 +290,8 @@ def test_query_analyzer_few_days_ago(query_analyzer):
         ("这个月的费用", datetime(2025, 1, 1), datetime(2025, 1, 31)),
         ("這個月的費用", datetime(2025, 1, 1), datetime(2025, 1, 31)),
         ("這個月期間的費用", datetime(2025, 1, 1), datetime(2025, 1, 31)),
-        ("这一个月的费用", datetime(2025, 1, 1), datetime(2025, 1, 31)),
+        # 这个月 is the calendar month; 这一个月 is said of the month that ends today
+        ("这一个月的费用", datetime(2024, 12, 15), datetime(2025, 1, 15)),
         ("本月的费用", datetime(2025, 1, 1), datetime(2025, 1, 31)),
         ("本月中了奖", datetime(2025, 1, 1), datetime(2025, 1, 31)),
         ("本月经费", datetime(2025, 1, 1), datetime(2025, 1, 31)),

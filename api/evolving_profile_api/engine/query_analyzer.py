@@ -16,6 +16,7 @@ from pydantic import BaseModel, Field
 from evolving_profile_api.engine.temporal_periods import (
     NO_TEMPORAL_CONSTRAINT,
     extract_period,
+    is_chinese,
     is_embedded_cjk_dateparser_match,
 )
 
@@ -367,6 +368,9 @@ class DateparserQueryAnalyzer(QueryAnalyzer):
         # locale runs to completion before concluding nothing matched). When no
         # span could score above zero, that entire cost buys a guaranteed None.
         if not _query_can_score(query):
+            return QueryAnalysis(temporal_constraint=None)
+        # In a Chinese query only a spelled-out western date word is still open: numbers were settled above.
+        if is_chinese(query) and not _query_can_score(re.sub(r"[0-9]", " ", query)):
             return QueryAnalysis(temporal_constraint=None)
 
         # Lazy load dateparser (only imports on first call, then cached)

@@ -25,7 +25,7 @@ class CoverageIntentTest(unittest.TestCase):
         self.assertEqual(self.window("本周"), ("2026-11-16", "2026-11-21"))
         self.assertEqual(self.window("上周"), ("2026-11-09", "2026-11-15"))
         self.assertEqual(self.window("上个月"), ("2026-10-01", "2026-10-31"))
-        self.assertEqual(self.window("梳理 1 个月的工作"), ("2026-10-23", "2026-11-21"))
+        self.assertEqual(self.window("梳理 1 个月的工作"), ("2026-10-21", "2026-11-21"))
         self.assertEqual(self.window("昨天"), ("2026-11-20", "2026-11-20"))
 
     def test_open_ended_range_runs_to_today(self):
@@ -42,8 +42,10 @@ class CoverageIntentTest(unittest.TestCase):
 
     def test_single_day_and_future_date_stay_single(self):
         self.assertEqual(self.window("11月1号做了什么"), ("2026-11-01", "2026-11-01"))
-        # A future start date must not become a reversed (start > end) window.
-        self.assertEqual(self.window("12月1号到现在"), ("2026-12-01", "2026-12-01"))
+        # Asked in November, "12月1号到现在" can only mean last December; never a reversed (start > end) window.
+        self.assertEqual(self.window("12月1号到现在"), ("2025-12-01", "2026-11-21"))
+        # A list of what was done has nothing to list for days that have not come.
+        self.assertEqual(self.window("明天要做的工作"), (None, None))
 
     def test_instruction_requests_large_pages(self):
         # Regression: page size defaulted to 10, so a month inventory took 400+ calls.
@@ -173,7 +175,7 @@ def test_more_ways_of_saying_when():
              "去年12月的工作": ("2025-12-01", "2025-12-31"), "12月上旬都干了哪些事": ("2026-12-01", "2026-12-10"),
              "12月中旬干了哪些": ("2026-12-11", "2026-12-20"), "前天和昨天做了什么": ("2026-12-22", "2026-12-23"),
              "上周三聊了什么": ("2026-12-16", "2026-12-16"), "昨晚做了什么": ("2026-12-23", "2026-12-23"),
-             "半年内的项目": ("2026-06-25", "2026-12-24"), "11月做过哪些方案": ("2026-11-01", "2026-11-30"),
+             "半年内的项目": ("2026-06-24", "2026-12-24"), "11月做过哪些方案": ("2026-11-01", "2026-11-30"),
              "上上个月的客户": ("2026-10-01", "2026-10-31"), "上个月底的会": ("2026-11-21", "2026-11-30"),
              "等两天再说": None, "3月工资": None, "再过几天就好": None, "上周期表": None, "礼拜天气": None}
     for text, want in cases.items():

@@ -74,6 +74,27 @@ def test_naive_ref_and_utc_ref_use_shanghai():
     assert tp.resolve_text("明天", datetime(2026, 12, 17, 10, 0))[0]["abs"][:10] == "2026-12-18"
 
 
+def test_what_is_already_done_takes_the_nearest_date():
+    """已完成条目里的"12月5日"说的是刚过去的那天；以前一律往将来取，写成了明年。"""
+    def when(raw, state):
+        it = {"when_raw": raw, "state": state}
+        tp.annotate_when(it, REF)
+        return it.get("when_abs", "")[:10]
+    assert when("12月5日", "done") == "2026-12-05"
+    assert when("从11月1号到现在", "done") == "2026-11-01"
+    assert when("12月5日", "in_progress") == "2027-12-05"
+
+
+def test_deadlines_end_with_the_period_named():
+    assert one("本周内")["abs"].startswith("2026-12-20T23:59:59") and one("本周内")["deadline"]
+    assert one("下周前")["abs"].startswith("2026-12-20T23:59:59")
+    assert one("两周内")["abs"].startswith("2026-12-31T23:59:59")
+    assert not one("3天前")["deadline"]
+    assert one("1月5日上午8:30")["abs"].startswith("2027-01-05T08:30")
+    assert day("15号") == "2027-01-15"
+    assert tp.resolve_text("去2号楼", REF) == [] and tp.resolve_text("第三章", REF) == []
+
+
 def test_annotate_when_keeps_raw_and_skips_unparseable():
     it = {"text": "x", "when_raw": "下周三"}
     tp.annotate_when(it, REF)

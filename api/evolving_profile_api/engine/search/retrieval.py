@@ -1065,13 +1065,19 @@ async def retrieve_all_fact_types_parallel(
             # document-sized query text (see temporal_extraction).
             temporal_constraint = (temporal_window.start, temporal_window.end)
         else:
+            from ..ep_time import local, tz
             from .temporal_extraction import extract_temporal_constraint_async
 
             # Off the event loop: this is pure CPU and would otherwise stall every
             # other in-flight request in the process, not just this recall.
             temporal_constraint = await extract_temporal_constraint_async(
-                query_text, reference_date=question_date, analyzer=query_analyzer
+                query_text,
+                reference_date=local(question_date).replace(tzinfo=None) if question_date else None,
+                analyzer=query_analyzer,
             )
+            if temporal_constraint is not None:
+                # "昨天" is a day in Shanghai. Without a zone the store reads the bounds as UTC, eight hours late.
+                temporal_constraint = tuple(d if d.tzinfo else d.replace(tzinfo=tz()) for d in temporal_constraint)
     temporal_extraction_time = time.time() - temporal_extraction_start
     timings["temporal_extraction"] = temporal_extraction_time
 

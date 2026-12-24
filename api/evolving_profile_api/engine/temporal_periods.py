@@ -1,15 +1,16 @@
 """Explicit period extraction helpers for DateparserQueryAnalyzer.
 
 This module keeps the public period-extraction API and the non-Chinese period
-rules. Chinese rules live in chinese_temporal_periods.py because that rule set is
-substantially larger and has different boundary behavior from whitespace-based
-languages.
+rules. What a Chinese time phrase means is decided in time_phrases.py, the one
+implementation shared with the inventory window and the reminder dates.
 """
 
 import calendar
 import re
 import unicodedata
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
+
+from evolving_profile_api.engine.time_phrases import window
 
 DateRange = tuple[datetime, datetime]
 
@@ -23,6 +24,7 @@ NO_TEMPORAL_CONSTRAINT = NoTemporalConstraintSentinel()
 __all__ = [
     "NO_TEMPORAL_CONSTRAINT",
     "extract_period",
+    "is_chinese",
     "is_embedded_cjk_dateparser_match",
 ]
 
@@ -31,12 +33,27 @@ def _is_cjk_character(char: str) -> bool:
     return "\u4e00" <= char <= "\u9fff"
 
 
-def is_embedded_cjk_dateparser_match(query: str, matched_text: str) -> bool:
-    from evolving_profile_api.engine.chinese_temporal_periods import (
-        is_embedded_cjk_dateparser_match as chinese_is_embedded_cjk_dateparser_match,
-    )
+def is_chinese(text: str) -> bool:
+    """Han characters without kana or hangul: Japanese and Korean stay with dateparser."""
+    return any(_is_cjk_character(c) for c in text) and not re.search(r"[\u3040-\u30ff\uac00-\ud7af]", text)
 
-    return chinese_is_embedded_cjk_dateparser_match(query, matched_text)
+
+_WESTERN_WORD = re.compile(r"[^\W\d_\u4e00-\u9fff]{3,}")
+
+
+def is_embedded_cjk_dateparser_match(query: str, matched_text: str) -> bool:
+    """Whether a dateparser match inside a Chinese query is to be dropped.
+
+    dateparser reads any number in a Chinese sentence as a date ("14 题", "3.12", the digits of a file name).
+    Chinese phrases and numeric dates there belong to time_phrases, so only a spelled-out word counts.
+    """
+    if not is_chinese(query):
+        return False
+    return any(_is_cjk_character(c) for c in matched_text) or not _WESTERN_WORD.search(matched_text)
+
+
+def _at(day: date) -> datetime:
+    return datetime(day.year, day.month, day.day)
 
 
 def _constraint(start: datetime, end: datetime) -> DateRange:
@@ -211,18 +228,10 @@ def _extract_non_chinese_period(
 
 
 def extract_period(query: str, reference_date: datetime) -> DateRange | NoTemporalConstraintSentinel | None:
-    """Extract explicit period-based temporal expressions.
+    """Extract explicit period-based temporal expressions; Chinese ones come from time_phrases."""
+    if is_chinese(query):
+        found = window(query, reference_date, direction="auto")
+        if found:
+            return _constraint(_at(found.first), _at(found.last))
 
-    Non-Chinese rules are kept here. Chinese rules are delegated to
-    chinese_temporal_periods.py and are skipped entirely for non-CJK queries.
-    """
-    query = unicodedata.normalize("NFKC", query)
-
-    if any(_is_cjk_character(char) for char in query):
-        from evolving_profile_api.engine.chinese_temporal_periods import extract_chinese_period
-
-        chinese_result = extract_chinese_period(query, reference_date)
-        if chinese_result is not None:
-            return chinese_result
-
-    return _extract_non_chinese_period(query, reference_date)
+    return _extract_non_chinese_period(unicodedata.normalize("NFKC", query), reference_date)
