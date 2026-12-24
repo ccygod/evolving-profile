@@ -109,3 +109,30 @@ def test_script_new_in_the_repository_needs_an_explicit_replace(env, capsys):
     assert run("--apply", "--replace", "scripts/tool.py") == 0
     assert (live / "bin/tool.py").read_text() == "import os\n"
     assert run("--rollback") == 0 and "mine" in (live / "bin/tool.py").read_text()
+
+
+STUB = """
+import json
+def read_questions(root): return [1]
+def relevant(paths): return [p for p in paths if p.endswith(".py")]
+def report(result, count): return "said: " + str(result["passed"])
+def compare(root, actions): return {}
+"""
+
+
+@pytest.mark.parametrize("outcome, code", [("{'passed': True}", 0), ("{'passed': False}", 1), ("1/0", 1)])
+def test_a_change_that_reaches_recall_is_installed_only_after_the_replay_passes(env, capsys, outcome, code):
+    target, commit, run = env
+    (deploy.ROOT / "scripts").mkdir()
+    (deploy.ROOT / "scripts/hook-replay.py").write_text(STUB.replace("return {}", f"return {outcome}"))
+    commit(a=BODY.replace("A7 = 7", "A7 = 70"))
+    assert run() == 0  # the preview does not replay
+    assert "said" not in capsys.readouterr().out
+    assert run("--apply") == code
+    out = capsys.readouterr().out
+    assert ("A7 = 70" in (target / "a.py").read_text()) is (code == 0)
+    assert ("could not run" in out) if outcome == "1/0" else ("said" in out)
+    if code:
+        assert "nothing written" in out
+        assert run("--apply", "--skip-replay", "services are down") == 0
+        assert "A7 = 70" in (target / "a.py").read_text()

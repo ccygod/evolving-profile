@@ -16,7 +16,10 @@ A directory added to MODULES later is copied whole on the next --apply. A script
 the installation and is new in the repository stops the deploy as long as the two differ; after
 comparing them, ``--replace scripts/NAME`` takes the repository's version (the old one is backed up).
 
-Only committed content is deployed, and only when scripts/arch-ratchet.py finds nothing that grew. If any file conflicts or a merged Python file does not
+Only committed content is deployed, and only when scripts/arch-ratchet.py finds nothing that grew. A change
+that reaches the automatic recall is first tried on real prompts beside the installed code
+(scripts/hook-replay.py, about a minute); if it delivers less, nothing is written. ``--skip-replay REASON``
+goes ahead without that, for a repair that cannot wait or services that are down. If any file conflicts or a merged Python file does not
 compile, nothing is written. Services are never restarted; the ones affected are listed.
 """
 from __future__ import annotations
@@ -217,6 +220,26 @@ def ratchet(commit: str) -> list[str]:
     return module.check(commit)[0]
 
 
+def replay(state_root: Path, actions: list[dict]) -> tuple[bool, str]:
+    """(may be installed, what the comparison on real prompts said); allowed where there is nothing to compare."""
+    script = ROOT / "scripts" / "hook-replay.py"
+    if not script.is_file():
+        return True, ""
+    spec = importlib.util.spec_from_file_location("hook_replay", script)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    questions = module.read_questions(state_root)
+    if not module.relevant([a["path"] for a in actions]):
+        return True, ""
+    if not questions:
+        return True, "not tried on real prompts: no questions yet (scripts/hook-replay.py collect)"
+    try:
+        result = module.compare(state_root, actions)
+    except Exception as error:  # noqa: BLE001 - a comparison that could not run is reported, not passed over
+        return False, f"the comparison on real prompts could not run: {type(error).__name__}: {error}"
+    return result["passed"], module.report(result, len(questions))
+
+
 def affected_jobs(actions: list[dict]) -> list[str]:
     extra = {job for action in actions for job in FILE_JOBS.get(action["path"], ())}
     return sorted(extra | {job for action in actions for prefix, (_target, jobs) in MODULES.items()
@@ -244,6 +267,7 @@ def main(argv: list[str] | None = None) -> int:
     mode.add_argument("--adopt", metavar="COMMIT", help="record the commit the runtime already matches")
     parser.add_argument("--replace", action="append", default=[], metavar="PATH",
                         help="take the repository's version of this file although the local one differs (repeatable)")
+    parser.add_argument("--skip-replay", metavar="REASON", help="install without trying the change on real prompts first")
     parser.add_argument("--state-root", type=Path,
                         default=Path(os.environ.get("EVOLVING_PROFILE_STATE_ROOT") or Path.home() / ".evolving-profile"))
     args = parser.parse_args(argv)
@@ -298,12 +322,24 @@ def main(argv: list[str] | None = None) -> int:
     if problems:
         print("nothing written; settle the conflicts in the live files or the repository first")
         return 1
+    if args.apply and args.skip_replay:
+        print(f"not tried on real prompts: {args.skip_replay}")
+    elif args.apply:
+        passed, said = replay(state_root, actions)
+        if said:
+            print(said)
+        if not passed:
+            print("nothing written; fix it, or --skip-replay REASON")
+            return 1
     if args.apply and (actions or base != new or whole):
         backup = apply(actions, base, new, state_root, state.get("modules"))
-        write_state(state_root, {"commit": new, "modules": list(MODULES), "backup": str(backup.relative_to(state_root))})
+        write_state(state_root, {"commit": new, "modules": list(MODULES), "backup": str(backup.relative_to(state_root)),
+                                 **({"replay_skipped": args.skip_replay} if args.skip_replay else {})})
         print(f"done; previous files in {backup}")
     jobs = affected_jobs(actions)
     if jobs:
+        if "api-shadow" in jobs:
+            print("changes under api/ were not part of the comparison on real prompts; it uses the running API")
         print("restart to load the new code: " + ", ".join(f"com.evolving-profile.{job}" for job in jobs))
     return 0
 
