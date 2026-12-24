@@ -20,6 +20,7 @@ Checks (each yields ok/warn/critical plus details):
                    (growth is shown in the console only, it never triggers a notification)
   recall_yield     hook recalls that found candidates and returned none of them, share over 24 h; optional lanes that failed
   never_succeeds   optional steps and model callers that were tried for days without one success
+  effect_evidence  jobs, steps and mechanisms that report no error and have input but no result, or never ran
   token_budget     the daily token guard answers and counts everything (it lets calls through when it cannot)
   health_watch     what this script itself could not read during the run
   quiet_failures   steps of recall, injection and capture that failed and were skipped, 5+ times in 24 h at one place
@@ -1093,7 +1094,7 @@ DRY_MIN_TRIES = 15                 # a step that never produced anything: tries 
 MECHANISM_TRIAL_DAYS = 7           # they act on the rare turn that needs them
 STARTED_DAYS = 14                  # a mechanism somebody switched on should have acted once by then
 EVENT_LOGS = {                     # steps whose own log already says what came in and what came of it: (seen, made)
-    "proactive reminders": ("proactive/decisions.jsonl", lambda r: (1, r.get("n_candidates") or 0)),
+    "proactive_four_tier": ("proactive/decisions.jsonl", lambda r: (1, r.get("n_candidates") or 0)),
     "recall canary v2": ("audit/ham-canary-shadow.jsonl", lambda r: (r.get("v1_result_count") or 0, r.get("v2_evidence_count") or 0)),
 }
 SUPERSESSION_RE = re.compile(r"\[SUPERSESSION\].* examined=(\d+) .*?superseded=(\d+)")
@@ -1308,7 +1309,7 @@ def check_effect_evidence(env=None, already=(), state=None, jobs_db=None, regist
         if spell and name not in already and now - max(v["last"] for v in days.values()) < 3 * 86400:
             dry[name] = spell
     if first_fire and now - dt.datetime.fromisoformat(first_fire).timestamp() > STARTED_DAYS * 86400:
-        idle.update({f"mechanism {mid}": "switched on in switches.env and never acted" for mid in sorted(_switched_on(registry) - fired)})
+        idle.update({f"mechanism {mid}": "switched on in switches.env and never acted" for mid in sorted(_switched_on(registry) - fired - set(steps))})
     coverage = {}
     for name, query in COVERAGE.items() if env else ():
         try:

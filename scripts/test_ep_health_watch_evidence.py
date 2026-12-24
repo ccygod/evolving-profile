@@ -102,7 +102,7 @@ def test_step_logs_and_history_that_outlives_the_log(tmp_path, monkeypatch):
     assert not _check(tmp_path, monkeypatch, T0 + 2 * DAY)["alerts"]
     write(2, 3)  # rotated: the first two days are only in the state file
     res = _check(tmp_path, monkeypatch, T0 + 3 * DAY)
-    assert res["details"]["no_result"]["proactive reminders"]["tries"] == 60
+    assert res["details"]["no_result"]["proactive_four_tier"]["tries"] == 60
 
 
 def test_mechanisms_only_those_meant_to_change_something(tmp_path, monkeypatch):
