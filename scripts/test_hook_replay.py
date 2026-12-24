@@ -156,3 +156,16 @@ def test_losing_a_memory_labelled_useless_is_no_loss():
     rows = [row(answer("abz"), answer("z"))] * 2
     said = [{"prompt": "q", "items": [{"id": k, "text": "t", "label": "N"} for k in "ab"]}]
     assert not hr.verdict(rows, flat(0.9))["passed"] and hr.verdict(rows, flat(0.9), said)["passed"]
+
+
+def test_a_comparison_without_scores_is_not_a_pass():
+    collapse = [row(answer("ab"), answer("", text="other blocks"), prompt=f"q{i}") for i in range(34)]
+    result = hr.verdict(collapse, lambda p, t: None)
+    assert not result["passed"] and any("not valid" in f for f in result["fails"]) and any("less than half" in f for f in result["fails"])
+    one = [row(answer("a"), answer("a"), prompt=f"q{i}") for i in range(20)] + [row(answer("a"), answer("b"), prompt="z")]
+    assert hr.verdict(one, lambda p, t: None)["passed"]  # a single miss is only a note
+
+
+def test_delivering_half_as_much_is_a_failure_even_when_all_of_it_scores_low():
+    rows = [row(answer("abcz"), answer("z"), prompt=f"q{i}") for i in range(10)]
+    assert any("less than half" in f for f in hr.verdict(rows, flat(0.1))["fails"])

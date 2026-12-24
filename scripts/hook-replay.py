@@ -56,6 +56,8 @@ QUESTIONS = "eval/hook-replay/questions.jsonl"
 API = "http://127.0.0.1:12088"
 STRONG = 0.5
 MAX_NET_LOSS = 3
+MAX_UNSCORED = 0.1    # share of the prompts; above it the comparison says nothing and must be run again
+COLLAPSE_FROM = 20    # fewer memories than this say nothing about a collapse
 WORKERS = 3  # five made the machine busy enough for recalls to run out of time
 # Code that decides what a prompt gets; the last part of the path under the state root.
 CODE = {"host-adapter/": "runtime/host-adapter", "controller/": "runtime/controller", "guidance/": "runtime/guidance",
@@ -256,7 +258,7 @@ def reranker():
 
 def verdict(rows: list[dict], score, labels: list[dict] | None = None) -> dict:
     """``rows``: {prompt, expect, old, new} with the two answers. ``score(prompt, texts)`` gives 0..1 each or None."""
-    fails, notes, lost, gained = [], [], [], []
+    fails, notes, lost, gained, unscored = [], [], [], [], 0
     # The reranker calls an old request "clearly related" to a new one like it; a person's label outranks it.
     no_loss = {(row["prompt"], item["id"]) for row in labels or () for item in row["items"] if item["label"] != "D"}
     for row in rows:
@@ -274,6 +276,7 @@ def verdict(rows: list[dict], score, labels: list[dict] | None = None) -> dict:
             continue
         values = score(row["prompt"], [old["memories"][k][:160] for k in gone] + [new["memories"][k][:160] for k in come])
         if values is None:
+            unscored += 1
             notes.append(f"not scored: {short}")
             continue
         strong = [old["memories"][k][:60] for k, v in zip(gone, values) if v >= STRONG and (row["prompt"], k) not in no_loss]
@@ -281,6 +284,12 @@ def verdict(rows: list[dict], score, labels: list[dict] | None = None) -> dict:
         gained += [f"{short} | {new['memories'][k][:60]}" for k, v in zip(come, values[len(gone):]) if v >= STRONG]
         if strong and not new["memories"]:
             fails.append(f"lost every memory: {short} | {strong[0]}")
+    delivered = [sum(len(r[side]["memories"]) for r in rows) for side in ("old", "new")]
+    # Without scores nothing counts as lost: 68 memories down to none once passed with 34 notes.
+    if unscored > MAX_UNSCORED * len(rows):
+        fails.append(f"not valid: {unscored} of {len(rows)} prompts changed and could not be scored (is the reranker up?)")
+    if delivered[0] >= COLLAPSE_FROM and delivered[1] < delivered[0] / 2:
+        fails.append(f"the new code delivers less than half: {delivered[0]} -> {delivered[1]}")
     if len(lost) - len(gained) > MAX_NET_LOSS:
         fails.append(f"{len(lost)} clearly related memories lost, {len(gained)} gained")
     # What one run brought: ``settle`` adds up two runs of the new code, which must not count as delivering more.
@@ -293,7 +302,7 @@ def verdict(rows: list[dict], score, labels: list[dict] | None = None) -> dict:
     if not any(r["old"]["memories"] for r in rows):
         fails.append("the installed code delivered no memory at all; the services or the output format changed")
     return {"passed": not fails, "fails": fails, "notes": notes, "lost": lost, "gained": gained, "over": over, "seconds": times,
-            "delivered": [sum(len(r[side]["memories"]) for r in rows) for side in ("old", "new")]}
+            "delivered": delivered}
 
 
 def settle(old: dict, new: dict, old_again: dict, new_again: dict) -> tuple[dict, dict]:
