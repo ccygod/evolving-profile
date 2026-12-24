@@ -135,7 +135,7 @@ def main(argv=None) -> int:
         return 0
     if args.cmd == "fires":
         from lib import mechanism_fires as mf
-        out = mf.summarize(args.days, registry_ids=[m["id"] for m in reg["mechanisms"]])
+        out = mf.summarize(args.days, registry_ids=[m["id"] for m in reg["mechanisms"]], extra_rows=mf.receipt_rows(args.days))
         if args.json:
             print(json.dumps(out, ensure_ascii=False, indent=2))
         else:

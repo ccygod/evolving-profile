@@ -225,7 +225,7 @@ def test_full_run_notifies_once_and_growth_stays_in_the_console(tmp_path, monkey
     hw.main()
     monkeypatch.setattr(hw, "check_storage_budget", lambda env: hw.result())  # growth leaves the set: no new message
     hw.main()
-    assert sent == ["a failed"]
+    assert sent == ["定时任务连续失败或停了"]
 
 
 def test_many_quarantined_items_use_a_known_level(tmp_path, monkeypatch):

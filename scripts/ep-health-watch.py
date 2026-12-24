@@ -20,6 +20,7 @@ Checks (each yields ok/warn/critical plus details):
                    (growth is shown in the console only, it never triggers a notification)
   recall_yield     hook recalls that found candidates and returned none of them, share over 24 h; optional lanes that failed
   never_succeeds   optional steps and model callers that were tried for days without one success
+  effect_evidence  jobs, steps and mechanisms that report no error and have input but no result, or never ran
   token_budget     the daily token guard answers and counts everything (it lets calls through when it cannot)
   health_watch     what this script itself could not read during the run
   quiet_failures   steps of recall, injection and capture that failed and were skipped, 5+ times in 24 h at one place
@@ -841,14 +842,14 @@ def runs_in_a_row(previous, check, bad, now=None):
     return before + 1
 
 
-def _read_job_state(path):
-    """job_state rows. With no other connection open there is no WAL file, a read-only open then fails or
+def _read_job_state(path, query="select * from job_state order by name"):
+    """Rows of the scheduler's state file. With no other connection open there is no WAL file, a read-only open then fails or
     leaves side files behind; the database is complete on its own and `immutable` reads it as it is."""
     in_use = path.with_name(path.name + "-wal").exists()
     conn = sqlite3.connect(f"{path.as_uri()}?{'mode=ro' if in_use else 'immutable=1'}", uri=True, timeout=5)
     try:
         conn.row_factory = sqlite3.Row
-        return [dict(r) for r in conn.execute("select * from job_state order by name")]
+        return [dict(r) for r in conn.execute(query)]
     finally:
         conn.close()
 
@@ -1085,6 +1086,248 @@ def check_never_succeeds(path=None, usage=None, now=None):
     return result(worst(alerts), alerts, tried={n: [f["ok"], f["tries"]] for n, f in sorted(seen.items())})
 
 
+# ---------------------------------------------------------------- did it achieve anything?
+EVIDENCE_STATE = EP / "state" / "effect-evidence.json"
+EVIDENCE_DAYS = 60
+DRY_CHANCE = 0.02                  # a dry spell counts when the step's own record makes it this unlikely
+DRY_MIN_TRIES = 15                 # a step that never produced anything: tries before that means something
+MECHANISM_TRIAL_DAYS = 7           # they act on the rare turn that needs them
+STARTED_DAYS = 14                  # a mechanism somebody switched on should have acted once by then
+EVENT_LOGS = {                     # steps whose own log already says what came in and what came of it: (seen, made)
+    "proactive_four_tier": ("proactive/decisions.jsonl", lambda r: (1, r.get("n_candidates") or 0)),
+    "recall canary v2": ("audit/ham-canary-shadow.jsonl", lambda r: (r.get("v1_result_count") or 0, r.get("v2_evidence_count") or 0)),
+}
+SUPERSESSION_RE = re.compile(r"\[SUPERSESSION\].* examined=(\d+) .*?superseded=(\d+)")
+# What a table should hold, counted from another table: a job that covers a tenth of its input is not "empty".
+COVERAGE = {"files in the artifact index": """
+    select count(*) seen, count(*) filter (where exists (select 1 from ep_events.artifacts x where x.file_path = f.path)) made
+    from (select distinct a.path from ep_events.ledger_artifacts a join ep_events.work_ledger w using (host, session_id, turn_seq)
+          where not coalesce(w.is_automated, false) and w.started_at < now() - interval '3 hours'
+            and a.path ~ '^/(Users|home|Volumes)/' and a.path ~* '\\.(pdf|docx?|pptx?|xlsx?|md|csv|html)$'
+            and a.path !~* '(/\\.git/|/node_modules/|/__pycache__/|/\\.venv|/\\.system_generated/|/Library/Caches/|/\\.cache/|/tmp/|/\\.next/|/site-packages/|\\.bak)') f"""}
+COVERAGE_MIN, COVERAGE_SHARE = 20, 0.5
+
+
+def dry_spell(days, interval=0.0, trial_days=3):
+    """How long a step has had input and produced nothing, or None while that is still plausible.
+
+    `days`: {day: {"tries": runs with input and no result, "results": runs with one, "seen": input of the dry runs,
+    "first": .., "last": ..}}, times in epoch seconds. The limit is the step's own record: one that delivers every day is
+    suspicious after two dry days, one that delivers every fifth day after three weeks."""
+    good = [d for d, v in days.items() if v["results"]]
+    after = max(good) if good else ""
+    dry = {d: v for d, v in days.items() if d > after and v["tries"]}
+    if not dry:
+        return None
+    first, last = min(v["first"] for v in dry.values()), max(v["last"] for v in dry.values())
+    tries = sum(v["tries"] for v in dry.values())
+    if len(dry) < 2 or last - first < 20 * 3600:
+        return None
+    if good:
+        active = sum(1 for d, v in days.items() if d <= after and (v["tries"] or v["results"]))
+        usual = (len(good) + 1) / (active + 2)  # one good day proves little
+        if (1 - usual) ** len(dry) > DRY_CHANCE:
+            return None
+    elif len(dry) < trial_days or tries < (3 if interval >= 6 * 86400 else 5 if interval >= 86400 / 2 else DRY_MIN_TRIES):
+        return None  # never produced anything yet: a new step gets some days
+    return {"tries": tries, "seen": sum(v["seen"] for v in dry.values()), "days": len(dry), "last_result_day": after or None,
+            "since": min(dry)}
+
+
+def _day_cell():
+    return {"tries": 0, "results": 0, "seen": 0, "made": 0, "first": None, "last": None}
+
+
+def add_try(days, at, seen, made):
+    """One run with input: at (epoch seconds), how much came in, how much came out."""
+    v = days.setdefault(dt.datetime.fromtimestamp(at, dt.timezone.utc).date().isoformat(), _day_cell())
+    v["results" if made else "tries"] += 1
+    v["seen"] += 0 if made else int(seen or 0)
+    v["made"] += int(made or 0)
+    v["first"], v["last"] = min(v["first"] or at, at), max(v["last"] or at, at)
+
+
+def _step_events(since, now):
+    """{step: {day: cell}} of everything outside the scheduler that leaves a record of trying."""
+    steps = {}
+    start = dt.datetime.fromtimestamp(since, dt.timezone.utc)
+
+    def add(name, at, seen, made):
+        t = parse_ts(at)
+        if t and seen:
+            add_try(steps.setdefault(name, {}), t.timestamp(), seen, made)
+
+    for r in tail_rows_since(AUDIT / "feature-outcomes.jsonl", start, max_bytes=2 * 1024 * 1024):
+        if not r.get("synthetic") and r.get("feature"):
+            add(str(r["feature"]), r.get("at"), 1, bool(r.get("ok")))
+    for r in tail_rows_since(EP / "state" / "offledger-llm-usage.jsonl", start, max_bytes=8 * 1024 * 1024):
+        if r.get("caller"):
+            add(f"model calls of {r['caller']}", r.get("at"), 1, r.get("status") == "ok")
+    for name, (path, read) in EVENT_LOGS.items():
+        for r in tail_rows_since(EP / path, start, max_bytes=8 * 1024 * 1024):
+            add(name, r.get("at"), *read(r))
+    for line in recent_log_lines(EP / "logs" / "worker.log", b"[SUPERSESSION]", hours=(now - since) / 3600, now=now):
+        m = SUPERSESSION_RE.search(line)
+        if m:
+            local = dt.datetime.strptime(line[:19], "%Y-%m-%d %H:%M:%S").astimezone()
+            add("online supersession", local.isoformat(), int(m[1]), int(m[2]))
+    return steps
+
+
+def _mechanism_events(registry, since):
+    """({mechanism: {day: cell}}, first day with a record). Only fires that say whether they changed anything count, and
+    only for mechanisms meant to change something: a limit or a data rule that never had to act is doing its job."""
+    root, steps, days_on_file = AUDIT / "mechanism-fires", {}, sorted(p.stem for p in (AUDIT / "mechanism-fires").glob("????-??-??.jsonl"))
+    fired = set()
+    useful = {m["id"] for m in registry if m.get("kind") in ("product_feature", "model_workaround") and not (m.get("evidence") or {}).get("zero_ok")}
+    first_day = dt.datetime.fromtimestamp(since).date().isoformat()
+    for day in days_on_file:
+        for row in _jsonl(root / f"{day}.jsonl"):
+            t = parse_ts(row.get("at"))
+            if row.get("synthetic") or t is None:
+                continue
+            cells = row.get("fires") or {row.get("id"): [row.get("changed_output") is True, row.get("changed_output") is False, 0]}
+            for mid, (changed, same, _unknown) in cells.items():
+                fired.add(mid)
+                if day < first_day or mid not in useful or not (changed or same):
+                    continue
+                cell = steps.setdefault(f"mechanism {mid}", {}).setdefault(day, _day_cell())
+                at = t.timestamp()
+                cell["results"] += int(changed)
+                cell["tries"] += int(same)
+                cell["seen"] += int(same)
+                cell["first"], cell["last"] = min(cell["first"] or at, at), max(cell["last"] or at, at)
+    return steps, fired, days_on_file[0] if days_on_file else None
+
+
+def _jsonl(path):
+    with path.open(encoding="utf-8", errors="replace") as fh:
+        for line in fh:
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(row, dict):
+                yield row
+
+
+def _switched_on(registry):
+    """Mechanisms with a record point that somebody turned on in EP's own switch file."""
+    try:
+        text = (EP / "config" / "switches.env").read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return set()
+    on = {k.strip() for k, _, v in (line.partition("=") for line in text.splitlines() if not line.lstrip().startswith("#"))
+          if v.strip().lower() not in ("", "0", "off", "false", "no")}
+    return {m["id"] for m in registry if (m.get("fire_point") or {}).get("wired") and (m.get("switch") or {}).get("key") in on}
+
+
+def _job_history(path):
+    """({job: {"days", "idle", "unclear", "not_run", "interval", "facts", "registered_at"}}) from the scheduler's own counts."""
+    jobs = {}
+    for row in _read_job_state(path):
+        if row.get("interval_seconds") and row.get("registered_at"):
+            jobs[row["name"]] = {"days": {}, "interval": row["interval_seconds"], "registered_at": row["registered_at"],
+                                 "last_run_at": row["last_run_at"], "facts": json.loads(row.get("evidence_json") or "{}"),
+                                 "runs": {}, "worked_at": 0}
+    if not jobs:
+        return {}  # a scheduler from before it kept these counts
+    for row in _read_job_state(path, "select * from job_runs"):
+        job = jobs.get(row["name"])
+        if job is None:
+            continue
+        job["runs"][row["outcome"]] = job["runs"].get(row["outcome"], 0) + row["runs"]
+        if row["outcome"] in ("result", "nothing", "unclear", "failed"):
+            job["worked_at"] = max(job["worked_at"], row["last_at"])
+        if row["outcome"] in ("result", "nothing", "unclear"):
+            cell = job["days"].setdefault(row["day"], _day_cell())
+            cell["results" if row["outcome"] == "result" else "tries"] += row["runs"]
+            cell["seen"] += row["seen"] if row["outcome"] == "nothing" else 0
+            cell["first"], cell["last"] = min(cell["first"] or row["first_at"], row["first_at"]), max(cell["last"] or 0, row["last_at"])
+    return jobs
+
+
+def judge_jobs(jobs, now):
+    """(dry, idle, unclear): jobs with input and no result, jobs that never got to work, jobs that cannot be judged."""
+    dry, idle, unclear = {}, {}, {}
+    for name, job in jobs.items():
+        age, due, runs = now - job["registered_at"], job["facts"].get("due_days") or 0, job["runs"]
+        if not job["last_run_at"]:
+            if age > max(3 * job["interval"], 86400):
+                idle[name] = f"registered {age / 86400:.0f} days ago and never started"
+            continue
+        if due and age > 2 * due * 86400 and now - job["worked_at"] > 2 * due * 86400:
+            idle[name] = f"should work every {due:g} days and only reported that there was nothing to do"
+        elif set(runs) == {"not_run"} and runs["not_run"] >= 5 and age > 3 * 86400:
+            idle[name] = f"started {runs['not_run']} times and declined every time"
+        had_result = any(v["results"] for v in job["days"].values())
+        if job["facts"].get("unclear"):
+            unclear[name] = job["facts"]["unclear"]
+        elif not had_result and runs.get("unclear") and not runs.get("nothing"):
+            unclear[name] = "its output does not say how much came in"
+        else:
+            spell = dry_spell(job["days"], job["interval"])
+            if spell:
+                dry[name] = spell
+    return dry, idle, unclear
+
+
+def merge_history(stored, fresh, now):
+    """Yesterday's file may have been rotated away since: a day keeps the fullest count ever seen of it."""
+    oldest = (dt.datetime.fromtimestamp(now, dt.timezone.utc) - dt.timedelta(days=EVIDENCE_DAYS)).date().isoformat()
+    merged = {name: {d: v for d, v in days.items() if d >= oldest} for name, days in stored.items()}
+    for name, days in fresh.items():
+        kept = merged.setdefault(name, {})
+        for day, cell in days.items():
+            if day >= oldest and (day not in kept or cell["tries"] + cell["results"] >= kept[day]["tries"] + kept[day]["results"]):
+                kept[day] = cell
+    return {name: days for name, days in merged.items() if days}
+
+
+def check_effect_evidence(env=None, already=(), state=None, jobs_db=None, registry_path=None, now=None):
+    """Steps that run without an error and achieve nothing. One alert for all of them; which ones is in the details.
+
+    v6_jobs sees jobs that fail and never_succeeds sees steps that fail; this sees the ones that say "ok"."""
+    now, state, jobs_db = now or time.time(), Path(state or EVIDENCE_STATE), Path(jobs_db or V6_STATE_DB)
+    try:
+        doc = json.loads(state.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        doc = {}
+    registry_path = Path(registry_path or EP / "runtime" / "config" / "mechanism-registry.json")
+    registry = json.loads(registry_path.read_text(encoding="utf-8"))["mechanisms"] if registry_path.is_file() else []
+    # The first run reads what the logs still hold, later ones the last day and a bit.
+    since = max(now - 14 * 86400, (doc.get("read_at") or 0) - 26 * 3600)
+    mechanisms, fired, first_fire = _mechanism_events(registry, since)
+    steps = merge_history(doc.get("steps") or {}, {**_step_events(since, now), **mechanisms}, now)
+    write_atomic(state, json.dumps({"schema": "ep.effect-evidence.v1", "read_at": now, "steps": steps}, separators=(",", ":")) + "\n")
+
+    jobs = _job_history(jobs_db) if jobs_db.exists() else {}
+    dry, idle, unclear = judge_jobs(jobs, now)
+    for name, days in steps.items():
+        spell = dry_spell(days, trial_days=MECHANISM_TRIAL_DAYS if name.startswith("mechanism ") else 3)
+        # One that stopped trying is history, and one that never_succeeds reports needs no second mention.
+        if spell and name not in already and now - max(v["last"] for v in days.values()) < 3 * 86400:
+            dry[name] = spell
+    if first_fire and now - dt.datetime.fromisoformat(first_fire).timestamp() > STARTED_DAYS * 86400:
+        idle.update({f"mechanism {mid}": "switched on in switches.env and never acted" for mid in sorted(_switched_on(registry) - fired - set(steps))})
+    coverage = {}
+    for name, query in COVERAGE.items() if env else ():
+        try:
+            row = sql_json(env, query)[0]
+        except (RuntimeError, OSError, subprocess.SubprocessError, ValueError) as exc:
+            blind(f"share of {name}", exc)
+            continue
+        coverage[name] = [row["made"], row["seen"]]
+        if row["seen"] >= COVERAGE_MIN and row["made"] < COVERAGE_SHARE * row["seen"]:
+            dry[name] = {"tries": row["seen"], "seen": row["seen"], "covered": row["made"]}
+    parts = [f"{n} ({v['covered']} of {v['seen']})" if "covered" in v else f"{n} (0 results in {v['tries']} tries over {v['days']} days)"
+             for n, v in sorted(dry.items())] + [f"{n} ({why})" for n, why in sorted(idle.items())]
+    alerts = [alert("effect_evidence", "warn", f"{len(parts)} steps run without an error and achieve nothing: "
+                    + "; ".join(parts[:4]) + (f"; and {len(parts) - 4} more" if len(parts) > 4 else ""))] if parts else []
+    return result(worst(alerts), alerts, no_result=dry, never_ran=idle, cannot_tell=unclear, coverage=coverage,
+                  tracked={"jobs": len(jobs), "steps": len(steps)})
+
+
 KB_FIRST_PLACES_LOST = 3
 KB_STALE_DAYS = 3
 KB_DEFECT_DAYS = 7
@@ -1255,6 +1498,26 @@ def run_check(name, fn, *args):
     except Exception as exc:
         msg = f"{type(exc).__name__}: {str(exc)[:160]}"
         return result("warn", [alert(f"{name}:check_error", "warn", f"health check '{name}' itself failed: {msg}")], error=msg)
+
+
+# What a notification says. Its reader does not read English; the exact message stays in health-alerts.json.
+IN_WORDS = {
+    "mental_models": "心智模型没有按时刷新", "async_ops": "后台任务有失败", "database_writes": "数据库写入量过大", "stale_adapters": "有程序还在跑旧代码",
+    "retention_queue": "对话写入记忆积压", "transcript_fidelity": "有对话没有完整转换", "audit_disk": "运行记录占空间太多",
+    "backup": "备份需要留意", "preference_delivery": "有偏好一直没送到", "storage_budget": "存储空间接近上限", "console_assets": "网页打不开或不完整",
+    "protected_paths": "EP 依赖的文件缺失", "injection_probe": "自动送记忆的自检没通过", "ops_config": "定时任务或配置有误", "sealed_eval": "封存评测需要留意",
+    "v6_jobs": "定时任务连续失败或停了", "memory_pressure": "内存紧张，提问会变慢", "rerank": "相关性排序常被跳过", "host_capture": "有软件的对话没有记录下来",
+    "event_loop": "服务出现卡顿", "services": "有服务没有响应", "api_log": "接口日志停止更新", "recall_yield": "自动送记忆有时找到却没送",
+    "quiet_failures": "有步骤反复失败被跳过", "never_succeeds": "有功能试了多次从没成功", "effect_evidence": "有步骤在跑但没有结果",
+    "knowledge_base": "知识库检索变差或没复查", "token_budget": "用量护栏没有正常工作", "health_watch": "巡检自己有读不到的数据",
+}
+
+
+def in_words(checks, alerts) -> str:
+    """The checks behind ``alerts``, worst first, each once and in Chinese."""
+    owner = {a["id"]: name for name, check in checks.items() for a in check.get("alerts") or []}
+    names = [owner.get(a["id"], a["id"]) for a in sorted(alerts, key=lambda a: -LEVEL[a["level"]])]
+    return "；".join(IN_WORDS.get(name, name) for name in dict.fromkeys(names))
 
 
 def notify(title, message) -> bool:
@@ -1481,10 +1744,23 @@ def notification_view(alerts):
     """(alerts that may notify, their worst level, fingerprint of that set).
 
     Growth trends hover around their limit and enter and leave the set all day: they caused most of
-    the 136 notifications of 12-15..12-21. They stay in health-alerts.json for the console."""
-    notifiable = [a for a in alerts if not a["id"].endswith(":fast_growth")]
+    the 136 notifications of 12-15..12-21. They stay in health-alerts.json for the console. Steps without
+    effect are nothing to act on within hours either: evidence_news() mentions each of them once."""
+    notifiable = [a for a in alerts if not a["id"].endswith(":fast_growth") and a["id"] != "effect_evidence"]
     key = "|".join(sorted({f"{a['id']}:{a['level']}" for a in notifiable}))
     return notifiable, worst(notifiable), hashlib.sha1(key.encode()).hexdigest()[:12]
+
+
+def evidence_news(check, told, now):
+    """(message or None, {step: when it was mentioned}): steps not mentioned in the last 30 days, at most one message a day."""
+    details = check.get("details") or {}
+    names = {*(details.get("no_result") or {}), *(details.get("never_ran") or {})}
+    told = {n: t for n, t in told.items() if now - t < 30 * 86400}
+    new = sorted(names - set(told))
+    if not new or now - max(told.values(), default=0) < 86400:
+        return None, told
+    more = f" 等 {len(new)} 项" if len(new) > 3 else ""
+    return f"在跑但一直没有结果：{'、'.join(new[:3])}{more}。可以让 AI 查看巡检明细。", {**told, **dict.fromkeys(new, now)}
 
 
 def main() -> int:
@@ -1532,6 +1808,8 @@ def main() -> int:
     checks["recall_yield"] = run_check("recall_yield", check_recall_yield)
     checks["quiet_failures"] = run_check("quiet_failures", check_quiet_failures)
     checks["never_succeeds"] = run_check("never_succeeds", check_never_succeeds)
+    failing = {a["id"].partition(":")[2] for a in checks["never_succeeds"]["alerts"]}
+    checks["effect_evidence"] = run_check("effect_evidence", check_effect_evidence, env, failing)
     checks["knowledge_base"] = run_check("knowledge_base", check_knowledge_base)
 
     checks["token_budget"] = run_check("token_budget", check_token_budget)
@@ -1552,19 +1830,23 @@ def main() -> int:
     if (changed and (notify_status != "ok" or prev.get("status", "ok") != "ok")) or due:
         if not args.no_notify:
             if notify_status == "ok":
-                notified = notify("EP health: recovered", "All EP health checks are ok again.") is not False
+                notified = notify("EP 巡检：已恢复正常", "所有检查都正常了。") is not False
             else:
-                top = sorted(notifiable, key=lambda a: -LEVEL[a["level"]])[:3]
-                notified = notify(f"EP health: {notify_status} ({len(notifiable)} alerts)", " | ".join(a["message"] for a in top)) is not False
+                title = "EP 巡检：有故障" if notify_status == "critical" else "EP 巡检：需要留意"
+                notified = notify(f"{title}（{len(notifiable)} 条）", in_words(checks, notifiable)) is not False
         if not notified and not args.no_notify:
             fingerprint = prev.get("fingerprint")   # not shown: try again next run
-    notification = {"status": notify_status, "fingerprint": fingerprint,
+    told = prev.get("evidence_told") or {}
+    news, told_now = evidence_news(checks["effect_evidence"], told, now)
+    if news and not args.no_notify and notify("EP 巡检：有步骤没有效果", news) is not False:
+        told = told_now
+    notification = {"evidence_told": told, "status": notify_status, "fingerprint": fingerprint,
                     "last_notified_ts": now if notified else prev.get("last_notified_ts", 0),
                     "last_notified_at": dt.datetime.fromtimestamp(now if notified else prev.get("last_notified_ts", 0), dt.timezone.utc).isoformat() if (notified or prev.get("last_notified_ts")) else None,
                     "notified_this_run": notified, "renotify_after_hours": RENOTIFY_SECONDS // 3600}
 
     doc = {"schema": "ep.health-alerts.v1", "generated_at": now_utc().isoformat(timespec="seconds"), "status": status,
-           "trend_count": len(alerts) - len(notifiable),
+           "trend_count": sum(a["id"].endswith(":fast_growth") for a in alerts),
            "alert_count": len(alerts), "alerts": alerts, "checks": checks, "notification": notification}
     write_atomic(OUT, json.dumps(doc, ensure_ascii=False, indent=2) + "\n")
     LOG.parent.mkdir(parents=True, exist_ok=True)
