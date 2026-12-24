@@ -11,6 +11,7 @@ import os
 import re
 from pathlib import Path
 from typing import Any
+from urllib.parse import unquote
 
 
 DDL = """
@@ -56,6 +57,16 @@ PATH_RE = re.compile(
     re.I,
 )
 
+# A path with blanks can only be told from the words around it where something encloses it: `...`, "...", <...>, 「...」
+# or a line of its own.
+_ROOTED = r"(?:/(?:Users|home|Volumes|mnt|opt)/|[A-Za-z]:[/\\])"
+SPACED_PATH_RE = re.compile(
+    rf"(?:`(?P<a>{_ROOTED}[^`\n]+?\.(?:{_EXT_ALT}))`|\"(?P<b>{_ROOTED}[^\"\n]+?\.(?:{_EXT_ALT}))\"|'(?P<c>{_ROOTED}[^'\n]+?\.(?:{_EXT_ALT}))'"
+    rf"|<(?P<d>{_ROOTED}[^<>\n]+?\.(?:{_EXT_ALT}))>|「(?P<e>{_ROOTED}[^「」\n]+?\.(?:{_EXT_ALT}))」"
+    rf"|^[ \t]*(?P<f>{_ROOTED}[^\n`\"'<>|]+?\.(?:{_EXT_ALT}))[ \t]*$)", re.I | re.M)
+# What an agent wrote or changed counts as a deliverable by its type; source code is listed only when a text names it.
+SOURCE_CODE_EXTS = ("py", "ts", "tsx", "sql")
+
 NOISE_PATH_MARKERS = (
     "/.git/", "/node_modules/", "/__pycache__/", "/.venv", "/.system_generated/",
     "/Library/Caches/", "/.cache/", "/tmp/", "/private/tmp/", "/.next/", "/site-packages/",
@@ -69,8 +80,12 @@ def extract_deliverable_paths(text: str) -> list[tuple[str, str, str, str]]:
         return []
     found: list[tuple[str, str, str, str]] = []
     seen: set[str] = set()
-    for m in PATH_RE.finditer(text):
-        raw_path = m.group(1).strip().rstrip(".,;:")
+    hits = [(m.start(), m.end(), m.group(m.lastgroup)) for m in SPACED_PATH_RE.finditer(text)]
+    enclosed = [(a, b) for a, b, _ in hits]
+    hits += [(m.start(), m.end(), m.group(1)) for m in PATH_RE.finditer(text)
+             if not any(a <= m.start() and m.end() <= b for a, b in enclosed)]
+    for begin, stop, raw in sorted(hits):
+        raw_path = unquote(raw).strip().rstrip(".,;:")   # a markdown link writes a blank as %20
         if len(raw_path) < 8 or len(raw_path) > 400:
             continue
         low = raw_path.lower()
@@ -82,11 +97,40 @@ def extract_deliverable_paths(text: str) -> list[tuple[str, str, str, str]]:
         norm_sep = raw_path.replace("\\", "/")
         fname = norm_sep.rsplit("/", 1)[-1]
         ext = fname.rsplit(".", 1)[-1].lower() if "." in fname else ""
-        start = max(0, m.start() - 100)
-        end = min(len(text), m.end() + 120)
+        start = max(0, begin - 100)
+        end = min(len(text), stop + 120)
         snippet = re.sub(r"\s+", " ", text[start:end]).strip()[:260]
         found.append((raw_path, fname, ext, snippet))
     return found
+
+
+def ledger_deliverable(path: str) -> tuple[str, str, str] | None:
+    """(file_path, file_name, ext) of a file an agent created or edited, None when it is not a deliverable."""
+    full = os.path.expanduser(str(path or "").strip())
+    name = full.replace("\\", "/").rsplit("/", 1)[-1]
+    ext = name.rsplit(".", 1)[-1].lower() if "." in name else ""
+    if not re.match(_ROOTED, full) or not 8 <= len(full) <= 400 or ext not in DELIVERABLE_EXTS or ext in SOURCE_CODE_EXTS:
+        return None
+    if any(noise.lower() in full.lower() for noise in NOISE_PATH_MARKERS):
+        return None
+    return full, name, ext
+
+
+def _repair_encoded_paths(cur) -> int:
+    """Rows from before the paths were decoded: `new%20projects` was never found by the name of the folder."""
+    cur.execute("SELECT id, file_path, file_name FROM ep_events.artifacts WHERE file_path ~ '%[0-9A-Fa-f]{2}'")
+    changed = 0
+    for row_id, path, name in cur.fetchall():
+        plain = unquote(path)
+        if plain == path:
+            continue
+        cur.execute("SELECT 1 FROM ep_events.artifacts WHERE file_path=%s", (plain,))
+        if cur.fetchone():
+            cur.execute("DELETE FROM ep_events.artifacts WHERE id=%s", (row_id,))
+        else:
+            cur.execute("UPDATE ep_events.artifacts SET file_path=%s, file_name=%s WHERE id=%s", (plain, unquote(name), row_id))
+        changed += 1
+    return changed
 
 
 def _connect_pg(dsn: str | None = None, *, user: str | None = None, port: int = 15432, dbname: str = "evolving_profile"):
@@ -119,6 +163,7 @@ def build_artifact_index(
     indexed = 0
     wl_rows = 0
     chunk_rows = 0
+    ledger_files = repaired = 0
     try:
         ensure_artifacts_schema(conn)
         batch: dict[str, tuple[str, str, str, str | None, str, str, str, Any]] = {}
@@ -145,6 +190,25 @@ def build_artifact_index(
                     for fpath, fname, ext, snippet in extract_deliverable_paths(txt):
                         if fpath not in batch:
                             batch[fpath] = (fpath, fname, ext, pkey, "work_ledger", row_id, snippet, started_at)
+
+            # 1b. Files the agents created or edited. The record of the action has the exact path; the texts above only
+            # name some of them.
+            cur.execute("SELECT to_regclass('ep_events.ledger_artifacts') IS NOT NULL")
+            if cur.fetchone()[0]:
+                cur.execute(
+                    """
+                    SELECT DISTINCT ON (a.path) a.path, w.turn_key, w.project_key, left(COALESCE(w.user_request, ''), 200), w.started_at
+                    FROM ep_events.ledger_artifacts a
+                    JOIN ep_events.work_ledger w USING (host, session_id, turn_seq)
+                    WHERE NOT COALESCE(w.is_automated, false)
+                    ORDER BY a.path, w.started_at DESC NULLS LAST
+                    """
+                )
+                for path, turn_key, pkey, request, started_at in cur.fetchall():
+                    item = ledger_deliverable(path)
+                    if item and item[0] not in batch:
+                        batch[item[0]] = (*item, pkey, "work_ledger", turn_key, re.sub(r"\s+", " ", request).strip(), started_at)
+                        ledger_files += 1
 
             # 2. Scan public.chunks (where raw assistant deliverable links often live!)
             cur.execute(
@@ -189,11 +253,14 @@ def build_artifact_index(
                     page_size=500,
                 )
                 indexed = len(batch)
+            repaired = _repair_encoded_paths(cur)
         conn.commit()
         return {
             "status": "ok",
             "work_ledger_scanned": wl_rows,
             "chunks_scanned": chunk_rows,
+            "ledger_files": ledger_files,
+            "encoded_paths_repaired": repaired,
             "artifacts_upserted": indexed,
         }
     finally:
