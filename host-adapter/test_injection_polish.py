@@ -129,3 +129,12 @@ def test_the_hour_is_left_out_when_it_does_not_fit(tmp_path):
     assert " 10:00]" in shown(tmp_path, *rows, room=12)
     for room in (11, 0, -5):
         assert "claim=a｜时间=2026-05-04]" in shown(tmp_path, *rows, room=room)
+
+
+def test_every_place_that_shows_a_day_shows_the_owners_day(monkeypatch):
+    from lib import ep_time, recall_delivery
+    monkeypatch.delenv("EVOLVING_PROFILE_TZ", raising=False)
+    early = "2030-05-01T23:30:00+00:00"  # 07:30 on the second in Shanghai
+    assert ep_time.day_of(early) == "2030-05-02" and ep_time.day_of("2030-05-01") == "2030-05-01" and ep_time.day_of("soon") == ""
+    row = recall_delivery.lean_row({"mentioned_at": early, "occurred_start": "2030-05-02T00:00:00+00:00", "occurred_end": "2030-05-01T09:00:00+00:00"})
+    assert "occurred_start" not in row and "occurred_end" in row

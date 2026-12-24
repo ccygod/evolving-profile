@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import os
+import re
 from datetime import date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
@@ -45,6 +46,13 @@ def day_bounds(day: date | None = None) -> tuple[datetime, datetime]:
 
 def format_now(fmt: str = "%Y-%m-%d %H:%M") -> str:
     return now().strftime(fmt)
+
+
+def day_of(value) -> str:
+    """The day a stored time falls on for the owner; "" without a date. Times are stored in UTC, so the first ten
+    characters date everything said before 08:00 in Shanghai a day early."""
+    at, text = parse(value), str(value or "").strip()
+    return at.date().isoformat() if at else text[:10] if re.match(r"\d{4}-\d{2}-\d{2}", text) else ""
 
 
 def parse(value) -> datetime | None:

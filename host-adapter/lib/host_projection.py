@@ -13,6 +13,7 @@ which fields of each kind of listed item the Agent acts on.
 """
 from __future__ import annotations
 
+from . import ep_time
 import json
 import os
 
@@ -271,7 +272,7 @@ def project(tool: str, value):
                     for key in set(row) - {'id', 'text', 'mentioned_at', 'confidence'}:
                         row.pop(key)
                     if isinstance(row.get('mentioned_at'), str):
-                        row['mentioned_at'] = row['mentioned_at'][:10]
+                        row['mentioned_at'] = ep_time.day_of(row['mentioned_at']) or row['mentioned_at'][:10]
                 if low and header:
                     header['row_format'] += 'confidence 为 low 的只有编号、日期和短句，不套用 row_defaults。'
                 summary = result.get('confidence_summary')

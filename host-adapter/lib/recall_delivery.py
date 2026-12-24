@@ -17,6 +17,7 @@ import copy
 import os
 import re
 from typing import Any, Iterable
+from . import ep_time
 from .quiet_failures import note as _note_quiet
 
 try:
@@ -211,8 +212,7 @@ def downgrade_note(reasons: Iterable[str] | str | None) -> str:
 
 
 def _date(value: Any) -> str | None:
-    text = str(value or "").strip()
-    return text[:10] if re.match(r"\d{4}-\d{2}-\d{2}", text) else None
+    return ep_time.day_of(value) or None
 
 
 def _ids(value: Any) -> list[str]:
@@ -517,9 +517,9 @@ def lean_row(row: dict) -> dict:
         row.pop("authority")
     if row.get("state") == "valid":
         row.pop("state")
-    day = str(row.get("mentioned_at") or "")[:10]
+    day = ep_time.day_of(row.get("mentioned_at"))
     for key in ("occurred_start", "occurred_end"):
-        if day and str(row.get(key) or "")[:10] == day:
+        if day and ep_time.day_of(row.get(key)) == day:
             row.pop(key)
     return row
 

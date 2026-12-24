@@ -23,7 +23,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as _FutureTimeout
 from typing import Any, Callable
 
-from lib import tool_router
+from lib import ep_time, tool_router
 from .quiet_failures import note as _note_quiet
 
 SCHEMA = "ep.facade.v1"
@@ -603,7 +603,7 @@ def apply_lifecycle(items: list[dict], runs: list[dict], ctx: dict, backend: Bac
             row["source_class"] = cls
         if _is_superseded(row):
             if want_history:
-                note = "已被取代的旧值" + (f"（{str(row['superseded_at'])[:10]} 起）" if row.get("superseded_at") else "")
+                note = "已被取代的旧值" + (f"（{ep_time.day_of(row['superseded_at'])} 起）" if row.get("superseded_at") else "")
                 if row.get("superseded_by"):
                     note += f"，现行值见 {row['superseded_by']}"
                 row["status"] = "superseded"
@@ -857,7 +857,7 @@ def compact_for_host(value: dict, *, query: str = "", env=None) -> dict:
         for key in ("chunk_id", "source_memory_ids", "n"):
             row.pop(key, None)
         if isinstance(row.get("time"), str) and len(row["time"]) > 10:
-            row["time"] = row["time"][:10]
+            row["time"] = ep_time.day_of(row["time"]) or row["time"][:10]
         text = row.get("preview")
         if key_sentence_excerpt and row.get("kind") != primary and isinstance(text, str) and len(text) > AUX_PREVIEW_CHARS:
             row["preview"], _ = key_sentence_excerpt(text, query, AUX_PREVIEW_CHARS, lead=row.get("confidence") != "low")
