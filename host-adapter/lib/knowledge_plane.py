@@ -802,7 +802,7 @@ def _encode_by_api(texts: list[str], path: str, kind: str) -> list[list[float]] 
             body = json.dumps({"model": "semantic_v2", "kind": "query" if kind == "query" else "document",
                                "texts": texts[start:start + 32]}).encode("utf-8")
             req = urllib.request.Request(base + "/internal/encode", data=body, headers={"Content-Type": "application/json"})
-            with opener.open(req, timeout=5 if kind == "query" else 60) as res:
+            with opener.open(req, timeout=15 if kind == "query" else 60) as res:  # 服务可能正在装载模型：等它，好过自己再装一份
                 out.extend(json.loads(res.read())["vectors"])
     except Exception as quiet_exc:
         _note_quiet("knowledge_plane._encode_by_api", quiet_exc)
@@ -912,6 +912,10 @@ def index_build(mount_id: str | None = None, full: bool = False, vectors: bool |
             _delete_docs(conn, ids)
         known = {rel: (did, sha) for did, rel, sha in conn.execute("SELECT id, rel, sha FROM docs WHERE mount=?", (mount["id"],))}
         alias_map = _alias_map(cfg)
+        # 检索前的刷新（quiet）只读动过的文件；规则、别名、代码变了 sig 就变，全部重读。其他重建一律读全文。
+        sig = hashlib.sha1(json.dumps([size, mount.get("fm_map"), cfg.get("aliases"), os.stat(__file__).st_mtime_ns], sort_keys=True).encode()).hexdigest()
+        old = json.loads(_meta_get(conn, f"stamps:{mount['id']}", "{}")) if quiet_if_unchanged else {}
+        old_stamps, stamps = (old.get("files") or {}) if old.get("sig") == sig else {}, {}
         seen = set()
         for path, rel, ok, _reason in _walk(mount, cfg):
             if not ok:
@@ -925,6 +929,10 @@ def index_build(mount_id: str | None = None, full: bool = False, vectors: bool |
                 stats["skipped_large"] += 1
                 continue
             seen.add(rel)
+            stamps[rel] = [st.st_mtime_ns, st.st_ctime_ns, st.st_size]
+            if rel in known and old_stamps.get(rel) == stamps[rel]:
+                stats["unchanged"] += 1
+                continue
             raw = path.read_bytes()
             text = raw.decode("utf-8", errors="replace")
             fm, body = parse_frontmatter(text)
@@ -971,6 +979,7 @@ def index_build(mount_id: str | None = None, full: bool = False, vectors: bool |
         stats["removed"] = len(gone)
         report["mounts"][mount["id"]] = stats
         _meta_set(conn, f"indexed_at:{mount['id']}", _now())
+        _meta_set(conn, f"stamps:{mount['id']}", json.dumps({"sig": sig, "files": stamps}, ensure_ascii=False))
         if full:
             _meta_set(conn, f"full_indexed_at:{mount['id']}", _now())
     conn.commit()

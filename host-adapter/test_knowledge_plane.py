@@ -143,6 +143,27 @@ class KnowledgePlaneTest(unittest.TestCase):
         again = self.kp.search("苏格拉底式追问", mode="lexical", host="claude")
         self.assertNotIn("index_refresh", again)  # 60 秒内不重复检查
 
+    def test_quiet_refresh_reads_only_touched_files(self):
+        from unittest import mock
+        kp, f = self.kp, self.vault / "wiki/讲课方法.md"
+        quiet = lambda: kp.index_build(vectors=False, quiet_if_unchanged=True)["mounts"]["tv"]  # noqa: E731
+        with mock.patch.object(kp, "parse_frontmatter", wraps=kp.parse_frontmatter) as parse:
+            quiet()
+            self.assertEqual(parse.call_count, 0)  # 没动过：一篇都不读
+            st = f.stat()
+            f.write_text(f.read_text(encoding="utf-8").replace("直观", "直接"), encoding="utf-8")
+            os.utime(f, ns=(st.st_atime_ns, st.st_mtime_ns))  # 大小不变、修改时间被还原，也要认出来
+            self.assertEqual((quiet()["updated"], parse.call_count), (1, 1))
+            f.unlink()
+            self.assertEqual(quiet()["removed"], 1)
+            cfg = kp.load_config()
+            cfg["aliases"] = [{"mount": "tv", "path": "wiki/防退化通则.md", "aliases": ["越改越差"]}]
+            self.assertTrue(kp.config_set(cfg)["ok"])
+            self.assertEqual(quiet()["updated"], 1)  # 别名变了要重读
+            parse.reset_mock()
+            kp.index_build(vectors=False)
+            self.assertGreater(parse.call_count, 0)  # 非安静重建仍读全文
+
     def test_merge_proposal_revises_target_and_keeps_kb_id(self):
         res = self.kp.propose("讲课方法（修订）", "# 讲课方法\n\n先讲直观结论，再讲因果链；补充：每讲完一段让学生复述。\n",
                               host="claude", target_kb_id="kb-20261213-002", sources=["会话 2026-12-13"])
