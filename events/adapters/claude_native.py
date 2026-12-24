@@ -2,11 +2,11 @@
 import json
 import os
 
-from adapters._common import (UnmappedRowType, count, count_strip, load_line, new_stats, observed_blocks, origin,  # noqa: F401
-                              unmapped)
+from adapters._common import (UnmappedRowType, count, count_strip, load_line, new_stats, observed_blocks, origin, outcome,  # noqa: F401
+                              result_tool, unmapped)
 
 from adapters import codex  # noqa: E402  (shared byte-level line splitter)
-from envelope import classify_error, error_head, tool_target
+from envelope import tool_target
 
 
 IGNORED_ROWS = {"system", "attachment", "summary", "file-history-snapshot", "queue-operation",
@@ -163,11 +163,8 @@ def parse(path, strict=False, stats=None):
                         yield make("user_message", "user", idx, said.text, automated=not said.by_person)
                 elif typ == "user" and bt == "tool_result":
                     text = _block_text(b.get("content"))
-                    ok = not bool(b.get("is_error"))
-                    tool = {"call_id": b.get("tool_use_id"), "output_chars": len(text), "ok": ok}
-                    if not ok:
-                        tool["error_class"] = classify_error(text)
-                        tool["error_head"] = error_head(text)
+                    tool = result_tool(outcome.claude(bool(b.get("is_error")), text), b.get("tool_use_id"), len(text),
+                                       "claude-code", None, stats)
                     yield make("tool_result", "tool", idx, tool=tool)
                 elif typ == "assistant" and bt == "text":
                     yield make("assistant_message", "assistant", idx, b.get("text"))

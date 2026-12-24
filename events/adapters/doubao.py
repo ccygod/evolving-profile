@@ -18,7 +18,8 @@ import json
 import os
 import re
 
-from adapters._common import clean_user_text, count, load_line, new_stats
+from adapters._common import clean_user_text, count, load_line, new_stats, outcome, result_tool
+from envelope import tool_target
 
 _TURN = re.compile(r"^## \[([^\]]+)\][^\n]*\n(.*?)(?=^## \[|\Z)", re.M | re.S)
 _ASSIGNED_BY = re.compile(r"^- Assigned by:\s*(\S+)", re.M)
@@ -92,6 +93,7 @@ def parse(path, stats=None):
             if isinstance(d, dict):
                 rows.append((lineno, d))
     seq = 0
+    calls = {}      # call id -> (tool name, arguments)
 
     def make(event_type, role, ts, locator, body=None, tool=None, suffix="", native_time=False, automated=False):
         nonlocal seq
@@ -153,16 +155,24 @@ def parse(path, stats=None):
         if role == "assistant":
             for idx, call in enumerate(d.get("tool_calls") or []):
                 fn = (call or {}).get("function") or {}
-                yield make("tool_call", "assistant", ts, str(lineno),
-                           tool={"name": fn.get("name"), "call_id": call.get("id")}, suffix=":call:%d" % idx)
+                name, args = fn.get("name"), fn.get("arguments")
+                args = outcome.as_json(args) if outcome.as_json(args) is not None else args
+                calls[call.get("id")] = (name, args)
+                tool = {"name": name, "call_id": call.get("id"), "target": tool_target(name, args)}
+                files = outcome.delivered_files(name, args)
+                if files:
+                    tool["files"] = files
+                yield make("tool_call", "assistant", ts, str(lineno), tool=tool, suffix=":call:%d" % idx)
             text = _text(d.get("content"))
             if text:
                 yield make("assistant_message", "assistant", ts, str(lineno), text, suffix=":msg")
         elif role == "tool":
-            content = d.get("content")
+            text = outcome.text_of(d.get("content"))
+            name, args = calls.get(d.get("tool_call_id"), (None, None))
+            command = args.get("command") if isinstance(args, dict) else None
             yield make("tool_result", "tool", ts, str(lineno),
-                       tool={"call_id": d.get("tool_call_id"),
-                             "output_chars": len(content) if isinstance(content, str) else 0},
+                       tool=result_tool(outcome.doubao(name, text, command if isinstance(command, str) else None),
+                                        d.get("tool_call_id"), len(text), "doubao", name, stats),
                        suffix=":result")
         else:
             count(stats["unmapped"], "doubao/role/%s" % role)

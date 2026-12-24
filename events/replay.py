@@ -186,7 +186,7 @@ def main():
             elif a.adapter in ("trae", "antigravity", "doubao"):
                 parsed = mod.parse(f, stats=stats)
             else:
-                parsed = mod.parse(f)
+                parsed = mod.parse(f, stats=stats)
             rows = [finish_row(r, a.batch_id) for r in parsed if r.get("session_id")]
         except Exception as exc:
             if a.strict and not isinstance(exc, (OSError, subprocess.CalledProcessError)):
@@ -234,6 +234,7 @@ def main():
         for path, lns in sorted(bad.items()):
             print("bad lines: %s lines=%s" % (path, ",".join(map(str, lns[:20]))), file=sys.stderr)
         out.update({"ignored": stats["ignored"], "unmapped": stats["unmapped"],
+                    "unknown_outcomes": stats.get("unknown_outcomes", {}),
                     "bad_lines": {"total": bad_total, "files": len(bad)},
                     "failed_files": len(failed_files), "lines_read": stats["lines_read"]})
         if stats["unmapped"] or failed_files or bad_total * 1000 > stats["lines_read"]:

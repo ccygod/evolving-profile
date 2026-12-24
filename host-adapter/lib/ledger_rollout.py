@@ -24,7 +24,7 @@ from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import host_block_strip as _strip, message_origin
+from . import host_block_strip as _strip, message_origin, tool_outcome
 
 BASE = Path.home() / '.evolving-profile' / 'host-rollouts'
 OFF = BASE / 'rollout.off'
@@ -99,6 +99,25 @@ def _target(root, rid, first_ts):
     return root / f'{moment:%Y}' / f'{moment:%m}' / f'{moment:%d}' / f'rollout-{moment:%Y-%m-%dT%H-%M-%S}-{rid}.jsonl'
 
 
+def with_deliveries(events):
+    """A turn that only handed over files has an answer: the list of files, in place of its last delivery call."""
+    out, turn = [], []
+
+    def close():
+        handed = [e for e in turn if e['role'] == 'assistant' and (e.get('tool') or {}).get('files')]
+        text = None if any(e['role'] == 'assistant' and (e.get('body') or '').strip() for e in turn) \
+            else tool_outcome.delivery_text([e['tool'] for e in handed])
+        out.extend({**e, 'body': text} if text and e is handed[-1] else e for e in turn)
+        turn.clear()
+
+    for e in events:
+        if e['role'] == 'user':
+            close()
+        turn.append(e)
+    close()
+    return out
+
+
 def write_session(host, session_id, events, *, root, now=None, settle=SETTLE):
     """events: dict rows (role, body, occurred_at, ingested_at, project_path, tool) in ledger order. Never raises."""
     try:
@@ -106,6 +125,7 @@ def write_session(host, session_id, events, *, root, now=None, settle=SETTLE):
         latest = max(max(_ts(e['occurred_at']), _ts(e.get('ingested_at') or e['occurred_at'])) for e in events)
         if now - latest < settle:
             return {'rollout': 'settling'}
+        events = with_deliveries(events)
         messages = [(e['role'], e['body'].strip(), _iso(e['occurred_at'])) for e in events
                     if e['role'] in ('user', 'assistant') and isinstance(e.get('body'), str) and e['body'].strip()]
         # Events stored before the adapters stripped EP blocks may still carry one at the start of a user text.
@@ -150,7 +170,8 @@ def load_sessions(conn, host, source_kind):
     cur = conn.cursor()
     cur.execute("""SELECT session_id, role, body, occurred_at, ingested_at, project_path, tool
                    FROM ep_events.events
-                   WHERE host=%s AND source_kind=%s AND event_type IN ('user_message','assistant_message')
+                   WHERE host=%s AND source_kind=%s AND (event_type IN ('user_message','assistant_message')
+                                                                OR (event_type = 'tool_call' AND tool ? 'files'))
                      AND NOT is_sidechain AND (NOT coalesce(is_automated, false) OR tool->>'entered_by' = 'another_agent')
                    ORDER BY session_id, occurred_at, seq""", (host, source_kind))
     sessions = {}

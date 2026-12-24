@@ -7,7 +7,7 @@ import os
 import re
 
 from adapters import codex
-from adapters._common import count, count_strip, load_line, new_stats, note_generated, origin
+from adapters._common import count, count_strip, load_line, new_stats, note_generated, origin, outcome, result_tool
 from envelope import tool_target
 
 
@@ -35,6 +35,9 @@ def _tool_args(tc):
     return out
 
 
+_FILE_TOOLS = ("write_file", "edit_file", "multi_edit_file", "delete_file")
+
+
 def _tool_name(tc, args):
     name = tc.get("name")
     if name == "call_mcp_tool" and isinstance(args, dict) and args.get("ToolName"):
@@ -45,7 +48,28 @@ def _tool_name(tc, args):
 def _tool_input(name, args):
     if isinstance(args, dict) and str(name).startswith("mcp__") and "Arguments" in args:
         return args["Arguments"]
+    if name in _FILE_TOOLS and isinstance(args, dict):
+        path = args.get("Path") or args.get("TargetFile") or args.get("AbsolutePath")
+        if isinstance(path, str) and path:
+            return {"path": path}       # the target is the file, not a cut dump of the arguments
     return args
+
+
+def _finished_tasks(lines):
+    """{task id: Outcome} of background commands whose end the host reported later in the same transcript."""
+    done = {}
+    for _lineno, raw in lines:
+        if "Task id " not in raw:
+            continue
+        try:
+            d = json.loads(raw)
+        except (ValueError, TypeError):
+            continue
+        if isinstance(d, dict) and d.get("type") == "SYSTEM_MESSAGE":
+            found = outcome.antigravity_finished_task(str(d.get("content") or ""))
+            if found:
+                done.setdefault(*found)
+    return done
 
 
 def _session_id_from_path(path):
@@ -126,6 +150,8 @@ def parse(path, stats=None):
         count(stats["ignored"], "antigravity/subagent_no_user_input")
         return
     inferred_project_path = _infer_project_path(all_lines)
+    finished = _finished_tasks(all_lines)
+    waiting = []        # (call id, tool name) still without a result; results come one per call, in call order
     for lineno, line in all_lines:
         d = load_line(line, path, lineno, stats)
         if d is None:
@@ -180,17 +206,21 @@ def parse(path, stats=None):
                 count(stats["ignored"], "antigravity/empty_user_input")
         elif stype == "PLANNER_RESPONSE":
             tool_calls = d.get("tool_calls") if isinstance(d.get("tool_calls"), list) else []
+            if tool_calls:
+                waiting = []
             for idx, tc in enumerate(tool_calls):
                 if not isinstance(tc, dict):
                     continue
                 args = _tool_args(tc)
                 name = _tool_name(tc, args)
+                call_id = tc.get("id") or "step:%s:%s:%d" % (step_index, lineno, idx)
+                waiting.append((call_id, name))
                 yield make(
                     "tool_call",
                     "assistant",
                     tool={
                         "name": name,
-                        "call_id": tc.get("id"),
+                        "call_id": call_id,
                         "target": tool_target(name, _tool_input(name, args)),
                     },
                     suffix=":call:%d" % idx,
@@ -202,15 +232,13 @@ def parse(path, stats=None):
                 count(stats["ignored"], "antigravity/empty_planner_response")
         elif stype == "GENERIC" and source == "MODEL":
             content = d.get("content") or ""
-            yield make(
-                "tool_result",
-                "tool",
-                tool={
-                    "output_chars": len(content) if isinstance(content, str) else 0,
-                    "ok": d.get("status") != "ERROR",
-                },
-                suffix=":result",
-            )
+            text = content if isinstance(content, str) else ""
+            call_id, name = waiting.pop(0) if waiting else (None, None)
+            found = outcome.antigravity(d.get("status"), name, text)
+            if found.state == outcome.RUNNING:
+                found = finished.get(outcome.antigravity_task_id(text), found)
+            yield make("tool_result", "tool", suffix=":result",
+                       tool=result_tool(found, call_id, len(text), "antigravity", name, stats))
         elif stype == "SYSTEM_MESSAGE":
             count(stats["ignored"], "antigravity/system_message")
         elif stype == "CHECKPOINT":

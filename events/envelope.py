@@ -158,6 +158,18 @@ _COLS = [
 ]
 
 
+def _settle_running(cur, rows):
+    """A stored event never changes, except a result first seen while its command was still running."""
+    from psycopg2.extras import Json
+    ended = {r["event_id"]: r["tool"] for r in rows
+             if r.get("event_type") == "tool_result" and (r.get("tool") or {}).get("outcome") not in (None, "running")}
+    if not ended:
+        return
+    cur.execute("SELECT event_id FROM ep_events.events WHERE event_id = ANY(%s) AND tool->>'outcome' = 'running'", (list(ended),))
+    for (event_id,) in cur.fetchall():
+        cur.execute("UPDATE ep_events.events SET tool = %s WHERE event_id = %s", (Json(ended[event_id]), event_id))
+
+
 def insert_events(conn, rows):
     from psycopg2.extras import Json, execute_values
 
@@ -184,6 +196,7 @@ def insert_events(conn, rows):
         with conn.cursor() as cur:
             res = execute_values(cur, sql, values, page_size=1000, fetch=True)
             n = len(res)
+            _settle_running(cur, batch)
         inserted += n
         skipped += len(batch) - n
     conn.commit()

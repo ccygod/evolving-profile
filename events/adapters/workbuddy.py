@@ -5,7 +5,7 @@ import os
 import re
 
 from adapters import codex
-from adapters._common import count, count_strip, load_line, new_stats, observed_blocks, origin
+from adapters._common import count, count_strip, load_line, new_stats, observed_blocks, origin, outcome, result_tool
 from envelope import tool_target
 
 
@@ -171,26 +171,18 @@ def parse(path, stats=None):
                     args = json.loads(args)
                 except (ValueError, TypeError):
                     pass
-            yield make(
-                "tool_call",
-                "assistant",
-                tool={
-                    "name": name,
-                    "call_id": d.get("callId") or d.get("id"),
-                    "target": tool_target(name, args),
-                },
-                suffix=":call",
-            )
+            tool = {"name": name, "call_id": d.get("callId") or d.get("id"), "target": tool_target(name, args)}
+            files = outcome.delivered_files(name, args)
+            if files:
+                tool["files"] = files
+            yield make("tool_call", "assistant", tool=tool, suffix=":call")
         elif stype == "function_call_result":
             out = d.get("output")
             out_len = len(out) if isinstance(out, str) else len(json.dumps(out, ensure_ascii=False)) if out is not None else 0
             yield make(
                 "tool_result",
                 "tool",
-                tool={
-                    "output_chars": out_len,
-                    "ok": d.get("status") != "error",
-                },
+                tool=result_tool(outcome.workbuddy(d), d.get("callId"), out_len, "workbuddy", d.get("name"), stats),
                 suffix=":result",
             )
         elif stype in _IGNORED_TYPES or (stype == "message" and role == "system"):
