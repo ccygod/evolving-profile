@@ -89,3 +89,14 @@ def test_packet_shows_the_line_labelled_and_only_in_spare_room():
     plain = build_memory_packet(full_prompt="q", items=[_item(), items[1]])["rendered_context"]
     tight = build_memory_packet(full_prompt="q", items=items, max_rendered_chars=len(plain) + 5)
     assert tight["rendered_context"] == plain and not tight["deferred_claims"]
+
+
+def test_in_a_long_list_two_outcomes_are_worth_the_last_memories():
+    items = [_item(f"m{i}", f"第{i}次要求检查系统" + "并逐项说明" * 8, _ep_outcome=f"第{i}次的结果已经出来。") for i in range(10)]
+    bare = [{**i, "metadata": {k: v for k, v in i["metadata"].items() if k != mb.OUTCOME_FIELD}} for i in items]
+    room = len(build_memory_packet(full_prompt="q", items=bare)["rendered_context"])
+    packet = build_memory_packet(full_prompt="q", items=items, max_rendered_chars=room)
+    text = packet["rendered_context"]
+    assert text.count(mb.OUTCOME_LABEL) == 2 and "第0次的结果" in text and "第1次的结果" in text
+    lost = [c["claim_id"] for c in packet["deferred_claims"]]
+    assert 1 <= len(lost) <= 2 and "m0" not in lost and "m1" not in lost and len(text) <= room

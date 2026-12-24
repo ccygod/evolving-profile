@@ -16,6 +16,9 @@ except ImportError:  # pragma: no cover
     import pack_dedupe  # type: ignore
 
 
+MANY_BUNDLES = 8
+
+
 def _text(item: dict[str, Any]) -> str:
     return " ".join(str(item.get("text") or item.get("content") or "").split())
 
@@ -363,14 +366,15 @@ def build_memory_packet(
             if spare >= cost or memory_background.is_fragment(bundle["summary"]):
                 bundle["background"] = explained[id(bundle)]
                 spare -= cost
-    # What came of a request likewise takes only what is left after every memory and background line.
+    # What came of a request takes what is left as well, except that in a long list the first two are
+    # given their line: the result of an old request says more than one more request like it.
     answered = [bundle for bundle in bundles if bundle.get("outcome")]
     if answered:
         outcomes = {id(bundle): bundle.pop("outcome") for bundle in answered}
         spare = budget - used - sum(len(render_block(bundle, quota)) + 2 for bundle in bundles)
-        for bundle in answered:
+        for place, bundle in enumerate(answered):
             cost = len(outcomes[id(bundle)]) + len(memory_background.OUTCOME_LABEL) + 6
-            if spare >= cost:
+            if spare >= cost or (place < 2 and len(bundles) >= MANY_BUNDLES):
                 bundle["outcome"] = outcomes[id(bundle)]
                 spare -= cost
     rendered: list[str] = []
