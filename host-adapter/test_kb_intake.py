@@ -147,6 +147,19 @@ class Gate(unittest.TestCase):
         old = [{"text": "不对 A"}, {"text": "不对  A"}, {"text": None}, {"text": None}]  # 存量重复：读的时候去重
         self.assertEqual([r["times"] for r in self.kp._unique_corrections(old)], [2, 1, 1])
 
+    def test_history_is_left_out_unless_asked(self):
+        f = next((self.vault / "meta").glob("*.md"))
+        f.write_text(base.GUIDE_DOC + "\n## 历史（已停用或合并的条目）\n\n- [g-01] （收窄前原文）旧说法。\n", encoding="utf-8")
+        r = self.read_guide()
+        self.assertIn("先查现状", r["body"])
+        self.assertNotIn("旧说法", r["body"])
+        self.assertIn("section", r["history"])
+        self.assertIn("旧说法", self.kp.read(kb_id="kb-meta-801", section="历史", host="claude")["body"])
+        self.assertIn("旧说法", f.read_text(encoding="utf-8"))  # 文件不动
+        plain = self.vault / "wiki/普通.md"
+        plain.write_text("---\nid: kb-1\ntype: concept\nstatus: draft\nsources: []\n---\n# 普通\n\n## 历史\n\n这段要看得到。\n", encoding="utf-8")
+        self.assertIn("这段要看得到", self.kp.read(path="wiki/普通.md", host="claude")["body"])  # 没有编号条目的文档不受影响
+
     def test_examples_travel_with_the_guide(self):
         self.assertNotIn("examples", self.read_guide())
         row = {"bad": "绿茶最适合下午", "good": "绿茶可能更适合下午", "why": "丢了可能", "source": "虚构录音", "material_type": "录音", "mistake": "丢限定"}

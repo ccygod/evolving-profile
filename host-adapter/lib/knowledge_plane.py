@@ -1408,12 +1408,20 @@ def read(kb_id: str | None = None, path: str | None = None, mount: str | None = 
         parts = _chunks(body, 10**9)
         hit = [t for h, t in parts if section.strip() and section.strip() in h]
         body = "\n\n".join(hit) if hit else body
+    history_left_out = 0
+    if not section and rule_ids(body):  # 编号条目文档：停用、收窄前的旧条目默认不给，免得和现行条目混着看
+        old = _kb_roles.HISTORY_RE.search(body)
+        if old:
+            history_left_out = len(body) - old.start()
+            body = body[:old.start()].rstrip() + "\n"
     audit("read", "kb_read", host=host, mount=m["id"], path=row[1], kb_id=fm.get("id"), check_id=check_id or None,
           section=section or None)
     out = {"schema": SCHEMA, "plane": PLANE, "status": "ok", "mount": m["id"], "path": row[1], "abs_path": str(full),
            "kb_id": fm.get("id"), "frontmatter": fm, "body": body, "commit": _head_commit(str(root), row[1]),
            "obsidian_uri": f"obsidian://open?path={_quote(str(full))}", "tokens": _est_tokens(body),
            "conflict_rule": CONFLICT_RULE}
+    if history_left_out:
+        out["history"] = f"文末“历史”区（{history_left_out} 字，停用或收窄前的旧条目，不是现行规则）没有带出；要查时传 section=\"历史\"。"
     g = guide_ref(cfg)
     if g and _is_guide_read({"kb_id": fm.get("id"), "path": row[1], "mount": m["id"]}, g):
         shown = _kb_intake.pick_examples(_read_examples(root))
