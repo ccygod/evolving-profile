@@ -93,3 +93,60 @@ def test_a_memory_is_lost_only_when_two_answers_agree():
     assert hr.settle(answer("a"), answer("", crash="x"), answer("a"), answer("a"))[1]["crash"] == ""
     assert hr.settle(answer("a"), answer("", crash="x"), answer("a"), answer("", crash="x"))[1]["crash"] == "x"
     assert "memory b" in hr.settle(answer("b"), answer("a"), answer("b"), answer("b"))[1]["text"]
+
+
+USEFUL = "- [观察/偏好参考｜claim={id}｜时间=2026-05-04]\n  - 星河学院的展厅由乙方供货，灯带型号为暖白三千开，安装高度两米六，验收日期在五月底，编号{id}"
+EXTRA = "- [来源陈述｜claim={id}｜时间=2026-05-04]\n  - 你再看看吧我觉得还行{id}"
+
+
+def labelled(count=40):
+    return [{"prompt": f"展厅灯带怎么装{n}", "items": [
+        {"id": f"d{n}{i}", "text": USEFUL.format(id=f"d{n}{i}"), "label": "D"} for i in range(2)] + [
+        {"id": f"n{n}{i}", "text": EXTRA.format(id=f"n{n}{i}"), "label": "N"} for i in range(3)]} for n in range(count)]
+
+
+def pair(n, extra):
+    old = {f"u{n}": USEFUL.format(id=f"u{n}")}
+    return row({**answer(old), "blocks": old}, {**answer(old), "blocks": {**old, **{f"x{n}{i}": EXTRA.format(id=f"x{n}{i}") for i in range(extra)}}},
+               prompt=f"展厅的灯带型号{n}")
+
+
+def test_clearly_more_memories_without_use_fail_and_a_few_do_not():
+    worse = hr.verdict([pair(n, 2) for n in range(20)], flat(0.2), labelled())
+    assert not worse["passed"] and "do not help" in worse["fails"][0] and worse["over"]["rise"] > 1
+    chance = hr.verdict([pair(n, 1 if n < 5 else 0) for n in range(20)], flat(0.2), labelled())
+    assert chance["passed"] and "extra memories: estimated" in hr.report(chance, 20)
+
+
+def test_more_useful_memories_are_no_failure_and_a_label_beats_the_estimate():
+    rows = [pair(n, 0) for n in range(20)]
+    for n, r in enumerate(rows):
+        r["new"]["blocks"] = {**r["old"]["blocks"], f"v{n}": USEFUL.format(id=f"v{n}")}
+    assert hr.verdict(rows, flat(0.2), labelled())["passed"]
+    said = [{"prompt": r["prompt"], "items": [{"id": k, "text": t, "label": "M"} for k, t in r["new"]["blocks"].items() if k[0] == "v"]} for r in rows]
+    result = hr.verdict(rows, flat(0.2), labelled() + said)
+    assert not result["passed"] and len(result["over"]["known_useless"]) == 20
+
+
+def test_without_enough_labels_the_check_says_it_was_skipped():
+    result = hr.verdict([pair(n, 3) for n in range(20)], flat(0.2), labelled(3))
+    assert result["passed"] and "not checked (15 labels" in hr.report(result, 20)
+
+
+def test_labels_are_merged_backed_up_and_checked(tmp_path):
+    assert hr.add_labels(tmp_path, labelled(2)) == 10 and hr.add_labels(tmp_path, labelled(2)) == 0
+    assert hr.add_labels(tmp_path, [{"prompt": "展厅灯带怎么装0", "items": [{"id": "z", "text": "t", "label": "E"}]}]) == 1
+    rows = hr.read_lines(tmp_path / hr.LABELS)
+    assert [len(r["items"]) for r in rows] == [6, 5] and (tmp_path / hr.LABELS).with_suffix(".jsonl.bak").is_file()
+    assert (tmp_path / hr.LABELS).stat().st_mode & 0o077 == 0
+    with pytest.raises(SystemExit):
+        hr.add_labels(tmp_path, [{"prompt": "q", "items": [{"id": "a", "text": "t", "label": "X"}]}])
+    asked = hr.with_labelled([{"prompt": "展厅灯带怎么装0"}], rows)
+    assert [q["prompt"] for q in asked] == ["展厅灯带怎么装0", "展厅灯带怎么装1"]
+
+
+def test_whole_blocks_are_read_from_an_injection():
+    text = ("<evolving_profile_memory_packet p=\"x\">\n说明\n- [来源陈述｜claim=a:1｜时间=2026-05-04]\n  - 第一条\n    当时的答复（AI 自述，未核实）：好了\n"
+            "\n- [观察｜claim=b｜时间=2026-05-04]\n  - 第二条\n</evolving_profile_memory_packet>\n- [x｜claim=c]\n  - 不算")
+    found = hr.blocks(text)
+    assert list(found) == ["a:1", "b"] and "当时的答复" in found["a:1"] and found["b"].endswith("第二条")
