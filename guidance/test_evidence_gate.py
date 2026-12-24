@@ -12,6 +12,7 @@ sys.path.insert(0, str(Path(__file__).parents[1] / "api"))
 from evolving_profile_api.engine.retain.source_attribution import verify_attribution  # noqa: E402
 import evidence_gate as gate  # noqa: E402
 import publish_observation_guidance as p  # noqa: E402
+import publisher  # noqa: E402
 from llm_budget_guard import BudgetPaused  # noqa: E402
 from observation_publish import build_observation_proposal  # noqa: E402
 from recall_first import _near_duplicate, select  # noqa: E402
@@ -196,6 +197,18 @@ def test_a_withdrawn_unit_is_not_published_again_by_the_next_run(chain):
     (back,) = chain["repo"].active_units()
     assert {k: back[k] for k in ("id", "revision", "text", "evidence_refs")} == {k: unit[k] for k in ("id", "revision", "text", "evidence_refs")}
     assert back["status"] == "active" and "withdrawal_reason" not in back
+
+
+def test_other_publishing_routes_cannot_bring_it_back_either(chain, monkeypatch):
+    monkeypatch.setattr(p, "prepare_publication", lambda repo, proposal, review, token: kept.append((proposal, review)) or
+                        original(repo, proposal, review, token))
+    kept, original = [], publisher.prepare_publication
+    chain["run"]({})
+    (unit,) = chain["repo"].active_units()
+    chain["repo"].withdraw_unit(unit["id"], unit["revision"], "不再适用")
+    proposal, review = kept[0]
+    with pytest.raises(publisher.PublicationError, match="withdrawn_without_new_evidence"):
+        original(chain["repo"], proposal, review, "o")
 
 
 def test_a_repeated_requirement_adds_its_quotes_to_the_existing_unit(chain):
