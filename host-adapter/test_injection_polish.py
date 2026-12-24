@@ -5,7 +5,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 from lib import injection_layout as layout  # noqa: E402
-from lib.injection_polish import _FOOTER, _PACKET_NOTE, polish  # noqa: E402
+from lib.injection_polish import _FOOTER, _PACKET_NOTE, add_clock, claim_times, polish  # noqa: E402
 
 RULE = "- 硬约束 rule-1：交付前必须核对数字｜适用：所有交付｜例外：草稿"
 BODY = (
@@ -88,3 +88,44 @@ def test_the_map_counts_as_changed_only_when_its_topics_change():
     name, line = "evolving_profile_navigation_map", "偏好：已审阅 {n} 条。版本 {v}。\ndomain:a1｜展厅{more}\ndomain:{second}｜采购\n"
     digest = lambda **kw: layout.block_digest(name, line.format(**{"n": 9, "v": "aa", "more": "…", "second": "b2", **kw}))
     assert digest() == digest(n=12, v="bb", more="灯光与布局…") != digest(second="c3")
+
+
+def memory(claim, at, text="展厅灯光"):
+    return f"- [来源陈述（未独立核验）｜claim={claim}｜时间={at}]\n  - {text} {claim}"
+
+
+def packet(*memories):
+    return '<evolving_profile_memory_packet priority="reference_only">\n' + "\n\n".join(memories) + "\n</evolving_profile_memory_packet>"
+
+
+def shown(tmp_path, *memories, room=None):
+    body = packet(*memories)
+    return add_clock(turn(tmp_path, body), claim_times(body), room)
+
+
+def test_a_memory_is_dated_by_the_owners_day_not_by_utc(tmp_path):
+    text = shown(tmp_path, memory("early", "2026-05-03T23:30:00.120000+00:00"), memory("late", "2026-05-05T10:00:00Z"),
+                 memory("pg", "2026-05-06 16:30:00+00"), memory("day", "2026-05-09"), memory("none", "时间未标注"),
+                 memory("two", "2026-05-10T17:00:00+00:00、2026-05-12T01:00:00+00:00"))
+    for claim, day in (("early", "2026-05-04"), ("late", "2026-05-05"), ("pg", "2026-05-07"), ("day", "2026-05-09"),
+                       ("none", "时间未标注"), ("two", "2026-05-11、2026-05-12")):
+        assert f"claim={claim}｜时间={day}]" in text
+
+
+def test_memories_of_one_day_get_the_hour_and_nothing_else_moves(tmp_path):
+    rows = [memory("new", "2026-05-04T09:40:00+00:00"), memory("old", "2026-05-04T02:05:00+00:00"),
+            memory("day-only", "2026-05-03T16:00:00+00:00"), memory("utc-day", "2026-05-04T00:00:00+00:00"),
+            memory("other", "2026-05-08T03:00:00+00:00")]
+    text = shown(tmp_path, *rows)
+    assert "claim=new｜时间=2026-05-04 17:40]" in text and "claim=old｜时间=2026-05-04 10:05]" in text
+    for claim, day in (("day-only", "2026-05-04"), ("utc-day", "2026-05-04"), ("other", "2026-05-08")):
+        assert f"claim={claim}｜时间={day}]" in text
+    order = [row.split("claim=")[1].split("｜")[0] for row in rows]
+    assert [part.split("｜")[0] for part in text.split("claim=")[1:]] == order
+
+
+def test_the_hour_is_left_out_when_it_does_not_fit(tmp_path):
+    rows = memory("a", "2026-05-04T02:00:00+00:00"), memory("b", "2026-05-04T03:00:00+00:00")
+    assert " 10:00]" in shown(tmp_path, *rows, room=12)
+    for room in (11, 0, -5):
+        assert "claim=a｜时间=2026-05-04]" in shown(tmp_path, *rows, room=room)

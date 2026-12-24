@@ -20,6 +20,8 @@ import os
 import re
 from typing import Any
 
+from . import ep_time
+
 ENV_KEY = "EVOLVING_PROFILE_HEDGED_FORMAT"
 CONFIG_KEY = "memoryPacketHedgedFormat"
 _OFF = {"", "0", "off", "false", "no", "none"}
@@ -166,7 +168,8 @@ def statement(text: str, hedge: dict) -> str:
 
 def date_label(time_values) -> str:
     """时间只留日期：一个日期原样，多个日期写首尾（YYYY-MM-DD～YYYY-MM-DD），没有就空串。"""
-    days = sorted({str(v)[:10] for v in time_values or () if re.match(r"\d{4}-\d{2}-\d{2}", str(v))})
+    days = sorted({at.date().isoformat() if (at := ep_time.parse(v)) else str(v)[:10]
+                   for v in time_values or () if re.match(r"\d{4}-\d{2}-\d{2}", str(v))})
     if not days:
         return ""
     return days[0] if len(days) == 1 else f"{days[0]}～{days[-1]}"

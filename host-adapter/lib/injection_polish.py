@@ -9,7 +9,8 @@ arranged text before it is cut to the host's limit, so the room goes to memories
 * the routing block is left out when it only repeats that nothing was recognised;
 * a hard rule keeps its full sentence every turn, its id, scope and exceptions the first time;
 * counters and disclaimers are given in full the first time and short or not at all afterwards;
-* memory times are dates;
+* memory times are dates, in the owner's zone like the "Current time" above them; ``add_clock`` gives the
+  hour as well to memories of one day, which are otherwise in no visible order;
 * the prompt is not repeated to a reader who has just been given it, only what it was taken to refer to;
 * the search receipt (shapes, strategies) stays in the audit files;
 * preferences left unopened are named once.
@@ -21,6 +22,9 @@ from __future__ import annotations
 
 import hashlib
 import re
+from datetime import timezone
+
+from . import ep_time
 
 _MARKER = re.compile(r'<(evolving_profile_memory_use_instruction|evolving_profile_guidance_entry|evolving_profile_navigation_map|ep_knowledge_plane)\b[^>]*\bdeduped="([^"]*)"[^>]*/>\n?')
 _NAMES = {"evolving_profile_memory_use_instruction": "使用说明", "evolving_profile_guidance_entry": "入口说明",
@@ -39,7 +43,9 @@ _UNOPENED = re.compile(r"\n?^另有 \d+ 条候选偏好与本轮提问字面关�
 _PREAMBLE = re.compile(r"(<evolving_profile_memories>\n)([^\n<]+\n)(?=Current time - )")
 _CLOCK_GAP = re.compile(r"^(Current time - [^\n]*)\n{2,}", re.M)
 _NOT_PROOF = "目录没命中、候选为空都不等于没有记录，也不等于已经检索过。"
-_CLAIM_TIME = re.compile(r"(｜时间=\d{4}-\d{2}-\d{2})[T ][0-9:.]+(?:Z|[+-]\d{2}:?\d{2})?")
+_STAMP = r"\d{4}-\d{2}-\d{2}[T ][0-9:.]+(?:Z|[+-]\d{2}(?::?\d{2})?)?"
+_CLAIM_TIME = re.compile(rf"(?<=｜时间=){_STAMP}(?:、{_STAMP})*")
+_CLAIM_HEAD = re.compile(r"^- \[[^\n]*?claim=([^｜\]\s]+)[^\n]*?｜时间=([^｜\]\n]+)", re.M)
 
 
 def _said(ledger, key: str, text: str) -> bool:
@@ -72,6 +78,36 @@ def _merge_markers(body: str) -> str:
 def _echo(match: re.Match) -> str:
     at = match.group(1).find("（接上文：")
     return f"<full_prompt>{match.group(1)[at:]}</full_prompt>\n" if at >= 0 else ""
+
+
+def _days(match: re.Match) -> str:
+    # Stored times are UTC: cut to ten characters, anything said before 08:00 in Shanghai was dated a day early.
+    days = [(at.date().isoformat() if (at := ep_time.parse(value)) else value[:10]) for value in match.group(0).split("、")]
+    return "、".join(dict.fromkeys(days))
+
+
+def claim_times(body: str) -> dict:
+    """{claim id: when it was said}, read before ``polish`` shortens the times. Days known without an hour are left out."""
+    found = {}
+    for claim, value in _CLAIM_HEAD.findall(body or ""):
+        at = ep_time.parse(value)
+        if at and "00:00:00" not in (at.strftime("%H:%M:%S"), at.astimezone(timezone.utc).strftime("%H:%M:%S")):
+            found[claim] = at
+    return found
+
+
+def add_clock(body: str, times: dict, room: int | None) -> str:
+    """Add the hour to memories that share a day. Of 63 real changes of mind 24 came the same day, and a date cannot
+    say which statement is the later one. Runs on the fitted text and only inside ``room``: it never costs a memory."""
+    shown = [(m, times[m.group(1)]) for m in _CLAIM_HEAD.finditer(body)
+             if m.group(1) in times and m.group(2) == times[m.group(1)].date().isoformat()]
+    days = [at.date() for _, at in shown]
+    shown = [(m, at) for m, at in shown if days.count(at.date()) > 1]
+    if room is not None and len(shown) * len(" 00:00") > room:
+        return body
+    for match, at in reversed(shown):
+        body = body[:match.end()] + at.strftime(" %H:%M") + body[match.end():]
+    return body
 
 
 def polish(body: str, ledger) -> str:
@@ -107,4 +143,4 @@ def polish(body: str, ledger) -> str:
     body = _CLOCK_GAP.sub(r"\1\n", body)
     if _NOT_PROOF in body and _said(ledger, "not-proof", _NOT_PROOF):
         body = body.replace(_NOT_PROOF, "")
-    return _CLAIM_TIME.sub(r"\1", body)
+    return _CLAIM_TIME.sub(_days, body)

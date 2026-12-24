@@ -45,3 +45,12 @@ def day_bounds(day: date | None = None) -> tuple[datetime, datetime]:
 
 def format_now(fmt: str = "%Y-%m-%d %H:%M") -> str:
     return now().strftime(fmt)
+
+
+def parse(value) -> datetime | None:
+    """A stored timestamp in the EP zone; None for a bare date or anything without an offset (there is nothing to convert)."""
+    try:
+        at = datetime.fromisoformat(str(value or "").strip())
+        return at.astimezone(tz()) if at.tzinfo else None
+    except (ValueError, OverflowError):
+        return None

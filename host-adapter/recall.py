@@ -329,8 +329,10 @@ def _arranged_entry(combined: str, binding: str, *, record: bool, end: str = "")
                 if not limit or size(whole, unit) <= limit - frame:
                     body = whole
                     ledger.mark(name, digest)
+            times: dict = {}
             try:
-                from lib.injection_polish import polish
+                from lib.injection_polish import claim_times, polish
+                times = claim_times(body)
                 body = polish(body, ledger)
             except Exception as quiet_exc:  # noqa: BLE001  整理失败就发原样
                 _note_quiet("recall.injection_polish", quiet_exc)
@@ -341,6 +343,9 @@ def _arranged_entry(combined: str, binding: str, *, record: bool, end: str = "")
                 except Exception as quiet_exc:  # noqa: BLE001
                     _note_quiet("recall._arranged_entry", quiet_exc)
             body = fitted_body
+            if times:
+                from lib.injection_polish import add_clock
+                body = add_clock(body, times, limit - frame - size(body, unit) if limit else None)
         except Exception as quiet_exc:
             _note_quiet("recall._arranged_entry", quiet_exc)
             fit = None
