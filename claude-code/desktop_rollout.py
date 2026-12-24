@@ -42,6 +42,9 @@ MAX_TEXT = 400_000          # chars per message; well under the 8 MiB line ceili
 SKIP_PREFIX = ('<system-reminder>', '<command-', '<local-command', '<ep_', '<evolving_profile',
                '<scheduled-task', '[SCHEDULED TASK - AUTOMATED FIRING')
 AUTOMATED_PREFIX = ('<scheduled-task', '[SCHEDULED TASK - AUTOMATED FIRING')
+# The Bank capture counts messages: its cursor is a position in this list. These were in it before anything told them
+# from the person's words, so taking them out would move the cursor of a session captured earlier past a new message.
+KEPT_IN_RECORDS = ('resume_notice', 'interrupted_notice')
 HOST_EVENT_PREFIX = ('<side-sessions-event', '<ci-monitor-event', '<task-notification>')
 COMPACT_SUMMARY_PREFIX = 'This session is being continued from a previous conversation'
 # 不变式自检的事件名（写进桥接日志，可检索）。
@@ -224,7 +227,7 @@ def read_messages(transcript_path, records=False):
       person / test session   user
       agent                   assistant: a report, not a request (as in Bank capture). The assignment that opened
                               a session started by another one stays the turn's request, marked with its origin
-      host                    left out
+      host                    left out; the sentences in KEPT_IN_RECORDS stay in records, marked with their origin
     """
     if _ORIGIN is None:
         raise RuntimeError('message_origin_unavailable')
@@ -305,7 +308,9 @@ def read_messages(transcript_path, records=False):
         elif origin.reason == 'command_record' and part.get('leading_blocks'):
             warnings.append({'event': DROP_WARNING_EVENT, 'uuid': seen['uuid'], 'ts': seen['ts'], 'residue_chars': seen['chars']})
         if origin.kind == _ORIGIN.HOST or origin.reason == 'tag:task-notification':     # the latter: not a complete one
-            continue
+            if not (records and origin.reason in KEPT_IN_RECORDS):
+                continue
+            record['origin'] = origin.kind
         record['content'] = origin.text
         if origin.kind == _ORIGIN.AGENT:
             if origin.reason == 'spawn_prompt':

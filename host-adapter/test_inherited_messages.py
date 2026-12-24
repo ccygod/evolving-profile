@@ -173,3 +173,21 @@ def test_an_assignment_from_another_session_is_not_the_persons_testimony(chat):
     first = chat.items()[0]["source_messages"][0]["source_record"]
     assert first["entered_by"] == "agent"
     assert first["original_message_quoted_ranges"] == [[0, first["original_message_length"]]]
+
+
+def test_sentences_the_app_sends_keep_their_place_but_are_not_the_persons(chat):
+    """The cursor is a position: dropping a row would push an older session's cursor past a message not sent yet."""
+    chat.say(PARENT, ("先写第一节", "第一节好了。"), ("[Request interrupted by user]", "已停下。"), ("改写第二节", "第二节好了。"))
+    records = bridge_records(chat.path(PARENT))
+    assert [r["content"] for r in records if r["role"] == "user"] == ["先写第一节", "[Request interrupted by user]", "改写第二节"]
+    assert [r.get("origin") for r in records if r["role"] == "user"] == [None, "host", None]
+    import desktop_rollout
+    assert [t for role, t, _ts in desktop_rollout.read_messages(chat.path(PARENT)) if role == "user"] == ["先写第一节", "改写第二节"]
+    chat.stop(PARENT)
+    marked = [m["source_record"].get("entered_by") for i in chat.items() for m in i["source_messages"] if m["role"] == "user"]
+    assert marked == [None, "host", None]
+
+
+def bridge_records(path):
+    import desktop_rollout
+    return desktop_rollout.read_records(path)
