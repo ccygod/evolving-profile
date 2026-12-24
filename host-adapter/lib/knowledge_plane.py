@@ -4574,6 +4574,18 @@ def _repair_requeries(searches: list[dict], rows: list[dict]) -> list[dict]:
     return out
 
 
+def _names_of(mount: str, rels: list[str]) -> dict[str, str]:
+    """这几篇的标题 + 别名。"""
+    if not rels:
+        return {}
+    conn = _db()
+    try:
+        return {rel: f"{title} {aliases or ''}" for rel, title, aliases in conn.execute(
+            f"SELECT rel, title, aliases FROM docs WHERE mount=? AND rel IN ({','.join('?' * len(rels))})", [mount, *rels])}
+    finally:
+        conn.close()
+
+
 def _hit_terms(low: str, terms) -> list[str]:
     hits = []
     for t in terms or []:
@@ -4633,11 +4645,15 @@ def hook_probe(prompt: str, check_id: str | None = None, host: str = "hook", bud
             note += f"规则以库内原生检索为准：{m['native_search']}。"
         if (time.time() - started) * 1000 < budget_ms:
             try:
-                res = search(kb_prompt.topic(text), mounts=[m["id"]], mode="lexical", limit=12, record=False)
-                seen = kb_prompt.start_paths(res["items"], {(guide_ref(cfg) or {}).get("path")})
+                asked = kb_prompt.topic(text)
+                res = search(asked, mounts=[m["id"]], mode="lexical", limit=12, record=False)
+                seen = kb_prompt.start_paths(res["items"], {(guide_ref(cfg) or {}).get("path")}, asked, set(terms(asked)),
+                                             _names_of(m["id"], [it["path"] for it in res["items"]]), terms)
                 if seen:
                     note += "可先读：" + "、".join(seen) + "。"
                     starts.append({"mount": m["id"], "paths": seen})
+                else:
+                    note += "按这句话没找到明显对得上的文章，需要时用具体的事去查。"
             except Exception as quiet_exc:
                 _note_quiet("knowledge_plane.hook_probe", quiet_exc)
         lines.append(note)

@@ -233,6 +233,19 @@ class KnowledgePlaneTest(unittest.TestCase):
             self.assertEqual(self.kp.hook_probe("不对，EP知识库讲课", check_id="t")["triggered"], ["tv"])
         self.assertEqual(len(rows()), 2)  # 测试流量不进账本
 
+    def test_hook_probe_does_not_pad_vague_questions(self):
+        cfg = self.kp.load_config()
+        cfg["mounts"][0]["triggers"] = ["EP知识库"]
+        self.assertTrue(self.kp.config_set(cfg)["ok"])
+        (self.vault / "wiki/塑料感.md").write_text("# 生图塑料感\n\n还有什么问题吗，整体看看有没有需要优化的地方。\n", encoding="utf-8")
+        (self.vault / "wiki/稿子腔调.md").write_text("# 稿子腔调\n\n不要只写去 AI 味，先给料。\n", encoding="utf-8")
+        self.kp.index_build(vectors=False)
+        for vague in ("EP知识库还有什么问题吗", "你整体看看EP知识库有没有需要优化的地方"):
+            out = self.kp.hook_probe(vague)
+            self.assertEqual((out["triggered"], out["starts"]), (["tv"], []), vague)  # 照样提醒有库可查，只是不硬凑文章
+            self.assertIn("没找到明显对得上的", out["text"])
+        self.assertEqual(self.kp.hook_probe("EP知识库去AI味用上了吗")["starts"][0]["paths"], ["wiki/稿子腔调.md"])  # 标题没写、正文有原话
+
     def test_meta_review_flags_rejects_and_guide_compliance(self):
         write_guide(self.vault)
         res = self.kp.propose("一条规则", "内容足够长的一条规则正文。", host="claude", check_id="c9")
