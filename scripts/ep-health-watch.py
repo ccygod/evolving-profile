@@ -1500,6 +1500,26 @@ def run_check(name, fn, *args):
         return result("warn", [alert(f"{name}:check_error", "warn", f"health check '{name}' itself failed: {msg}")], error=msg)
 
 
+# What a notification says. Its reader does not read English; the exact message stays in health-alerts.json.
+IN_WORDS = {
+    "mental_models": "心智模型没有按时刷新", "async_ops": "后台任务有失败", "database_writes": "数据库写入量过大", "stale_adapters": "有程序还在跑旧代码",
+    "retention_queue": "对话写入记忆积压", "transcript_fidelity": "有对话没有完整转换", "audit_disk": "运行记录占空间太多",
+    "backup": "备份需要留意", "preference_delivery": "有偏好一直没送到", "storage_budget": "存储空间接近上限", "console_assets": "网页打不开或不完整",
+    "protected_paths": "EP 依赖的文件缺失", "injection_probe": "自动送记忆的自检没通过", "ops_config": "定时任务或配置有误", "sealed_eval": "封存评测需要留意",
+    "v6_jobs": "定时任务连续失败或停了", "memory_pressure": "内存紧张，提问会变慢", "rerank": "相关性排序常被跳过", "host_capture": "有软件的对话没有记录下来",
+    "event_loop": "服务出现卡顿", "services": "有服务没有响应", "api_log": "接口日志停止更新", "recall_yield": "自动送记忆有时找到却没送",
+    "quiet_failures": "有步骤反复失败被跳过", "never_succeeds": "有功能试了多次从没成功", "effect_evidence": "有步骤在跑但没有结果",
+    "knowledge_base": "知识库检索变差或没复查", "token_budget": "用量护栏没有正常工作", "health_watch": "巡检自己有读不到的数据",
+}
+
+
+def in_words(checks, alerts) -> str:
+    """The checks behind ``alerts``, worst first, each once and in Chinese."""
+    owner = {a["id"]: name for name, check in checks.items() for a in check.get("alerts") or []}
+    names = [owner.get(a["id"], a["id"]) for a in sorted(alerts, key=lambda a: -LEVEL[a["level"]])]
+    return "；".join(IN_WORDS.get(name, name) for name in dict.fromkeys(names))
+
+
 def notify(title, message) -> bool:
     """False when macOS did not take the notification; a busy machine must not cost the whole health run."""
     esc = lambda s: s.replace("\\", " ").replace('"', "'")[:230]
@@ -1739,8 +1759,8 @@ def evidence_news(check, told, now):
     new = sorted(names - set(told))
     if not new or now - max(told.values(), default=0) < 86400:
         return None, told
-    more = f" and {len(new) - 3} more" if len(new) > 3 else ""
-    return f"No result from: {', '.join(new[:3])}{more}. Details in health-alerts.json", {**told, **dict.fromkeys(new, now)}
+    more = f" 等 {len(new)} 项" if len(new) > 3 else ""
+    return f"在跑但一直没有结果：{'、'.join(new[:3])}{more}。可以让 AI 查看巡检明细。", {**told, **dict.fromkeys(new, now)}
 
 
 def main() -> int:
@@ -1810,15 +1830,15 @@ def main() -> int:
     if (changed and (notify_status != "ok" or prev.get("status", "ok") != "ok")) or due:
         if not args.no_notify:
             if notify_status == "ok":
-                notified = notify("EP health: recovered", "All EP health checks are ok again.") is not False
+                notified = notify("EP 巡检：已恢复正常", "所有检查都正常了。") is not False
             else:
-                top = sorted(notifiable, key=lambda a: -LEVEL[a["level"]])[:3]
-                notified = notify(f"EP health: {notify_status} ({len(notifiable)} alerts)", " | ".join(a["message"] for a in top)) is not False
+                title = "EP 巡检：有故障" if notify_status == "critical" else "EP 巡检：需要留意"
+                notified = notify(f"{title}（{len(notifiable)} 条）", in_words(checks, notifiable)) is not False
         if not notified and not args.no_notify:
             fingerprint = prev.get("fingerprint")   # not shown: try again next run
     told = prev.get("evidence_told") or {}
     news, told_now = evidence_news(checks["effect_evidence"], told, now)
-    if news and not args.no_notify and notify("EP health: steps that achieve nothing", news) is not False:
+    if news and not args.no_notify and notify("EP 巡检：有步骤没有效果", news) is not False:
         told = told_now
     notification = {"evidence_told": told, "status": notify_status, "fingerprint": fingerprint,
                     "last_notified_ts": now if notified else prev.get("last_notified_ts", 0),

@@ -140,3 +140,13 @@ def test_steps_already_reported_as_failing_are_not_repeated(tmp_path, monkeypatc
     monkeypatch.setattr(hw, "AUDIT", tmp_path / "audit")
     kw = dict(state=tmp_path / "s.json", jobs_db=tmp_path / "none", registry_path=tmp_path / "none.json", now=T0 + 4 * DAY)
     assert hw.check_effect_evidence(None, **kw)["alerts"] and not hw.check_effect_evidence(None, already={"f"}, **kw)["alerts"]
+
+
+def test_a_notification_is_in_chinese_and_names_every_check_once():
+    source = Path(hw.__file__).read_text(encoding="utf-8")
+    import re
+    named = set(re.findall(r'^    checks\["(\w+)"\]', source, re.M))
+    assert named and named <= set(hw.IN_WORDS)
+    alerts = [{"id": "disk:audit_size", "level": "warn"}, {"id": "disk:file", "level": "warn"}, {"id": "service:api", "level": "critical"}]
+    checks = {"audit_disk": {"alerts": alerts[:2]}, "services": {"alerts": alerts[2:]}}
+    assert hw.in_words(checks, alerts) == "有服务没有响应；运行记录占空间太多"
