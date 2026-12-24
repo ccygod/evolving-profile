@@ -21,13 +21,12 @@ import re
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable
 
-from . import ep_time
-
 try:  # 作为 lib 包成员加载
-    from . import coverage_intent
+    from . import coverage_intent, ep_time
     from .quiet_failures import note as _note_quiet
 except ImportError:  # 作为顶层模块加载（测试）
     import coverage_intent  # type: ignore
+    import ep_time  # type: ignore
     from quiet_failures import note as _note_quiet  # type: ignore
 
 SWITCH_ENV = "EP_RESEARCH_INVENTORY_RECONCILE"
