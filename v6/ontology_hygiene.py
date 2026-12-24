@@ -266,6 +266,36 @@ def clean_test_banks_and_models(
         conn.close()
 
 
+# A short remark says next to nothing by itself, unless the user made it ("use the cheap one from now on", "change it
+# to the 31st") or the extractor wrote down what it was about. Those were pushed back as noise for being short.
+_FRAGMENT_SQL = """fact_type = 'world' AND length(trim(text)) < 20
+                  AND COALESCE(metadata->>'source_role', '') <> 'user' AND COALESCE(metadata->>'model_gist', '') = ''"""
+
+
+def _release_fragments(cur, dry_run: bool) -> dict[str, int]:
+    """Take the mark off remarks the rule no longer covers and bring those it sent to the warm tier back."""
+    where = f"metadata->>'fragment_noise' = 'true' AND NOT ({_FRAGMENT_SQL})"
+    cur.execute(f"SELECT count(*) FROM public.memory_units WHERE {where}")
+    counts = {"world_fragments_released": cur.fetchone()[0], "world_fragments_warmed_back": 0}
+    if dry_run or not counts["world_fragments_released"]:
+        return counts
+    cur.execute(f"""
+        UPDATE public.memory_units SET metadata = metadata - 'fragment_noise' - 'recall_demoted'
+        WHERE {where} RETURNING id
+        """)
+    ids = [row[0] for row in cur.fetchall()]
+    cur.execute("SELECT to_regclass('public.memory_unit_warm') IS NOT NULL")
+    if cur.fetchone()[0]:
+        cur.execute("""
+            WITH back AS (DELETE FROM public.memory_unit_warm WHERE unit_id = ANY(%s::uuid[]) AND reason = 'low_value'
+                          RETURNING unit_id, embedding)
+            UPDATE public.memory_units u SET embedding = back.embedding, metadata = u.metadata - 'memory_tier' - 'warm_reason'
+            FROM back WHERE back.unit_id = u.id
+            """, ([str(i) for i in ids],))
+        counts["world_fragments_warmed_back"] = cur.rowcount
+    return counts
+
+
 def tag_unconfirmed_experiences_and_fragments(
     *, dsn: str | None = None, user: str | None = None, port: int = 15432, dbname: str = "evolving_profile", dry_run: bool = False
 ) -> dict[str, Any]:
@@ -284,10 +314,9 @@ def tag_unconfirmed_experiences_and_fragments(
             asst_cnt = cur.fetchone()[0]
 
             cur.execute(
-                """
+                f"""
                 SELECT count(*) FROM public.memory_units
-                WHERE fact_type = 'world'
-                  AND length(trim(text)) < 20
+                WHERE {_FRAGMENT_SQL}
                   AND COALESCE(metadata->>'fragment_noise', '') <> 'true'
                 """
             )
@@ -307,19 +336,21 @@ def tag_unconfirmed_experiences_and_fragments(
                     )
                 if frag_cnt > 0:
                     cur.execute(
-                        """
+                        f"""
                         UPDATE public.memory_units
-                        SET metadata = COALESCE(metadata, '{}'::jsonb)
-                                       || '{"fragment_noise": true, "recall_demoted": true}'::jsonb
-                        WHERE fact_type = 'world'
-                          AND length(trim(text)) < 20
+                        SET metadata = COALESCE(metadata, '{{}}'::jsonb)
+                                       || '{{"fragment_noise": true, "recall_demoted": true}}'::jsonb
+                        WHERE {_FRAGMENT_SQL}
                           AND COALESCE(metadata->>'fragment_noise', '') <> 'true'
                         """
                     )
+            released = _release_fragments(cur, dry_run)
+            if not dry_run:
                 conn.commit()
             return {
                 "assistant_unconfirmed_tagged": asst_cnt,
                 "world_fragments_tagged": frag_cnt,
+                **released,
                 "dry_run": dry_run,
             }
     finally:
