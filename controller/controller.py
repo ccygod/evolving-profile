@@ -5727,6 +5727,15 @@ def qualify_stable_mental_model(query: str, item: dict[str, Any], *, task_contex
     }
 
 
+def stable_model_probe(model: dict[str, Any], section: str) -> dict[str, Any]:
+    """A withheld section as :func:`qualify_stable_mental_model` would see it were its page up to date."""
+    metadata = {
+        "mental_model_id": str(model.get("id") or ""), "mental_model_section_gate": True, "is_stale": False,
+        "semantic_body": section,
+    }
+    return {"type": "mental_model", "metadata": metadata}
+
+
 def admit_stable_mental_model_sidecar(
     query: str, ranked: list[dict[str, Any]], admitted: list[dict[str, Any]], rejected: list[dict[str, Any]], *, task_context: dict[str, Any] | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
@@ -7358,6 +7367,35 @@ class MemoryQueryController:
         finally:
             receipt["elapsed_ms"] = round((time.monotonic() - started) * 1000, 2)
 
+    def note_mental_model_use(
+        self, bank_id: str, query: str, plan: dict[str, Any], headers: dict[str, str], wanted: list[tuple[dict[str, Any], str]],
+    ) -> list[str]:
+        """Tell the API which models this question had a use for: it refreshes those and leaves the others.
+
+        A section withheld because its source changed counts too, or the page would never be corrected.
+        The signal is the API's own audited single read, sent off the request path; evaluation and replay
+        traffic has no use for a page.
+        """
+        origin = runtime_context_from_headers(headers)
+        if origin["execution_mode"] != "production" or "test_probe" in (origin["prompt_origin"], plan.get("prompt_origin")):
+            return []
+        ids = sorted({
+            model_id for item, model_id in wanted
+            if qualify_stable_mental_model(query, item, task_context=plan.get("contextual_intent"))[0]
+        })
+
+        def send() -> None:
+            for model_id in ids:
+                path = f"/v1/default/banks/{urllib.parse.quote(bank_id, safe='')}/mental-models/{urllib.parse.quote(model_id, safe='')}?detail=metadata"
+                try:
+                    self.upstream("GET", path, None, headers, 5.0)
+                except OSError as error:
+                    _note_quiet("controller.note_mental_model_use", error)
+
+        if ids:
+            threading.Thread(target=send, name="mental-model-use", daemon=True).start()
+        return ids
+
     def stable_mental_model_sidecar(
         self,
         bank_id: str,
@@ -7443,6 +7481,7 @@ class MemoryQueryController:
         receipt["candidate_count"] = len(candidate_rows)
         max_chars = min(max(900, int(plan.get("max_tokens") or 1200) * 2), 3600)
         selected: list[dict[str, Any]] = []
+        wanted: list[tuple[dict[str, Any], str]] = []  # sections this question would have used, delivered or not
         used_chars = 0
         seen_models: set[str] = set()
         for score, model, section, section_title in sorted(candidate_rows, key=lambda row: row[0], reverse=True):
@@ -7457,11 +7496,18 @@ class MemoryQueryController:
                 source_revalidation=revalidate_model_section(model,section,timeout=min(.75,max(.1,timeout)))
                 if not source_revalidation['allowed']:
                     receipt['excluded_stale']+=1
+                    if model.get('freshness'):
+                        wanted.append((stable_model_probe(model, section), model_id))
                     receipt.setdefault('section_source_checks',[]).append({'model_id':model_id,'section':section_title,**source_revalidation})
                     continue
                 receipt.setdefault('source_revalidated_sections',0);receipt['source_revalidated_sections']+=1
             compact_section=compact_guidance_section(section, max_chars=min(MENTAL_MODEL_SECTION_MAX_CHARS,560))
             text = f"【心智模型｜{model.get('name') or model_id}｜{section_title}】\n{compact_section}"
+            if model.get('freshness'):
+                # The page is only rewritten on demand, so the reader is told how far it goes and what broke.
+                text = f"【心智模型｜{model.get('name') or model_id}｜{section_title}｜内容截至 {str(model.get('last_refreshed_at') or '未知')[:10]}】\n{compact_section}"
+                if model['freshness'].get('notice'):
+                    text = f"【{model['freshness']['notice']}】\n{text}"
             if source_revalidation:
                 text='【历史模型章节：已回读引用来源；新增证据覆盖未穷尽，当前事实与要求优先】\n'+text+'\n来源记录：'+','.join(source_revalidation['source_ids'])
             if selected and used_chars + len(text) > max_chars:
@@ -7490,8 +7536,11 @@ class MemoryQueryController:
                 "text": text, "type": "mental_model", "metadata": metadata,
                 "tags": list(model.get("tags") or []), "scores": {"final": min(1.0, 0.45 + 0.08 * score)},
             })
+            if model.get('freshness'):
+                wanted.append((selected[-1], model_id))
             seen_models.add(model_id)
             used_chars += len(text)
+        self.note_mental_model_use(bank_id, query, plan, headers, wanted)
         receipt["selected_count"] = len(selected)
         receipt["budget_chars"] = max_chars
         return selected, receipt

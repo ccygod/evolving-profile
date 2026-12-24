@@ -879,14 +879,14 @@ export function MentalModelDetailModal({
                         {mentalModel.is_stale === true ? (
                           <span
                             className="px-1.5 py-0.5 rounded text-[10px] font-semibold uppercase tracking-wide bg-amber-500/15 text-amber-700 dark:text-amber-400"
-                            title={t("staleTitle")}
+                            title={t(mentalModel.freshness ? "sourceChangedTitle" : "staleTitle")}
                           >
-                            {t("stale")}
+                            {t(mentalModel.freshness ? "sourceChanged" : "stale")}
                           </span>
                         ) : mentalModel.is_stale === false ? (
                           <span
                             className="px-1.5 py-0.5 rounded text-[10px] font-semibold uppercase tracking-wide bg-green-500/15 text-green-700 dark:text-green-400"
-                            title={t("inSyncTitle")}
+                            title={t(mentalModel.freshness ? "sourcesIntactTitle" : "inSyncTitle")}
                           >
                             {t("inSync")}
                           </span>

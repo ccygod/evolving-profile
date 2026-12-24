@@ -4,7 +4,8 @@
 Checks (each yields ok/warn/critical plus details):
   mcp_tools        per-tool failure rate over 24 h from audit/mcp-tool-activity.jsonl
                    (argument-validation rejections are counted separately as caller-contract errors)
-  mental_models    models set to refresh (after consolidation / cron) but not refreshed for 7+ days
+  mental_models    models set to refresh (after consolidation / cron) but not refreshed for 7+ days; with the
+                   on_demand refresh policy, models whose refresh is due and still has not happened
   async_ops        failed async_operations in 24 h; pending ops whose next_retry_at is 7+ days out
   stale_adapters   running evolving_profile_controller_mcp.py older than the newest adapter/guidance .py
   api_log          the API log still grows while the injection probe reports
@@ -74,6 +75,8 @@ TOOL_WINDOW_H = 24
 TOOL_MIN_CALLS, TOOL_FAIL_RATE = 3, 0.5
 TOOL_ALLFAIL_WINDOW_H, TOOL_ALLFAIL_MIN_CALLS = 6, 2
 MM_STALE_DAYS = 7
+MM_DUE_GRACE_DAYS = 2              # on_demand: an unread model falls due at MM_STALE_DAYS, then waits for a consolidation
+MENTAL_MODELS_URL = "http://127.0.0.1:12088/v1/default/banks/{bank}/mental-models?detail=content&limit=1000"
 OP_RETRY_FAR_DAYS = 7
 OP_FAILED_CRITICAL = 20
 AUDIT_WARN_GB, AUDIT_CRIT_GB = 3.0, 6.0
@@ -239,25 +242,47 @@ def sql_json(env, query):
     return json.loads(p.stdout.strip() or "[]")
 
 
-def check_mental_models(env):
+def mental_model_freshness(bank, fetch=None):
+    """{model id: freshness} as the API judges it, {} under the ``always`` refresh policy (it reports none).
+
+    Asked, not recomputed: a second copy of the rule here is how a page nothing happened to came to be called stale.
+    """
+    url = MENTAL_MODELS_URL.format(bank=urllib.parse.quote(bank, safe=""))
+    body = fetch(url) if fetch else json.loads(urllib.request.urlopen(url, timeout=20).read())
+    return {m["id"]: m["freshness"] for m in body.get("items") or [] if m.get("freshness")}
+
+
+def check_mental_models(env, fetch=None):
     rows = sql_json(env, f"""
-        select bank_id, name, last_refreshed_at,
+        select bank_id, id, name, last_refreshed_at,
                extract(epoch from (now()-last_refreshed_at))/86400 as age_days,
                (trigger->>'refresh_after_consolidation')='true' as after_consolidation,
                nullif(trigger->>'refresh_cron','') as cron
         from mental_models
         where (trigger->>'refresh_after_consolidation')='true' or coalesce(trigger->>'refresh_cron','')<>''""")
-    banks, ignored, stale_names = {}, {}, []
+    banks, ignored, stale_names, alerts, fresh = {}, {}, [], [], {}
+    for bank in sorted({r["bank_id"] for r in rows if not TEST_BANK_RE.search(r["bank_id"])}):
+        try:
+            fresh[bank] = mental_model_freshness(bank, fetch)
+        except (OSError, ValueError) as exc:
+            fresh[bank] = None
+            alerts.append(alert(f"mental_models:{bank}:unchecked", "warn",
+                                f"the API did not say which mental models of {bank} are due: {type(exc).__name__}"))
     for r in rows:
         tgt = ignored if TEST_BANK_RE.search(r["bank_id"]) else banks
         b = tgt.setdefault(r["bank_id"], {"should_refresh": 0, "stale": 0, "oldest_days": 0.0})
         b["should_refresh"] += 1
-        if r["age_days"] > MM_STALE_DAYS:
+        judged = (fresh.get(r["bank_id"]) or {}).get(r["id"])
+        if judged:
+            b["source_changed"] = b.get("source_changed", 0) + (judged["state"] == "source_changed")
+            overdue = judged["refresh_due"] and r["age_days"] > MM_STALE_DAYS + MM_DUE_GRACE_DAYS
+        else:
+            overdue = r["age_days"] > MM_STALE_DAYS and fresh.get(r["bank_id"], {}) is not None
+        if overdue:
             b["stale"] += 1
             b["oldest_days"] = round(max(b["oldest_days"], r["age_days"]), 1)
             if tgt is banks:
                 stale_names.append((r["age_days"], r["name"]))
-    alerts = []
     for bank, b in banks.items():
         if b["stale"]:
             level = "critical" if b["stale"] / b["should_refresh"] >= 0.5 else "warn"

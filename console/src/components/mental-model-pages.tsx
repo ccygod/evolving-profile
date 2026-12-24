@@ -1,5 +1,6 @@
 "use client";
 
+import { freshnessRemark, type MentalModelFreshness } from "@/lib/mental-model-freshness";
 import { useCallback, useEffect, useState } from "react";
 import { ChevronLeft, ChevronRight, Loader2 } from "lucide-react";
 import { CompactMarkdown } from "@/components/compact-markdown";
@@ -74,7 +75,7 @@ export function MentalModelPagesTab({ bankId, mentalModelId }: { bankId: string;
   </div>;
 }
 
-type MentalModelItem = { id: string; name: string; last_refreshed_at?: string | null; is_stale?: boolean | null; tags?: string[] };
+type MentalModelItem = { id: string; name: string; last_refreshed_at?: string | null; is_stale?: boolean | null; freshness?: MentalModelFreshness | null; tags?: string[] };
 
 /** 记忆页的“心智模型”子标签：左边选一篇，右边按页读。整篇很长（有的超过十万字），所以只给分页读法。 */
 export function MentalModelReader() {
@@ -104,7 +105,7 @@ export function MentalModelReader() {
           className={`block w-full rounded-md border px-3 py-2 text-left text-xs hover:bg-accent ${selected === item.id ? "border-primary bg-accent" : ""}`}>
           <div className="font-medium">{item.name}</div>
           <div className="mt-0.5 font-mono text-[10px] text-muted-foreground">{item.id}</div>
-          <div className="mt-0.5 text-[10px] text-muted-foreground">{item.last_refreshed_at ? `刷新于 ${String(item.last_refreshed_at).slice(0, 16).replace("T", " ")}` : "尚未刷新"}{item.is_stale ? " · 已过期" : ""}</div>
+          <div className="mt-0.5 text-[10px] text-muted-foreground">{item.last_refreshed_at ? `刷新于 ${String(item.last_refreshed_at).slice(0, 16).replace("T", " ")}` : "尚未刷新"}{freshnessRemark(item) && ` · ${freshnessRemark(item)}`}</div>
         </button>)}</div>
         <div>{selected ? <MentalModelPagesTab key={selected} bankId={currentBank} mentalModelId={selected} /> : <div className="rounded-lg border border-dashed px-4 py-10 text-center text-sm text-muted-foreground">从左边选一篇心智模型</div>}</div>
       </div>)}

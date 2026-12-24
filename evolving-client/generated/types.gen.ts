@@ -3706,9 +3706,17 @@ export type MentalModelResponse = {
     /**
      * Is Stale
      *
-     * True when memories matching this mental model's tag/fact_type scope have been written since last_memory_seen_at — the same check that decides whether a scheduled refresh does any work, so a model flagged here is one a refresh would actually rewrite. Populated on both the single read and the list. Deletions are not observed: removing an in-scope memory leaves no write behind, so it does not raise this flag.
+     * True when memories matching this mental model's tag/fact_type scope have been written since last_memory_seen_at — the same check that decides whether a scheduled refresh does any work, so a model flagged here is one a refresh would actually rewrite. Populated on both the single read and the list. Deletions are not observed: removing an in-scope memory leaves no write behind, so it does not raise this flag. With the `on_demand` refresh policy it is true only when a memory the document cites was replaced, merged, withdrawn, deleted or edited; see `freshness`.
      */
     is_stale?: boolean | null;
+    /**
+     * Freshness
+     *
+     * Only with the `on_demand` refresh policy: `state` (`current`, `new_evidence`, `source_changed`), a `notice` for readers when a source changed, `changed_sources`, the count of related new memories against the number that makes a refresh worthwhile, and `refresh_due`.
+     */
+    freshness?: {
+        [key: string]: unknown;
+    } | null;
 };
 
 /**

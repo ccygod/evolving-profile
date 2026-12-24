@@ -56,7 +56,7 @@ from ..tracing import create_operation_span
 from ..utils import mask_network_location
 from ..worker.exceptions import DeferOperation, RetryTaskAt, format_task_error
 from ..worker.stage import set_stage
-from .audit import AuditLogger, audit_context
+from .audit import AuditEntry, AuditLogger, audit_context
 from .bank_stats_cache import BankStatsCache, DistributedBankStatsCache
 from .db import DatabaseBackend, DatabaseConnection, ResultRow, create_database_backend
 from .db.ops_postgresql import pg_search_vector_expr
@@ -536,6 +536,7 @@ if TYPE_CHECKING:
 from enum import Enum
 
 from ..pg0 import EmbeddedPostgres, parse_pg0_url
+from . import mental_model_freshness
 from .entity_resolver import EntityResolver
 from .fact_budget import select_facts_within_budget
 from .llm_wrapper import ConfiguredLLMProvider, LLMConfig, requires_api_key, sanitize_llm_output, sanitize_text
@@ -3149,6 +3150,15 @@ class MemoryEngine(MemoryEngineInterface):
         # must not write failure metadata (#3609) — the operation goes back to pending
         # having done nothing, and will record an outcome on the run that does happen.
         if task_dict.get(_REFRESH_AUTOMATIC_KEY):
+            if mental_model_freshness.on_demand():
+                # Queued under an earlier state of the bank (or the ``always`` policy). Finishing it unrun loses
+                # nothing: every consolidation asks again.
+                async with acquire_with_retry(await self._get_backend()) as conn:
+                    due = await self.mental_model_refresh_due(conn, bank_id, {"id": mental_model_id})
+                if not due:
+                    logger.info(f"[REFRESH_MENTAL_MODEL_TASK] Not due, nothing refreshed: {mental_model_id}")
+                    await self._merge_operation_metadata(task_dict.get("operation_id"), {"skipped": "not_due"})
+                    return
             await self._defer_refresh_within_min_interval(
                 bank_id=bank_id,
                 mental_model_id=mental_model_id,
@@ -4047,9 +4057,14 @@ class MemoryEngine(MemoryEngineInterface):
             return
 
         outcome = RefreshMentalModelFailureMetadata(outcome=error.outcome, failure_reason=error.reason)
+        await self._merge_operation_metadata(operation_id, outcome.to_dict())
+
+    async def _merge_operation_metadata(self, operation_id: str | None, metadata: dict[str, Any]) -> None:
+        """Add keys to an operation's ``result_metadata``. Best effort: the operation's own result stands."""
+        if not operation_id:
+            return
         try:
-            backend = await self._get_backend()
-            async with acquire_with_retry(backend) as conn:
+            async with acquire_with_retry(await self._get_backend()) as conn:
                 await conn.execute(
                     f"""
                     UPDATE {fq_table("async_operations")}
@@ -4058,12 +4073,10 @@ class MemoryEngine(MemoryEngineInterface):
                     WHERE operation_id = $1
                     """,
                     uuid.UUID(operation_id),
-                    json.dumps(outcome.to_dict()),
+                    json.dumps(metadata),
                 )
         except Exception as e:
-            # Best-effort, and the operation still fails with its error_message —
-            # this only costs the machine-readable half of the record.
-            logger.warning(f"Failed to write refresh failure metadata for {operation_id}: {e}")
+            logger.warning(f"Failed to write refresh metadata for {operation_id}: {e}")
 
     async def _write_refresh_repair_recommendation(
         self, operation_id: str | None, error_type: str, detail: str
@@ -14601,6 +14614,9 @@ class MemoryEngine(MemoryEngineInterface):
                 )
                 for item in items:
                     item["is_stale"] = stale[item["id"]]
+                if mental_model_freshness.on_demand():
+                    fresh = await self.mental_model_freshness(conn, bank_id, [item["id"] for item in items])
+                    self._report_freshness(items, fresh)
             return MentalModelPage(items=items, total=int(total or 0))
 
     async def get_mental_model(
@@ -14658,7 +14674,11 @@ class MemoryEngine(MemoryEngineInterface):
 
             result = self._row_to_mental_model(row, detail=detail) if row else None
             if result is not None and detail == "full":
-                result["is_stale"] = await self.compute_mental_model_is_stale(conn, bank_id, row)
+                if mental_model_freshness.on_demand():
+                    fresh = await self.mental_model_freshness(conn, bank_id, [mental_model_id])
+                    self._report_freshness([result], fresh)
+                else:
+                    result["is_stale"] = await self.compute_mental_model_is_stale(conn, bank_id, row)
 
         # Post-operation hook (usage recording)
         if result and self._operation_validator:
@@ -15343,6 +15363,7 @@ class MemoryEngine(MemoryEngineInterface):
         # facts and rebuilds ``based_on`` wholesale, so a retracted fact cannot survive
         # either surface.
         retracted = RetractedGrounding()
+        replaced: dict[str, Any] = {}
         retraction_deferred_reason: str | None = None
         # Set once the unsay pass has run to completion, which is what licenses
         # pruning the retracted ids out of based_on below.
@@ -15360,7 +15381,10 @@ class MemoryEngine(MemoryEngineInterface):
                     live_ids = await store.live_memory_ids(
                         conn=conn, fq_table=fq_table, bank_id=bank_id, unit_ids=cited_ids
                     )
-                    retracted = partition_retracted(stored_based_on, live_ids)
+                    if mental_model_freshness.on_demand():
+                        replaced = await mental_model_freshness.replaced_sources(conn, fq_table, bank_id, cited_ids)
+                        live_ids = live_ids - replaced.keys()
+                    retracted = partition_retracted(stored_based_on, live_ids, replaced)
                     if retracted:
                         # Re-ingesting a document deletes its facts and re-extracts them
                         # under fresh ids, so the old ones read exactly like a retraction.
@@ -15371,7 +15395,11 @@ class MemoryEngine(MemoryEngineInterface):
                         # ``based_on`` with it, nothing would ever notice again. Wait for the
                         # bank to be caught up instead; staleness re-offers this every round.
                         freshness = await store.consolidation_freshness(conn=conn, fq_table=fq_table, bank_id=bank_id)
-                        if freshness.get("pending"):
+                        if freshness.get("pending") and replaced:
+                            # What replaced them is known, so there is nothing to wait for; only the
+                            # removed ones stay cited until the bank has caught up.
+                            retracted = partition_retracted(stored_based_on, set(cited_ids) - replaced.keys(), replaced)
+                        elif freshness.get("pending"):
                             retraction_deferred_reason = (
                                 f"{freshness['pending']} fact(s) are still pending consolidation"
                             )
@@ -15514,6 +15542,7 @@ class MemoryEngine(MemoryEngineInterface):
             return _op_llm_config
 
         from .reflect.mm_pages import entries_enabled as _mm_entries_enabled_now
+        from .reflect.mm_pages import release_entries
 
         _mm_entries_on = _mm_entries_enabled_now()
 
@@ -15571,11 +15600,16 @@ class MemoryEngine(MemoryEngineInterface):
                             current_document_json=_mm_document_json(
                                 current_doc, " ".join(str(f.get("text") or "") for f in retracted.facts)
                             ),
-                            retracted_facts=retracted.facts,
+                            retracted_facts=[
+                                mental_model_freshness.with_replacement(f, replaced.get(str(f.get("id"))))
+                                for f in retracted.facts
+                            ],
                             surviving_facts=supporting_facts,
                             source_query=source_query,
                             max_output_tokens=max(2048, int(doc_max_tokens * 1.5)),
                         )
+                        if replaced:
+                            unsay_prompt += mental_model_freshness.REPLACED_NOTE
                         unsay_llm = await _op_llm()
                         raw_unsay = await unsay_llm.call(
                             messages=[
@@ -15596,7 +15630,8 @@ class MemoryEngine(MemoryEngineInterface):
                         # facts — and still counts as handled, so the citations are pruned
                         # and the same call is not repaid on every future refresh.
                         retraction_handled = True
-                        if unsay_outcome.applied:
+                        entries_released = bool(replaced) and release_entries(unsay_outcome.document, retracted.ids)
+                        if unsay_outcome.applied or entries_released:
                             current_doc = unsay_outcome.document
                             final_structured = unsay_outcome.document
                             final_content = render_document(unsay_outcome.document)
@@ -17120,7 +17155,15 @@ class MemoryEngine(MemoryEngineInterface):
                     for r in rows
                     if r["kind"] == "page"
                 }
-                stale = await self.compute_mental_models_are_stale(conn, bank_id, page_scopes)
+                if mental_model_freshness.on_demand():
+                    fresh = await self.mental_model_freshness(conn, bank_id)
+                    stale = {
+                        r["id"]: bool(known.changes)
+                        for r in rows
+                        if r["kind"] == "page" and (known := fresh.get(str(r["mental_model_id"]))) is not None
+                    }
+                else:
+                    stale = await self.compute_mental_models_are_stale(conn, bank_id, page_scopes)
                 for page_id, is_stale in stale.items():
                     by_id[page_id]["is_stale"] = is_stale
         return nodes
@@ -17626,6 +17669,44 @@ class MemoryEngine(MemoryEngineInterface):
         # "up to date" in the list while a refresh for it is already queued.
         return await self._has_retracted_grounding(conn, bank_id, _mm_row_field(mm_row, "id"))
 
+    async def mental_model_freshness(self, conn, bank_id: str, ids: list[str] | None = None):
+        """``{id: Freshness}`` of the named models (default: all of the bank), see that module."""
+        from .memories.source_changes import metadata_dict
+
+        rows = await conn.fetch(
+            f"SELECT id, tags, trigger, last_refreshed_at, last_memory_seen_at, reflect_response "
+            f"FROM {fq_table('mental_models')} WHERE bank_id = $1 AND ($2::text[] IS NULL OR id = ANY($2::text[]))",
+            bank_id,
+            ids,
+        )
+
+        def scope_of(row: Any) -> _MentalModelScopeFilter:
+            trigger = metadata_dict(row["trigger"])
+            filtering = _resolve_refresh_tag_filtering(list(row["tags"] or []), trigger)
+            return self._build_mm_scope_filter(bank_id, filtering, trigger.get("fact_types"))
+
+        return await mental_model_freshness.assess(conn, fq_table, bank_id, rows, scope_of)
+
+    async def mental_model_refresh_due(self, conn, bank_id: str, mm_row: Any) -> bool:
+        """Whether an automatic trigger should refresh this model now (see ``mental_model_freshness``)."""
+        if not mental_model_freshness.on_demand():
+            return await self.compute_mental_model_is_stale(conn, bank_id, mm_row)
+        model_id = str(_mm_row_field(mm_row, "id"))
+        fresh = (await self.mental_model_freshness(conn, bank_id, [model_id])).get(model_id)
+        return fresh is not None and fresh.due(datetime.now(UTC))
+
+    async def note_mental_model_read(self, bank_id: str, mental_model_id: str, transport: str) -> None:
+        """Record that somebody opened this model or was given it; ``on_demand`` refreshes what is read."""
+        if await self._audit_logger.should_log(mental_model_freshness.READ_ACTION, bank_id):
+            self._audit_logger.log_fire_and_forget(
+                AuditEntry(
+                    action=mental_model_freshness.READ_ACTION,
+                    transport=transport,
+                    bank_id=bank_id,
+                    metadata={"mental_model_id": mental_model_id},
+                )
+            )
+
     async def _has_retracted_grounding(self, conn, bank_id: str, mental_model_id: Any) -> bool:
         """Whether the model's stored grounding cites memories that no longer exist.
 
@@ -17712,7 +17793,11 @@ class MemoryEngine(MemoryEngineInterface):
                     """,
                     bank_id,
                 )
-                affected = [row["id"] for row in rows if await self._has_retracted_grounding(conn, bank_id, row["id"])]
+                on_demand = mental_model_freshness.on_demand()
+                check = self.mental_model_refresh_due if on_demand else self._has_retracted_grounding
+                affected = [
+                    row["id"] for row in rows if await check(conn, bank_id, row if on_demand else row["id"])
+                ]
         except Exception as exc:
             logger.warning(f"[MENTAL_MODELS] Could not scan {bank_id} for retracted grounding: {exc}")
             return 0
@@ -17729,6 +17814,7 @@ class MemoryEngine(MemoryEngineInterface):
                     mental_model_id=mental_model_id,
                     request_context=request_context,
                     skip_if_in_flight=True,
+                    automatic=on_demand,
                 )
                 submitted += 1
             except Exception as exc:
@@ -17793,6 +17879,15 @@ class MemoryEngine(MemoryEngineInterface):
                 )
             )
         return answers
+
+    @staticmethod
+    def _report_freshness(items: list[dict[str, Any]], fresh: "dict[str, mental_model_freshness.Freshness]") -> None:
+        """``on_demand``: a page is stale when a source of it changed, not whenever anything was written."""
+        now = datetime.now(UTC)
+        for item in items:
+            if (known := fresh.get(item["id"])) is not None:
+                item["is_stale"] = bool(known.changes)
+                item["freshness"] = known.payload(now)
 
     def _row_to_mental_model(self, row, *, detail: str = "full") -> dict[str, Any]:
         """Convert a database row to a mental model dict.

@@ -187,6 +187,22 @@ def attribute_entries(
     return stamped
 
 
+def release_entries(doc: StructuredDocument, handled_ids: set[str]) -> bool:
+    """After a correction pass: entries stop citing ``handled_ids``, and lose the review mark if they cited one.
+
+    The pass has looked at every entry with those facts in hand, so one it left standing was judged not to
+    depend on them. True when anything changed.
+    """
+    touched = False
+    for section in doc.sections:
+        for block in section.blocks:
+            if handled_ids.intersection(block.sources):
+                block.sources = [i for i in block.sources if i not in handled_ids]
+                block.review = None
+                touched = True
+    return touched
+
+
 def mark_entries_for_review(doc: StructuredDocument, superseded_ids: set[str], reason: str) -> list[str]:
     """Flag every entry citing a superseded memory (in place). Returns the entry ids flagged."""
     flagged = []

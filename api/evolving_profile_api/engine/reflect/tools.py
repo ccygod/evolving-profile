@@ -128,6 +128,7 @@ async def tool_search_mental_models(
     Returns:
         Dict with matching mental models including content and freshness info
     """
+    from .. import mental_model_freshness
     from ..memory_engine import _mental_model_stale_scope_from_row, fq_table
     from ..search.tags import build_tag_groups_where_clause, build_tags_where_clause
     from .mm_pages import reflect_paged_enabled
@@ -199,6 +200,9 @@ async def tool_search_mental_models(
         {str(row["id"]): _mental_model_stale_scope_from_row(row, key=str(row["id"])) for row in rows},
         watermark=last_memory_write_at,
     )
+    fresh = {}
+    if rows and mental_model_freshness.on_demand():
+        fresh = await memory_engine.mental_model_freshness(conn, bank_id, [str(row["id"]) for row in rows])
 
     mental_models = []
 
@@ -209,6 +213,9 @@ async def tool_search_mental_models(
 
         is_stale = staleness[str(row["id"])]
         staleness_reason = "new in-scope memories ingested since last refresh" if is_stale else None
+        known = fresh.get(str(row["id"]))
+        if known is not None and known.changes:
+            is_stale, staleness_reason = True, known.notice()
 
         entry = {
             "id": str(row["id"]),

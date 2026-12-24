@@ -3,6 +3,7 @@
  * This should be used in client components, not the SDK directly
  */
 
+import type { MentalModelFreshness } from "./mental-model-freshness";
 import { toast } from "sonner";
 import { bankApi, bankStatsApi, documentApi, memoryApi } from "./bank-url";
 import { stripBasePath, withBasePath } from "./base-path";
@@ -201,6 +202,7 @@ export interface MentalModel {
   created_at: string;
   reflect_response?: any;
   is_stale?: boolean | null;
+  freshness?: MentalModelFreshness | null;
 }
 
 export interface BankTemplateImportResponse {

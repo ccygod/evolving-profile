@@ -1497,6 +1497,7 @@ def _register_get_mental_model(mcp: FastMCP, memory: MemoryEngine, config: MCPTo
                 )
                 if model is None:
                     return json.dumps({"error": f"Mental model '{mental_model_id}' not found in bank '{target_bank}'"})
+                await memory.note_mental_model_read(target_bank, mental_model_id, "mcp")
                 return json.dumps(model, indent=2, default=str)
             except OperationValidationError as e:
                 logger.warning(f"Operation rejected: {e}")
@@ -1535,6 +1536,7 @@ def _register_get_mental_model(mcp: FastMCP, memory: MemoryEngine, config: MCPTo
                 )
                 if model is None:
                     return {"error": f"Mental model '{mental_model_id}' not found in bank '{target_bank}'"}
+                await memory.note_mental_model_read(target_bank, mental_model_id, "mcp")
                 return model
             except OperationValidationError as e:
                 logger.warning(f"Operation rejected: {e}")
