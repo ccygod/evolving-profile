@@ -1,6 +1,5 @@
 "use client";
 
-import { DeliveredMemories } from "@/components/delivered-memories";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { epLocaleString } from "@/lib/time-zone";
@@ -275,7 +274,6 @@ export function PromptJourney({ row, english }: { row: Json; english: boolean })
           {origin ? <Chip tone="ok"><ShieldCheck className="h-3 w-3" />{t(english, "真人输入已核验", "Human verified")}</Chip> : <Chip tone="warn"><ShieldQuestion className="h-3 w-3" />{t(english, "来源未核验", "Origin unverified")}</Chip>}
         </div>
       </header>
-      <DeliveredMemories promptId={promptId} english={english} />
 
       <div className="pj2-kpis">
         <div><b>{LANES_BOX.length}</b><span>{t(english, "条检索路线（3 记忆 + 1 知识）", "retrieval routes (3 memory + 1 knowledge)")}</span></div>

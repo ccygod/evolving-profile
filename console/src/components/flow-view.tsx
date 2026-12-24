@@ -26,6 +26,7 @@ import {
 
 import { inlineUiText } from "@/lib/inline-i18n";
 import { useProductVersion } from "@/lib/product-version";
+import { DeliveredMemories } from "@/components/delivered-memories";
 import { PromptJourney } from "@/components/prompt-journey";
 import { SourceNavigationDetails } from "./source-navigation-details";
 import {PromptSourceSummary,PromptSourceEmpty,PromptOriginBadge,type PromptSourceCounts} from "./prompt-source-summary";
@@ -877,6 +878,7 @@ export function FlowView() {
         <main data-guide="flow-journey" className="min-w-0 rounded-2xl border bg-gradient-to-b from-slate-50/80 to-background p-2 shadow-sm sm:p-3 dark:from-slate-950/50">
           <div>
             <div className="mb-5">
+              {selected ? <DeliveredMemories promptId={String(selected.prompt_id)} english={english} /> : null}
               {detailLoading && selected && !currentRow ? (
                 <div className="flex min-h-[280px] items-center justify-center rounded-xl border border-dashed bg-background/70 p-8 text-center" role="status" aria-live="polite">
                   <div className="space-y-3 text-sm text-muted-foreground"><RefreshCw className="mx-auto h-6 w-6 animate-spin text-primary" /><p>{english ? "Loading this prompt's bound receipts…" : "正在读取本条 Prompt 的绑定回执…"}</p><p className="text-xs">{english ? "This is loading, not an empty result." : "当前仍在读取中，不代表没有记忆或没有调用。"}</p></div>

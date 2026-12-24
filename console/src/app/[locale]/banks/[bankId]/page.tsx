@@ -736,7 +736,7 @@ export default function BankPage() {
                     </button>
                   ))}
                 </nav>
-                {flowTab === "quality" ? <MemoryQualityEngineView /> : <><Ep7ChainMap /><FlowView /></>}
+                {flowTab === "quality" ? <MemoryQualityEngineView /> : <><FlowView /><Ep7ChainMap /></>}
               </div>
             )}
             {view === "knowledge" && <KnowledgePlaneView />}
