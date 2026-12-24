@@ -74,6 +74,11 @@ DEFAULT_MAX_OUTPUT_CHARS = 24000
 MAX_OUTPUT_CHARS_CAP = 60000
 
 
+# 评测、探针和自动任务的会话：问"我做过什么"时不算数。有些老的评测会话没打自动标记，按目录认。
+_MACHINE_TURN = ("(w.is_automated OR COALESCE(w.project_path, '') ~ "
+                 "'(/ep-recall-eval-|/ep-hook-replay-|/probe-workspace|/private/tmp/claude-)')")
+
+
 HOST_FAMILIES = {"claude": "claude", "claude-code": "claude", "claude-desktop": "claude", "claude-cli": "claude",
                  "claude_code": "claude", "claude_desktop": "claude"}
 _LEDGER_HOST_FAMILY_SQL = (
@@ -94,6 +99,17 @@ def _page(total: int, offset: int, returned: int, included: bool = True) -> dict
     nxt = offset + returned
     return {"total_matched": total, "returned": returned, "offset": offset,
             "has_more": nxt < total, "next_offset": nxt if nxt < total else None}
+
+
+def _group_page(total: int, offset: int, groups: list[dict[str, Any]]) -> dict[str, Any]:
+    """分组的翻页信息。没给到的分组写明是哪段时间的，不能让人把第一页当成全部。"""
+    nxt = offset + len(groups)
+    more = nxt < total
+    out: dict[str, Any] = {"group_offset": offset, "groups_truncated": more, "next_group_offset": nxt if more else None}
+    if more and groups:
+        out["groups_note"] = (f"分组共 {total} 个，本页到第 {nxt} 个，最早只到 {str(groups[-1].get('last_at') or '')[:16]}；"
+                              f"更早的没列出，用同样条件加 group_offset={nxt} 继续")
+    return out
 
 
 def _summary_sessions(key: str | None) -> list[str]:
@@ -137,7 +153,8 @@ def _fit_budget(result: dict[str, Any], offset: int, max_chars: int) -> dict[str
     groups = result["work_ledger"].get("groups") or []
     while groups and _size(result) > max_chars:
         groups.pop()
-        result["work_ledger"]["groups_truncated"] = True
+        result["work_ledger"].update(_group_page(int(result["work_ledger"].get("groups_total") or 0),
+                                                 int(result["work_ledger"].get("group_offset") or 0), groups))
         trimmed["work_ledger.groups"] = trimmed.get("work_ledger.groups", 0) + 1
     result["budget"] = {"max_output_chars": max_chars, "trimmed": trimmed,
                         "note": "输出超出字符预算，已截掉部分 items；total/groups_total 仍是全量。按各分区的 next_offset 加 sections 继续翻页。"}
@@ -200,8 +217,9 @@ MU_TIME_COLS = {
 
 
 def mu_order_by(time_col: str) -> str:
-    """时间倒序加唯一次排序键 mu.id：同一时间值的多行（主库约一半的行共享时间值）在翻页时顺序确定，不漏不重。"""
-    return f"{time_col} DESC NULLS LAST, mu.id"
+    """时间倒序加唯一次排序键 mu.id：同一时间值的多行（主库约一半的行共享时间值）在翻页时顺序确定，不漏不重。
+    写着未来日期的（"2028 年预算"）排在最后：问的是做过什么，不能让它们占满第一页。"""
+    return f"({time_col} > now() + interval '1 day') NULLS LAST, {time_col} DESC NULLS LAST, mu.id"
 
 
 def _has_table(cur, schema: str, table: str) -> bool:
@@ -231,6 +249,8 @@ def exhaustive_search(
     include_all_banks: bool = False,
     sections: list[str] | None = None,
     group_limit: int = 30,
+    group_offset: int = 0,
+    include_automated: bool = False,
     max_output_chars: int = DEFAULT_MAX_OUTPUT_CHARS,
 ) -> dict[str, Any]:
     """Run an exhaustive SQL scan across memory_units, work_ledger, and summaries.
@@ -244,6 +264,7 @@ def exhaustive_search(
     limit = max(1, min(int(limit or DEFAULT_LIMIT), 200))
     offset = max(0, int(offset or 0))
     group_limit = max(1, min(int(group_limit or 30), 500))
+    group_offset = max(0, int(group_offset or 0))
     wanted = {str(x).strip().lower() for x in (sections or []) if str(x).strip()} & set(SECTIONS)
     if not wanted:
         wanted = set(SECTIONS)
@@ -329,6 +350,12 @@ def exhaustive_search(
             if has_proj_alias
             else "COALESCE(NULLIF(w.project_key, ''), NULLIF(smp.project, ''), NULLIF(w.project_path, ''), '(未归类项目)')"
         )
+        hidden_turns = hidden_sessions = 0
+        if not include_automated:
+            cur.execute(f"SELECT COUNT(*), COUNT(DISTINCT w.session_id) FROM ep_events.work_ledger w "
+                        f"WHERE {' AND '.join(wl_where)} AND {_MACHINE_TURN}", wl_params)
+            hidden_turns, hidden_sessions = (int(v) for v in cur.fetchone())
+            wl_where.append("NOT " + _MACHINE_TURN)
         wl_cond = " AND ".join(wl_where)
         cur.execute(f"SELECT COUNT(*) FROM ep_events.work_ledger w WHERE {wl_cond}", wl_params)
         wl_total = int(cur.fetchone()[0])
@@ -360,7 +387,7 @@ def exhaustive_search(
             {wl_join}
             WHERE {wl_cond}
             GROUP BY grp
-            ORDER BY last_at DESC NULLS LAST
+            ORDER BY last_at DESC NULLS LAST, grp
             """,
             wl_params,
         )
@@ -377,7 +404,7 @@ def exhaustive_search(
             for r in cur.fetchall()
         ]
         groups_total = len(wl_groups)
-        wl_groups = wl_groups[:group_limit]
+        wl_groups = wl_groups[group_offset:group_offset + group_limit]
         if "work_ledger" not in wanted:
             wl_items_sql_limit = 0
         else:
@@ -657,7 +684,9 @@ def exhaustive_search(
             "work_ledger": {
                 **_page(wl_total, offset, len(wl_items), "work_ledger" in wanted),
                 "groups_total": groups_total,
-                "groups_truncated": groups_total > len(wl_groups),
+                **_group_page(groups_total, group_offset, wl_groups),
+                **({"automated_hidden": {"turns": hidden_turns, "sessions": hidden_sessions,
+                                         "note": "评测、探针和自动任务的会话已隐藏；要看传 include_automated=true"}} if hidden_turns else {}),
                 "groups": wl_groups,
                 "items": wl_items,
             },

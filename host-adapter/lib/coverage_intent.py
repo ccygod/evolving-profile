@@ -122,7 +122,39 @@ def _explicit_range(t: str, today: dt.date) -> dict[str, Any] | None:
 _MONTH_RANGE = re.compile(r"(?<![\d.\-/A-Za-z])(\d{1,2})\s*月?\s*(?:到|至|~|～|—|-|–)\s*(\d{1,2})\s*月(?![活薪均供付租费息收销])")
 _SINGLE_DATE = re.compile(
     r"(?<![\d.\-/A-Za-z])(?:(\d{4})[-/.年])?(\d{1,2})月(\d{1,2})[日号]|(?<![\d.\-/A-Za-z])((?:19|20)\d{2})-(\d{1,2})-(\d{1,2})(?![\d]|[.\-/]\d)")
-_SINGLE_MONTH = re.compile(r"(?<![\d.\-/A-Za-z])(?:(\d{4})年)?(\d{1,2}|十一|十二|[一二三四五六七八九十])月(?:份|里|的|内|中)")
+_SINGLE_MONTH = re.compile(r"(?<![\d.\-/A-Za-z])(?:(\d{4})年|(去年|今年|前年))?(\d{1,2}|十一|十二|[一二三四五六七八九十])月(?:份|里|的|内|中(?!旬)|(?=做|干|聊|写|改|都|有|整|，|,|$))")
+# 12月上旬 / 去年11月下旬 / 本月中旬 / 上个月下旬
+_TEN_DAYS = re.compile(r"(?<![\d.\-/A-Za-z])(?:(?:(\d{4})年|(去年|今年|前年))?(\d{1,2}|十一|十二|[一二三四五六七八九十])月(?:份)?(?:的)?|(这个月|本月|上个月|上月)(?:的)?)\s*(上旬|中旬|下旬|月初|初|月底|底|末)")
+_RELATIVE_DAY = {"大前天": 3, "前天": 2, "前晚": 2, "昨天": 1, "昨日": 1, "昨晚": 1, "昨夜": 1, "今天": 0, "今日": 0, "今晚": 0, "今早": 0}
+_DAY_WORD = r"大前天|前天|前晚|昨天|昨日|昨晚|昨夜|今天|今晚|今早|今日(?!头条|报|新闻)"
+_DAY_PAIR = re.compile(rf"({_DAY_WORD})\s*(?:和|、|跟|到|至|以及|与|，|,)?\s*({_DAY_WORD})")
+_WEEK_DAY = re.compile(r"(上上个?|上个?|这个?|本)\s*(?:周|星期|礼拜)\s*([一二三四五六日天])(?![个期周年月])")
+_YEAR_WORD = {"去年": -1, "今年": 0, "前年": -2, None: 0}
+
+
+def _month_year(today: dt.date, month: int, year: str | None, word: str | None) -> int:
+    if year:
+        return int(year)
+    if word:
+        return today.year + _YEAR_WORD[word]
+    return today.year if month <= today.month else today.year - 1
+
+
+def _ten_days(t: str, today: dt.date) -> dict[str, Any] | None:
+    for m in _TEN_DAYS.finditer(t):
+        if m.group(4):
+            first = today.replace(day=1)
+            if m.group(4) in ("上个月", "上月"):
+                first = (first - dt.timedelta(days=1)).replace(day=1)
+        else:
+            month = _num(m.group(3)) or 0
+            if not 1 <= month <= 12:
+                continue
+            first = dt.date(_month_year(today, month, m.group(1), m.group(2)), month, 1)
+        last = _month_end(first.year, first.month)
+        start, end = {"上旬": (1, 10), "初": (1, 10), "月初": (1, 10), "中旬": (11, 20)}.get(m.group(5), (21, last.day))
+        return {"start": first.replace(day=start).isoformat(), "end": first.replace(day=end).isoformat(), "expression": m.group(0)}
+    return None
 
 
 def resolve_window(text: str, now: dt.datetime | None = None) -> dict[str, Any] | None:
@@ -157,23 +189,45 @@ def resolve_window(text: str, now: dt.datetime | None = None) -> dict[str, Any] 
         if d <= today and open_end:
             return {"start": d.isoformat(), "end": today.isoformat(), "expression": t[m.start():m.end() + open_end.end()]}
         return {"start": d.isoformat(), "end": d.isoformat(), "expression": m.group(0)}
+    found = _ten_days(t, today)
+    if found:
+        return found
     # Single month: 10月份 / 10月的 (avoid matching "10月15日" handled above)
     for m in _SINGLE_MONTH.finditer(t):
         if _DURATION_PREFIX.search(t[max(0, m.start() - 6):m.start()]):
             continue
-        mo = _num(m.group(2)) or 0
+        mo = _num(m.group(3)) or 0
         if 1 <= mo <= 12:
-            year = int(m.group(1)) if m.group(1) else (today.year if mo <= today.month else today.year - 1)
+            year = _month_year(today, mo, m.group(1), m.group(2))
             return {"start": dt.date(year, mo, 1).isoformat(), "end": _month_end(year, mo).isoformat(), "expression": m.group(0)}
 
+    monday = today - dt.timedelta(days=today.weekday())
+    m = _DAY_PAIR.search(t)
+    if m:
+        back = [_RELATIVE_DAY[w] for w in m.groups()]
+        return {"start": (today - dt.timedelta(days=max(back))).isoformat(),
+                "end": (today - dt.timedelta(days=min(back))).isoformat(), "expression": m.group(0)}
+    m = _WEEK_DAY.search(t)
+    if m:
+        weeks = 2 if m.group(1).startswith("上上") else 1 if m.group(1).startswith("上") else 0
+        day = monday + dt.timedelta(days="一二三四五六日".index(m.group(2).replace("天", "日")) - 7 * weeks)
+        if day <= today:
+            return {"start": day.isoformat(), "end": day.isoformat(), "expression": m.group(0)}
+
     rel = [
+        (r"大前天", lambda: (today - dt.timedelta(days=3),) * 2),
+        (r"昨晚|昨夜", lambda: (today - dt.timedelta(days=1),) * 2),
+        (r"前晚", lambda: (today - dt.timedelta(days=2),) * 2),
+        (r"上上周|上上个?(?:星期|礼拜)", lambda: (monday - dt.timedelta(days=14), monday - dt.timedelta(days=8))),
         (r"今天|今日(?!头条|报|新闻)", lambda: (today, today)),
         (r"昨天|昨日", lambda: (today - dt.timedelta(days=1),) * 2),
         (r"前天", lambda: (today - dt.timedelta(days=2),) * 2),
         (r"本周|这周|这一周|这个星期|本星期", lambda: (today - dt.timedelta(days=today.weekday()), today)),
         (r"上周(?!期)|上一周|上个星期|上星期", lambda: (today - dt.timedelta(days=today.weekday() + 7), today - dt.timedelta(days=today.weekday() + 1))),
         (r"本月|这个月|这月", lambda: (today.replace(day=1), today)),
+        (r"上上个?月", lambda: ((today.replace(day=1) - dt.timedelta(days=32)).replace(day=1), (today.replace(day=1) - dt.timedelta(days=1)).replace(day=1) - dt.timedelta(days=1))),
         (r"上个月|上月(?!球)", lambda: ((today.replace(day=1) - dt.timedelta(days=1)).replace(day=1), today.replace(day=1) - dt.timedelta(days=1))),
+        (r"前年", lambda: (dt.date(today.year - 2, 1, 1), dt.date(today.year - 2, 12, 31))),
         (r"今年|本年", lambda: (dt.date(today.year, 1, 1), today)),
         (r"去年", lambda: (dt.date(today.year - 1, 1, 1), dt.date(today.year - 1, 12, 31))),
     ]
@@ -188,6 +242,13 @@ def resolve_window(text: str, now: dt.datetime | None = None) -> dict[str, Any] 
                     break
             if m:
                 break
+    half = re.search(r"(?:最近|近|过去|这)?半年(?:来|内|里|以来|之内)|(?:最近|近|过去|这)半年", t)
+    if half and not m:
+        return {"start": (today - dt.timedelta(days=182)).isoformat(), "end": today.isoformat(), "expression": half.group(0)}
+    few = re.search(r"(?:最近|近|过去)?这?(?:两三|两|几)天(?!后|前|就|内能|时间)", t)
+    if few and not m and re.search(r"最近|近|过去|这", few.group(0)):
+        days = 3 if "三" in few.group(0) else 2 if "两" in few.group(0) else 7
+        return {"start": (today - dt.timedelta(days=days)).isoformat(), "end": today.isoformat(), "expression": few.group(0)}
     if m:
         n = _num(m.group(1))
         unit = m.group(2)
@@ -416,7 +477,7 @@ def instruction(contract: dict[str, Any]) -> str:
             args.update({"start_date": w["start"], "end_date": w["end"]})
     elif w:
         # A time-window inventory reads best as one titled row per session.
-        args = {"group_by": "session", "start_date": w["start"], "end_date": w["end"], "group_limit": 60}
+        args = {"group_by": "session", "start_date": w["start"], "end_date": w["end"], "group_limit": 100}
     # Page size defaults to 10 server-side; without these, an inventory over a month
     # takes hundreds of calls (a Doubao run made 411, ~36 min). Ask for big pages up front.
     args.update({"limit": 200, "max_output_chars": 60000})
@@ -425,7 +486,7 @@ def instruction(contract: dict[str, Any]) -> str:
     return (
         "这是需要查全的时间段/盘点类问题：必须先调用 ep_exhaustive_search（建议参数 "
         + json.dumps(args, ensure_ascii=False)
-        + "，可再按 host、week 或 project 分组），以 total_matched 与 groups 作为覆盖范围；items 不够时按 next_offset 翻页，或用 sections 只取需要的分区。注意 limit 默认只有 10 条/页，必须像上面这样传 limit=200 和 max_output_chars=60000，一页最多拿 200 条，不要按默认值逐页翻（上千条会变成几百次调用）；盘点只需标题时用 group_by=session，不要拉全部 items。"
+        + "，可再按 host、week 或 project 分组），以 total_matched 与 groups 作为覆盖范围；分组没列完（groups_truncated=true）时必须用 next_group_offset 继续取，直到列完，否则较早的日期会整段缺失；items 不够时按 next_offset 翻页，或用 sections 只取需要的分区。注意 limit 默认只有 10 条/页，必须像上面这样传 limit=200 和 max_output_chars=60000，一页最多拿 200 条，不要按默认值逐页翻（上千条会变成几百次调用）；盘点只需标题时用 group_by=session，不要拉全部 items。"
         + window_text
         + ("这是定位历史会话的问题：答案可能分布在多个宿主、多个会话里，把所有命中的会话按时间列出（宿主、日期、标题），不要只给语义最相近的一个；"
            if contract.get("locator") else "")

@@ -76,6 +76,13 @@ def question(prompt: Any) -> str:
     return own[:QUERY_CHARS]
 
 
+def asked(raw: Any, resolved: Any) -> str:
+    """The prompt as retrieval understood it. "Do that" was searched with what it refers to, but judged bare,
+    so what the search found was thrown out again."""
+    raw, resolved = str(raw or ""), str(resolved or "")
+    return resolved if "（接上文：" in resolved and "（接上文：" not in raw else raw or resolved
+
+
 def worth_judging(prompt: Any) -> bool:
     """A short prompt counts when it names something; "go on, all of it" only finds other times that was said."""
     return len(re.sub(r"\s", "", str(prompt or ""))) >= MIN_PROMPT_CHARS or names_something(prompt)

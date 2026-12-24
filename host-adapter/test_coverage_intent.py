@@ -163,3 +163,19 @@ class QuotedContentTest(unittest.TestCase):
         long_fence = "```\n" + "梳理上周做了哪些工作 " * 40 + "\n```"
         self.assertEqual(detect("看看这段输出 " + long_fence, NOW)["strength"], "weak")
         self.assertEqual(detect("梳理上周做了哪些工作 ```x = 1```", NOW)["strength"], "strong")
+
+
+def test_more_ways_of_saying_when():
+    import datetime as dt
+    from lib.coverage_intent import resolve_window
+    now = dt.datetime(2026, 12, 24, 10, 0, tzinfo=dt.timezone(dt.timedelta(hours=8)))
+    cases = {"上上周做了什么": ("2026-12-07", "2026-12-13"), "大前天聊了啥": ("2026-12-21", "2026-12-21"),
+             "去年12月的工作": ("2025-12-01", "2025-12-31"), "12月上旬都干了哪些事": ("2026-12-01", "2026-12-10"),
+             "12月中旬干了哪些": ("2026-12-11", "2026-12-20"), "前天和昨天做了什么": ("2026-12-22", "2026-12-23"),
+             "上周三聊了什么": ("2026-12-16", "2026-12-16"), "昨晚做了什么": ("2026-12-23", "2026-12-23"),
+             "半年内的项目": ("2026-06-25", "2026-12-24"), "11月做过哪些方案": ("2026-11-01", "2026-11-30"),
+             "上上个月的客户": ("2026-10-01", "2026-10-31"), "上个月底的会": ("2026-11-21", "2026-11-30"),
+             "等两天再说": None, "3月工资": None, "再过几天就好": None, "上周期表": None, "礼拜天气": None}
+    for text, want in cases.items():
+        got = resolve_window(text, now)
+        assert ((got["start"], got["end"]) if got else None) == want, text

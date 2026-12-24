@@ -130,3 +130,20 @@ def test_flagged_prompt_makes_the_work_ledger_turn_automated():
     event = {"event_type": "user_message", "role": "user", "body": "请读取文件夹 /x 里的任务.txt，严格按里面的要求做"}
     assert ledger.classify(event)[0] == "human"
     assert ledger.classify({**event, "is_automated": True})[0] == "agent"
+
+
+def test_claude_native_keeps_what_was_typed_while_the_assistant_worked(tmp_path):
+    p = tmp_path / "q.jsonl"
+    queued = lambda text, **kw: {"type": "attachment", "sessionId": "s1", "uuid": "q" + str(len(text)), "timestamp": "2026-12-24T01:00:01Z",
+                                 "attachment": {"type": "queued_command", "prompt": text}, **kw}
+    rows = [
+        {"type": "user", "sessionId": "s1", "uuid": "u1", "promptId": "P", "message": {"role": "user", "content": "做一版"}},
+        queued("名字叫全景数据中心吧"), queued("旁支", isSidechain=True),
+        queued("<task-notification><status>completed</status></task-notification>"),
+        {"type": "attachment", "sessionId": "s1", "uuid": "x", "attachment": {"type": "file", "prompt": "不是发言"}},
+        {"type": "assistant", "sessionId": "s1", "uuid": "a1", "message": {"role": "assistant", "content": [{"type": "text", "text": "好了"}]}},
+    ]
+    p.write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in rows) + "\n", encoding="utf-8")
+    events = list(claude_native.parse(str(p), stats={}))
+    assert [(e["event_type"], e["body"], e["turn_key"]) for e in events] == [
+        ("user_message", "做一版", "P"), ("user_message", "名字叫全景数据中心吧", "P"), ("assistant_message", "好了", "P")]

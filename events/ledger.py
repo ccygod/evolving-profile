@@ -91,6 +91,9 @@ def _unwrap(body, prefix):
     return body
 
 
+_PASTE_TAG = re.compile(r"</?pasted_content\b[^>]*>")
+
+
 def classify(e, prefixes=None):
     """WP-221 3.1: (class, request_text) for a user message event, (None, None) for anything else.
     Order: agent, injected (or unsplit), wrapped, tagged (`<`), human. Empty body -> tagged (old behaviour kept)."""
@@ -108,7 +111,11 @@ def classify(e, prefixes=None):
             if body.startswith(pre):
                 text = _unwrap(body, pre)
                 return ("wrapped", text) if text else ("tagged", None)
-        if not body.startswith("<"):
+        if body.startswith("<pasted_content"):
+            # Dictation tools and long texts arrive as a paste: the person sent it, and often it is all they said.
+            raw = _PASTE_TAG.sub("", raw).strip()
+            body = raw
+        if body and not body.startswith("<"):
             # An adapter that knows nobody typed this (a test runner's fixed prompt) has flagged the event.
             return ("agent" if e.get("is_automated") is True else "human"), raw
     return "tagged", None

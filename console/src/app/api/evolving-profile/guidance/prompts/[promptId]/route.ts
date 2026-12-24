@@ -67,5 +67,8 @@ export async function GET(
   try { response = await fetch(upstream, { cache: "no-store", signal: AbortSignal.timeout(3000) }); }
   catch { const fallback = await localPromptDetail(promptId); return fallback ? NextResponse.json(await enrichHostToolReceipt(promptId, fallback)) : NextResponse.json({ error: "guidance_unavailable" }, { status: 503 }); }
   if (!response.ok) { const fallback = await localPromptDetail(promptId); return fallback ? NextResponse.json(await enrichHostToolReceipt(promptId, fallback)) : new NextResponse(await response.text(), { status: response.status, headers: { "Content-Type": response.headers.get("Content-Type") ?? "application/json" } }); }
-  return NextResponse.json(await enrichHostToolReceipt(promptId, await response.json()));
+  const detail = await response.json();
+  // The status service answers 200 with status "not_found" for prompts it does not index; the local receipts have them.
+  if (detail?.status === "not_found") { const fallback = await localPromptDetail(promptId); if (fallback) return NextResponse.json(await enrichHostToolReceipt(promptId, fallback)); }
+  return NextResponse.json(await enrichHostToolReceipt(promptId, detail));
 }

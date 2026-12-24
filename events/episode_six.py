@@ -147,6 +147,11 @@ def render_body(doc, raw=None, incomplete=False, user_lines=None):
     return out
 
 
+def turn_hash(text):
+    import hashlib
+    return hashlib.sha256(str(text or "").encode("utf-8")).hexdigest()[:12]
+
+
 def generate_six(*, key, items, llm, store, root, rel_path, model, header, period, project_keys, now, ref=None,
                  prompt_version=PROMPT_VERSION):
     """六栏版 generate()：落盘、git、upsert 与原路径一致（复用 summarize 的锁与 git 助手）。"""
@@ -170,7 +175,10 @@ def generate_six(*, key, items, llm, store, root, rel_path, model, header, perio
     complete, retried = True, False
     covered = set(prev_doc.get("covered", [])) if prev_doc else set()
     if prev_doc and covered and covered <= set(ids) and not prev_doc.get("legacy"):
-        new = [(i, t) for i, t in items if i not in covered]
+        # A turn already covered can change later (its real final answer arrived, a late event came in). It is read
+        # again; before, its new text was hashed as seen and the old statement stayed until the next rebuild.
+        known = prev_doc.get("turn_hashes") or {}
+        new = [(i, t) for i, t in items if i not in covered or (i in known and known[i] != turn_hash(t))]
         if not new:
             mode = "rebuild"  # 回合内容变了（哈希变而 id 集合不变）：从原始回合重修
         else:
@@ -189,6 +197,7 @@ def generate_six(*, key, items, llm, store, root, rel_path, model, header, perio
         doc["merges_since_rebuild"] = 0
         doc["last_rebuild"] = now.date().isoformat()
     doc["covered"] = sorted(ids)
+    doc["turn_hashes"] = {i: turn_hash(t) for i, t in items}
     doc["project"] = doc.get("project") or ""
     incomplete = not complete
     if not project_keys and doc["project"] and "未归属" not in doc["project"]:

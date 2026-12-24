@@ -17,6 +17,8 @@ from __future__ import annotations
 
 from difflib import SequenceMatcher
 import json
+import mmap
+import os
 import re
 from typing import Iterable
 
@@ -517,6 +519,24 @@ def build_contextual_recall_query(
     return current + "\n\n[受控上下文检索提示] " + "；".join(hint_parts)
 
 
+_COMPACTION_MARKS = (b'"compact_boundary"', b'"isCompactSummary":true', b'"type":"compacted"', b'"type":"context_compacted"')
+
+
+def was_compacted(transcript_path: object) -> bool:
+    """Whether the host has dropped earlier turns of this task from what the model sees. Unknown counts as yes."""
+    path = str(transcript_path or "")
+    if not path:
+        return True
+    try:
+        with open(path, "rb") as handle:
+            if not os.fstat(handle.fileno()).st_size:
+                return False
+            with mmap.mmap(handle.fileno(), 0, access=mmap.ACCESS_READ) as text:
+                return any(text.find(mark) >= 0 for mark in _COMPACTION_MARKS)
+    except (OSError, ValueError):
+        return True
+
+
 def select_live_context_reactivations(profile: dict, config: dict) -> tuple[list[str], dict]:
     """Select directly relevant older user statements from the live task.
 
@@ -533,7 +553,8 @@ def select_live_context_reactivations(profile: dict, config: dict) -> tuple[list
     long_context = int(profile.get("native_context_estimated_tokens") or 0) >= int(
         policy.get("longContextReactivationMinTokens") or 6000
     )
-    if not older or not (explicit or long_context):
+    # Until the host compacts, the model still has every earlier message in front of it.
+    if not older or not (explicit or long_context) or not profile.get("compacted", True):
         return [], {"live_context_reactivation_count": 0, "live_context_reactivation_tokens": 0}
 
     similarity_threshold = float(policy.get("liveReactivationSimilarity") or 0.30)

@@ -1536,6 +1536,8 @@ EXHAUSTIVE_SEARCH_TOOL = {
             "include_summaries": {"type": "boolean", "default": True},
             "sections": {"type": "array", "items": {"type": "string", "enum": ["work_ledger", "memory_units", "summaries", "artifacts"]}, "description": "只返回这些分区的 items（总数仍全部计算）；默认全部。"},
             "group_limit": {"type": "integer", "minimum": 1, "maximum": 500, "default": 30, "description": "work_ledger 分组最多返回多少组；groups_total 给出全部组数。"},
+            "group_offset": {"type": "integer", "minimum": 0, "default": 0, "description": "分组翻页：groups_truncated 为 true 时，用返回的 next_group_offset 继续取更早的分组。"},
+            "include_automated": {"type": "boolean", "default": False, "description": "默认隐藏评测、探针和自动任务的会话（automated_hidden 给出隐藏数量）；true 时一起列出。"},
             "max_output_chars": {"type": "integer", "minimum": 4000, "maximum": 60000, "default": 24000, "description": "单次返回的字符上限；超出时截掉部分 items 并给出各分区 next_offset，total 仍为全量。"},
             "match_mode": {"type": "string", "enum": ["any", "all"], "default": "any", "description": "多个关键词：any=任一命中，all=全部命中。"},
             "include_all_banks": {"type": "boolean", "default": False, "description": "默认只查主库；true 时把旧归档库（豆包/千问等）也算进来，可能重复计数。"},
@@ -3328,7 +3330,8 @@ def _exhaustive_search_value(args):
         offset=int(args.get('offset') or 0), include_summaries=bool(args.get('include_summaries', True)),
         match_mode=str(args.get('match_mode') or 'any'), bank_id=_bank(),
         include_all_banks=bool(args.get('include_all_banks', False)), sections=args.get('sections') or None,
-        group_limit=int(args.get('group_limit') or 30), max_output_chars=int(args.get('max_output_chars') or 24000),
+        group_limit=int(args.get('group_limit') or 30), group_offset=int(args.get('group_offset') or 0),
+        include_automated=bool(args.get('include_automated')), max_output_chars=int(args.get('max_output_chars') or 24000),
     )
 
 

@@ -177,3 +177,42 @@ def test_semantic_compaction_is_declared_in_coverage():
     out, _ = run("我接触过哪些学校", units=units_page(0, 0))
     cov = value_of(out)["coverage"]
     assert cov["semantic_compacted"] == 0
+
+
+def test_names_in_the_question_are_taken_whole():
+    import lib.inventory_reconcile as ir
+    names = ["星河城建大学", "城建大学", "大学", "项目", "时间", "ep", "林小满", "小满"]
+    assert ir.pick_names("星河城建大学这个项目的来龙去脉，按时间梳理", names) == ["星河城建大学"]
+    assert ir.pick_names("林小满和星河城建大学联系过几次", names) == ["星河城建大学", "林小满"]
+    assert ir.pick_names("keep this project", names) == [] and ir.pick_names("ep 有哪些功能", names) == ["ep"]
+
+
+def test_time_window_reaches_both_channels_and_unsorted_entities_are_not_called_complete():
+    import json
+    import lib.inventory_reconcile as ir
+    seen = {}
+
+    def units(**kw):
+        seen["units"] = kw
+        return {"total_matched": 1, "returned": 1, "offset": 0, "next_offset": None,
+                "items": [{"id": "u1", "effective_at": "2026-12-03", "text": "做了一版大纲"}]}
+
+    def entities(**kw):
+        seen["entities"] = kw
+        return {"total": 1, "names": [("甲学院", 3)], "unclassified": 5}
+
+    reply = ir.research_with_inventory({"query": "2026-12-01到2026-12-10都做了哪些事"},
+                                       lambda a: {"content": [{"type": "text", "text": json.dumps({"memories": []})}]}, bank_id="b", env={},
+                                       units_fn=units, entity_fn=entities, superseded_fn=lambda ids: set(),
+                                       count_fn_factory=lambda b: (lambda t: 0), names_fn=lambda b, q: [])
+    coverage = json.loads(reply["content"][0]["text"])["coverage"]
+    assert seen["units"]["window"]["start"] == "2026-12-01" and seen["entities"]["window"]["end"] == "2026-12-10"
+    channel = [c for c in coverage["channels"] if c["name"] == "entities"][0]
+    assert channel["complete"] is False and channel["unclassified"] == 5 and "entities" in coverage["channels_incomplete"]
+
+
+def test_group_pages_say_what_is_missing():
+    from lib.exhaustive_query import _group_page
+    page = _group_page(5, 0, [{"last_at": "2026-12-09 10:00"}, {"last_at": "2026-12-08 09:00"}])
+    assert page["next_group_offset"] == 2 and page["groups_truncated"] and "2026-12-08" in page["groups_note"]
+    assert _group_page(2, 0, [{}, {}])["next_group_offset"] is None

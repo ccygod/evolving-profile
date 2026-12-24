@@ -23,8 +23,10 @@ from typing import Any, Callable
 
 try:  # 作为 lib 包成员加载
     from . import coverage_intent
+    from .quiet_failures import note as _note_quiet
 except ImportError:  # 作为顶层模块加载（测试）
     import coverage_intent  # type: ignore
+    from quiet_failures import note as _note_quiet  # type: ignore
 
 SWITCH_ENV = "EP_RESEARCH_INVENTORY_RECONCILE"
 DEFAULT_ENABLED = True  # 按开发集评测定：总命中不降、盘点题漏项明显减少、P90 延迟约 1.3 倍（D8 报告）
@@ -58,6 +60,17 @@ _CATEGORY_HINTS = {
 }
 
 
+# 名字里最常见、单独拿来查等于没查的词；题面里有更具体的名字时不用它们。
+_GENERIC_NAMES = frozenset(
+    "项目 时间 方案 学校 大学 学院 天津 北京 公司 客户 老师 工作 内容 系统 会话 对话 文件 文档 资料 材料 记录 用户 助手 信息 问题 需求 数据 "
+    "平台 工具 软件 模型 课程 培训 合同 会议 领导 人员 单位 机构 城市 地区 产品 服务 时间线 学生 教师 高校 任务 进展 情况 报告 汇报 "
+    "assistant user".split())
+_NAME_KEEP = 6
+# 未分类的实体按名字的样子归类：分类表是一次性写入的，新实体不在里面。
+_ORG_NAME = r"(大学|学院|学校|中学|小学|公司|集团|医院|研究院|研究所|实验室|中心|协会|局|委员会|银行)$"
+_PERSON_NAME = r"^[\u4e00-\u9fff]{1,3}(老师|总|院长|主任|校长|处长|书记|教授|经理|博士|科长|局长|会长)$"
+
+
 def enabled(env: dict | None = None) -> bool:
     raw = (os.environ if env is None else env).get(SWITCH_ENV)
     if raw is None or str(raw).strip() == "":
@@ -86,6 +99,35 @@ def question_terms(question: str, count_fn: Callable[[str], int] | None = None) 
             if count_fn(sub) >= MIN_TERM_MATCHES:
                 terms.append(sub)
     return list(dict.fromkeys(terms))[:8]
+
+
+def pick_names(question: str, names: list[str]) -> list[str]:
+    """题面里出现的实体名，取最长、互不重叠、够具体的几个；同一处的短名（"城建大学"）让给长名。"""
+    text = str(question or "").casefold()
+    taken: list[tuple[int, int]] = []
+    chosen: list[str] = []
+    for name in sorted({n.strip() for n in names if n and n.strip()}, key=lambda n: (-len(n), n)):
+        low = name.casefold()
+        if low in _GENERIC_NAMES or len(low) < 2:
+            continue
+        at = text.find(low)
+        while at >= 0:
+            end = at + len(low)
+            # 英文名要整词："ep" 不能从 "keep" 里取出来
+            inside = low.isascii() and ((at and text[at - 1].isascii() and text[at - 1].isalnum())
+                                        or (end < len(text) and text[end].isascii() and text[end].isalnum()))
+            if not inside and all(end <= a or at >= b for a, b in taken):
+                taken.append((at, end))
+                chosen.append(name)
+                break
+            at = text.find(low, at + 1)
+    longer = [n for n in chosen if len(n) >= 3]
+    return (longer or chosen)[:_NAME_KEEP]
+
+
+def without_window(question: str, window: dict | None) -> str:
+    expression = str((window or {}).get("expression") or "")
+    return str(question or "").replace(expression, " ") if expression else str(question or "")
 
 
 def entity_categories(question: str) -> list[str]:
@@ -149,20 +191,62 @@ def sql_count_term(bank_id: str) -> Callable[[str], int]:
     return count
 
 
+def sql_names_in(bank_id: str, question: str) -> list[str]:
+    """题面里原样出现的实体名（两万多个名字里找，几毫秒）。"""
+    conn = _connect()
+    try:
+        with conn.cursor() as cur:
+            cur.execute("SELECT canonical_name FROM public.entities WHERE bank_id = %s AND length(canonical_name) BETWEEN 2 AND 60 "
+                        "AND mention_count >= 2 AND strpos(lower(%s), lower(canonical_name)) > 0 "
+                        "ORDER BY length(canonical_name) DESC LIMIT 60", (bank_id, str(question or "")[:600]))
+            return [r[0] for r in cur.fetchall()]
+    finally:
+        conn.close()
+
+
+def _window_clause(window: dict | None) -> tuple[str, list[Any]]:
+    """与 ep_exhaustive_search 的 start_date/end_date 同一口径（北京时间整天）。"""
+    if not window:
+        return "", []
+    try:
+        from .exhaustive_query import MU_TIME_COLS, _parse_date  # type: ignore
+    except ImportError:
+        from exhaustive_query import MU_TIME_COLS, _parse_date  # type: ignore
+    column = MU_TIME_COLS["either"]
+    return (f" AND {column} >= %s AND {column} <= %s",
+            [_parse_date(window["start"]), _parse_date(window["end"], end_of_day=True)])
+
+
 def sql_entity_rollup(bank_id: str, terms: list[str], categories: list[str], include_superseded: bool,
-                      limit: int = ENTITY_LIMIT) -> dict:
-    """与对象词共现的实体名（按出现的记忆条数排序）。total 是满足条件的实体总数。"""
-    like = [_like(t) for t in terms]
-    cond = " OR ".join(["mu.text ILIKE %s"] * len(like))
-    where = "mu.bank_id = %s AND (" + cond + ")"
-    params: list[Any] = [bank_id, *like]
+                      limit: int = ENTITY_LIMIT, window: dict | None = None) -> dict:
+    """与对象词共现的实体名（按出现的记忆条数排序）。total 是满足条件的实体总数；unclassified 是没有类别、
+    名字也看不出类别的共现实体数——大于 0 时按类别给的清单不能当作已查全。"""
+    where, params = "mu.bank_id = %s", [bank_id]
+    if terms:
+        where += " AND (" + " OR ".join(["mu.text ILIKE %s"] * len(terms)) + ")"
+        params += [_like(t) for t in terms]
     if not include_superseded:
         where += " AND mu.superseded_by_id IS NULL"
+    span, span_params = _window_clause(window)
+    where, params = where + span, params + span_params
     join_cls = ""
+    unclassified = 0
     if categories:
-        join_cls = "JOIN ep_events.entity_classifications ec ON ec.entity_id = e.id AND ec.bank_id = mu.bank_id"
-        where += " AND ec.category = ANY(%s)"
-        params.append(categories)
+        join_cls = "LEFT JOIN ep_events.entity_classifications ec ON ec.entity_id = e.id AND ec.bank_id = mu.bank_id"
+        looks = {"client_org": _ORG_NAME, "person": _PERSON_NAME}
+        shapes = [looks[c] for c in categories if c in looks]
+        guess = " OR ".join(["e.canonical_name ~ %s"] * len(shapes)) or "false"
+        conn = _connect()
+        try:
+            with conn.cursor() as cur:
+                cur.execute("SELECT COUNT(DISTINCT e.id) FROM public.memory_units mu JOIN public.unit_entities ue ON ue.unit_id = mu.id "
+                            f"JOIN public.entities e ON e.id = ue.entity_id {join_cls} WHERE {where} AND ec.category IS NULL AND NOT ({guess})",
+                            params + shapes)
+                unclassified = int(cur.fetchone()[0])
+        finally:
+            conn.close()
+        where += f" AND (ec.category = ANY(%s) OR (ec.category IS NULL AND ({guess})))"
+        params = params + [categories] + shapes
     base = ("FROM public.memory_units mu JOIN public.unit_entities ue ON ue.unit_id = mu.id "
             "JOIN public.entities e ON e.id = ue.entity_id " + join_cls + " WHERE " + where)
     conn = _connect()
@@ -175,7 +259,7 @@ def sql_entity_rollup(bank_id: str, terms: list[str], categories: list[str], inc
             rows = [(r[0], int(r[1])) for r in cur.fetchall()]
     finally:
         conn.close()
-    return {"total": total, "names": rows}
+    return {"total": total, "names": rows, "unclassified": unclassified}
 
 
 def sql_superseded_ids(ids: list[str]) -> set[str]:
@@ -195,7 +279,8 @@ UNITS_BACKEND_ENV = "EP_RESEARCH_INVENTORY_UNITS_BACKEND"  # fast（默认）| e
 _ITEM_TEXT = 200
 
 
-def sql_units_page(bank_id: str, terms: list[str], *, offset: int = 0, limit: int = UNIT_PAGE, match_mode: str = "any") -> dict:
+def sql_units_page(bank_id: str, terms: list[str], *, offset: int = 0, limit: int = UNIT_PAGE, match_mode: str = "any",
+                   window: dict | None = None) -> dict:
     """ep_exhaustive_search 的 memory_units 分区的同一匹配与排序（同一个 _keyword_clause、同一个时间列、按时间倒序），
     只跑这一个分区：整支工具要多扫工作台账与摘要，单次 6–17 秒，盘点包装里放不起。offset 与整支工具逐条一致，
     所以 coverage.next_offset 可直接交给 ep_exhaustive_search 翻页。已取代的行在这里不剔除（剔除在合并时做，计数不乱）。"""
@@ -206,6 +291,8 @@ def sql_units_page(bank_id: str, terms: list[str], *, offset: int = 0, limit: in
     kw_sql, kw_params = _keyword_clause(["mu.text", "mu.context"], terms, cjk_vector_col="mu.search_vector_cjk_v1", match_mode=match_mode)
     where = "mu.bank_id = %s" + (" AND " + kw_sql if kw_sql else "")
     params: list[Any] = [bank_id, *kw_params]
+    span, span_params = _window_clause(window)
+    where, params = where + span, params + span_params
     time_col = MU_TIME_COLS["either"]
     limit = max(1, min(int(limit), 200))
     offset = max(0, int(offset))
@@ -228,12 +315,13 @@ def sql_units_page(bank_id: str, terms: list[str], *, offset: int = 0, limit: in
 
 
 def exhaustive_units(bank_id: str, terms: list[str], *, offset: int = 0, limit: int = UNIT_PAGE,
-                     match_mode: str = "any", search_fn: Callable[..., dict] | None = None, env: dict | None = None) -> dict:
+                     match_mode: str = "any", search_fn: Callable[..., dict] | None = None, env: dict | None = None,
+                     window: dict | None = None) -> dict:
     """memory_units 全量通道。默认走 sql_units_page（与 ep_exhaustive_search 同匹配同排序）；
     EP_RESEARCH_INVENTORY_UNITS_BACKEND=exhaustive 或显式传 search_fn 时直接调 ep_exhaustive_search 的实现。"""
     backend = str((os.environ if env is None else env).get(UNITS_BACKEND_ENV) or "fast").strip().casefold()
     if search_fn is None and backend != "exhaustive":
-        return sql_units_page(bank_id, terms, offset=offset, limit=limit, match_mode=match_mode)
+        return sql_units_page(bank_id, terms, offset=offset, limit=limit, match_mode=match_mode, window=window)
     if search_fn is None:
         try:
             from .exhaustive_query import exhaustive_search as search_fn  # type: ignore
@@ -241,7 +329,8 @@ def exhaustive_units(bank_id: str, terms: list[str], *, offset: int = 0, limit: 
             from exhaustive_query import exhaustive_search as search_fn  # type: ignore
     result = search_fn(bank_id=bank_id, keywords=terms, sections=["memory_units"], include_summaries=False,
                        limit=limit, offset=offset, match_mode=match_mode, group_by="month",
-                       max_output_chars=UNIT_MAX_CHARS)
+                       max_output_chars=UNIT_MAX_CHARS,
+                       **({"start_date": window["start"], "end_date": window["end"]} if window else {}))
     return result.get("memory_units") or {}
 
 
@@ -271,7 +360,7 @@ def build_coverage(*, terms: list[str], categories: list[str], semantic_returned
                    units: dict | None, units_error: str | None, hidden_superseded: int, units_added: int,
                    units_overlap: int, entities: dict | None, entities_error: str | None,
                    include_superseded: bool, page_limit: int, supersede_error: str | None = None,
-                   semantic_compacted: int = 0) -> dict:
+                   semantic_compacted: int = 0, window: dict | None = None) -> dict:
     """supersede_error：取代检查失败时的原因。此时枚举行照样给（宁多勿漏），但逐行标"取代状态未核对"，
     通道标 error 与未完成，顶层 superseded_hidden=false、superseded_status=unknown，不带"已核对"标记送出。"""
     channels = []
@@ -301,9 +390,13 @@ def build_coverage(*, terms: list[str], categories: list[str], semantic_returned
         incomplete.append("memory_units")
     if entities is not None:
         names = entities.get("names") or []
+        unsorted = int(entities.get("unclassified") or 0)
+        complete = len(names) >= int(entities.get("total") or 0) and not unsorted
         channels.append({"name": "entities", "total_matched": entities.get("total"), "returned": len(names),
-                         "complete": len(names) >= int(entities.get("total") or 0), "categories": categories or None})
-        if len(names) < int(entities.get("total") or 0):
+                         "complete": complete, "categories": categories or None,
+                         **({"unclassified": unsorted, "unclassified_note": "另有这么多共现实体没有类别，可能有漏；要查全按名称或时间段用 ep_exhaustive_search"}
+                            if unsorted else {})})
+        if not complete:
             incomplete.append("entities")
     else:
         channels.append({"name": "entities", "complete": False, "error": entities_error or "not_run"})
@@ -316,7 +409,9 @@ def build_coverage(*, terms: list[str], categories: list[str], semantic_returned
         "returned": fetched - hidden_superseded,
         "not_returned": max(0, total_hits - fetched),
         "next_offset": next_offset,
+        "window": window,
         "page_with": ({"tool": "ep_exhaustive_search", "keywords": terms, "sections": ["memory_units"],
+                       **({"start_date": window["start"], "end_date": window["end"]} if window else {}),
                        "offset": next_offset, "limit": page_limit} if next_offset is not None else None),
         "channels": channels,
         "channels_incomplete": incomplete,
@@ -342,11 +437,15 @@ def _fire(mechanism_id, changed=None, **kw):
         pass
 
 
+def _span(window: dict | None) -> dict:
+    return {"window": window} if window else {}
+
+
 def reconcile_value(question: str, value: dict, *, bank_id: str, include_superseded: bool = False,
                     units_fn: Callable[..., dict] | None = None, entity_fn: Callable[..., dict] | None = None,
                     superseded_fn: Callable[[list[str]], set[str]] | None = None,
                     terms_fn: Callable[[str], list[str]] | None = None, units_future=None, entities_future=None,
-                    max_output_chars: int | None = None) -> dict:
+                    max_output_chars: int | None = None, window: dict | None = None) -> dict:
     """把枚举结果并进一份 research 的结果字典（原地改并返回）。语义行压成紧凑行，枚举行追加在后。
 
     枚举追加部分（记忆行与实体清单）不超过 max_output_chars（缺省 OUTPUT_BUDGET_CHARS）：超出时记忆行从尾部截断，
@@ -364,14 +463,14 @@ def reconcile_value(question: str, value: dict, *, bank_id: str, include_superse
     supersede_error = None
     hidden = added = overlap = 0
     rows = list(semantic)
-    if terms:
+    if terms or window:
         try:
-            units = units_future() if units_future else (units_fn or (lambda **kw: exhaustive_units(bank_id, **kw)))(terms=terms)
+            units = units_future() if units_future else (units_fn or (lambda **kw: exhaustive_units(bank_id, **kw)))(terms=terms, **_span(window))
         except Exception as error:  # noqa: BLE001 — 通道失败不拖垮语义结果，写进 coverage
             units_error = f"{type(error).__name__}:{str(error)[:160]}"
         try:
             entities = entities_future() if entities_future else (entity_fn or (lambda **kw: sql_entity_rollup(bank_id, **kw)))(
-                terms=terms, categories=categories, include_superseded=include_superseded)
+                terms=terms, categories=categories, include_superseded=include_superseded, **_span(window))
         except Exception as error:  # noqa: BLE001
             entities_error = f"{type(error).__name__}:{str(error)[:160]}"
     else:
@@ -429,7 +528,7 @@ def reconcile_value(question: str, value: dict, *, bank_id: str, include_superse
         terms=terms, categories=categories, semantic_returned=len(semantic),
         semantic_discovered=value.get("raw_discovered_reference_count"), units=units, units_error=units_error,
         hidden_superseded=hidden, units_added=added, units_overlap=overlap, entities=entities, entities_error=entities_error,
-        include_superseded=include_superseded, page_limit=PAGE_WITH_LIMIT, supersede_error=supersede_error,
+        include_superseded=include_superseded, page_limit=PAGE_WITH_LIMIT, supersede_error=supersede_error, window=window,
         semantic_compacted=sum(1 for m in memories if len(" ".join(_row_text(m).split())) > SEMANTIC_COMPACT_CHARS))
     value["inventory_reconcile"] = True
     _fire("research_inventory_reconcile", bool(added or (entities or {}).get("names")))
@@ -448,7 +547,7 @@ def _loads_reply(reply: dict) -> tuple[dict | None, int]:
 
 
 def research_with_inventory(args: dict, semantic_fn: Callable[[dict], dict], *, bank_id: str, env: dict | None = None,
-                            units_fn=None, entity_fn=None, superseded_fn=None, count_fn_factory=None) -> dict:
+                            units_fn=None, entity_fn=None, superseded_fn=None, count_fn_factory=None, names_fn=None) -> dict:
     """research 的盘点包装：不是盘点题、开关关、或出任何错，都原样返回语义结果。
 
     语义检索与两条枚举通道并行；枚举失败只在 coverage 里记录，不影响语义结果。MCP 的 research() 一行接入：
@@ -462,13 +561,24 @@ def research_with_inventory(args: dict, semantic_fn: Callable[[dict], dict], *, 
     pool = ThreadPoolExecutor(max_workers=3)
     try:
         sem_future = pool.submit(semantic_fn, args)  # 先发语义检索，对象词在它运行时并行计算
+        window = coverage_intent.resolve_window(question)
+        about = without_window(question, window)
         count_fn = None
+        terms: list[str] = []
         try:
-            count_fn = (count_fn_factory or sql_count_term)(bank_id)
-            terms = question_terms(question, count_fn)
+            terms = pick_names(about, (names_fn or sql_names_in)(bank_id, about))
+        except Exception as quiet_exc:  # noqa: BLE001 — 取不到实体名就按旧办法切词
+            _note_quiet("inventory_reconcile.names", quiet_exc)
+            terms = []
+        try:
+            if not terms:
+                count_fn = (count_fn_factory or sql_count_term)(bank_id)
+                terms = question_terms(about, count_fn)
         except Exception:  # noqa: BLE001
-            terms = question_terms(question, None)
+            terms = question_terms(about, None)
         finally:
+            if window:  # 有时间段时，"工作""项目"这类词只会把范围缩错
+                terms = [t for t in terms if t.casefold() not in _GENERIC_NAMES]
             closer = getattr(count_fn, "close", None)
             if closer:
                 try:
@@ -476,15 +586,16 @@ def research_with_inventory(args: dict, semantic_fn: Callable[[dict], dict], *, 
                 except Exception:  # noqa: BLE001
                     pass
         categories = entity_categories(question)
-        units_future = pool.submit((units_fn or (lambda **kw: exhaustive_units(bank_id, **kw))), terms=terms) if terms else None
+        units_future = pool.submit((units_fn or (lambda **kw: exhaustive_units(bank_id, **kw))), terms=terms,
+                                   **_span(window)) if terms or window else None
         ent_future = pool.submit((entity_fn or (lambda **kw: sql_entity_rollup(bank_id, **kw))), terms=terms, categories=categories,
-                                 include_superseded=include_superseded) if terms else None
+                                 include_superseded=include_superseded, **_span(window)) if terms or window else None
         reply = sem_future.result()
         value, _ = _loads_reply(reply)
         if value is None:
             return reply
         reconcile_value(question, value, bank_id=bank_id, include_superseded=include_superseded,
-                        superseded_fn=superseded_fn, terms_fn=lambda _q: terms,
+                        superseded_fn=superseded_fn, terms_fn=lambda _q: terms, window=window,
                         max_output_chars=(args or {}).get("max_output_chars"),
                         units_future=(lambda: units_future.result(timeout=CHANNEL_TIMEOUT)) if units_future else None,
                         entities_future=(lambda: ent_future.result(timeout=CHANNEL_TIMEOUT)) if ent_future else None)

@@ -112,6 +112,15 @@ def parse(path, strict=False, stats=None):
             typ = d.get("type")
             if (typ == "system" and d.get("subtype") == "compact_boundary") or isinstance(d.get("compactMetadata"), dict):
                 boundary_pending = True
+            if typ == "attachment":
+                # What the person typed while the assistant was working; the desktop converter reads the same row.
+                queued = d.get("attachment") if isinstance(d.get("attachment"), dict) else {}
+                if queued.get("type") == "queued_command" and not d.get("isMeta"):
+                    typed = _block_text(queued.get("prompt")).strip()
+                    if typed.startswith("<") and not typed.startswith("<pasted_content"):
+                        count(stats["ignored"], "claude/queued_host_block")  # notifications and agent reports
+                        continue
+                    typ, d = "user", {**d, "message": {"content": typed}}
             if typ in IGNORED_ROWS:
                 count(stats["ignored"], typ)
                 continue
@@ -131,7 +140,7 @@ def parse(path, strict=False, stats=None):
             content = msg.get("content")
             if typ == "user":
                 last_prompt = d.get("promptId") or last_prompt
-            turn = d.get("promptId") if typ == "user" else last_prompt
+            turn = (d.get("promptId") or (last_prompt if "attachment" in d else None)) if typ == "user" else last_prompt
             if typ == "assistant" and d.get("promptId"):
                 turn = d["promptId"]
             uuid = d.get("uuid")

@@ -82,8 +82,11 @@ BREAKER_REASONS = ("timeout", "busy", "no_time_left", "error")
 
 _model: Any = None
 _load_failed = False
-_consecutive_skips = 0
-_breaker_until = 0.0
+# One breaker for people, one for evaluation and probes: a test run used to open it for everybody, and
+# its own later answers were then measured without the reranker.
+_consecutive_skips = {"live": 0, "synthetic": 0}
+_breaker_until = {"live": 0.0, "synthetic": 0.0}
+EVAL_TIMEOUT_FACTOR = 4  # an evaluation waits its turn instead of measuring a skipped step
 _lock = threading.Lock()
 _predict_lock = threading.Lock()
 _last_used = 0.0
@@ -106,8 +109,17 @@ def top_n() -> int:
     return _int_env(ENV_TOP_N, DEFAULT_TOP_N)
 
 
+def traffic() -> str:
+    from ..request_origin import current_synthetic
+
+    return "synthetic" if current_synthetic() else "live"
+
+
 def timeout_seconds() -> float:
-    return _int_env(ENV_TIMEOUT_MS, DEFAULT_TIMEOUT_MS) / 1000.0
+    from ..request_origin import current_synthetic
+
+    seconds = _int_env(ENV_TIMEOUT_MS, DEFAULT_TIMEOUT_MS) / 1000.0
+    return seconds * EVAL_TIMEOUT_FACTOR if current_synthetic() == "eval" else seconds
 
 
 def mode() -> str:
@@ -133,23 +145,23 @@ def idle_unload_seconds() -> float:
 
 def record_outcome(skip_reason: str | None, seconds: float) -> None:
     """Log one rerank attempt. The wording is parsed by ep-health-watch.py; keep both in step."""
-    global _consecutive_skips, _breaker_until
+    lane = traffic()
     if skip_reason is None:
-        _consecutive_skips = 0
+        _consecutive_skips[lane] = 0
         logger.info("head rerank outcome=applied seconds=%.3f", seconds)
         return
     logger.warning("head rerank outcome=skipped reason=%s seconds=%.3f", skip_reason, seconds)
     if skip_reason not in BREAKER_REASONS:
         return
-    _consecutive_skips += 1
-    if _consecutive_skips >= BREAKER_SKIPS:
-        _consecutive_skips = 0
-        _breaker_until = time.monotonic() + BREAKER_SECONDS
+    _consecutive_skips[lane] += 1
+    if _consecutive_skips[lane] >= BREAKER_SKIPS:
+        _consecutive_skips[lane] = 0
+        _breaker_until[lane] = time.monotonic() + BREAKER_SECONDS
         logger.warning("head rerank breaker open for %.0fs after %d skips in a row", BREAKER_SECONDS, BREAKER_SKIPS)
 
 
 def breaker_open() -> bool:
-    return time.monotonic() < _breaker_until
+    return time.monotonic() < _breaker_until[traffic()]
 
 
 def _mark_used() -> None:

@@ -6306,7 +6306,7 @@ def merge_recall_responses(
     if plan.get("_hook_request") and plan.get("_judge_url") and relevance_judge.enabled():
         try:
             relevance_admitted, relevance_rejected, judge_receipt = relevance_judge.judge(
-                plan.get("raw_user_prompt") or semantic_admission_query, relevance_admitted, relevance_rejected,
+                relevance_judge.asked(plan.get("raw_user_prompt"), semantic_admission_query), relevance_admitted, relevance_rejected,
                 shape=str(plan.get("primary_shape") or ""),
                 score=lambda query, texts: relevance_judge.ask_api(
                     str(plan["_judge_url"]), query, texts,

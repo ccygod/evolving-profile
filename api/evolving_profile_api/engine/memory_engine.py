@@ -7402,6 +7402,7 @@ class MemoryEngine(MemoryEngineInterface):
                         new_order = await asyncio.wait_for(
                             asyncio.get_running_loop().run_in_executor(
                                 None,
+                                contextvars.copy_context().run,  # the thread must know whose traffic this is
                                 head_rerank.score_head,
                                 query,
                                 scored_results,

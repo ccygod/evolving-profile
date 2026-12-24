@@ -23,11 +23,15 @@ from typing import Any, Callable, Iterable
 from .bare_command import names_something
 from .memory_background import OUTCOME_FIELD as FIELD
 from .quiet_failures import note as _note_quiet
-from .speech_act import OUTCOME_DECISION, _PROGRESS, _RESULT
+from .speech_act import OUTCOME_DECISION, _PROGRESS, _RESULT, asks_own_words
 from .speech_act_rules import META_KEY, STANDING
 
 ENV_KEY = "EVOLVING_PROFILE_ASK_OUTCOME"
 MAX_ITEMS = 4
+# Bare requests (the user's own words, no answer known) were half of what was delivered and most of what was
+# beside the point. Of 236 labelled items this rule takes 31 unrelated and 4 useful ones away.
+MAX_BARE = 2
+BARE_ANYWAY = 0.9
 MAX_CHARS = 150
 MIN_SCORE = 0.3  # judge score of the request itself; below it the answer was mostly beside the point
 MIN_QUOTE_CHARS = 10  # shorter words ("go on") are in many turns
@@ -123,6 +127,26 @@ def _finish(parts: list[str], chinese: bool) -> str:
     if len(text) < 12 or (chinese and not _CJK.search(text)):
         return ""
     return text
+
+
+_EXTRACTED = re.compile(r"\bInvolving: |\bWhen: |^【|^(?:用户|助手)[^，。]{0,12}(?:要求|认为|表示|确认|明确|决定|希望|询问|指出|已)")
+
+
+def is_bare(item: Any) -> bool:
+    """The user's own words with no answer under them (a fact written from them is not)."""
+    metadata = item.get("metadata") if isinstance(item, dict) and isinstance(item.get("metadata"), dict) else {}
+    return (metadata.get("source_role") == "user" and not metadata.get(FIELD) and metadata.get(META_KEY) != STANDING
+            and not _EXTRACTED.search(str(item.get("text") or "")))
+
+
+def hold_bare(items: list[dict[str, Any]], query: str) -> tuple[list[dict[str, Any]], list[str]]:
+    """``items`` without the bare requests past ``MAX_BARE``, and the ids held back; order is kept."""
+    if not enabled() or asks_own_words(query):
+        return items, []
+    score = lambda item: _admission(item).get("judge_score")
+    bare = [i for i in items if is_bare(i) and isinstance(score(i), (int, float)) and score(i) < BARE_ANYWAY]
+    held = {id(i) for i in sorted(bare, key=lambda i: -score(i))[MAX_BARE:]}
+    return [i for i in items if id(i) not in held], [str(i.get("id") or "") for i in items if id(i) in held]
 
 
 def fetch_answers(keys: list[tuple[str, list[str]]]) -> list[dict[str, Any]]:

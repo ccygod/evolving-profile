@@ -475,3 +475,11 @@ def test_an_answer_older_than_the_request_is_not_its_answer():
     assert b["turns"][0]["final_answer"] == "the answer"
     b = build([user("fix the page", ago=timedelta(hours=2)), asst("only one", ago=timedelta(hours=9))])
     assert b["turns"][0]["final_answer"] == "only one"
+
+
+def test_a_pasted_or_dictated_message_is_the_persons_own_request():
+    said = '<pasted_content id="0be3">\n把标题改短一点\n</pasted_content id="0be3">\n谢谢'
+    t = build([user(said), asst("改好了")])["turns"][0]
+    assert t["is_automated"] is False and t["user_request"] == "把标题改短一点\n\n谢谢"
+    assert L.classify(user('<pasted_content id="1">\n</pasted_content>')) == ("tagged", None)
+    assert L.classify(user('<pasted_content id="1"><task-notification>x</task-notification></pasted_content>'))[0] == "tagged"

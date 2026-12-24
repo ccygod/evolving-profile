@@ -1513,10 +1513,11 @@ def main() -> int:
     checks["health_watch"] = run_check("health_watch", check_self)  # last: it reports what the others could not read
 
     alerts = [a for c in checks.values() for a in c["alerts"]]
-    status = worst(alerts)
     for c in checks.values():
         c["status"] = worst(c["alerts"])
     notifiable, notify_status, fingerprint = notification_view(alerts)
+    # Trends alone do not make the whole system "warn": it had not been ok once in 680 runs, so the word meant nothing.
+    status = notify_status
 
     prev = previous.get("notification") or {}
     now = time.time()
@@ -1538,6 +1539,7 @@ def main() -> int:
                     "notified_this_run": notified, "renotify_after_hours": RENOTIFY_SECONDS // 3600}
 
     doc = {"schema": "ep.health-alerts.v1", "generated_at": now_utc().isoformat(timespec="seconds"), "status": status,
+           "trend_count": len(alerts) - len(notifiable),
            "alert_count": len(alerts), "alerts": alerts, "checks": checks, "notification": notification}
     write_atomic(OUT, json.dumps(doc, ensure_ascii=False, indent=2) + "\n")
     LOG.parent.mkdir(parents=True, exist_ok=True)

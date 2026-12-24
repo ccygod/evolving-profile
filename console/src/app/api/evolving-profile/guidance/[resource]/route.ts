@@ -87,7 +87,7 @@ async function localPromptList(request: NextRequest) {
     const hostKey = host.toLowerCase();
     const hostIds = hostKey === 'all' ? null : (HOST_ALIASES[hostKey] ?? [hostKey]);
     const hostMatches = (row: any) => !hostIds || hostIds.includes(String(row.host_id || 'unknown').toLowerCase());
-    const candidates = selectPromptOccurrences([...raw, ...await readReplayPrompts(), ...await syntheticHostRows()], ['codex-userpromptsubmit', 'codex_host_replay', 'claude-desktop-userpromptsubmit', 'trae-userpromptsubmit', ...SYNTHETIC_SOURCES]).filter(hostMatches);
+    const candidates = selectPromptOccurrences([...raw, ...await readReplayPrompts(), ...await syntheticHostRows()], ['codex-userpromptsubmit', 'codex_host_replay', 'claude-desktop-userpromptsubmit', 'trae-userpromptsubmit', 'antigravity-userpromptsubmit', ...SYNTHETIC_SOURCES]).filter(hostMatches);
     const originRows=await resolver.resolveRows(candidates,{pageOffset:cursor,pageLimit:limit,host:'all',queryText:terms.join(' '),promptSource});
     const classified = originRows.filter(row =>
       hostMatches(row) &&

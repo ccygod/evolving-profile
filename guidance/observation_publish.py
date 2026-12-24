@@ -393,6 +393,9 @@ def _independent_origin(item: dict, witness: dict) -> str:
     raise ValueError("source_not_independent_user_evidence_unknown_origin")
 
 
+_HOST_TEXT = re.compile(r"\s*<(?!pasted_content\b)[a-z][\w-]*(?:\s[^>]*)?>")
+
+
 def verified_evidence_ref(
     item: dict, bank_id: str, witness_ref: str
 ) -> tuple[dict, str]:
@@ -400,6 +403,9 @@ def verified_evidence_ref(
     quote = item.get("quote")
     if not isinstance(quote, str) or not quote:
         raise ValueError("quote_source_authority_invalid_quote")
+    if _HOST_TEXT.match(quote):
+        # A hook's own instruction, stored under the user role, was published as something the user asked for.
+        raise ValueError("quote_is_host_text")
     if "independent_user_evidence" in metadata and not _true(
         metadata["independent_user_evidence"]
     ):

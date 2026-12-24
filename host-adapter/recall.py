@@ -96,6 +96,7 @@ from lib.context_coordination import (
     format_live_context_reactivations,
     merge_metrics as merge_context_memory_metrics,
     select_live_context_reactivations,
+    was_compacted,
 )
 from lib.session_context_index import (
     default_index_path as _session_context_index_path,
@@ -517,18 +518,22 @@ def record_agent_choice_pending_receipt(hook_input: dict, prompt: str, config: d
 def emit_bounded_system_probe(hook_input, prompt, config, invocation_id):
     """One bounded direct Bank read; never re-enter the legacy recall pipeline."""
     from system_probe import plan_history, run_probe
+    from lib.client import attribution_request_headers
     task=((ENTRY_GUIDANCE_RECEIPT or {}).get('request') or {}).get('task') or {}
     plan=plan_history(prompt,task)
     state_root=Path(os.environ.get('EVOLVING_PROFILE_STATE_ROOT',str(Path.home()/'.evolving-profile')))
     try:settings=json.loads((state_root/'config/guidance-settings.json').read_text())
     except (OSError,ValueError):settings={'auto_probe':True,'probe_max_tokens':500}
+    if os.environ.get('EP_SYNTHETIC_TYPE')=='hook_probe' and os.environ.get('HINDSIGHT_AUTO_RECALL')=='0':
+        # The half-hourly self check only needs the route and the receipts; its search woke the models all night.
+        settings={**settings,'auto_probe':False}
     base=os.environ.get('EVOLVING_PROFILE_SOURCE_API_URL','http://127.0.0.1:12088').rstrip('/')
     def api(path,body,timeout):
         endpoint=urllib.parse.urlparse(base)
         if endpoint.scheme!='http' or endpoint.hostname not in ('127.0.0.1','localhost','::1'):
             raise ValueError('probe requires local trusted data plane')
         headers={'Content-Type':'application/json','X-Memory-Client':'ep-system-probe',
-                 'X-Memory-Invocation-Id':invocation_id}
+                 'X-Memory-Invocation-Id':invocation_id,**attribution_request_headers()}
         if config.get('evolvingProfileApiToken'):headers['Authorization']='Bearer '+config['evolvingProfileApiToken']
         request=urllib.request.Request(base+path,data=json.dumps(body,ensure_ascii=False).encode(),headers=headers,method='POST')
         with urllib.request.urlopen(request,timeout=timeout) as response:data=response.read(2*1024*1024+1)
@@ -3596,7 +3601,7 @@ def main():
         live_context_reactivation_section = ""
     else:
         live_context_reactivations, live_context_metrics = select_live_context_reactivations(
-            context_memory_profile, config
+            {**context_memory_profile, "compacted": was_compacted(hook_input.get("transcript_path"))}, config
         )
         live_context_reactivation_section = format_live_context_reactivations(
             live_context_reactivations
@@ -4758,6 +4763,8 @@ def main():
         from lib import ask_outcome
         packet_source_items, hook_relevance_summary["ask_outcome"] = ask_outcome.attach(
             packet_source_items, session_id=str(session_id or ""))
+        packet_source_items, hook_relevance_summary["ask_outcome"]["held_ids"] = ask_outcome.hold_bare(
+            packet_source_items, str(semantic_query or query or ""))
     except Exception as quiet_exc:  # noqa: BLE001
         _note_quiet("recall.ask_outcome", quiet_exc)
     authority_packet_items = [

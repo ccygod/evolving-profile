@@ -37,8 +37,8 @@ def fake_model(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def closed_breaker(monkeypatch):
-    monkeypatch.setattr(head_rerank, "_consecutive_skips", 0)
-    monkeypatch.setattr(head_rerank, "_breaker_until", 0.0)
+    monkeypatch.setattr(head_rerank, "_consecutive_skips", {"live": 0, "synthetic": 0})
+    monkeypatch.setattr(head_rerank, "_breaker_until", {"live": 0.0, "synthetic": 0.0})
 
 
 def test_switch_is_off_by_default(monkeypatch):
@@ -344,3 +344,21 @@ def test_score_texts_scores_in_tens_and_gives_up_as_a_whole(monkeypatch, fake_mo
         assert head_rerank.score_texts("q", texts, 0.01) is None
     monkeypatch.setenv(head_rerank.ENV_SWITCH, "false")
     assert head_rerank.score_texts("q", texts, 5.0) is None
+
+
+def test_an_evaluation_neither_opens_nor_meets_the_breaker_of_people(monkeypatch):
+    from evolving_profile_api.engine import request_origin
+
+    monkeypatch.setenv(head_rerank.ENV_TIMEOUT_MS, "1500")
+    token = request_origin._synthetic_ctx.set("eval")
+    try:
+        for _ in range(head_rerank.BREAKER_SKIPS):
+            head_rerank.record_outcome("busy", 0.1)
+        assert head_rerank.breaker_open()
+        assert head_rerank.timeout_seconds() == 1.5 * head_rerank.EVAL_TIMEOUT_FACTOR
+    finally:
+        request_origin._synthetic_ctx.reset(token)
+    assert not head_rerank.breaker_open() and head_rerank.timeout_seconds() == 1.5
+    for _ in range(head_rerank.BREAKER_SKIPS):
+        head_rerank.record_outcome("timeout", 0.1)
+    assert head_rerank.breaker_open()
