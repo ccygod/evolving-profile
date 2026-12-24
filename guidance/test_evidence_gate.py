@@ -252,3 +252,4 @@ def test_the_same_rule_in_nearly_the_same_words_takes_one_slot():
     a, b = _unit("a", "周报先写结论，再列数据。", "x"), _unit("b", "周报先写结论，再列出数据。", "y")
     assert _near_duplicate(a, b) and not _near_duplicate(a, _unit("c", "周报的数据要注明来源。", "z"))
     assert not _near_duplicate(_unit("d", "表格行距固定 20 磅", "p"), _unit("e", "表格行距固定 28 磅", "q"))
+    assert not _near_duplicate(a, {**b, "scope": {"session_ids": ["s1"]}})

@@ -249,9 +249,11 @@ def rank(units,task):
 
 def _near_duplicate(unit, previous):
     from preference_backfill import similarity
-    def specifics(value):return set(re.findall(r'[0-9a-z.]+',str(value.get('text') or '').casefold()))
-    # Two rules that differ only in a number or a product name are two rules.
-    if specifics(unit)==specifics(previous) and similarity(unit.get('text'),previous.get('text'))>=SAME_RULE_SIMILARITY:return True
+    def body(value):return ' '.join([str(value.get('text') or ''),*(value.get('applies_when') or [])])
+    def specifics(value):return set(re.findall(r'[0-9a-z.]+',body(value).casefold()))
+    # Two rules that differ in scope, a number or a product name are two rules, however alike the wording.
+    if (unit.get('scope') or {})==(previous.get('scope') or {}) and specifics(unit)==specifics(previous) \
+            and similarity(body(unit),body(previous))>=SAME_RULE_SIMILARITY:return True
     def norm(value):return re.sub(r'[^a-z0-9\u4e00-\u9fff]+','',str(value or '').casefold())
     quotes={norm(ref.get('quote')) for ref in unit.get('evidence_refs') or [] if len(norm(ref.get('quote')))>=20}
     previous_quotes={norm(ref.get('quote')) for ref in previous.get('evidence_refs') or [] if len(norm(ref.get('quote')))>=20}
