@@ -9603,6 +9603,10 @@ class ControllerHandler(BaseHTTPRequestHandler):
 
 
 def main() -> int:
+    # The hooks read the owner's switch file; the controller did not, so a switch it decides (relevance judge,
+    # semantic rescue) showed as set and stayed as it was.
+    from lib.ep_switch_file import apply_once
+    apply_once()
     parser = argparse.ArgumentParser()
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8879)

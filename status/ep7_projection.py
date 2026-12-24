@@ -1341,10 +1341,10 @@ def _parse_script_exports(root: Path, names: set) -> tuple[dict, dict, dict]:
     return literal, defaults, meta
 
 
-# 优先级由高到低：启动脚本 export > 脚本 source 进来的环境文件（后 source 的检索模型文件覆盖 API 环境文件）> LaunchAgent plist 的环境变量
+# 优先级由高到低：启动脚本 export > 脚本 source 进来的环境文件（后 source 的覆盖先 source 的：本地模型设置 > 检索模型 > API 环境文件）> LaunchAgent plist 的环境变量
 # > EP 自有开关文件（<状态根>/config/switches.env，只补进程环境里没有的键）> 启动脚本的 `${X:-默认}`
 # > 状态服务自己的进程环境（只作参考，不是被控进程的环境）。配置文件与出厂默认在环境层之后。
-LAYER_ORDER = ("launch_script", "retrieval_env_file", "api_env_file", "launchagent", "ep_switch_file", "launch_script_default", "process_env")
+LAYER_ORDER = ("launch_script", "local_models_env_file", "retrieval_env_file", "api_env_file", "launchagent", "ep_switch_file", "launch_script_default", "process_env")
 SWITCH_FILE_LABEL = "EP 开关文件"
 
 
@@ -1380,10 +1380,13 @@ def _env_layers(root: Path, names: set | None = None) -> list[dict]:
     except OSError:
         layers.append({"id": "launch_script", "label": "启动脚本", "status": "unknown", "values": {}})
         layers.append({"id": "launch_script_default", "label": "启动脚本的默认值（变量没设时才生效）", "status": "unknown", "values": {}})
-    for layer_id, label, path in (("retrieval_env_file", "检索模型环境文件", root / "config" / "retrieval-models.env"),
+    for layer_id, label, path in (("local_models_env_file", "本地模型设置（控制台）", root / "config" / "local-models.env"),
+                                  ("retrieval_env_file", "检索模型环境文件", root / "config" / "retrieval-models.env"),
                                   ("api_env_file", "API 环境文件", root / "profiles" / "evolving-profile-api.env")):
         try:
             layers.append({"id": layer_id, "label": label, "status": "read", "values": _parse_env_file(path)})
+        except FileNotFoundError if layer_id != "api_env_file" else ():  # optional: the launchers read them only if present
+            layers.append({"id": layer_id, "label": label, "status": "read", "values": {}})
         except OSError:
             layers.append({"id": layer_id, "label": label, "status": "unknown", "values": {}})
     agents = Path(os.environ.get("EP_STATUS_LAUNCHAGENTS_DIR") or (HOME / "Library" / "LaunchAgents"))

@@ -129,7 +129,7 @@ def parse_launcher(path: Path, base_env: dict | None = None) -> dict:
         if m:
             variables[m.group(1)] = expand(_unquote(m.group(2)), variables)
             continue
-        m = re.match(r"^(?:source|\.)\s+(.+)$", line)
+        m = re.match(r"^(?:\[\[?\s.*?\s\]\]?\s*&&\s*)?(?:source|\.)\s+(.+)$", line)
         if m:
             sources.append(expand(_unquote(m.group(1)), variables))
             continue
