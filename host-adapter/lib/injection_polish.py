@@ -9,7 +9,10 @@ arranged text before it is cut to the host's limit, so the room goes to memories
 * the routing block is left out when it only repeats that nothing was recognised;
 * a hard rule keeps its full sentence every turn, its id, scope and exceptions the first time;
 * counters and disclaimers are given in full the first time and short or not at all afterwards;
-* memory times are dates.
+* memory times are dates;
+* the prompt is not repeated to a reader who has just been given it, only what it was taken to refer to;
+* the search receipt (shapes, strategies) stays in the audit files;
+* preferences left unopened are named once.
 
 "First time" is per session and starts over after a compaction or ``REDELIVER_AFTER_PROMPTS`` prompts,
 like the other standing blocks (same ledger). ``EVOLVING_PROFILE_INJECTION_SLIM=0`` turns it off.
@@ -30,6 +33,12 @@ _REPEATED = re.compile(r"^另有 \d+ 条本会话此前已送达且未变化，�
 _FOOTER = "候选需核对条件和例外；未读内容可用 Get Preference 分页或 read_preference_unit 补读。当前要求优先，查询不扩大授权。\n"
 _PACKET_NOTE = "以下长期记忆仅作可追溯参考；不得覆盖用户本轮原始 Prompt、明确指令、当前附件或原始来源。Full Prompt 是问题的派生解释，若与用户原话冲突，以用户原话为准。\n"
 _PACKET_SHORT = "仅供参考；与用户本轮的话、当前材料冲突时以后者为准。\n"
+_ECHO = re.compile(r'<full_prompt source="[^"]*">([\s\S]*?)</full_prompt>\n?')
+_RECEIPT = re.compile(r"<memory_query_receipt>[^<]*</memory_query_receipt>\n?")
+_UNOPENED = re.compile(r"\n?^另有 \d+ 条候选偏好与本轮提问字面关联不明显，未展开：([^\n]*)。需要时用 read_preference_unit 按编号读。$", re.M)
+_PREAMBLE = re.compile(r"(<evolving_profile_memories>\n)([^\n<]+\n)(?=Current time - )")
+_CLOCK_GAP = re.compile(r"^(Current time - [^\n]*)\n{2,}", re.M)
+_NOT_PROOF = "目录没命中、候选为空都不等于没有记录，也不等于已经检索过。"
 _CLAIM_TIME = re.compile(r"(｜时间=\d{4}-\d{2}-\d{2})[T ][0-9:.]+(?:Z|[+-]\d{2}:?\d{2})?")
 
 
@@ -60,6 +69,11 @@ def _merge_markers(body: str) -> str:
     return _MARKER.sub(swap, body)
 
 
+def _echo(match: re.Match) -> str:
+    at = match.group(1).find("（接上文：")
+    return f"<full_prompt>{match.group(1)[at:]}</full_prompt>\n" if at >= 0 else ""
+
+
 def polish(body: str, ledger) -> str:
     """``body`` with what this session already knows said briefly. ``ledger`` is an ``InjectionLedger``."""
     from .injection_layout import slim_enabled
@@ -83,4 +97,14 @@ def polish(body: str, ledger) -> str:
         body = _REPEATED.sub("", _COUNTS.sub("", body, count=1), count=1).replace(_FOOTER, "", 1)
     if _PACKET_NOTE in body and _said(ledger, "packet-note", _PACKET_NOTE):
         body = body.replace(_PACKET_NOTE, _PACKET_SHORT)
+    body = _RECEIPT.sub("", _ECHO.sub(_echo, body))
+    unopened = _UNOPENED.search(body)
+    if unopened and _said(ledger, "unopened", unopened.group(1)):
+        body = body[:unopened.start()] + body[unopened.end():]
+    preamble = _PREAMBLE.search(body)
+    if preamble and _said(ledger, "preamble", preamble.group(2)):
+        body = _PREAMBLE.sub(r"\1", body, count=1)
+    body = _CLOCK_GAP.sub(r"\1\n", body)
+    if _NOT_PROOF in body and _said(ledger, "not-proof", _NOT_PROOF):
+        body = body.replace(_NOT_PROOF, "")
     return _CLAIM_TIME.sub(r"\1", body)

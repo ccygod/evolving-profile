@@ -5311,6 +5311,41 @@
       }
     },
     {
+      "id": "search_skip",
+      "name": "哪些提问不检索",
+      "category": "读路径",
+      "locations": [
+        {
+          "file": "host-adapter/lib/search_skip.py",
+          "symbol": "search_anyway"
+        }
+      ],
+      "does": "只有问候、算术、翻译或改写现成文字、明说只用当前材料、没有自带对象的短指令、问当前进度时不查事实记忆；两条旧规则（入口判“自足”、控制器判“当前任务够用”）猜的其余情况照常检索，送不送由重排模型裁定；用户禁用记忆始终优先；重排裁定关掉时退回旧规则",
+      "compensates": "按字词猜“当前任务已经够用”，把点名了客户、项目、工具的提问也当成不用查",
+      "kind": "model_workaround",
+      "class": "crutch",
+      "class_basis": "rule:model_workaround",
+      "judgement": "限制",
+      "switch": {
+        "type": "env",
+        "key": "EVOLVING_PROFILE_SEARCH_SKIP",
+        "off": "guess"
+      },
+      "default_on_tiers": [
+        "strong",
+        "medium",
+        "weak"
+      ],
+      "tier_note": "与模型无关",
+      "origin": "2026-12-24 架构复查",
+      "last_verified": "2026-12-24",
+      "verified_basis": "12 月 1626 个真实提问离线重算：没查事实记忆的 227 个降到 44 个，逐条看过，留下的都是纯动作短句、问候或只用当前材料",
+      "fire_point": {
+        "wired": false,
+        "why": "控制器回执 working_set.decision=search_and_let_judge_decide"
+      }
+    },
+    {
       "id": "hook_relevance_judge",
       "name": "重排模型裁定相关性",
       "category": "读路径",
@@ -5378,6 +5413,41 @@
       "fire_point": {
         "wired": false,
         "why": "分数存在检索工作区 state.judge_scores，随每页返回体现为 confidence"
+      }
+    },
+    {
+      "id": "delivery_value",
+      "name": "相关但没有信息的记忆不送",
+      "category": "读路径",
+      "locations": [
+        {
+          "file": "host-adapter/lib/delivery_value.py",
+          "symbol": "hold"
+        }
+      ],
+      "does": "自动召回排好后，按文字本身的特征（是不是用户自己的旧提问、有没有附答复、与本轮重合多少、多出多少新内容、是否重复前面一条）加重排分，估计每条有没有用；估计值低于 0.09 的不送，每轮至少留最好的一条；导入归档里的旧副本需 0.7 分以上；规则、长期要求、没有分数的条目和“找我原话”不受影响；别的工作目录里的要求或状态送出时加一行提醒",
+      "compensates": "重排模型奖励“像”，最像的往往是上次的同类提问，不含答案",
+      "kind": "model_workaround",
+      "class": "crutch",
+      "class_basis": "rule:model_workaround",
+      "judgement": "限制",
+      "switch": {
+        "type": "env",
+        "key": "EVOLVING_PROFILE_DELIVERY_VALUE",
+        "off": "off"
+      },
+      "default_on_tiers": [
+        "strong",
+        "medium",
+        "weak"
+      ],
+      "tier_note": "权重由人工标注拟合，换重排模型或标注增多后重新拟合",
+      "origin": "2026-12-24 架构复查",
+      "last_verified": "2026-12-24",
+      "verified_basis": "权重用 221 条标注拟合；另抽 40 个没用过的提问、247 条人工标注：送出 247→206，无关加误导 87→62（占比 35%→30%），有用 99→93（少的 6 条里 5 条与仍送出的重复）",
+      "fire_point": {
+        "wired": false,
+        "why": "没送的编号写在送达回执 hook_relevance.no_value_ids"
       }
     },
     {

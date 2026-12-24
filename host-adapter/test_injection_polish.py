@@ -57,3 +57,34 @@ def test_off_switch_and_missing_session_change_nothing(tmp_path, monkeypatch):
     assert polish(BODY, layout.InjectionLedger(tmp_path, None)) == BODY
     monkeypatch.setenv(layout.ENV_SLIM, "0")
     assert turn(tmp_path) == BODY
+
+
+MEMORIES = (
+    "<evolving_profile_memories>\n以下是历史记忆，不相关内容请忽略：\nCurrent time - 2026-05-06 10:00\n\n\n\n"
+    '<evolving_profile_memory_packet priority="reference_only">\n<full_prompt source="x">{asked}</full_prompt>\n'
+    "- [来源陈述｜claim=m1｜时间=2026-05-04]\n  - 展厅灯光用暖色\n</evolving_profile_memory_packet>\n"
+    "<memory_query_receipt>shape=point｜scope=indexed</memory_query_receipt>\n\n</evolving_profile_memories>\n"
+    '<evolving_profile_guidance_entry version="v" mode="forced_task_guidance_check">\n- 候选偏好 p-1：先列计划\n\n'
+    "另有 1 条候选偏好与本轮提问字面关联不明显，未展开：p-2（展示图表时）。需要时用 read_preference_unit 按编号读。\n</evolving_profile_guidance_entry>")
+
+
+def test_the_prompt_is_not_repeated_but_what_it_refers_to_is(tmp_path):
+    plain = turn(tmp_path, MEMORIES.format(asked="把展厅灯光改一下"))
+    assert "把展厅灯光改一下" not in plain and "<full_prompt" not in plain
+    referred = turn(tmp_path, MEMORIES.format(asked="改吧（接上文：展厅灯光要不要换成暖色）"))
+    assert "<full_prompt>（接上文：展厅灯光要不要换成暖色）</full_prompt>" in referred
+
+
+def test_notes_that_help_once_are_given_once_and_the_receipt_never(tmp_path):
+    first, second = (turn(tmp_path, MEMORIES.format(asked="q")) for _ in range(2))
+    assert "p-2（展示图表时）" in first and "p-2" not in second
+    assert "以下是历史记忆" in first and "以下是历史记忆" not in second
+    for text in (first, second):
+        assert "shape=point" not in text and "\n\n\n" not in text
+        assert "展厅灯光用暖色" in text and "候选偏好 p-1" in text and "Current time - 2026-05-06 10:00\n<" in text
+
+
+def test_the_map_counts_as_changed_only_when_its_topics_change():
+    name, line = "evolving_profile_navigation_map", "偏好：已审阅 {n} 条。版本 {v}。\ndomain:a1｜展厅{more}\ndomain:{second}｜采购\n"
+    digest = lambda **kw: layout.block_digest(name, line.format(**{"n": 9, "v": "aa", "more": "…", "second": "b2", **kw}))
+    assert digest() == digest(n=12, v="bb", more="灯光与布局…") != digest(second="c3")

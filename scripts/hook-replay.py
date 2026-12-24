@@ -7,6 +7,7 @@ noticing: "find my exact words" delivered nothing for weeks. This replays past p
 
     python3 scripts/hook-replay.py collect          # take questions from the work ledger (once; adds, never removes)
     python3 scripts/hook-replay.py expect "PROMPT" "TEXT THAT MUST BE DELIVERED"
+    python3 scripts/hook-replay.py labels FILE      # add memories somebody labelled useful or not (over_delivery.py)
     python3 scripts/hook-replay.py                  # installed code against HEAD
     python3 scripts/hook-replay.py --self           # installed code against itself: how much is chance
 
@@ -19,12 +20,15 @@ read, so a change under api/ is not covered. Fails when, on the new side,
   * a hook crashes or returns nothing where the old one answered;
   * a memory listed with ``expect`` is no longer delivered;
   * a prompt loses all its memories although one was clearly on the subject;
-  * clearly related memories (local reranker, STRONG or more) lost minus gained exceed MAX_NET_LOSS;
+  * clearly related memories (local reranker, STRONG or more, unless labelled otherwise) lost minus gained exceed MAX_NET_LOSS;
+  * clearly more memories that do not help are delivered, by the labels in <state root>/eval/hook-replay/labels.jsonl
+    and a text model fitted to them (over_delivery.py says how, and what it cannot see);
   * the typical hook takes far longer.
 """
 from __future__ import annotations
 
 import argparse
+import hashlib
 import importlib.util
 import json
 import os
@@ -43,6 +47,11 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+import over_delivery  # noqa: E402
+
+LABELS = "eval/hook-replay/labels.jsonl"
+LABELLED = 16  # labelled prompts asked besides the questions; each costs about two seconds
 QUESTIONS = "eval/hook-replay/questions.jsonl"
 API = "http://127.0.0.1:12088"
 STRONG = 0.5
@@ -64,7 +73,10 @@ def relevant(paths: list[str]) -> list[str]:
 
 
 def read_questions(state_root: Path) -> list[dict]:
-    path = state_root / QUESTIONS
+    return read_lines(state_root / QUESTIONS)
+
+
+def read_lines(path: Path) -> list[dict]:
     if not path.is_file():
         return []
     return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
@@ -80,6 +92,47 @@ def add_questions(state_root: Path, rows: list[dict]) -> int:
             handle.writelines(json.dumps(row, ensure_ascii=False) + "\n" for row in fresh)
         path.chmod(0o600)
     return len(fresh)
+
+
+def add_labels(state_root: Path, rows: list[dict]) -> int:
+    """Labelled prompts not there yet; a prompt that is there keeps its line, with new memories appended."""
+    path = state_root / LABELS
+    kept = {row["prompt"]: row for row in read_lines(path)}
+    added = 0
+    for row in rows:
+        if any(item["label"] not in "DENM" or not item["id"] or not item["text"] for item in row["items"]):
+            raise SystemExit("every item needs an id, a text and a label D, E, N or M")
+        items = kept.setdefault(row["prompt"], {"prompt": row["prompt"], "items": []})["items"]
+        fresh = [item for item in row["items"] if item["id"] not in {i["id"] for i in items}]
+        items += fresh
+        added += len(fresh)
+    if added:
+        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        if path.exists():
+            shutil.copy2(path, path.with_suffix(".jsonl.bak"))
+        temporary = path.with_suffix(".tmp")
+        temporary.write_text("".join(json.dumps(row, ensure_ascii=False) + "\n" for row in kept.values()), encoding="utf-8")
+        temporary.chmod(0o600)
+        temporary.replace(path)
+    return added
+
+
+def with_labelled(questions: list[dict], labels: list[dict]) -> list[dict]:
+    """The questions and some labelled prompts, always the same ones."""
+    asked = {q["prompt"] for q in questions}
+    spare = sorted((row["prompt"] for row in labels if row["prompt"] not in asked), key=lambda p: hashlib.md5(p.encode()).hexdigest())
+    return questions + [{"prompt": prompt} for prompt in spare[:LABELLED]]
+
+
+def blocks(text: str) -> dict[str, str]:
+    """{memory id: its whole block as delivered}."""
+    packet = re.search(r"<evolving_profile_memory_packet[\s\S]*?</evolving_profile_memory_packet>", text)
+    out = {}
+    for block in re.split(r"\n(?=- \[)", packet.group(0).rsplit("</", 1)[0])[1:] if packet else ():
+        claim = _CLAIM.match(block[block.index("claim="):]) if "claim=" in block else None
+        if claim:
+            out[claim.group(1)] = block.strip()
+    return out
 
 
 def collect(limit: int) -> list[dict]:
@@ -184,7 +237,7 @@ class Side:
             done = subprocess.run([self.python, str(self.state / "runtime/host-adapter/recall.py")], input=body, env=self.env,
                                   capture_output=True, text=True, timeout=60, cwd=self.home)
         except subprocess.TimeoutExpired:
-            return {"text": "", "memories": {}, "seconds": 60.0, "crash": "no answer in 60 s"}
+            return {"text": "", "memories": {}, "blocks": {}, "seconds": 60.0, "crash": "no answer in 60 s"}
         text = ""
         if done.stdout.strip():
             try:
@@ -192,7 +245,7 @@ class Side:
             except (ValueError, KeyError, TypeError):
                 text = done.stdout
         crash = done.stderr.strip()[-200:] if done.returncode or "Unexpected error" in done.stderr else ""
-        return {"text": text, "memories": dict(_CLAIM.findall(text)), "seconds": time.monotonic() - started, "crash": crash}
+        return {"text": text, "memories": dict(_CLAIM.findall(text)), "blocks": blocks(text), "seconds": time.monotonic() - started, "crash": crash}
 
 
 def reranker():
@@ -201,9 +254,11 @@ def reranker():
     return lambda prompt, texts: relevance_judge.ask_api(API, relevance_judge.question(prompt), texts)
 
 
-def verdict(rows: list[dict], score) -> dict:
+def verdict(rows: list[dict], score, labels: list[dict] | None = None) -> dict:
     """``rows``: {prompt, expect, old, new} with the two answers. ``score(prompt, texts)`` gives 0..1 each or None."""
     fails, notes, lost, gained = [], [], [], []
+    # The reranker calls an old request "clearly related" to a new one like it; a person's label outranks it.
+    no_loss = {(row["prompt"], item["id"]) for row in labels or () for item in row["items"] if item["label"] != "D"}
     for row in rows:
         old, new, short = row["old"], row["new"], " ".join(row["prompt"].split())[:40]
         if new["crash"] and not old["crash"]:
@@ -221,19 +276,23 @@ def verdict(rows: list[dict], score) -> dict:
         if values is None:
             notes.append(f"not scored: {short}")
             continue
-        strong = [old["memories"][k][:60] for k, v in zip(gone, values) if v >= STRONG]
+        strong = [old["memories"][k][:60] for k, v in zip(gone, values) if v >= STRONG and (row["prompt"], k) not in no_loss]
         lost += [f"{short} | {text}" for text in strong]
         gained += [f"{short} | {new['memories'][k][:60]}" for k, v in zip(come, values[len(gone):]) if v >= STRONG]
         if strong and not new["memories"]:
             fails.append(f"lost every memory: {short} | {strong[0]}")
     if len(lost) - len(gained) > MAX_NET_LOSS:
         fails.append(f"{len(lost)} clearly related memories lost, {len(gained)} gained")
+    # What one run brought: ``settle`` adds up two runs of the new code, which must not count as delivering more.
+    over = over_delivery.assess([(r["prompt"], r["old"].get("blocks") or {}, r["new"].get("blocks") or {}) for r in rows], labels or [])
+    if over["worse"]:
+        fails.append(f"more memories that do not help: {over['rise']:+.1f} a prompt, useful share {over['share']:+.0%}")
     times = [statistics.median(r[side]["seconds"] for r in rows) for side in ("old", "new")]
     if times[1] > 2 * times[0] + 1:
         fails.append(f"slower: {times[0]:.1f} s -> {times[1]:.1f} s")
     if not any(r["old"]["memories"] for r in rows):
         fails.append("the installed code delivered no memory at all; the services or the output format changed")
-    return {"passed": not fails, "fails": fails, "notes": notes, "lost": lost, "gained": gained, "seconds": times,
+    return {"passed": not fails, "fails": fails, "notes": notes, "lost": lost, "gained": gained, "over": over, "seconds": times,
             "delivered": [sum(len(r[side]["memories"]) for r in rows) for side in ("old", "new")]}
 
 
@@ -249,7 +308,8 @@ def settle(old: dict, new: dict, old_again: dict, new_again: dict) -> tuple[dict
 
 def compare(state_root: Path, actions: list[dict] | None) -> dict:
     """The installation as it is against the installation with ``actions`` (from deploy-runtime) applied."""
-    questions = read_questions(state_root)
+    labels = read_lines(state_root / LABELS)
+    questions = with_labelled(read_questions(state_root), labels)
     with tempfile.TemporaryDirectory(prefix="ep-hook-replay-") as tmp:
         sides = []
         try:
@@ -271,13 +331,23 @@ def compare(state_root: Path, actions: list[dict] | None) -> dict:
             for side in sides:
                 side.stop()
     rows = [{**q, "old": answers[2 * i], "new": answers[2 * i + 1]} for i, q in enumerate(questions)]
-    return verdict(rows, reranker())
+    return verdict(rows, reranker(), labels)
+
+
+def over_line(over: dict) -> str:
+    if over["status"] != "assessed":
+        return f"extra memories: not checked ({over['reason']})"
+    (old, new), (u_old, u_new) = over["delivered"], over["useful"]
+    return (f"extra memories: estimated useful {u_old:.0f} of {old} -> {u_new:.0f} of {new}; not useful {over['rise']:+.1f} a prompt, "
+            f"worse in {over['steady']:.0%} of resamples; {over['labelled']} memories have a label")
 
 
 def report(result: dict, count: int) -> str:
     old, new = result["delivered"]
     lines = [f"replayed {count} prompts: memories {old} -> {new}, clearly related lost {len(result['lost'])} gained "
-             f"{len(result['gained'])}, typical {result['seconds'][0]:.1f} s -> {result['seconds'][1]:.1f} s"]
+             f"{len(result['gained'])}, typical {result['seconds'][0]:.1f} s -> {result['seconds'][1]:.1f} s", over_line(result["over"])]
+    lines += [f"  new, labelled no use: {' '.join(p.split())[:40]} | {' '.join(t.split('claim=')[-1].split())[37:110]}"
+              for p, t in result["over"].get("known_useless", ())[:6]]
     for name, sign in (("fails", "  FAIL"), ("notes", "  note"), ("lost", "  -"), ("gained", "  +")):
         lines += [f"{sign} {row}" for row in result[name][:12]]
     return "\n".join(lines + ["passed" if result["passed"] else "FAILED"])
@@ -296,7 +366,7 @@ def deploy_actions(state_root: Path, ref: str) -> list[dict]:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("command", nargs="?", choices=("run", "collect", "expect"), default="run")
+    parser.add_argument("command", nargs="?", choices=("run", "collect", "expect", "labels"), default="run")
     parser.add_argument("words", nargs="*")
     parser.add_argument("--self", action="store_true", help="compare the installed code with itself")
     parser.add_argument("--ref", default="HEAD")
@@ -313,6 +383,11 @@ def main(argv: list[str] | None = None) -> int:
             parser.error("expect needs a prompt and at least one text")
         print(f"added {add_questions(state_root, [{'prompt': args.words[0], 'expect': args.words[1:]}])}")
         return 0
+    if args.command == "labels":
+        if len(args.words) != 1:
+            parser.error("labels needs one file")
+        print(f"added {add_labels(state_root, read_lines(Path(args.words[0])))} labels, now {len(read_lines(state_root / LABELS))} prompts")
+        return 0
     questions = read_questions(state_root)
     if not questions:
         print("no questions yet; run: hook-replay.py collect")
@@ -322,7 +397,7 @@ def main(argv: list[str] | None = None) -> int:
         print("nothing to compare: no change that reaches the automatic recall")
         return 0
     result = compare(state_root, actions)
-    print(report(result, len(questions)))
+    print(report(result, len(with_labelled(questions, read_lines(state_root / LABELS)))))
     return 0 if result["passed"] else 1
 
 

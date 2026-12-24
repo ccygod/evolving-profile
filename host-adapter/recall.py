@@ -123,7 +123,7 @@ from lib.memory_router_v4 import load_policy as load_memory_policy_v4
 from lib.memory_router_v4 import resolve_client_adapter
 from lib.memory_packet import build_memory_packet
 from lib import pack_dedupe
-from lib import prompt_scope
+from lib import prompt_scope, search_skip
 from lib.recall_progress import partial_text
 from lib.relevance import (
     POLICY as RELEVANCE_POLICY,
@@ -3328,7 +3328,7 @@ def main():
 
     if config.get('agentOwnedGuidance',True) and config.get('autoRecall', False):
         task = ((ENTRY_GUIDANCE_RECEIPT or {}).get('request') or {}).get('task') or {}
-        if not route_requires_ep_history(prompt, task):
+        if not route_requires_ep_history(prompt, task) and not search_skip.search_anyway(prompt):
             emit_bounded_system_probe(hook_input,prompt,config,hook_invocation_id)
             return
         # A required history route must execute the real EP pipeline. The
@@ -4767,6 +4767,12 @@ def main():
             packet_source_items, str(semantic_query or query or ""))
     except Exception as quiet_exc:  # noqa: BLE001
         _note_quiet("recall.ask_outcome", quiet_exc)
+    try:
+        from lib import delivery_value
+        packet_source_items, hook_relevance_summary["no_value_ids"] = delivery_value.hold(prompt, packet_source_items)
+        packet_source_items = delivery_value.mark_elsewhere(packet_source_items, str(hook_input.get("cwd") or ""))
+    except Exception as quiet_exc:  # noqa: BLE001
+        _note_quiet("recall.delivery_value", quiet_exc)
     authority_packet_items = [
         {
             "id": f"authority:{snapshot.get('id') or hashlib.sha256(str(snapshot.get('text') or '').encode('utf-8')).hexdigest()[:16]}",
