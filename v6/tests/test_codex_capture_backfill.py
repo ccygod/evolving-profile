@@ -22,12 +22,19 @@ class World:
 
     def __init__(self, rows):
         self.rows, self.docs, self.posts, self.reply, self.ingest = rows, [], [], 202, True
+        self.spoken, self.stored = [], []
 
     def connect(self, _dsn):
         world = self
 
         class Cur:
             def execute(self, sql, params):
+                if sql is backfill.LAST_WORDS_SQL:
+                    self.out = world.spoken
+                    return
+                if sql is backfill.STORED_SQL:
+                    self.out = world.stored
+                    return
                 self.out = (world.rows.get(params[0], []) if "ep_events.events" in sql else
                             [d[:3] for d in world.docs if params[1].strip("%") in d[3]])
 
@@ -193,3 +200,42 @@ def test_unreadable_queue_or_record_never_triggers_a_backfill(env):
     out = run("--backfill")
     assert out["status"] == "attention" and "record_unreadable" in out["hosts"][0]["findings"]
     assert not world.posts and record.read_text() == "{broken"
+
+
+def test_a_session_the_hook_stopped_storing_midway_gets_only_its_later_part(env):
+    codex, state, world, run = env
+    run("--backfill")
+    run("--backfill")
+    world.posts.clear()
+    now = dt.datetime.now(dt.timezone.utc)
+    noon, later = now - dt.timedelta(hours=12), now - dt.timedelta(hours=8)
+    world.rows[SID_OK] = [(seq, role, noon - dt.timedelta(hours=1), body, cwd) for seq, role, _at, body, cwd in TALK] + [(9, "user", later, "再加一列合计金额", "/work"), (10, "assistant", later, "已加合计列。", "/work")]
+    world.docs.append(("codex-batch-1", "codex-hook-token-batch", None, SID_OK))
+    world.spoken, world.stored = [(SID_OK, later, "/work")], [(f"{SID_OK},other", noon)]
+    run("--backfill")
+    assert len(world.posts) == 1
+    text = world.posts[0][1]["content"]
+    assert "合计金额" in text and "按月分表" not in text
+    run("--backfill")
+    assert _status(state)[SID_OK] == "backfilled" and len(world.posts) == 1
+
+
+def test_words_still_in_the_queue_or_before_the_last_document_are_not_a_cut_off_session():
+    early, late = AT, AT + dt.timedelta(hours=1)
+
+    class Cur:
+        def __init__(self, stored):
+            self.stored = stored
+
+        def execute(self, sql, _params):
+            self.out = [("s1", late, "/work")] if sql is backfill.LAST_WORDS_SQL else self.stored
+
+        def fetchall(self):
+            return self.out
+
+    def tails(stored, waiting=frozenset(), ignored=lambda cwd: False):
+        return backfill.find_tails({}, Cur(stored), "b", now=time.time(), waiting=waiting, ignored=ignored)
+
+    assert tails([("s1", early)]) == ["s1"]
+    assert tails([("s1", late)]) == [] and tails([]) == []
+    assert tails([("s1", early)], waiting={"s1"}) == [] and tails([("s1", early)], ignored=lambda cwd: cwd == "/work") == []

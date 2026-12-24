@@ -24,7 +24,7 @@ import json
 import sys
 import time
 import uuid
-from datetime import timezone
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -39,6 +39,41 @@ ROWS_SQL = """SELECT seq, role, occurred_at, body, project_path FROM ep_events.e
               WHERE host='codex' AND session_id=%s AND event_type IN ('user_message','assistant_message')
                 AND NOT coalesce(is_sidechain, false) AND NOT coalesce(is_automated, false) AND coalesce(body,'') <> ''
               ORDER BY seq"""
+
+
+TAIL_DAYS = 21.0
+LAST_WORDS_SQL = """SELECT session_id, max(occurred_at), max(project_path) FROM ep_events.events
+                    WHERE host='codex' AND event_type='user_message' AND NOT coalesce(is_sidechain, false)
+                      AND NOT coalesce(is_automated, false) AND coalesce(body,'') <> ''
+                    GROUP BY session_id HAVING max(occurred_at) BETWEEN %s AND %s"""
+STORED_SQL = """SELECT retain_params->'metadata'->>'session_ids', max(created_at) FROM public.documents
+                WHERE bank_id=%s AND retain_params->'metadata'->>'source' IN ('codex-hook-token-batch', 'codex-ledger-bridge')
+                GROUP BY 1"""
+
+
+def find_tails(records: dict[str, dict], cur, bank: str, *, now: float, waiting: set[str], ignored) -> list[str]:
+    """Sessions the hook stored once and then stopped storing: the person spoke after the last document was made.
+
+    The queue remembers the session id, so the check by id calls them captured. Adds records with ``tail_after``."""
+    cur.execute(LAST_WORDS_SQL, tuple(datetime.fromtimestamp(now - days * 86400, timezone.utc)
+                                      for days in (TAIL_DAYS, MIN_IDLE_HOURS / 24)))
+    spoken = cur.fetchall()
+    stored: dict[str, Any] = {}
+    cur.execute(STORED_SQL, (bank,))
+    for ids, at in cur.fetchall():
+        for sid in str(ids or "").split(","):
+            stored[sid.strip()] = max(at, stored.get(sid.strip(), at))
+    found = []
+    for sid, last, project in spoken:
+        known = records.get(sid)
+        if sid not in stored or last <= stored[sid] or sid in waiting or ignored(project):
+            continue
+        if known and (known["status"] in OPEN or known["modified_at"] >= last.timestamp()):
+            continue
+        records[sid] = {**(known or {"first_seen": round(now)}), "status": "missing", "modified_at": last.timestamp(),
+                        "cwd": project, "tail_after": stored[sid].timestamp()}
+        found.append(sid)
+    return found
 
 
 def load_policy(state_root: Path):
@@ -120,7 +155,7 @@ def reconcile(records: dict[str, dict], cur, bank: str) -> dict[str, tuple[list[
         docs = cur.fetchall()
         ours = [(d, _seq_end(rng)) for d, source, rng in docs if source == SOURCE]
         covered[sid] = ([d for d, _ in ours], max((end for _, end in ours), default=-1))
-        if len(ours) < len(docs):
+        if len(ours) < len(docs) and not rec.get("tail_after"):
             rec["status"] = "captured"          # the hook path stored it (from the start of the session)
         elif rec["status"] == "submitted" and set(rec.get("documents") or []) <= set(covered[sid][0]):
             rec["status"] = "backfilled"
@@ -128,7 +163,8 @@ def reconcile(records: dict[str, dict], cur, bank: str) -> dict[str, tuple[list[
 
 
 def run(records: dict[str, dict], *, config: dict[str, Any], state_root: Path, bank: str, api_base: str, dsn: str | None,
-        dry_run: bool, submit: bool = True, now: float | None = None, max_batches: int = 10, save=lambda: None) -> dict[str, Any]:
+        dry_run: bool, submit: bool = True, now: float | None = None, max_batches: int = 10, save=lambda: None,
+        waiting: set[str] = frozenset(), ignored=None) -> dict[str, Any]:
     """Reconcile, then (``submit``) retain open sessions. Changes ``records`` in place; ``save`` persists them."""
     now = time.time() if now is None else now
     out: dict[str, Any] = {"mode": "dry-run" if dry_run else ("backfill" if submit else "reconcile"), "sessions": {}, "batches_submitted": 0}
@@ -137,6 +173,7 @@ def run(records: dict[str, dict], *, config: dict[str, Any], state_root: Path, b
     try:
         conn.set_session(readonly=True, autocommit=True)
         cur = conn.cursor()
+        out["tails_found"] = len(find_tails(records, cur, bank, now=now, waiting=waiting, ignored=ignored)) if ignored else 0
         covered = reconcile(records, cur, bank)
         for sid, rec in records.items():
             if not submit or rec["status"] != "missing":
@@ -155,6 +192,8 @@ def run(records: dict[str, dict], *, config: dict[str, Any], state_root: Path, b
                 out["sessions"][sid] = {"outcome": "excluded"}
                 continue
             after = max(int(rec.get("last_seq", -1)), covered[sid][1])
+            if rec.get("tail_after"):
+                after = max([after, *(r[0] for r in rows if r[2].timestamp() <= rec["tail_after"])])
             outcome, ready = plan_session(rows, after, policy, int(config.get("retainMaxAssistantChars") or 0))
             if outcome != "ready":
                 # documents from an earlier run make "nothing new" a finished backfill

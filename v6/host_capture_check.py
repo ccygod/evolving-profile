@@ -13,7 +13,8 @@ Findings (status ``attention`` when any is present, else ``ok``; ``skipped`` wit
 ``uncaptured_sessions`` settled rollouts whose session id never reached the retention queue
                        (diagnostic / excluded cwds are ignored). ``--window-hours`` limits only where new ones
                        are looked for: a session once found stays in the record, and the status stays
-                       ``attention``, until its text is in the Bank or there is nothing to retain.
+                       ``attention``, until its text is in the Bank or there is nothing to retain. With ``--backfill``
+                       also sessions whose later part is missing: the person spoke after the last stored document.
 ``queue_unreadable``   the retention queue exists but cannot be read, so sessions were not compared
 
 Writes its report (``<state>/state/host-capture-check.json``) and the record of missed sessions
@@ -82,6 +83,15 @@ def _captured_session_ids(queue_path: Path) -> set[str] | None:
     ids = {key.rsplit("::", 1)[-1] for key in (data.get("sessions") or {})}
     ids |= {str(item.get("session_id")) for item in data.get("items") or [] if item.get("session_id")}
     return ids
+
+
+def _waiting_session_ids(queue_path: Path) -> set[str]:
+    """Sessions with text still in the queue: late, not lost."""
+    try:
+        data = json.loads(queue_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return set()
+    return {str(item.get("session_id") or "").split(":", 1)[0] for item in data.get("items") or []}
 
 
 def _record_path(state_root: Path) -> Path:
@@ -161,7 +171,7 @@ def check_codex(codex_home: Path, state_root: Path, *, now: float | None = None,
         findings["queue_unreadable"] = queue_path.name
     else:
         for sid, rec in records.items():
-            if sid in captured:
+            if sid in captured and not rec.get("tail_after"):  # the queue knows a cut-off session by its first part
                 rec["status"] = "captured"
             elif is_ignored(rec.get("cwd")):
                 rec["status"] = "excluded"
@@ -220,15 +230,19 @@ def main(argv: list[str] | None = None) -> int:
         save()
         comparable = "queue_unreadable" not in codex["findings"]
         submitted = any(rec["status"] == "submitted" for rec in records.values())
-        if comparable and "uncaptured_sessions" in codex["findings"] and (args.backfill or submitted):
+        if comparable and (args.backfill or submitted):
             from . import codex_capture_backfill
 
+            config = _codex_config(state_root)
+            excluded = [str(p).rstrip("/") for p in (config.get("diagnosticCwds") or []) + (config.get("retainExcludedCwds") or [])]
             try:
                 if not args.bank:
                     raise RuntimeError("bank_id_missing")
                 codex["backfill"] = codex_capture_backfill.run(
-                    records, config=_codex_config(state_root), state_root=state_root, bank=args.bank, api_base=args.api_base,
-                    dsn=args.dsn, dry_run=args.dry_run, submit=args.backfill, save=save)
+                    records, config=config, state_root=state_root, bank=args.bank, api_base=args.api_base,
+                    dsn=args.dsn, dry_run=args.dry_run, submit=args.backfill, save=save,
+                    waiting=_waiting_session_ids(Path(config.get("retainQueuePath") or state_root / "codex/state/retention-queue.json")),
+                    ignored=lambda cwd: any(str(cwd or "") == p or str(cwd or "").startswith(p + "/") for p in excluded))
             except Exception as exc:  # the check itself must still be reported
                 codex["backfill"] = {"error": f"{type(exc).__name__}: {str(exc)[:160]}"}
             save()
