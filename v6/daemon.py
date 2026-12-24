@@ -1,6 +1,7 @@
 """EP v6 Unified Event-Driven Scheduler Daemon replacing fragmented polling LaunchAgents."""
 from __future__ import annotations
 
+import ast
 import json
 import queue
 import sqlite3
@@ -12,6 +13,8 @@ from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Callable
+
+from v6 import job_evidence
 
 
 MAIN_LANE = "main"
@@ -33,6 +36,7 @@ class ScheduledJob:
     # thread that runs that lane's due jobs one after another, so a long job only delays
     # jobs that share its lane, never the short periodic ones on "main".
     lane: str = MAIN_LANE
+    reads: job_evidence.Reads | None = None  # where the run's summary says how much came in and went out
 
 
 class SchedulerDaemon:
@@ -81,15 +85,19 @@ class SchedulerDaemon:
                     consecutive_failures INTEGER NOT NULL DEFAULT 0,
                     last_summary_json TEXT NOT NULL DEFAULT '{}',
                     consecutive_partials INTEGER NOT NULL DEFAULT 0,
-                    interval_seconds REAL NOT NULL DEFAULT 0
+                    interval_seconds REAL NOT NULL DEFAULT 0,
+                    registered_at REAL NOT NULL DEFAULT 0,
+                    evidence_json TEXT NOT NULL DEFAULT ''
                 )
                 """
             )
-            # State files from before 12-21 lack the last two columns. Older code ignores them.
+            conn.execute(job_evidence.SCHEMA)
+            # State files from before 12-21 and 12-24 lack the last columns. Older code ignores them.
             present = {row[1] for row in conn.execute("PRAGMA table_info(job_state)")}
-            for column, kind in (("consecutive_partials", "INTEGER"), ("interval_seconds", "REAL")):
+            for column, kind in (("consecutive_partials", "INTEGER NOT NULL DEFAULT 0"), ("interval_seconds", "REAL NOT NULL DEFAULT 0"),
+                                 ("registered_at", "REAL NOT NULL DEFAULT 0"), ("evidence_json", "TEXT NOT NULL DEFAULT ''")):
                 if column not in present:
-                    conn.execute(f"ALTER TABLE job_state ADD COLUMN {column} {kind} NOT NULL DEFAULT 0")
+                    conn.execute(f"ALTER TABLE job_state ADD COLUMN {column} {kind}")
             conn.commit()
 
     def register(self, job: ScheduledJob) -> None:
@@ -100,7 +108,11 @@ class SchedulerDaemon:
                 "INSERT OR IGNORE INTO job_state (name, next_due_at) VALUES (?, 0)",
                 (job.name,),
             )
-            conn.execute("UPDATE job_state SET interval_seconds=? WHERE name=?", (job.interval_seconds, job.name))
+            # interval 0: retired until now, so it counts as registered anew.
+            conn.execute("UPDATE job_state SET registered_at=? WHERE name=? AND (registered_at=0 OR interval_seconds=0)",
+                         (self._clock(), job.name))
+            facts = json.dumps(job.reads.facts(), ensure_ascii=False) if job.reads else ""
+            conn.execute("UPDATE job_state SET interval_seconds=?, evidence_json=? WHERE name=?", (job.interval_seconds, facts, job.name))
             conn.commit()
 
     def retire_unregistered(self) -> None:
@@ -111,12 +123,18 @@ class SchedulerDaemon:
             conn.execute(f"UPDATE job_state SET interval_seconds=0 WHERE name NOT IN ({marks})", tuple(self._jobs))
             conn.commit()
 
-    def _record(self, name: str, next_due: float, sql: str, params: tuple) -> None:
+    def _record(self, name: str, next_due: float, sql: str, params: tuple, evidence: tuple) -> None:
         """Store a job's result. A state file that cannot be written must not make the job start again on
         every tick (some of them call a model), so the due time is then kept in memory."""
         try:
             with self._connect() as conn:
                 conn.execute(sql, params)
+                outcome, seen, made = evidence
+                now = self._clock()
+                day = datetime.fromtimestamp(now, timezone.utc)
+                conn.execute(job_evidence.ADD, (name, day.date().isoformat(), outcome, seen or 0, made or 0, now, now))
+                conn.execute("DELETE FROM job_runs WHERE name=? AND day<?",
+                             (name, (day - timedelta(days=job_evidence.KEEP_DAYS)).date().isoformat()))
                 conn.commit()
             self._unsaved_due.pop(name, None)
         except sqlite3.Error as error:
@@ -151,6 +169,7 @@ class SchedulerDaemon:
                 partials = {"partial": "consecutive_partials+1", "worker_error": "consecutive_partials+1",
                             "acknowledgement_conflict": "consecutive_partials+1",
                             "paused_budget": "consecutive_partials"}.get(status, "0")
+                evidence = job_evidence.count(job.reads, status, summary)
                 self._record(
                     name, now + job.interval_seconds,
                     f"""
@@ -160,9 +179,11 @@ class SchedulerDaemon:
                     WHERE name=?
                     """,
                     (now, now + job.interval_seconds, status, json.dumps(summary, ensure_ascii=False), name),
+                    evidence,
                 )
                 return {"at": _utc_now(), "job": name, "status": status, "lane": job.lane,
-                        "elapsed_seconds": round(time.monotonic() - started, 1), "summary": summary}
+                        "elapsed_seconds": round(time.monotonic() - started, 1),
+                        "evidence": dict(zip(("outcome", "seen", "made"), evidence)), "summary": summary}
             except Exception as exc:
                 failures += 1
                 backoff = min(job.max_backoff_seconds, job.interval_seconds * (2 ** min(failures, 6)))
@@ -175,6 +196,7 @@ class SchedulerDaemon:
                     WHERE name=?
                     """,
                     (now, now + backoff, failures, json.dumps(err, ensure_ascii=False), name),
+                    ("failed", None, None),
                 )
                 return {"at": _utc_now(), "job": name, "status": "error", "lane": job.lane, "backoff_seconds": backoff,
                         "elapsed_seconds": round(time.monotonic() - started, 1), **err}
@@ -369,6 +391,11 @@ def _run_cmd(cmd: list[str], *, cwd: Path | None = None, env: dict[str, str] | N
             return {"status": str(parsed.get("status") or "ok"), "output": parsed}
     except Exception:
         pass
+    if last_line.startswith("{'"):  # a script that prints the dict itself
+        try:
+            return {"status": "ok", "output": ast.literal_eval(last_line)}
+        except (ValueError, SyntaxError):
+            pass
     return {"status": "ok", "tail": last_line[:200]}
 
 
@@ -444,6 +471,7 @@ def _run_events_sync_py(py: str, root: Path) -> dict[str, Any]:
         marks = {}
     earliest = now
     errors: list[str] = []
+    read = {"files": 0, "events": 0}  # what the adapters saw and stored
 
     def step(name: str, cmd: list[str], start: datetime, timeout: int, env: dict[str, str] | None = None) -> None:
         # A catch-up window holds more files, so it gets proportionally more time (at most an hour).
@@ -451,6 +479,10 @@ def _run_events_sync_py(py: str, root: Path) -> dict[str, Any]:
         try:
             res = _run_cmd(cmd, timeout=room, env=env)
             through = not isinstance(res, dict) or res.get("status") != "paused_budget"
+            output = res.get("output") if isinstance(res, dict) else None
+            if "--adapter" in cmd and isinstance(output, dict):
+                read["files"] += int(output.get("files") or 0)
+                read["events"] += int(output.get("inserted") or 0)
         except Exception as exc:
             errors.append(f"{name}:{exc}")
             through = str(exc).startswith("exit_3:")  # finished; some single file or line was bad
@@ -489,8 +521,8 @@ def _run_events_sync_py(py: str, root: Path) -> dict[str, Any]:
     except OSError as exc:
         errors.append(f"marks:{exc}")
     if errors:
-        return {"status": "partial", "errors": errors[:5]}
-    return {"status": "ok", "since": earliest.strftime("%Y-%m-%d")}
+        return {"status": "partial", "errors": errors[:5], **read}
+    return {"status": "ok", "since": earliest.strftime("%Y-%m-%d"), **read}
 
 
 def build_production_jobs(data_root: str | Path, *, bank_id: str | None = None) -> list[ScheduledJob]:
@@ -567,7 +599,7 @@ def build_production_jobs(data_root: str | Path, *, bank_id: str | None = None) 
     # catalog freshness check, or the Bank write bridge.
     MAINTENANCE = "maintenance"
     tiering_env = {**storage_env, "EVOLVING_PROFILE_BANK_ID": resolved_bank}
-    return [
+    jobs = [
         ScheduledJob("retention-worker", 30.0, lambda: _run_cmd([py, str(host_adapter / "retention_worker.py"), "--once"], timeout=120)),
         # Stay below the 900 s job lease: a kill after that strands a running job as failed.
         ScheduledJob("context-worker", 60.0, lambda: _run_cmd(context_cmd, timeout=840), lane="context"),
@@ -695,6 +727,9 @@ def build_production_jobs(data_root: str | Path, *, bank_id: str | None = None) 
         ScheduledJob("memory-tiering", 600.0, lambda: _run_cmd([py, "-m", "v6.memory_tiering", "admit"],
                                                                env=tiering_env, timeout=600), lane="bank-write"),
     ] if resolved_bank else [])
+    for job in jobs:
+        job.reads = job_evidence.READS.get(job.name)
+    return jobs
 
 
 def _scan_watch_signature(paths: list[Path]) -> float:

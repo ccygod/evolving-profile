@@ -1149,6 +1149,9 @@
       "fire_point": {
         "wired": true,
         "file": "host-adapter/pre_tool_use.py"
+      },
+      "evidence": {
+        "zero_ok": "护栏：没有要拦的就是正常"
       }
     },
     {

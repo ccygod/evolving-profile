@@ -227,12 +227,59 @@ def read_rows(days: int = 30, *, root: Path | str | None = None, today: _dt.date
     return rows
 
 
+# 不走 fire() 的机制：它们每轮做了什么已经写在现成的回执里，从那里数就行，不必再加记录点。
+# 返回 None＝这一轮没轮到它；True/False＝轮到了、有没有改变输出。
+RECEIPT_POINTS = {
+    "query-controller.jsonl": {
+        "hook_relevance_judge": lambda r: None if (r.get("relevance_judge") or {}).get("status") != "judged"
+        else bool(r["relevance_judge"].get("dropped") or r["relevance_judge"].get("promoted")),
+        "search_skip": lambda r: True if (r.get("working_set") or {}).get("decision") == "search_and_let_judge_decide" else None,
+        "recall_prompt_scope": lambda r: bool(r["prompt_scope"]) if "prompt_scope" in r else None,
+        "recall_one_pass": lambda r: bool(r["one_pass"]) if "one_pass" in r else None,
+    },
+    "recall-semantic.jsonl": {
+        "hook_bare_command": lambda r: bool(r["bare_command"].get("held_back")) if r.get("bare_command") else None,
+        "delivery_value": lambda r: bool(r["hook_relevance"]["no_value_ids"]) if "no_value_ids" in (r.get("hook_relevance") or {}) else None,
+        "ask_outcome": lambda r: None if not ((r.get("hook_relevance") or {}).get("ask_outcome") or {}).get("enabled")
+        else bool(r["hook_relevance"]["ask_outcome"].get("attached_ids") or r["hook_relevance"]["ask_outcome"].get("held_ids")),
+    },
+}
+
+
+def receipt_rows(days: int = 30, *, audit: Path | str | None = None, now: _dt.datetime | None = None) -> list[dict]:
+    """RECEIPT_POINTS 里各机制的触发，格式同 read_rows。回执会轮转，只数得到还在盘上的那几天。"""
+    base = Path(audit) if audit else fire_root().parent
+    since = ((now or _dt.datetime.now(_dt.timezone.utc)) - _dt.timedelta(days=days)).astimezone(_dt.timezone.utc).isoformat()
+    counts: dict[tuple, dict] = {}
+    for name, points in RECEIPT_POINTS.items():
+        try:
+            fh = (base / name).open(encoding="utf-8", errors="ignore")
+        except OSError:
+            continue
+        with fh:
+            for line in fh:
+                try:
+                    row = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(row, dict) or str(row.get("at") or "") < since or row.get("prompt_origin") == "test_probe":
+                    continue
+                for mid, read in points.items():
+                    changed = read(row)
+                    if changed is None:
+                        continue
+                    cell = counts.setdefault((mid, changed), {"id": mid, "host": "receipt", "tier": None, "changed_output": changed, "n": 0})
+                    cell["n"] += 1
+                    cell["at"] = row["at"]
+    return list(counts.values())
+
+
 def summarize(days: int = 30, *, root: Path | str | None = None, today: _dt.date | None = None,
-              registry_ids: list[str] | None = None) -> dict:
+              registry_ids: list[str] | None = None, extra_rows: list[dict] | None = None) -> dict:
     """近 N 天每项的触发次数（及改变输出的次数、按宿主与按模型档分布）。测试与探针流量不算。
 
     registry_ids 给出时，另列“这段时间一次都没触发”的登记项：它们等不来自然样本，判断去留要靠主动探针。"""
-    rows = read_rows(days, root=root, today=today, include_synthetic=False)
+    rows = read_rows(days, root=root, today=today, include_synthetic=False) + (extra_rows or [])
     per: dict[str, dict] = {}
     total = 0
     for r in rows:
