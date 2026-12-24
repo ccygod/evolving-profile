@@ -32,8 +32,9 @@ from lib.midtask import render_checkpoint
 
 
 def main():
+    from lib.hook_input import read_hook_input
     try:
-        hook_input = json.load(sys.stdin)
+        hook_input = read_hook_input()
     except (json.JSONDecodeError, EOFError):
         return
     ham_emit("PreCompact", hook_input, "ambient_context", "checkpoint", "")

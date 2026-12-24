@@ -59,8 +59,9 @@ def _memory_text(response):
 def main():
     from lib.host_integration.guidance import route_external_hook
     if route_external_hook():return
+    from lib.hook_input import read_hook_input
     try:
-        hook_input = json.load(sys.stdin)
+        hook_input = read_hook_input()
     except (json.JSONDecodeError, EOFError):
         return
     config = load_config()

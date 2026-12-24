@@ -3182,8 +3182,9 @@ def main():
         return
 
     # Read hook input from stdin
+    from lib.hook_input import read_hook_input
     try:
-        hook_input = json.load(sys.stdin)
+        hook_input = read_hook_input()
     except (json.JSONDecodeError, EOFError):
         print("[Evolving Profile] Failed to read hook input", file=sys.stderr)
         return

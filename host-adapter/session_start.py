@@ -141,8 +141,9 @@ def main():
     config = load_config()
 
     # Consume stdin
+    from lib.hook_input import read_hook_input
     try:
-        hook_input = json.load(sys.stdin)
+        hook_input = read_hook_input()
     except (json.JSONDecodeError, EOFError):
         hook_input = {}
 
