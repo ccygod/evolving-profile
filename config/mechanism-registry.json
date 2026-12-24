@@ -825,6 +825,76 @@
       }
     },
     {
+      "id": "mental_model_on_demand_refresh",
+      "name": "心智模型按需刷新",
+      "category": "API 检索",
+      "locations": [
+        {
+          "file": "api/evolving_profile_api/engine/mental_model_freshness.py",
+          "symbol": "Freshness"
+        }
+      ],
+      "does": "只在引用的来源变了、或相关新证据够多，且近期有人读过或距上次刷新满 7 天时才自动刷新；手动刷新不受限；来源变了时给读取方提示",
+      "compensates": "整库都在范围内的模型永远显示过期，没人看也每天反复重写",
+      "kind": "resource_limit",
+      "class": "crutch",
+      "class_basis": "default",
+      "judgement": "限制",
+      "switch": {
+        "type": "env",
+        "key": "EVOLVING_PROFILE_API_MENTAL_MODEL_REFRESH_POLICY",
+        "off": "always（默认）"
+      },
+      "default_on_tiers": [
+        "strong",
+        "medium",
+        "weak"
+      ],
+      "tier_note": "省的是后台刷新用量，与宿主模型档无关",
+      "origin": "2026-12-24 六路实测待办 2",
+      "last_verified": "2026-12-24",
+      "verified_basis": "最近 14 天任务记录回放",
+      "fire_point": {
+        "wired": false,
+        "why": "在 API 进程里；跳过的任务在 async_operations.result_metadata 记 skipped=not_due"
+      }
+    },
+    {
+      "id": "outdated_observation_rebuild",
+      "name": "来源被取代的归纳重写",
+      "category": "API 检索",
+      "locations": [
+        {
+          "file": "api/evolving_profile_api/engine/consolidation/outdated_observations.py",
+          "symbol": "hand_back_replacements"
+        }
+      ],
+      "does": "归纳引用的记录被取代后，把取代它的事实交回下一次整理，提示模型改写该归纳；每组取代只交回一次，每次最多 40 条归纳",
+      "compensates": "取代只留标记，没有任何环节去改，归纳一直说着旧值",
+      "kind": "resource_limit",
+      "class": "crutch",
+      "class_basis": "default",
+      "judgement": "限制",
+      "switch": {
+        "type": "env",
+        "key": "EVOLVING_PROFILE_API_OUTDATED_OBSERVATION_REBUILD",
+        "off": "关（默认关）"
+      },
+      "default_on_tiers": [
+        "strong",
+        "medium",
+        "weak"
+      ],
+      "tier_note": "作用于后台整理，与宿主模型档无关",
+      "origin": "2026-12-24 六路实测待办 2",
+      "last_verified": "2026-12-24",
+      "verified_basis": "一次性数据库上的整理流程测试",
+      "fire_point": {
+        "wired": false,
+        "why": "在 API 进程里；整理日志有 source changes 一行"
+      }
+    },
+    {
       "id": "mental_model_compaction",
       "name": "心智模型超限压缩",
       "category": "API 检索",
