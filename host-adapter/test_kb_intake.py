@@ -147,6 +147,19 @@ class Gate(unittest.TestCase):
         old = [{"text": "不对 A"}, {"text": "不对  A"}, {"text": None}, {"text": None}]  # 存量重复：读的时候去重
         self.assertEqual([r["times"] for r in self.kp._unique_corrections(old)], [2, 1, 1])
 
+    def test_links_section_does_not_outrank_the_real_article(self):
+        head = "---\nid: kb-20261213-09{n}\ntype: concept\nstatus: draft\nsources: []\n---\n# {t}\n\n"
+        (self.vault / "wiki/泡茶水温.md").write_text(head.format(n=1, t="泡茶水温") + "绿茶用八十度的水。\n", encoding="utf-8")
+        f = self.vault / "wiki/茶具收纳.md"
+        f.write_text(head.format(n=2, t="茶具收纳") + "杯子倒扣晾干。\n\n## 关系\n\n- 上级：[[泡茶水温]]，讲青瓷釉色水温\n", encoding="utf-8")
+        self.kp.index_build(vectors=False)
+        hits = [i["path"] for i in self.kp.search("青瓷釉色", mode="lexical", host="test")["items"]]
+        self.assertNotIn("wiki/茶具收纳.md", hits)  # 只在“关系”里提到，不算讲这件事
+        self.assertIn("青瓷釉色", self.kp.read(path="wiki/茶具收纳.md", host="claude")["body"])
+        for title in ("按新标准复查：茶具收纳", "茶具收纳：补现场三处", "更正日期"):
+            self.assertTrue(self.kp.is_change_note(title), title)
+        self.assertFalse(self.kp.is_change_note("茶杯怎么收"))
+
     def test_history_is_left_out_unless_asked(self):
         f = next((self.vault / "meta").glob("*.md"))
         f.write_text(base.GUIDE_DOC + "\n## 历史（已停用或合并的条目）\n\n- [g-01] （收窄前原文）旧说法。\n", encoding="utf-8")

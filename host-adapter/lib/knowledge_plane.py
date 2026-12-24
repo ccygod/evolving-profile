@@ -629,6 +629,15 @@ def _chunks(body: str, size: int) -> list[tuple[str, str]]:
     return out
 
 
+LINKS_ONLY_HEADINGS = {"关系", "相关", "相关文章"}
+
+
+def _index_chunks(body: str, size: int) -> list[tuple[str, str]]:
+    """进检索的分块。“关系”一节全是别的文章名：进了检索，搜 A 时提到 A 的 B 会排到 A 前面，所以不收（原文、链接图照旧）。"""
+    parts = _chunks(body, size)
+    return [p for p in parts if p[0].strip() not in LINKS_ONLY_HEADINGS] or parts
+
+
 def _est_tokens(text: str) -> int:
     cjk = len(re.findall(r"[㐀-鿿]", text))
     return int(cjk * 0.7 + (len(text) - cjk) / 4) + 1
@@ -698,7 +707,7 @@ def _override_for(cfg: dict, mount_id: str, rel: str) -> dict:
 
 # 合并账本会把提案标题自动记成目标文档的别名。标题若是“这次改了什么”而不是“这篇讲什么”，
 # 记进去只会让一批文档共享同样的噪音词（如“补上报告原文”），互相抢名次，所以登记时就不收（kb_governance._alias_add）。
-CHANGE_NOTE_RE = re.compile(r"补上|补充|补一|注明|写明|更正|改成|改为|改写|挂入口|修订[:：]|归档在|按条修订")
+CHANGE_NOTE_RE = re.compile(r"补上|补充|补一|注明|写明|更正|改成|改为|改写|挂入口|修订[:：]|归档在|按条修订|复查|修复|删掉|删去|互链|收窄|去重|补现场|补按|补两|补三|[:：]补")
 
 
 def _fire(mechanism_id: str) -> None:
@@ -927,7 +936,8 @@ def index_build(mount_id: str | None = None, full: bool = False, vectors: bool |
             alias_text = " ".join(aliases)
             fm_map_sig = json.dumps(mount.get("fm_map"), ensure_ascii=False, sort_keys=True) if mount.get("fm_map") else ""
             sha = hashlib.sha1(raw + (("\n#aliases:" + alias_text).encode("utf-8") if alias_text else b"")
-                               + (("\n#fm_map:" + fm_map_sig).encode("utf-8") if fm_map_sig else b"")).hexdigest()
+                               + (("\n#fm_map:" + fm_map_sig).encode("utf-8") if fm_map_sig else b"")
+                               + (b"\n#no-links-section" if any(h.strip() in LINKS_ONLY_HEADINGS for h, _ in _chunks(body, 10**9)) else b"")).hexdigest()
             if rel in known and known[rel][1] == sha:
                 stats["unchanged"] += 1
                 continue
@@ -948,7 +958,7 @@ def index_build(mount_id: str | None = None, full: bool = False, vectors: bool |
                  1 if fm else 0, _now(), alias_text,
                  (str(fm.get("volatility") or "") if str(fm.get("volatility") or "") in DOC_VOLATILITY else "") or _fm_derive(mount, fm, "volatility")))
             doc_id = cur.lastrowid
-            for order, (heading, chunk) in enumerate(_chunks(body, size)):
+            for order, (heading, chunk) in enumerate(_index_chunks(body, size)):
                 toks = terms(f"{title} {alias_text} {heading} {chunk}")
                 c = conn.execute("INSERT INTO chunks(doc_id,ord,heading,text,ntok,nterms) VALUES(?,?,?,?,?,?)",
                                  (doc_id, order, heading, chunk, _est_tokens(chunk), len(toks)))
