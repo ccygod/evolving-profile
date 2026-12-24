@@ -20,7 +20,7 @@ once the file has been quiet for SETTLE seconds. Nothing is lost: the Claude tra
 Kill switch: create ~/.evolving-profile/claude-code/desktop-rollout.off  (no file is written while it exists).
 Never raises into the hook; returns a small status dict for the diagnostic log.
 """
-import json, os, re, sys, time, uuid
+import hashlib, json, os, re, sys, time, uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -31,9 +31,12 @@ except ImportError:  # an installation from before quiet.py
     def _note_quiet(*_args, **_kwargs):
         return None
 
+import transcript_cache  # noqa: E402
+
 BASE = Path.home() / '.evolving-profile' / 'claude-code'
 ROOT = BASE / 'rollouts'
 PENDING = BASE / 'rollouts-pending'      # outside ROOT: the pipeline never sees markers
+CACHE = BASE / 'transcript-cache'       # derived; may be deleted at any time
 OFF = BASE / 'desktop-rollout.off'
 SETTLE = 1200                            # seconds an existing rollout must stay quiet before it is rewritten
 RETRY_FAILED = 600                        # seconds before a marker whose write failed is tried again
@@ -213,6 +216,14 @@ def _slim(e):
     return out
 
 
+def _slim_version():
+    """Changes with the code that decides what is kept of an entry."""
+    parts = [f.__code__.co_code + repr([c for c in f.__code__.co_consts if not hasattr(c, 'co_code')]).encode()
+             for f in (_slim, _slim_content, _is_compact_boundary)]
+    parts.append(repr((sorted(_ENTRY_KEYS), sorted(_DROPPED_BLOCKS))).encode())
+    return hashlib.sha256(b'|'.join(parts)).hexdigest()[:16]
+
+
 def read_records(transcript_path):
     """read_messages with everything known about each message, not only (role, text, iso_ts)."""
     return read_messages(transcript_path, records=True)
@@ -238,17 +249,9 @@ def read_messages(transcript_path, records=False):
     read_messages.automated_seen = False
     p = Path(transcript_path)
     now = _iso(p.stat().st_mtime, '1970-01-01T00:00:00.000Z')   # deterministic fallback: unchanged transcript -> identical rollout bytes
-    entries = []
-    # Stream the file and keep only the fields read below. A long session is 100-200 MB of mostly tool
-    # results and API replays that are dropped anyway; holding all of it cost several hundred MB per hook.
-    with p.open(encoding='utf-8', errors='replace', newline='\n') as handle:
-        for raw in handle:
-            try:
-                e = _slim(json.loads(raw))
-            except ValueError:
-                continue
-            if e is not None:
-                entries.append(e)
+    # Only the fields read below are kept. A long session is 100-200 MB of mostly tool results and API replays that are
+    # dropped anyway; holding all of it cost several hundred MB per hook.
+    entries = transcript_cache.entries(p, _slim, _slim_version(), CACHE)
     delivered = _build_delivered(entries)
     totals, strip_messages = {}, 0
     boundary_pending = False

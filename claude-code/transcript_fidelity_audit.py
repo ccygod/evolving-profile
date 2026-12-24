@@ -20,6 +20,7 @@ from pathlib import Path
 BASE = Path(__file__).resolve().parent
 sys.path.insert(0, str(BASE))
 import desktop_rollout as dr
+import transcript_cache
 
 # 压缩续接摘要的前缀：读取器（desktop_rollout）按 isCompactSummary 标志整条跳过；这里的前缀只用于识别
 # 旧 rollout 里已存的摘要行（blocked 判定），不用来排除候选文本。含 Artifact 的变体读取器无常量，在此补充。
@@ -153,6 +154,7 @@ def own_entries(path):
 
 
 def audit_session(src):
+    transcript_cache.MIN_BYTES = float('inf')  # the audit must not trust what the hooks kept
     msgs = dr.read_messages(str(src))
     parsed = ' '.join(' '.join(t for _, t, _ in msgs).split())
     unclassified = []
