@@ -10,6 +10,7 @@ updates only the flag. It never changes ``body`` or any other column, and only e
 
 Which function decides which row (same call as the adapter that wrote the row):
 
+  codex native_file                           also: requests in a subagent's rollout (message_origin.codex_user)
   codex native_file, any document_replay      adapters._common.clean_user_text with codex.CODEX_GENERATED_TAGS/PREFIXES
                                               (document.py uses the Codex lists for every host); document text that was
                                               never split into roles (``tool.unsplit``) is flagged as a whole
@@ -43,6 +44,7 @@ import datetime as dt
 import json
 import os
 import re
+import subprocess
 import sys
 from collections import Counter, defaultdict
 
@@ -55,17 +57,37 @@ from adapters._common import clean_user_text, new_stats  # noqa: E402
 #: hosts whose host rollouts (files under the host-rollouts directory) are built from these events
 ROLLOUT_HOSTS = ("workbuddy", "trae", "doubao", "antigravity")
 SCHEMA_RE = re.compile(r"^[a-z_][a-z0-9_]*$")
-SELECT_USERS = ("SELECT event_id, host, source_kind, session_id, body, tool, is_automated FROM {schema}.events "
+SELECT_USERS = ("SELECT event_id, host, source_kind, session_id, body, tool, is_automated, source_uri FROM {schema}.events "
                 "WHERE event_type = 'user_message' AND role = 'user' ORDER BY event_id")
-SELECT_BY_ID = ("SELECT event_id, host, source_kind, session_id, body, tool, is_automated FROM {schema}.events "
+SELECT_BY_ID = ("SELECT event_id, host, source_kind, session_id, body, tool, is_automated, source_uri FROM {schema}.events "
                 "WHERE event_id = ANY(%s) ORDER BY event_id")
 SELECT_LOCKED = SELECT_BY_ID + " FOR UPDATE"
 
 
 # ------------------------------------------------------------------ the decision (adapters' own functions)
 
-def decide(host, source_kind, body, tool, stats):
+def subagent_prompts(rows):
+    """Event ids of requests a parent agent wrote into a Codex subagent's rollout.
+
+    Only the rollout's first record says it is a subagent's, so those files are translated again. The parent's
+    own messages, copied into such a rollout, stay as they are. ``rows``: (event_id, host, source_kind, ..., source_uri)."""
+    import envelope
+    found = set()
+    for path in sorted({r[-1] for r in rows if r[1] == "codex" and r[2] == "native_file" and r[-1]}):
+        try:
+            first = json.loads(next(codex._lines(path))[1])
+            if not _common.origin.CodexSession(first.get("payload")).subagent:
+                continue
+            found.update(envelope.event_id(e["host"], e["session_id"], e["source_kind"], e["native_key"])
+                         for e in codex.parse(path) if e["event_type"] == "user_message" and e.get("is_automated"))
+        except (OSError, ValueError, StopIteration, AttributeError, subprocess.CalledProcessError):
+            continue            # rollout gone: nothing proves it, the events stay as they are
+    return found
+
+
+def decide(host, source_kind, body, tool, stats, assigned=False):
     """``(automated, category)`` for one stored user event; category is None when nothing applies.
+    ``assigned``: the event is one of ``subagent_prompts``.
 
     ``category == "undecided"`` marks rows no adapter rule covers.
     """
@@ -77,6 +99,7 @@ def decide(host, source_kind, body, tool, stats):
         return (True, kind) if kind else (False, None)
     if host == "codex" and source_kind == "native_file":
         _text, kind = clean_user_text(body, "codex", stats, codex.CODEX_GENERATED_TAGS, codex.CODEX_GENERATED_PREFIXES)
+        kind = kind or ("codex:subagent_prompt" if assigned else None)
         return (True, kind) if kind else (False, None)
     if source_kind == "ep_transcript" or (host, source_kind) in (("trae", "hook_live"), ("antigravity", "native_file"),
                                                                 ("doubao", "native_file")):
@@ -84,8 +107,9 @@ def decide(host, source_kind, body, tool, stats):
         return (True, kind) if kind else (False, None)
     if host == "claude-code" and source_kind == "native_file":
         text = str(body or "").strip()
-        if _common.origin.is_task_notification(text):
-            return True, "claude_native:task_notification"
+        said = _common.origin.claude_user({}, text)
+        if not said.by_person:
+            return True, "claude_native:" + said.reason
         _text, kind = clean_user_text(text, "claude-code", stats)
         return (True, kind) if kind else (False, None)
     if host == "workbuddy" and source_kind == "native_file":
@@ -120,10 +144,14 @@ def scan(conn, schema, hosts=None):
     counts = defaultdict(Counter)
     flagged, sessions = [], defaultdict(set)
     seen = Counter()
+    with conn.cursor() as cur:
+        cur.execute("SELECT DISTINCT '', host, source_kind, source_uri FROM {schema}.events WHERE host = 'codex' "
+                    "AND source_kind = 'native_file' AND event_type = 'user_message'".format(schema=schema))
+        assigned = subagent_prompts(cur.fetchall()) if not hosts or "codex" in hosts else set()
     with conn.cursor(name="bf_scan") as cur:
         cur.itersize = 2000
         cur.execute(SELECT_USERS.format(schema=schema))
-        for event_id, host, source_kind, session_id, body, tool, is_auto in cur:
+        for event_id, host, source_kind, session_id, body, tool, is_auto, _uri in cur:
             if hosts and host not in hosts:
                 continue
             key = "%s/%s" % (host, source_kind)
@@ -131,7 +159,7 @@ def scan(conn, schema, hosts=None):
             if is_auto:
                 counts[key]["already_automated"] += 1
                 continue
-            automated, category = decide(host, source_kind, body, tool, stats)
+            automated, category = decide(host, source_kind, body, tool, stats, event_id in assigned)
             if category == "undecided":
                 counts[key]["undecided_no_rule"] += 1
             elif automated:
@@ -162,6 +190,7 @@ def dry_report(conn, schema, args):
         "by_host_source": {k: dict(sorted(v.items())) for k, v in sorted(counts.items())},
         "host_rollout_sessions_affected": {h: len(sessions[h]) for h in ROLLOUT_HOSTS if sessions.get(h)},
         "sample_event_ids": [r[0] for r in sample],
+        "sessions": {h: sorted(ids) for h, ids in sessions.items()},      # rebuild after --apply: ledger.py --session HOST:ID
         "strip_warnings": {k: v for k, v in stats["ignored"].items() if "WARN" in k},
     }, flagged
 
@@ -200,11 +229,13 @@ def apply_flags(conn, schema, args, flagged, db):
         with conn.cursor() as cur:
             cur.execute(SELECT_LOCKED.format(schema=schema), (chunk,))
             lines, to_update = [], []
-            for event_id, host, source_kind, _sid, body, tool, is_auto in cur.fetchall():
+            locked = cur.fetchall()
+            assigned = subagent_prompts(locked)
+            for event_id, host, source_kind, _sid, body, tool, is_auto, _uri in locked:
                 if is_auto:
                     skip_reasons["already_flagged"] += 1
                     continue
-                automated, category = decide(host, source_kind, body, tool, stats)  # re-decided on the locked row
+                automated, category = decide(host, source_kind, body, tool, stats, event_id in assigned)  # re-decided on the locked row
                 if not automated:
                     skip_reasons["no_longer_decided_automated"] += 1
                     continue

@@ -43,6 +43,25 @@ def agree(rows):
 
 
 # ------------------------------------------------------------------ same decision as the adapters
+def test_requests_a_parent_agent_wrote_to_a_subagent(tmp_path):
+    say = lambda text: {"timestamp": "2026-12-01T10:01:00Z", "type": "response_item", "payload": {  # noqa: E731
+        "type": "message", "role": "user", "content": [{"type": "input_text", "text": text}]}}
+    ids = {}
+    for name, source in (("sub", {"subagent": {"thread_spawn": {}}}), ("own", "vscode")):
+        path = write_jsonl(tmp_path / (name + ".jsonl"), [{"timestamp": "2026-12-01T10:00:00Z", "type": "session_meta",
+                                                           "payload": {"id": name, "source": source}}, say("只读审查，不要改文件")])
+        event = user_rows(codex.parse(path))[0]
+        assert bool(event.get("is_automated")) == (name == "sub")
+        ids[name] = (bf_event_id(event), "codex", "native_file", path)
+    assert bf.subagent_prompts(ids.values()) == {ids["sub"][0]}
+    assert bf.subagent_prompts([(1, "codex", "native_file", str(tmp_path / "gone.jsonl"))]) == set()
+
+
+def bf_event_id(e):
+    import envelope
+    return envelope.event_id(e["host"], e["session_id"], e["source_kind"], e["native_key"])
+
+
 def test_codex_rows_agree_with_the_adapter(tmp_path):
     texts = [AGENTS_MD, ENV_CTX, "<heartbeat>\n<automation_id>a</automation_id>\n</heartbeat>",
              "The following is the Codex agent history whose request action you are assessing", "按月分表，别动线上库",
@@ -114,7 +133,7 @@ def scratch():
     with conn.cursor() as cur:
         cur.execute("CREATE SCHEMA %s" % schema)
         cur.execute("CREATE TABLE %s.events (event_id text PRIMARY KEY, host text NOT NULL, session_id text NOT NULL, "
-                    "source_kind text NOT NULL, seq integer NOT NULL, event_type text NOT NULL, role text NOT NULL, body text, "
+                    "source_kind text NOT NULL, seq integer NOT NULL, event_type text NOT NULL, role text NOT NULL, body text, source_uri text, "
                     "tool jsonb, is_automated boolean NOT NULL DEFAULT false, is_sidechain boolean NOT NULL DEFAULT false)" % schema)
         cur.execute("select current_database()")
         db = cur.fetchone()[0]
