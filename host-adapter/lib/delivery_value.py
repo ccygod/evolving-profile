@@ -4,8 +4,9 @@ The relevance judge rewards likeness, and nothing is more alike than the last ti
 thing. Of 221 delivered memories labelled by hand (2026-12-24) a third were useful, and among them its score hardly
 told useful from useless (0.59, at best 0.67; 1 is perfect, 0.5 is chance; the start of the text, its closest sentences, a longer
 piece or the extractor's paraphrase made no difference). Plain facts about the text do better (0.78 with the score, each prompt
-predicted from the others; on 40 fresh prompts, 247 rows: 41 held back, of them 25 unrelated, 10 related, 6 useful,
-five of which repeated a row that went out): the user's own request says less than a statement; a memory that shares words with the
+predicted from the others; on 40 fresh prompts, 0.09 held back 6 of 99 useful rows,
+five of them repeating a row that went out; the line is 0.06, which costs 3% of the useful rows on the first set and 4% on the second,
+and takes away a fifth of the unrelated ones there): the user's own request says less than a statement; a memory that shares words with the
 prompt AND says much besides is the most useful; one that repeats a memory already chosen is the least.
 
 ``hold`` turns those facts and the judge's score into a chance of being useful and holds back what is below
@@ -32,7 +33,7 @@ from .speech_act import asks_own_words
 from .speech_act_rules import META_KEY, STANDING
 
 ENV_KEY = "EVOLVING_PROFILE_DELIVERY_VALUE"
-LINE = 0.09
+LINE = 0.06
 ARCHIVE_SCORE = 0.7
 REPEATS = 0.65
 # constant, own speech, answer attached, observation, repeats another, shared with the prompt, new, judge's score
