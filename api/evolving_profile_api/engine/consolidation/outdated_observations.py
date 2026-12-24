@@ -176,7 +176,8 @@ def prompt_note(outdated: dict[str, Outdated], fact_codes: dict[str, str], obser
         "replaced. UPDATE it, citing that new fact, so that it states what holds now; an earlier value may stay only "
         "as dated history. Keep everything else it says. DELETE it only when nothing else in it still holds. "
         "Leave it alone when its wording never depended on the replaced fact, or it only reports an event as of its "
-        "date and claims nothing about the present.\n" + "\n".join(lines)
+        "date and claims nothing about the present, or it already states something more recent than the new fact: "
+        "never put an older value back.\n" + "\n".join(lines)
     )
 
 
