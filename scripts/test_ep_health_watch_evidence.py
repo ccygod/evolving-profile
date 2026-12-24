@@ -125,7 +125,7 @@ def test_each_step_is_mentioned_once_and_never_sets_the_overall_status():
     assert hw.notification_view(a)[:2] == ([], "ok")
     check = {"details": {"no_result": {"a": {}}, "never_ran": {"b": ""}}}
     message, told = hw.evidence_news(check, {}, T0)
-    assert "a, b" in message
+    assert "a、b" in message
     assert hw.evidence_news(check, told, T0 + 5 * DAY)[0] is None
     check["details"]["no_result"]["c"] = {}
     assert hw.evidence_news(check, told, T0 + 3600)[0] is None  # at most one message a day
