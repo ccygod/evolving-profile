@@ -18,7 +18,7 @@ comparing them, ``--replace scripts/NAME`` takes the repository's version (the o
 
 Only committed content is deployed, and only when scripts/arch-ratchet.py finds nothing that grew. A change
 that reaches the automatic recall is first tried on real prompts beside the installed code
-(scripts/hook-replay.py, about a minute); if it delivers less, nothing is written. ``--skip-replay REASON``
+(scripts/hook-replay.py, a minute and a half); if it delivers less, nothing is written. ``--skip-replay REASON``
 goes ahead without that, for a repair that cannot wait or services that are down. If any file conflicts or a merged Python file does not
 compile, nothing is written. Services are never restarted; the ones affected are listed.
 """

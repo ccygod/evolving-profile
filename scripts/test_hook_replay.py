@@ -85,3 +85,11 @@ def test_a_side_changes_its_own_copy_and_never_the_installation(tmp_path):
     assert f":{side.port}/v1" in (side.state / "codex.json").read_text()
     assert (root / "runtime/host-adapter/a.py").read_text() == "old" and (root / "control-plane/f").read_text() == "live"
     assert side.env["HOME"] == str(tmp_path / "home")
+
+
+def test_a_memory_is_lost_only_when_two_answers_agree():
+    old, new = hr.settle(answer("abc"), answer("a"), answer("ab"), answer("ad"))
+    assert set(old["memories"]) == {"a", "b"} and set(new["memories"]) == {"a", "d"}
+    assert hr.settle(answer("a"), answer("", crash="x"), answer("a"), answer("a"))[1]["crash"] == ""
+    assert hr.settle(answer("a"), answer("", crash="x"), answer("a"), answer("", crash="x"))[1]["crash"] == "x"
+    assert "memory b" in hr.settle(answer("b"), answer("a"), answer("b"), answer("b"))[1]["text"]

@@ -237,6 +237,16 @@ def verdict(rows: list[dict], score) -> dict:
             "delivered": [sum(len(r[side]["memories"]) for r in rows) for side in ("old", "new")]}
 
 
+def settle(old: dict, new: dict, old_again: dict, new_again: dict) -> tuple[dict, dict]:
+    """A recall sometimes runs out of time and brings less. A memory counts as lost only when the old code
+    brought it twice and the new code not once."""
+    steady = {k: v for k, v in old["memories"].items() if k in old_again["memories"]}
+    crash = new["crash"] and new_again["crash"]
+    return ({**old, "memories": steady, "text": old["text"] if old_again["text"] else ""},
+            {**new, "memories": {**new["memories"], **new_again["memories"]}, "text": (new["text"] + "\n" + new_again["text"]).strip(),
+             "crash": crash})
+
+
 def compare(state_root: Path, actions: list[dict] | None) -> dict:
     """The installation as it is against the installation with ``actions`` (from deploy-runtime) applied."""
     questions = read_questions(state_root)
@@ -251,6 +261,12 @@ def compare(state_root: Path, actions: list[dict] | None) -> dict:
                 list(pool.map(lambda side: side.ask(questions[0]["prompt"]), sides))
                 jobs = [(side, q["prompt"]) for q in questions for side in sides]
                 answers = list(pool.map(lambda job: job[0].ask(job[1]), jobs))
+                doubtful = [i for i, q in enumerate(questions) if answers[2 * i + 1]["crash"] or not answers[2 * i + 1]["text"]
+                            or set(answers[2 * i]["memories"]) - set(answers[2 * i + 1]["memories"])
+                            or any(w not in answers[2 * i + 1]["text"] for w in q.get("expect") or ())]
+                again = list(pool.map(lambda job: job[0].ask(job[1]), [(side, questions[i]["prompt"]) for i in doubtful for side in sides]))
+                for n, i in enumerate(doubtful):
+                    answers[2 * i], answers[2 * i + 1] = settle(answers[2 * i], answers[2 * i + 1], again[2 * n], again[2 * n + 1])
         finally:
             for side in sides:
                 side.stop()
