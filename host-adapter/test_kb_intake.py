@@ -55,8 +55,10 @@ class PureChecks(unittest.TestCase):
     def test_pick_examples_mixes_types_and_flags_repeats(self):
         rows = [{"id": str(i), "material_type": "录音", "mistake": "丢限定", "source": f"m{i % 2}", "bad": "b", "good": "g", "why": "w"} for i in range(6)]
         rows.append({"id": "z", "material_type": "论文", "mistake": "漏期限", "source": "m9", "bad": "b", "good": "g", "why": "w"})
-        self.assertEqual([r["id"] for r in ki.pick_examples(rows)], ["z", "5", "4"])
-        self.assertEqual(len(ki.pick_examples(rows, "录音")), 7)
+        rows.insert(0, {**rows[0], "id": "old", "mistake": "范围放大"})
+        self.assertEqual([r["id"] for r in ki.pick_examples(rows, limit=3)], ["z", "5", "old"])  # 每种毛病先各出一条
+        self.assertEqual(ki.pick_examples(rows, "录音")[0]["id"], "5")
+        self.assertEqual(len(ki.pick_examples(rows)), 8)
         self.assertEqual(ki.repeated_mistakes(rows), [{"mistake": "丢限定", "materials": 2}])
 
 

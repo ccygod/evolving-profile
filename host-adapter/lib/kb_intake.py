@@ -161,20 +161,16 @@ def example_problems(row: dict) -> list[str]:
     return out
 
 
-def pick_examples(rows: list[dict], material_type: str = "", limit: int = 8, per_type: int = 2) -> list[dict]:
-    """给出要看的样例：指定了材料类型时同类在前；没指定时各类轮着来，避免一类占满。新的优先。"""
+def pick_examples(rows: list[dict], material_type: str = "", limit: int = 8) -> list[dict]:
+    """给出要看的样例：指定了材料类型时同类在前；每种毛病先各出一条（新的优先），再用其余的补满。"""
     live = [r for r in reversed(rows) if not r.get("retired")]
-    same = [r for r in live if material_type and r.get("material_type") == material_type]
-    count: dict = {}
-    rest = []
+    seen, first, more = set(), [], []
     for r in live:
-        t = r.get("material_type")
-        if r in same or count.get(t, 0) >= per_type:
-            continue
-        count[t] = count.get(t, 0) + 1
-        rest.append(r)
+        (more if r.get("mistake") in seen else first).append(r)
+        seen.add(r.get("mistake"))
+    ordered = sorted(first + more, key=lambda r: bool(material_type) and r.get("material_type") != material_type)
     keys = ("id", "material_type", "mistake", "quote", "bad", "good", "why")
-    return [{k: r[k] for k in keys if r.get(k)} for r in (same + rest)[:limit]]
+    return [{k: r[k] for k in keys if r.get(k)} for r in ordered[:limit]]
 
 
 def repeated_mistakes(rows: list[dict]) -> list[dict]:
