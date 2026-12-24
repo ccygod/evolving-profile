@@ -4603,7 +4603,9 @@ def hook_probe(prompt: str, check_id: str | None = None, host: str = "hook", bud
     cfg = load_config()
     if not cfg.get("enabled", True):
         return {"text": "", "triggered": [], "sediment": False}
-    text = str(prompt or "")
+    from lib import kb_prompt, synthetic_traffic
+    text = kb_prompt.own_words(prompt)  # 系统消息、粘贴的日志里出现触发词，不是用户在问知识库
+    test_run = bool(synthetic_traffic.declared_type())  # 测试流量照常给提示，但不记账、不当作用户纠正
     low = text.lower()
     mounts = [m for m in cfg["mounts"] if m.get("enabled", True)]
     if not mounts:  # 还没有任何库：不注入知识库提示（避免让 AI 去查一个空库）
@@ -4631,14 +4633,11 @@ def hook_probe(prompt: str, check_id: str | None = None, host: str = "hook", bud
             note += f"规则以库内原生检索为准：{m['native_search']}。"
         if (time.time() - started) * 1000 < budget_ms:
             try:
-                res = search(text, mounts=[m["id"]], mode="lexical", limit=8, record=False)
-                seen = []
-                for it in res["items"]:
-                    if it["path"] not in seen:
-                        seen.append(it["path"])
+                res = search(kb_prompt.topic(text), mounts=[m["id"]], mode="lexical", limit=12, record=False)
+                seen = kb_prompt.start_paths(res["items"], {(guide_ref(cfg) or {}).get("path")})
                 if seen:
-                    note += "可先读：" + "、".join(seen[:3]) + "。"
-                    starts.append({"mount": m["id"], "paths": seen[:3]})
+                    note += "可先读：" + "、".join(seen) + "。"
+                    starts.append({"mount": m["id"], "paths": seen})
             except Exception as quiet_exc:
                 _note_quiet("knowledge_plane.hook_probe", quiet_exc)
         lines.append(note)
@@ -4664,14 +4663,16 @@ def hook_probe(prompt: str, check_id: str | None = None, host: str = "hook", bud
         lines.append(f"- 本轮是「{it.get('name') or it['id']}」类请求（触发词：{'、'.join(hits[:3])}）。"
                      + (f"先 kb_read 读：{'；'.join(reads)}。" if reads else "") + str(it.get("note") or ""))
     if _correction_in(text):
-        _capture_correction_candidate(text, host, check_id, bool(triggered))
+        if not test_run:
+            _capture_correction_candidate(text, host, check_id, bool(triggered))
         lines.append("- 本轮像是用户在纠正你：先就地改正；若暴露的是规则没覆盖、没被调用或与实际冲突，用 kb_note（kind=correction，rules 填涉及的条目编号）记一条，复盘时据此按条修订。")
     reflect = bool(REFLECT_RE.search(text))
     if reflect:
         lines.append("- 本轮涉及元认知复盘：调用 kb_reflect 拿近 30 天的使用信号，再按说明书对元认知文档提按条修订（附信号证据，不放宽旧门禁，黄金题集不能下降）。"
                      "平时信号攒够会自动复盘，这次按用户要求立即做；提案直接生效，不需要等人审。")
-    if triggered or sediment or reflect or intents:
+    if (triggered or sediment or reflect or intents) and not test_run:
         audit("probe", "hook_probe", host=host, check_id=check_id or None, triggered=[m["id"] for m, _ in triggered],
+              words=[w for _, hits in triggered for w in hits[:4]],
               sediment=sediment, reflect=reflect, intents=[it["id"] for it, _ in intents], starts=starts,
               latency_ms=int((time.time() - started) * 1000))
     body = "\n".join(lines)

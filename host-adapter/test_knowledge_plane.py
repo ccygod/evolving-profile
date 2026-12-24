@@ -204,6 +204,35 @@ class KnowledgePlaneTest(unittest.TestCase):
         self.assertIn("kb-meta-801", hit["text"])
         self.assertIn("按库内流程写回", hit["text"])
 
+    def test_hook_probe_listens_to_the_user_only(self):
+        from unittest import mock
+        cfg = self.kp.load_config()
+        cfg["mounts"][0]["triggers"] = ["EP知识库", "讲课"]
+        self.assertTrue(self.kp.config_set(cfg)["ok"])
+        write_guide(self.vault)
+        rejected = self.vault / "inbox/rejected"
+        rejected.mkdir(parents=True, exist_ok=True)
+        (rejected / "讲课.md").write_text("# EP知识库 讲课方法\n\nEP知识库讲课方法，讲课方法。\n", encoding="utf-8")
+        (self.vault / "AGENTS.md").write_text("# EP知识库\n\nEP知识库讲课方法入口。\n", encoding="utf-8")
+        self.kp.index_build(vectors=False)
+        for machine in ("<task-notification>\n<task-id>1</task-id> EP知识库沉淀完成\n</task-notification>",
+                        "This session is being continued from a previous conversation. EP知识库 讲课，不对",
+                        '<agent-message from="a">EP知识库讲课报告</agent-message>'):
+            out = self.kp.hook_probe(machine, check_id="m")
+            self.assertEqual((out["triggered"], out["sediment"], out["reflect"]), ([], False, False), machine)
+            self.assertIn("EP 知识库", out["text"])  # 固定导航照给
+        hit = self.kp.hook_probe("<system-reminder>x</system-reminder>EP知识库的讲课方法", check_id="u1")
+        paths = hit["starts"][0]["paths"]
+        self.assertEqual(paths[0], "wiki/讲课方法.md")
+        self.assertFalse([p for p in paths if "rejected" in p or p in ("AGENTS.md", self.kp.guide_ref()["path"])])
+        spoken = self.kp.hook_probe('<pasted_content id="1">\n帮我看看讲课怎么改\n</pasted_content>', check_id="u2")
+        self.assertEqual(spoken["triggered"], ["tv"])  # 口述稿常放在粘贴框里，照样算
+        rows = lambda: [r for r in self.kp._read_jsonl(self.kp.AUDIT_PATH, 100) if r.get("action") == "hook_probe"]  # noqa: E731
+        self.assertEqual([(r["check_id"], r["words"]) for r in rows()], [("u1", ["EP知识库", "讲课"]), ("u2", ["讲课"])])
+        with mock.patch.dict(os.environ, {"EP_SYNTHETIC_TYPE": "eval"}):
+            self.assertEqual(self.kp.hook_probe("不对，EP知识库讲课", check_id="t")["triggered"], ["tv"])
+        self.assertEqual(len(rows()), 2)  # 测试流量不进账本
+
     def test_meta_review_flags_rejects_and_guide_compliance(self):
         write_guide(self.vault)
         res = self.kp.propose("一条规则", "内容足够长的一条规则正文。", host="claude", check_id="c9")
