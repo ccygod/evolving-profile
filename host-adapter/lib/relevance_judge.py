@@ -34,6 +34,11 @@ ENV_KEY = "EVOLVING_PROFILE_RELEVANCE_JUDGE"
 ROUTE = "/internal/relevance"
 MIN_SCORE = 0.1
 OTHER_FILE_SCORE = 0.5  # for a memory refused because the prompt names a file it does not mention
+# Refusals that only guess from words what kind of request this is: "wants a quote", "wants tender rules",
+# "edits a document". They kept out the very remark asked for; noise among their rows ends about here.
+GUESS_SCORE = 0.3
+GUESS_BLOCKS = frozenset({"rejected_provenance_proposition_mismatch", "rejected_procurement_scope_mismatch",
+                          "rejected_document_change_scope_mismatch"})
 MAX_ITEMS = 8
 MAX_ITEMS_BROAD = 14
 BROAD_SHAPES = frozenset({"inventory", "timeline", "synthesis"})
@@ -50,7 +55,7 @@ BELOW = "rejected_by_judge"
 _RECENT: OrderedDict[tuple[str, str], float] = OrderedDict()
 _RECENT_MAX = 512
 _JUDGED_TYPES = frozenset({"world", "experience", "observation"})
-_REOPENABLE = frozenset({"rejected", "rejected_artifact_scope_mismatch", "rejected_path_scope_mismatch"})
+_REOPENABLE = frozenset({"rejected", "rejected_artifact_scope_mismatch", "rejected_path_scope_mismatch"}) | GUESS_BLOCKS
 _RULE_DECISIONS = frozenset({"qualified", "qualified_semantic"})
 
 _PASTE = re.compile(r"<pasted_content.*?</pasted_content[^>]*>", re.S)
@@ -80,7 +85,9 @@ def bar(decision: dict[str, Any]) -> float | None:
     """The score that overrules this refusal, or None when no score may."""
     if decision.get("file_name_block"):
         return OTHER_FILE_SCORE
-    return None if decision.get("scope_block", True) else MIN_SCORE
+    if decision.get("scope_block", True):
+        return None
+    return GUESS_SCORE if decision.get("decision") in GUESS_BLOCKS else MIN_SCORE
 
 
 def _flat(text: Any) -> str:

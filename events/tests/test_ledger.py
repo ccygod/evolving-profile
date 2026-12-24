@@ -467,3 +467,11 @@ def test_a_usage_limit_notice_is_not_the_final_answer():
     b = build([user("go"), asst("real answer"), asst("You've hit your 5-hour limit \u00b7 resets 11:30am")])
     assert b["turns"][0]["final_answer"] == "real answer"
     assert build([user("go"), asst("API Error: 500")])["turns"][0]["final_answer"] == "API Error: 500"
+
+
+def test_an_answer_older_than_the_request_is_not_its_answer():
+    b = build([user("fix the page", ago=timedelta(hours=2)), asst("the answer", ago=timedelta(hours=1)),
+               asst("from another file", ago=timedelta(hours=9))])
+    assert b["turns"][0]["final_answer"] == "the answer"
+    b = build([user("fix the page", ago=timedelta(hours=2)), asst("only one", ago=timedelta(hours=9))])
+    assert b["turns"][0]["final_answer"] == "only one"

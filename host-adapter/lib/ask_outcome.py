@@ -44,7 +44,7 @@ _LINK = re.compile(r"\[([^\]]+)\]\([^)]*\)")
 _SENTENCE = re.compile(r"[^。！？!?；;\n]+[。！？!?；;]?")
 _ACK = re.compile(r"^(?:好的?|明白了?|收到|对|是的|可以|没问题|了解了?|懂了|ok)[，,。！!\s]*", re.I)
 # True only while it was written: "still running", "not live yet", "I will wait for the notice".
-_PENDING = re.compile(r"正在|已排队|还在|还没|尚未|仍在|等.{0,12}(?:完成|结果|通知|回来|结束)|跑完.{0,4}我|(?:还)?差最后|需要你|需要您|\b(?:still running|not yet|waiting for)\b", re.I)
+_PENDING = re.compile(r"正在|在跑|已排队|还在|还没|尚未|仍在|等.{0,12}(?:完成|结果|通知|回来|结束)|跑完.{0,4}我|(?:还)?差最后|需要你|需要您|\b(?:still running|not yet|waiting for)\b", re.I)
 _CJK = re.compile(r"[\u4e00-\u9fff]")
 
 

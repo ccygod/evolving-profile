@@ -256,6 +256,10 @@ def build_turn(host, sid, turn_seq, evs, own, results, by_adj, is_last, last_eve
     msgs = [e for e in own if e["event_type"] == "assistant_message" and _nonempty(e)]
     # A usage-limit or API-error notice from the host is not an answer unless there is nothing else.
     msgs = [e for e in msgs if not _HOST_NOTICE.match(e["body"])] or msgs
+    # Files of one session are read one after another, so the order can be off; an answer never precedes its request.
+    asked = pick[1].get("occurred_at") if pick else None
+    finals, msgs = ([e for e in group if not (asked and e.get("occurred_at") and e["occurred_at"] < asked)] or group
+                    for group in (finals, msgs))
     fin = finals[-1] if finals else (msgs[-1] if msgs else None)
     row["final_answer"] = fin.get("body") if fin else None
     row["final_answer_event_id"] = fin["event_id"] if fin else None

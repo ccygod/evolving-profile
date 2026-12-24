@@ -7,6 +7,7 @@ import pytest
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 from lib import relevance_judge as rj  # noqa: E402
+from lib.relevance import admission_decision  # noqa: E402
 
 PROMPT = "给星河学院老师做培训这件事，要不要在发言里提一下我们以前讲过哪些课"
 
@@ -101,7 +102,6 @@ def test_a_short_prompt_that_names_something_is_judged():
 
 
 def test_a_topic_guess_may_be_overruled_and_a_scope_boundary_may_not():
-    from lib.relevance import admission_decision
     guess = admission_decision("继续看整个EP系统还有没有优化方向，不用Web端", {"id": "m", "type": "world", "text": "整个EP系统有哪些可以优化的地方，架构层面给出更好的建议"})
     assert guess["hard_block"] and not guess["scope_block"]
     log = admission_decision("EP系统还有没有优化方向", {"id": "candidate:1", "type": "world", "text": "Traceback (most recent call last) EP系统"})
@@ -109,7 +109,6 @@ def test_a_topic_guess_may_be_overruled_and_a_scope_boundary_may_not():
 
 
 def test_a_memory_that_does_not_mention_the_named_file_needs_a_high_score():
-    from lib.relevance import admission_decision
     asked = "跑一下 ep-health-watch.py 和 quiet-failures.jsonl，看 EP 系统文件有没有问题"
     other = admission_decision(asked, {"id": "m", "type": "world", "text": "EP有问题的话你直接修复，不要问我"})
     assert other["decision"] == "rejected_artifact_scope_mismatch" and rj.bar(other) == rj.OTHER_FILE_SCORE
@@ -119,3 +118,37 @@ def test_a_memory_that_does_not_mention_the_named_file_needs_a_high_score():
     assert ids(kept) == ["good"] and ids(out) == ["weak"]
     log = admission_decision(asked, {"id": "candidate:1", "type": "world", "text": "Traceback (most recent call last) EP系统"})
     assert rj.bar(log) is None
+
+
+QUOTE_PROMPT = "你找一下我说的针对AI最重要的是提问的能力，会提问那个，给我找出来我的原话"
+
+
+def test_a_request_for_exact_words_may_reach_a_remark_worded_differently():
+    text = "主要让学生要学的就是锻炼出你提问题的能力，你有问题了，你才能得到答案。"
+    refused = admission_decision(QUOTE_PROMPT, {"id": "q", "text": text, "type": "world"}, deep=True)
+    assert refused["decision"] in rj.GUESS_BLOCKS and rj.bar(refused) == rj.GUESS_SCORE
+    row = {"id": "q", "text": text, "type": "world", "metadata": {"_ccy_admission": refused}}
+    for value, expected in ((0.8, 1), (0.2, 0)):
+        rj._RECENT.clear()
+        kept, _, _ = rj.judge(QUOTE_PROMPT, [], [row], shape="audit", score=lambda q, t: [value] * len(t),
+                              needs=lambda item: rj.bar(admission_decision(QUOTE_PROMPT, item, deep=True)))
+        assert len(kept) == expected
+
+
+def test_a_scope_boundary_still_holds_when_exact_words_are_asked_for():
+    prompt = "我之前说过 AgentMemory 的原话是什么"
+    wrapped = admission_decision(prompt, {"id": "candidate:1", "text": "User: 你好\nAssistant: 在", "type": "world"}, deep=True)
+    assert wrapped["decision"].startswith("rejected")
+
+
+def test_filling_in_annexes_is_not_a_search_for_tender_rules():
+    asked = "附件1-9那个文件夹是要填写的材料和填写说明，你自己看着办哪些需要填，筛选出要填的文件"
+    row_ = {"id": "a", "type": "world", "text": "把需要填的都填好放在一个文件夹里，名字和目录结构按原来的，不需要填的就不用放。"}
+    refused = admission_decision(asked, row_, deep=True)
+    assert refused["decision"] in rj.GUESS_BLOCKS and rj.bar(refused) == rj.GUESS_SCORE
+
+
+def test_dedicated_refusals_that_are_not_guesses_stay():
+    for code in ("rejected_question_echo", "rejected_identity_relation", "rejected_current_operation_scope_mismatch"):
+        kept, out, _ = run([], [row("x", code)], {"x": 0.99})
+        assert not kept and ids(out) == ["x"]

@@ -2571,6 +2571,10 @@ def _decide(
     # These two only judge the topic.  Several shared specific names already show
     # the same subject, so such a row is background instead of being refused.
     same_subject = len(topical_hits) >= 3
+    provenance_unmet = bool(
+        provenance_alignment["requested"] and not provenance_alignment["passes"] and not raw and not operational_audit)
+    procurement_unmet = bool(
+        procurement_alignment["requested"] and not procurement_alignment["qualified"] and not document_edit_matches)
     # (applies, final, decision code, reason).  A final match outranks every
     # non-final one; otherwise the first match wins.
     boundaries = (
@@ -2612,13 +2616,11 @@ def _decide(
         (handoff_alignment["required"] and not handoff_alignment["passes"], False, "rejected",
          "这是一个具体跨任务交接；候选只与工具/当前状态泛相关，没有命中该任务要求的迁移、回退或未完成状态链。"),
         # Editing a tender document is not a search for tender rules.
-        (procurement_alignment["requested"] and not procurement_alignment["qualified"] and not document_edit_matches,
-         not same_subject, "rejected_procurement_scope_mismatch",
+        (procurement_unmet, not same_subject, "rejected_procurement_scope_mismatch",
          "当前问题要求一组具体采购筛选规则；候选没有同时证明来源/文件、筛选动作和至少一个相同范围分面，不能因只出现‘招标文件’而注入。"),
         (component_only_candidate, True, "rejected",
          "用户明确要求不要只罗列组件；该候选只描述 Hindsight/Hook/Controller 等组件，没有提供观察、心智模型、证据、范围或有效性命题，不能作为本题答案依据。"),
-        (provenance_alignment["requested"] and not provenance_alignment["passes"] and not raw and not operational_audit,
-         not same_subject, "rejected_provenance_proposition_mismatch",
+        (provenance_unmet, not same_subject, "rejected_provenance_proposition_mismatch",
          "当前问题要求原话、时间或来源；该结构化记录没有保留足够的具体命题分面，不能把宽泛架构说明伪装成原话证据或定位线索。"),
         (raw and not explicit_raw, False, "rejected",
          "这是原始对话/原话证据，但当前问题没有要求核对用户原话、来源或出处。"),
@@ -2629,6 +2631,9 @@ def _decide(
     # these; the boundaries about scope, source and work object it may not.
     topic_guesses = sum(map(bool, (
         preference_scope_missing, named_target_missing and not raw, component_only_candidate, operational_audit_unmet,
+        # "Find my exact words about asking questions" was refused the very remark, which says it differently.
+        # "Annexes 1-9, which ones need filling in" was taken for a search for tender rules.
+        provenance_unmet and not same_subject, procurement_unmet and not same_subject,
     )))
     applied = [row for row in boundaries if row[0]]
     boundary = next((row for row in applied if row[1]), applied[0] if applied else None)
