@@ -5484,6 +5484,41 @@
         "wired": false,
         "why": "恒定生效，请求体里有没有 allow_query_rewrite 即可看出"
       }
+    },
+    {
+      "id": "retain_skip_inherited",
+      "name": "分叉会话不重复入库继承来的历史",
+      "category": "入库",
+      "locations": [
+        {
+          "file": "host-adapter/lib/inherited_messages.py",
+          "symbol": "plan"
+        },
+        {
+          "file": "host-adapter/lib/retention_queue.py",
+          "symbol": "captured_marks"
+        }
+      ],
+      "does": "会话分叉后，转录里从原会话复制来的消息，只有能证明原会话已经送过库时才不再送；拿不准照常送，新消息一条不少",
+      "compensates": "不是模型短板：同一条消息只该作一次证据",
+      "kind": "data_contract",
+      "class": "fuse",
+      "class_basis": "manual",
+      "judgement": "数据正确性约束",
+      "switch": {
+        "type": "env",
+        "key": "EP_RETAIN_SKIP_INHERITED",
+        "off": "0（默认 1）"
+      },
+      "default_on_tiers": [
+        "strong",
+        "medium",
+        "weak"
+      ],
+      "tier_note": "不分档",
+      "origin": "2026-12-23 六路实测第 3 项",
+      "last_verified": "2026-12-23",
+      "verified_basis": "11 个真实分叉会话离线回放"
     }
   ],
   "fire_point_note": "fire_point：这个 crutch 有没有触发记录点（mechanism_fires）。wired=true 时 file 是记录点所在文件；false 时 why 写明原因，汇总里显示“没有触发记录点”而不是“从未触发”。",

@@ -382,6 +382,7 @@ python3 host-adapter/mechanism-registry.py check     # 找"有开关没登记 / 
 | `EVOLVING_PROFILE_FOLD_SAME_TEXT` | **开** | 规范化空白后正文相同的候选只留一条（置信最高、名次最靠前），其余记 `same_text_count` 与最多 5 个 `same_text_ids`；只在返回集合内部折叠 | `0`：回到只留第一条 |
 | `EP_DESKTOP_SESSIONS_DIR` | 未设（= 桌面端会话记录的系统默认目录） | Claude 桌面端桥接取模型标识的第三个来源：桌面端自己的会话记录（每会话一个 `local_*.json`，只读）；目录或格式不对静默跳过 | 目录不存在即不用 |
 | `EP_LEDGER_BRIDGE_ROLE_ATTRIBUTION` | **开** | 账本桥接（Antigravity、豆包）提交时每个消息块头带序号与时间、条目带 `source_attribution_required=role_quote_v1`，`is_automated` 的行不再提交；API 据此保存说话人角色 | `0`/`false`/`off`：回到旧格式（记忆没有角色，读时归为旧数据） |
+| `EP_RETAIN_SKIP_INHERITED` | **开** | 分叉会话从原会话复制来的历史，只要原会话的转录与入库进度能证明已经送过，就不再重复提交；拿不准的和分叉之后的消息照常提交 | `0`/`false`/`off`：复制来的历史重新提交 |
 | `EP_RESEARCH_INVENTORY_RECONCILE` | 模块默认开（`1`） | 盘点类提问在语义检索之外并行跑全量枚举与实体清单通道，合并去重，回包带 `coverage`。**登记表标未接线：线上 `user_research` 还没有调用它**，目前只有评测运行器（`memory-eval.py --inventory-reconcile on|off`）生效 | `0`：盘点题只走语义检索 |
 | `EP_RESEARCH_INVENTORY_UNITS_BACKEND` | `fast` | 枚举通道的后端：`fast` 只跑记忆单元分区（约 1 秒）；`exhaustive` 走与 `ep_exhaustive_search` 完全相同的实现（更慢，同一集合） | — |
 | `EP_EVENTS_DIR` | 未设 | 前瞻意图与主动判断模块（`events/`）的查找目录；不设时依次找仓库、运行侧 | 取不到就静默跳过 |

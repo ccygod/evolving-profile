@@ -93,3 +93,12 @@ def test_leading_ep_blocks_left_in_old_events_do_not_reach_the_summary_source(tm
     assert lr.write_session('trae', 'abc', dialogue, root=root)['rollout'] == 'written'
     text = next(root.rglob('rollout-*.jsonl')).read_text(encoding='utf-8')
     assert '把端口改成 9000' in text and 'evolving_profile_memories' not in text
+
+
+def test_a_request_another_agent_typed_is_labelled_for_the_summary(tmp_path):
+    typed = [{**event('user', '把讲义做成演示文稿', 1), 'tool': {'entered_by': 'another_agent'}}, event('assistant', '已做好。', 2),
+             event('user', '第三页换张图', 3), event('assistant', '已更换。', 4)]
+    assert lr.write_session('doubao', '7', typed, root=tmp_path)['rollout'] == 'written'
+    source = read_session_source(lr.rollout_id('doubao', '7'), tmp_path, max_chars=100000)
+    asked = [m['text'] for m in source['messages'] if m['role'] == 'user']
+    assert asked == [lr.TYPED_BY_AGENT + '把讲义做成演示文稿', '第三页换张图']
