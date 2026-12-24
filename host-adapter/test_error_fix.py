@@ -175,7 +175,9 @@ def test_rejected_pairs_are_neither_written_nor_looked_up(env):
     assert error_fix.observe(_ok("python3 b.py --x 1"), now=3).get("rejected") == "different_script"
     assert not env["ledger"].exists()
     error_fix.persist(_pair(id="ef_old", failed_command="const x = 1", head="const"))  # row written before the filter
-    assert error_fix.lookup("zsh:1: no matches found: a/[x]", "Bash", "const x = 1") == []
+    line = "Error: unknown flag: --wide"
+    error_fix.persist(_pair(id="ef_old2", failed_command="const x = 1", head="const", error=line, error_line=line))
+    assert error_fix.lookup(line, "Bash", "const x = 1") == []
 
 
 def test_lookup_needs_the_same_missing_name_but_not_the_same_program(env):
@@ -225,5 +227,32 @@ def test_question_wrapped_error_finds_the_shell_failure(tmp_path):
                                   "error": "(eval):1: no matches found: tests/*.py", "failed_command": "ls -la tests *.py",
                                   "fix_command": "ls -la tests", "fix": "ls -la tests"}, ensure_ascii=False) + "\n", encoding="utf-8")
     question = "Bash 报错 zsh: no matches found，路径里有方括号，过去怎么修"
-    assert [p["id"] for p in error_fix.lookup_question(question, path=ledger)] == ["1"]
+    assert [p["id"] for p in error_fix.lookup_question(question, path=ledger)] == ["lesson:zsh-glob"]
     assert error_fix.lookup_question("帮我看看这个方案，过去怎么修", path=ledger) == []
+
+
+def test_the_next_command_that_worked_is_not_a_correction():
+    def reason(line, failed, fixed, head="ls"):
+        return error_fix.reject_reason(_pair(head=head, error_line=line, error=line, failed_command=failed, fix_command=fixed))
+
+    unrelated = "change_unrelated_to_error"
+    assert reason("KeyError: 'rows'", "python3 show.py --day 3 --all --json out.json", "python3 show.py --day 3 | grep total", "python3")
+    script = "python3 - <<'E'\nimport json\na = 1\nb = 2\nc = 3\nd = 4\nprint(a)\nE"
+    assert reason("ValueError: bad row", script, script.replace("a = 1", "a = 5").replace("b = 2", "b = 6").replace("c = 3", "c = 7"), "python3") == unrelated
+    assert reason("ValueError: bad row", script, script.replace("a = 1", "a = 5"), "python3") == ""
+    assert reason("tool.py: error: unrecognized arguments: --json", "python3 tool.py run --id 7 --json", "python3 tool.py run --id 7", "python3") == ""
+    assert reason("[ERROR] Unsupported canvas format: 16:9 (available: a4, ppt169)", "python3 p.py init --format 16:9", "python3 p.py init --format ppt169", "python3") == ""
+
+
+def test_a_failed_wildcard_gets_the_general_lesson_once(env):
+    pairs = error_fix.lookup("zsh:1: no matches found: src/*.toml", "Bash", "ls src/*.toml && make")
+    assert [p["id"] for p in pairs] == ["lesson:zsh-glob"] and error_fix.render(pairs).startswith("- zsh 里通配符")
+    assert error_fix.unseen("s1", pairs) == pairs and error_fix.unseen("s1", pairs) == []
+
+
+def test_an_edited_file_only_helps_with_the_same_command(env):
+    line = "ValueError: cannot merge on int64"
+    error_fix.persist(_pair(head="python3", failed_command="python3 build_a.py", fix_command="python3 build_a.py", error=line, error_line=line,
+                            fix="改了 build_a.py 之后重跑同一条命令成功"))
+    assert error_fix.lookup(line, "Bash", "python3 build_a.py")
+    assert error_fix.lookup(line, "Bash", "python3 other/report_b.py --month 3") == []

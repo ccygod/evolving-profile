@@ -134,5 +134,20 @@ class SessionCursor(Base):
         self.assertEqual(self.q.resolve_cursor('s1', BANK, turns(12)), 10)
 
 
+
+class SaidAtTest(unittest.TestCase):
+    def test_the_day_is_the_persons_whatever_zone_the_machine_is_in(self):
+        import os
+        import time
+        rows = [{"source_messages": [{"source_record": {"recorded_at": "2030-05-02T01:00:00Z"}}]}]
+        with patch.dict(os.environ, {"TZ": "America/Los_Angeles", "EVOLVING_PROFILE_TZ": ""}):
+            time.tzset()
+            self.assertEqual(retention_worker.batch_said_at(rows), "2030-05-02T09:00:00+08:00")
+            from v6 import ledger_bank_bridge as bridge
+            from datetime import datetime, timezone
+            self.assertEqual(bridge.said_at(datetime(2030, 5, 2, 1, tzinfo=timezone.utc)), "2030-05-02T09:00:00+08:00")
+        time.tzset()
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -18,5 +18,11 @@ def now() -> datetime:
     return datetime.now(tz())
 
 
+def local(at: datetime) -> datetime:
+    """The same moment on the clock of the person. A sender may write it in any zone: read as written, 09:00 in Shanghai
+    sent as 17:00-08:00 is dated the day before. A time without a zone stays as it is."""
+    return at.astimezone(tz()) if at.tzinfo else at
+
+
 def today() -> date:
     return now().date()

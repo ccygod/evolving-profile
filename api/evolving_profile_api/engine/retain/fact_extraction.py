@@ -10,11 +10,12 @@ import json
 import logging
 import re
 from collections.abc import Iterator
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any, Literal, cast
 
 from pydantic import BaseModel, ConfigDict, Field, create_model, field_validator
 
+from ..ep_time import local
 from ..llm_interface import ProviderContentPolicyError, ProviderRateLimitResetError
 from ..llm_wrapper import LLMConfig, OutputTooLongError, parse_llm_json, sanitize_llm_output
 from ..operation_metadata import RetainExtractionErrors, note_source_attribution
@@ -133,8 +134,9 @@ def _infer_temporal_date(fact_text: str, event_date: datetime | None) -> str | N
 
     for pattern, offset_days in temporal_patterns.items():
         if re.search(pattern, fact_lower):
-            target_date = event_date + timedelta(days=offset_days)
-            return target_date.replace(hour=0, minute=0, second=0, microsecond=0).isoformat()
+            day = local(event_date) + timedelta(days=offset_days)
+            zone = timezone.utc if day.tzinfo else None  # a date alone is stored as 00:00 UTC, like those of the model
+            return day.replace(hour=0, minute=0, second=0, microsecond=0, tzinfo=zone).isoformat()
 
     # If no relative time expression found, return None
     return None
@@ -1449,7 +1451,7 @@ def _build_user_message(
     sanitized_context = _sanitize_text(context) if context else "none"
 
     if event_date is not None:
-        event_date = parse_datetime_flexible(event_date)
+        event_date = local(parse_datetime_flexible(event_date))
         event_date_str = f"{event_date.strftime('%A, %B %d, %Y')} ({event_date.isoformat()})"
     else:
         event_date_str = "Unknown"

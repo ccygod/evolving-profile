@@ -132,7 +132,7 @@ def build_item(sid: str, project: str, batch: list[tuple], config: dict[str, Any
     item = {
         "content": content,
         "context": str(config.get("retainContext") or "codex"),
-        "timestamp": batch[0][2].astimezone().isoformat(),
+        "timestamp": bridge.said_at(batch[0][2]),
         "metadata": {"source": SOURCE, "host": "codex", "origin_agent": "codex", "project": project, "session_ids": sid,
                      "seq_range": f"{first}-{last}", "turn_count": str(len(batch)), "estimated_tokens": str(len(content) // 3),
                      "source_attribution_required": bridge.ATTRIBUTION_REQUIRED},

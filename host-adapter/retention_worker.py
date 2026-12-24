@@ -6,7 +6,7 @@ batch size and tail age. One operation at a time. Completion (not acceptance)
 is the only condition that removes raw queue records.
 """
 import argparse
-from lib import platform_lock as fcntl
+from lib import ep_time, platform_lock as fcntl
 from lib.retain_tags import retain_tags
 import hashlib
 import json
@@ -113,7 +113,7 @@ def batch_said_at(rows):
             except ValueError:
                 continue
             times.append(at if at.tzinfo else at.replace(tzinfo=timezone.utc))
-    return min(times).astimezone().isoformat() if times else None
+    return min(times).astimezone(ep_time.tz()).isoformat() if times else None
 
 
 def provider_outage(error_message):

@@ -33,6 +33,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 
 # Hosts with no native retain hook. Doubao (agent mode) joined 2026-12-10 with events/adapters/doubao.py.
@@ -211,6 +212,15 @@ def _bootstrap_seq(cur, bank: str, host: str, session_id: str) -> int:
     return int(cur.fetchone()[0])
 
 
+def said_at(at: datetime) -> str:
+    """In the zone of the person, not of the machine: the day in it becomes the date of the memory."""
+    try:
+        zone = ZoneInfo((os.environ.get("EVOLVING_PROFILE_TZ") or "").strip() or "Asia/Shanghai")
+    except Exception:
+        zone = ZoneInfo("Asia/Shanghai")
+    return at.astimezone(zone).isoformat()
+
+
 def _batches(rows: list[tuple]) -> list[list[tuple]]:
     out, cur, size = [], [], 0
     for row in rows:
@@ -386,7 +396,7 @@ def _run(*, bank: str, hosts: tuple[str, ...], state_path: Path, api_base: str, 
                                 "[role: user] 为人类发言，[role: assistant] 为智能体输出；助手自报的执行结果、状态与判断不等于用户确认。"
                                 + (f"例外：seq 为 {'、'.join(by_agent)} 的 [role: user] 消息由另一个智能体操作电脑代为输入，"
                                    "不是用户本人的发言，不要写成用户的要求、偏好或决定。" if by_agent else "")),
-                    "timestamp": batch[0][2].astimezone().isoformat(),
+                    "timestamp": said_at(batch[0][2]),
                     "metadata": {"source": f"{host}-ledger-bridge", "host": host, "origin_agent": host, "project": project,
                                  "session_ids": sid, "seq_range": f"{first}-{last}", "turn_count": str(len(batch)),
                                  "estimated_tokens": str(len(content) // 3)},

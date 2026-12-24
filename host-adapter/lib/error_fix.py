@@ -33,7 +33,7 @@ from . import platform_lock as fcntl
 PAIR_WINDOW_SECONDS = 15 * 60
 MAX_PENDING = 6
 MAX_EDITS = 12
-MATCH_THRESHOLD = 0.6  # calibrated 12-22 on 62 real failures: 28% -> ~90% of shown hints useful
+MATCH_THRESHOLD = 0.6  # calibrated 12-22 on 62 real failures; see fixes_what_failed for what that missed
 SHELL_TOOLS = {"bash", "shell", "execcommand", "exec_command", "localshell", "runcommand", "run_command",
                "terminal", "shellcommand", "runterminalcommand"}
 
@@ -312,6 +312,55 @@ _JS_SYNTAX = re.compile(r"SyntaxError: (?:missing \)|Unexpected|Invalid or)")
 _SCRIPT_FILE = re.compile(r"(?:^|[\s/])([\w.-]+\.(?:py|js|mjs|ts|sh|zsh|rb))(?=\s|$)")
 
 
+_NAMED = re.compile(r"['\"`‘“]([^'\"`’”]{2,80})['\"`’”]|(?<![\w-])(--?[A-Za-z][\w-]*)|([^\s:'\"`(),]*[/\\][^\s:'\"`(),]+)|"
+                    r"(?:not found|no such[^:]*|unknown[^:]*|unsupported[^:]*|invalid[^:]*|unexpected[^:]*): *([^\s,;(]+)|"
+                    r"([\w.-]+)(?=:? (?:command )?not found)", re.I)
+_INLINE_SCRIPT = re.compile(r"<<-?\s*['\"]?\w+|\s-c\s+[\"'$]")
+
+
+def _named_in_error(line: str) -> set[str]:
+    """What the error complains about: a quoted word, an option, a path (by its last part), a command."""
+    found = {next(part for part in match.groups() if part) for match in _NAMED.finditer(line or "")}
+    return {name.rstrip("/").rsplit("/", 1)[-1].lower() for name in found if name.strip("/.")}
+
+
+def fixes_what_failed(pair: dict) -> bool:
+    """The change removed or replaced the very thing the error named, or was the only change.
+
+    "The next command that worked" is mostly just the next command: of 33 hints shown on 12-22..12-24 about 22 had
+    nothing to do with the error. A changed script says nothing either, it was usually rewritten for another reason.
+    """
+    failed, fixed = str(pair.get("failed_command") or ""), str(pair.get("fix_command") or "")
+    if failed == fixed:
+        return True  # an edited file and the same command again; ``lookup`` asks for the same command
+    line = str(pair.get("error_line") or "")
+    if lesson(line):
+        return True  # shown as the lesson, not as this pair
+    named = _named_in_error(line)
+    if _INLINE_SCRIPT.search(failed) and not _missing_name(line):
+        old, new = set(failed.splitlines()), set(fixed.splitlines())
+        return len(old - new) <= 2 and len(new - old) <= 2  # one spot corrected; more is another script
+    if _missing_name(line) and command_head(failed) != command_head(fixed):
+        return True  # another interpreter or tool, or the missing one installed
+    if similarity(tokens(failed), tokens(fixed)) >= 0.75:
+        return True  # the same command with one thing changed
+    before, after = failed.lower(), fixed.lower()
+    return any(before.count(name) > after.count(name) for name in named)
+
+
+# Mistakes whose lesson is the same every time; the pairs of others only distract from it.
+_LESSONS = ((re.compile(r"(?:zsh|\(eval\)):.*no matches found", re.I), "zsh-glob",
+             "zsh 里通配符一个都没命中，整条命令就不执行（后面的 && 或管道也不会跑）。路径里的 [ ] * ? 要加引号；"
+             "允许没命中时写成 *.py(N)，或改用 find / rg --files。"),)
+
+
+def lesson(line: str) -> dict | None:
+    for pattern, name, text in _LESSONS:
+        if pattern.search(line or ""):
+            return {"id": "lesson:" + name, "lesson": text, "error_line": line, "fix": text}
+    return None
+
+
 def reject_reason(pair: dict) -> str:
     """Why this pair must not be taught, or "" when it looks like a real correction."""
     failed, fixed = str(pair.get("failed_command") or ""), str(pair.get("fix_command") or "")
@@ -334,13 +383,15 @@ def reject_reason(pair: dict) -> str:
     before = [part.strip() for part in failed.splitlines() if part.strip()]
     after = {part.strip() for part in fixed.splitlines() if part.strip()}
     if len(before) > 3:
-        return "script_rewritten" if len(set(before) & after) / len(set(before)) < 0.4 else ""
+        if len(set(before) & after) / len(set(before)) < 0.4:
+            return "script_rewritten"
+        return "" if fixes_what_failed(pair) else "change_unrelated_to_error"
     scripts = _SCRIPT_FILE.search(failed), _SCRIPT_FILE.search(fixed)
     if head.startswith(("python", "node", "bash", "zsh", "sh")) and all(scripts) and scripts[0][1] != scripts[1][1]:
         return "different_script"
     if not usage and similarity(tokens(failed), tokens(fixed)) < 0.4:
         return "different_command"
-    return ""
+    return "" if fixes_what_failed(pair) else "change_unrelated_to_error"
 
 
 def persist(pair: dict) -> None:
@@ -377,6 +428,9 @@ def lookup(error_text: str, tool: str = "", command: str = "", *, limit: int = 2
     line = error_line(error_text)
     if not line:
         return []
+    general = lesson(line)
+    if general:
+        return [general]
     try:
         rows = (path or ledger_path()).read_text(encoding="utf-8").splitlines()
     except OSError:
@@ -407,6 +461,8 @@ def lookup(error_text: str, tool: str = "", command: str = "", *, limit: int = 2
                 continue
         elif not (same_class or same_head):
             continue
+        if pair.get("failed_command") == pair.get("fix_command") and command and command_score < 0.6:
+            continue  # "edited that file and ran it again" only helps with that command
         # Paths and numbers dominate raw token overlap, so the error class counts as much.
         score = (0.5 * similarity(want, tokens(pair.get("error"))) + 0.5 * similarity(want_class_tokens, tokens(pair_class))
                  + (0.3 if same_class else 0) + (0.1 if same_head else 0) + 0.2 * command_score)
@@ -438,6 +494,9 @@ def render(pairs: list[dict]) -> str:
 
     rows = []
     for pair in pairs:
+        if pair.get("lesson"):
+            rows.append("- " + pair["lesson"])
+            continue
         fix = pair.get("fix", "")
         if fix.startswith("改用：") and "\n" not in str(pair.get("fix_command") or ""):
             fix = "改用：" + one_line(pair.get("fix_command"), 200)
