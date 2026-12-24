@@ -5374,7 +5374,7 @@
       "tier_note": "权重由人工标注拟合，换重排模型或标注增多后重新拟合",
       "origin": "2026-12-24 架构复查",
       "last_verified": "2026-12-24",
-      "verified_basis": "PENDING",
+      "verified_basis": "权重用 221 条标注拟合；另抽 40 个没用过的提问、247 条人工标注：送出 247→206，无关加误导 87→62（占比 35%→30%），有用 99→93（少的 6 条里 5 条与仍送出的重复）",
       "fire_point": {
         "wired": false,
         "why": "没送的编号写在送达回执 hook_relevance.no_value_ids"

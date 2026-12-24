@@ -4,7 +4,8 @@ The relevance judge rewards likeness, and nothing is more alike than the last ti
 thing. Of 221 delivered memories labelled by hand (2026-12-24) a third were useful, and among them its score hardly
 told useful from useless (0.59, at best 0.67; 1 is perfect, 0.5 is chance; the start of the text, its closest sentences, a longer
 piece or the extractor's paraphrase made no difference). Plain facts about the text do better (0.78 with the score, each prompt
-predicted from the others): the user's own request says less than a statement; a memory that shares words with the
+predicted from the others; on 40 fresh prompts, 247 rows: 41 held back, of them 25 unrelated, 10 related, 6 useful,
+five of which repeated a row that went out): the user's own request says less than a statement; a memory that shares words with the
 prompt AND says much besides is the most useful; one that repeats a memory already chosen is the least.
 
 ``hold`` turns those facts and the judge's score into a chance of being useful and holds back what is below

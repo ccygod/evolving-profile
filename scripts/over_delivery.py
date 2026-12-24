@@ -18,7 +18,7 @@ when that number rises by ``MIN_RISE`` a prompt, the share of useful ones falls 
 ``host-adapter/lib/delivery_value.py`` decides with the same facts about a text. A change to that module is
 therefore judged by the labelled rows only as far as they reach; label fresh prompts for it.
 
-Limits: the model is right about single rows only somewhat more often than not (about 0.7), so it speaks about
+Limits: the model is right about single rows only somewhat more often than not (0.65 on 247 fresh rows), so it speaks about
 sums over some dozens of prompts, never about one row; it does not see a kind of noise nobody has labelled; the
 labels are one reader's judgement of one period. Add labels after a real complaint (``hook-replay.py labels FILE``).
 """
