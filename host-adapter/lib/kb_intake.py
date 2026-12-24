@@ -110,8 +110,7 @@ def check_problems(body: str, check: dict | None, material: str | None) -> list[
         if not isinstance(check.get(key), list):
             out.append(f"核对缺 {key}（没有就写空列表）")
     limits = check.get("limits") if isinstance(check.get("limits"), list) else []
-    if not limits and not str(check.get("none_reason") or "").strip():
-        out.append("没有列出原文的限定词；确实没有时在 none_reason 写原因")
+    kept_any = False
     for item in limits:
         quote, kept = (str((item or {}).get(k) or "").strip() for k in ("quote", "kept")) if isinstance(item, dict) else ("", "")
         label = (quote or kept)[:24]
@@ -119,13 +118,16 @@ def check_problems(body: str, check: dict | None, material: str | None) -> list[
             out.append(f"限定词核对要同时写 quote 和 kept：{label or '（空）'}")
             continue
         if not limits_in(quote):
-            out.append(f"这句原话里没有限定词，不用列：{label}")
+            continue  # 多列了不带限定的原话：忽略，不为这个退回
+        kept_any = True
         if src is not None and norm(quote) not in src:
             out.append(f"原文里找不到这句：{label}")
         if norm(kept) not in flat:
             out.append(f"成稿里找不到对应的句子：{kept[:24]}")
-        elif limits_in(quote) and not any(LIMIT_GROUPS[g].search(kept) for g in limits_in(quote)):
+        elif not any(LIMIT_GROUPS[g].search(kept) for g in limits_in(quote)):
             out.append(f"成稿把话说满了，原文是“{label}”，成稿写成“{kept[:24]}”")
+    if not kept_any and not str(check.get("none_reason") or "").strip():
+        out.append("没有列出原文的限定词；确实没有时在 none_reason 写原因")
     for sentence in check.get("mine") if isinstance(check.get("mine"), list) else []:
         s = norm(sentence)
         at = flat.find(s) if s else -1

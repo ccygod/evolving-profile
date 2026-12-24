@@ -35,6 +35,9 @@ class PureChecks(unittest.TestCase):
     def test_empty_limits_need_reason_and_bad_shapes_do_not_crash(self):
         self.assertTrue(any("none_reason" in x for x in ki.check_problems(BODY, check(limits=[]), None)))
         self.assertEqual(ki.check_problems(BODY, check(limits=[], none_reason="原文是操作步骤"), None), [])
+        extra = check()["limits"] + [{"quote": "掌柜在场", "kept": "没这句"}]
+        self.assertEqual(ki.check_problems(BODY, check(limits=extra), MATERIAL), [])  # 多列一条不带限定的，不退回
+        self.assertTrue(ki.check_problems(BODY, check(limits=extra[1:]), MATERIAL))  # 只列这种等于没列
         for bad in (None, {}, {"limits": "x"}, {"limits": ["x"], "mine": None, "deadlines": 3}, {"_bad_json": True}):
             self.assertTrue(ki.check_problems(BODY, bad, None))
             ki.tell_user(bad, MATERIAL)
