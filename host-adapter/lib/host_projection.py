@@ -230,7 +230,7 @@ def _slim_annotate_rows(rows: list) -> dict:
     for row in rows:
         for key in _DATE_KEYS:
             if isinstance(row.get(key), str) and len(row[key]) > 10:
-                row[key] = row[key][:10]
+                row[key] = ep_time.day_of(row[key]) or row[key][:10]
     header['row_format'] = ('未写出的字段取 row_defaults 里的值，写成 null 表示该条没有此字段；doc 相同的条目出自同一文档'
                             '（documents 给出文档 id），没有 doc 的条目各自来自不同文档；project 写成 p1 这类别名时全名见 projects；时间只保留日期。'
                             'text 以“…”结尾的是摘句，需要全文时用 read_source(memory_id)。')

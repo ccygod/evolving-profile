@@ -21,6 +21,8 @@ import re
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable
 
+from . import ep_time
+
 try:  # 作为 lib 包成员加载
     from . import coverage_intent
     from .quiet_failures import note as _note_quiet
@@ -149,7 +151,7 @@ def _dedupe_key(row: dict) -> str:
 
 
 def _day(value: Any) -> str | None:
-    return str(value)[:10] if value else None
+    return ep_time.day_of(value) or str(value)[:10] if value else None
 
 
 # ------------------------------------------------------------------ 数据库通道（只读）

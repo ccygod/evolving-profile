@@ -138,3 +138,7 @@ def test_every_place_that_shows_a_day_shows_the_owners_day(monkeypatch):
     assert ep_time.day_of(early) == "2030-05-02" and ep_time.day_of("2030-05-01") == "2030-05-01" and ep_time.day_of("soon") == ""
     row = recall_delivery.lean_row({"mentioned_at": early, "occurred_start": "2030-05-02T00:00:00+00:00", "occurred_end": "2030-05-01T09:00:00+00:00"})
     assert "occurred_start" not in row and "occurred_end" in row
+    from lib import host_projection
+    rows = [{"id": "m1", "text": "会议改期", "mentioned_at": early, "confidence": "high"}]
+    host_projection._slim_annotate_rows(rows)
+    assert rows[0]["mentioned_at"] == "2030-05-02"
