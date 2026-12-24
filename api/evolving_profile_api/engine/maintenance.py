@@ -713,7 +713,7 @@ class MaintenanceLoop:
                     )
                     if mm_row is None:
                         continue
-                    is_stale = await engine.compute_mental_model_is_stale(conn, bank_id, mm_row)
+                    is_stale = await engine.mental_model_refresh_due(conn, bank_id, mm_row)
                 if not is_stale:
                     skipped_fresh += 1
                     continue

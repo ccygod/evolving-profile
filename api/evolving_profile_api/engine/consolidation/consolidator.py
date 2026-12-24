@@ -66,7 +66,7 @@ def _embedding_assignment() -> str:
     from ..schema import _is_oracle
 
     return "$2::vector" if _is_oracle() else _warm_tier.embedding_assignment("$2")
-from . import detail_guard
+from . import detail_guard, outdated_observations
 from .prompts import (
     build_consolidation_input,
     build_consolidation_system_prompt,
@@ -1406,6 +1406,16 @@ async def _skip_superseded_candidates(conn, bank_id: str) -> int:
     return n
 
 
+async def _hand_back_replacements(conn, bank_id: str) -> None:
+    """Queue the observations whose sources were replaced for a rewrite in this run. Never fails the job."""
+    if not outdated_observations.enabled() or not get_memories().writes_memory_rows_in_sql_for(bank_id):
+        return
+    try:
+        await outdated_observations.hand_back_replacements(conn, fq_table, bank_id)
+    except Exception:
+        logger.exception("[CONSOLIDATION] bank=%s outdated observations were not queued; the next run tries again", bank_id)
+
+
 #: Cap on the store-side count of unconsolidated facts. Used only for the "is there work?"
 #: gate and progress reporting, so a floor at this size is harmless on a huge backlog.
 _COUNT_LIMIT = 100_000
@@ -1622,6 +1632,7 @@ async def _run_consolidation_job(
         # superseded, never-consolidated ones as done so the pending count drains; a rollback of
         # the supersession batch re-opens them (see supersession_store.rollback_batch).
         await _skip_superseded_candidates(conn, bank_id)
+        await _hand_back_replacements(conn, bank_id)
         # Count total unconsolidated memories for progress logging — through the store.
         total_count = await _count_unconsolidated_rows(conn, bank_id, ["experience", "world"], observation_scopes)
 
@@ -2319,7 +2330,7 @@ async def _trigger_mental_model_refreshes(
 
         rows = []
         for candidate in candidates:
-            if await memory_engine.compute_mental_model_is_stale(conn, bank_id, candidate):
+            if await memory_engine.mental_model_refresh_due(conn, bank_id, candidate):
                 rows.append(candidate)
 
     if not rows:
@@ -2470,6 +2481,14 @@ async def _process_memory_batch(
     if perf:
         perf.record_timing("recall", time.time() - t0)
 
+    outdated: dict[str, outdated_observations.Outdated] = {}
+    if outdated_observations.enabled() and get_memories().writes_memory_rows_in_sql_for(bank_id):
+        batch_ids = [str(m["id"]) for m in memories]
+        scope_tags = observation_scope_tags if observation_scope_tags is not None else (memories[0].get("tags") or [])
+        async with acquire_with_retry(pool) as conn:
+            outdated = await outdated_observations.outdated_for_facts(conn, fq_table, bank_id, batch_ids, scope_tags)
+        outdated_observations.add_to_recalls(outdated, batch_ids, per_fact_recalls)
+
     # 2. Build per-fact observation sets (keyed by memory ID string) for secure action validation
     per_fact_obs_ids: dict[str, set[str]] = {
         str(memories[i]["id"]): {str(obs.id) for obs in r.results} for i, r in enumerate(per_fact_recalls)
@@ -2557,6 +2576,7 @@ async def _process_memory_batch(
             for obs in union_observations
         },
         detail_observation_ids=detail_ids,
+        outdated=outdated,
     )
     if perf:
         perf.record_timing("llm", time.time() - t0)
@@ -2708,6 +2728,8 @@ async def _process_memory_batch(
             )
             continue
         agg = _aggregate_source_fields(source_mems, tags=fact_tags)
+        stale = outdated.get(update.observation_id)
+        dropped = outdated_observations.dropped_by_update(stale, update.source_fact_ids)
         updated_emb_str = await _execute_update_action(
             pool=pool,
             memory_engine=memory_engine,
@@ -2720,12 +2742,17 @@ async def _process_memory_batch(
             source_bounds=_TemporalBounds.of(agg),
             perf=perf,
             txn=txn,
+            outdated=stale,
+            dropped_sources=dropped,
         )
         if parent is not None and updated_emb_str is not None:
             # Cross-store batch writes can remain invisible until the enclosing
             # write-group commits. Keep the successful sibling's staged state
             # ahead of stale recall snapshots, including every source reference.
             _remember_observation(update.observation_id, update.text, source_mems, agg)
+            if dropped:
+                staged = parent["observations"][update.observation_id]
+                staged.source_fact_ids = [s for s in staged.source_fact_ids or [] if s not in dropped]
         for m in source_mems:
             per_memory_updated.add(str(m["id"]))
         # Reconcile the rewritten observation against its neighbours: the re-embed may have
@@ -3001,6 +3028,8 @@ async def _execute_update_action(
     source_bounds: _TemporalBounds = _TemporalBounds(),
     perf: ConsolidationPerfLog | None = None,
     txn=None,
+    outdated: "outdated_observations.Outdated | None" = None,
+    dropped_sources: set[str] = frozenset(),
 ) -> str | None:
     """
     Update an existing observation.
@@ -3014,6 +3043,8 @@ async def _execute_update_action(
 
     Returns the observation's freshly-computed embedding (pgvector literal) so the caller can
     run UPDATE-path dedup without re-embedding, or None when the update was skipped.
+
+    ``dropped_sources`` are the replaced facts of ``outdated`` this update has corrected: they leave the lineage.
     """
     model = next((m for m in observations if str(m.id) == observation_id), None)
     if not model:
@@ -3082,12 +3113,17 @@ async def _execute_update_action(
                     ]
                 )
             )
+            source_ids = [s for s in source_ids if str(s) not in dropped_sources]
             source_records = await store.get_memories(
                 conn=conn, fq_table=fq_table, bank_id=bank_id, unit_ids=[str(s) for s in source_ids]
             )
             authority_metadata = _derived_observation_metadata(
                 source_records, source_ids, cur.metadata if cur else None
             )
+            if outdated is not None and dropped_sources:
+                authority_metadata = outdated_observations.metadata_after_rewrite(
+                    authority_metadata, outdated, dropped_sources
+                )
 
             # SECURITY: Merge source fact's tags into existing observation tags so all contributors can see it
             existing_tags = set(model.tags or [])
@@ -3841,6 +3877,7 @@ async def _consolidate_batch_with_llm(
     max_observations_per_scope: int = -1,
     observation_source_ids: dict[str, set[str]] | None = None,
     detail_observation_ids: set[str] | None = None,
+    outdated: "dict[str, outdated_observations.Outdated] | None" = None,
 ) -> _BatchLLMResult:
     """Single LLM call for a batch of facts against a pooled set of observations.
 
@@ -3926,6 +3963,12 @@ async def _consolidate_batch_with_llm(
         "An observation's proof_count is a lineage count, not a human-testimony count. "
         "Use eligible_source_fact_ids for updates; other observations remain contextual evidence only."
     )
+    if outdated:
+        user_content += outdated_observations.prompt_note(
+            outdated,
+            codes.facts if codes is not None else {str(m["id"]): str(m["id"]) for m in memories},
+            codes.observations if codes is not None else {str(o.id): str(o.id) for o in union_observations},
+        )
 
     # Opt into context caching of the stable system prefix when the provider
     # supports it (gemini/vertexai with the flag on). response_schema is NOT

@@ -2582,7 +2582,17 @@ class MentalModelResponse(BaseModel):
             "since last_memory_seen_at — the same check that decides whether a scheduled refresh "
             "does any work, so a model flagged here is one a refresh would actually rewrite. "
             "Populated on both the single read and the list. Deletions are not observed: removing "
-            "an in-scope memory leaves no write behind, so it does not raise this flag."
+            "an in-scope memory leaves no write behind, so it does not raise this flag. With the "
+            "`on_demand` refresh policy it is true only when a memory the document cites was replaced, "
+            "merged, withdrawn, deleted or edited; see `freshness`."
+        ),
+    )
+    freshness: dict | None = Field(
+        default=None,
+        description=(
+            "Only with the `on_demand` refresh policy: `state` (`current`, `new_evidence`, `source_changed`), "
+            "a `notice` for readers when a source changed, `changed_sources`, the count of related new "
+            "memories against the number that makes a refresh worthwhile, and `refresh_due`."
         ),
     )
 
@@ -5868,6 +5878,7 @@ def _register_routes(app: FastAPI):
             if mental_model is None:
                 raise HTTPException(status_code=404, detail=f"Mental model '{mental_model_id}' not found")
 
+            await app.state.memory.note_mental_model_read(bank_id, mental_model_id, "http")
             return MentalModelResponse(**mental_model)
         except (AuthenticationError, HTTPException):
             raise
@@ -5905,6 +5916,7 @@ def _register_routes(app: FastAPI):
             )
             if result is None:
                 raise HTTPException(status_code=404, detail=f"Mental model '{mental_model_id}' not found")
+            await app.state.memory.note_mental_model_read(bank_id, mental_model_id, "http")
             return result
         except (AuthenticationError, HTTPException):
             raise

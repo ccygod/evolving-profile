@@ -29,6 +29,7 @@ acts (never while consolidation is pending) and by the prompt, not here.
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -59,6 +60,9 @@ class RetractedGrounding:
     cited_count: int = 0
     """How many memory-backed facts the document cited in total, live ones included."""
 
+    replaced_count: int = 0
+    """How many of ``facts`` still exist but were superseded; their link is not broken."""
+
     @property
     def ids(self) -> set[str]:
         return {str(fact.get("id")) for fact in self.facts if fact.get("id")}
@@ -81,7 +85,7 @@ class RetractedGrounding:
         is the right way round: the failure mode here is unrecoverable and the other
         one is not.
         """
-        return self.cited_count > 0 and len(self.facts) == self.cited_count
+        return self.cited_count > 0 and len(self.facts) == self.cited_count and not self.replaced_count
 
     def __bool__(self) -> bool:
         return bool(self.facts)
@@ -109,13 +113,16 @@ def based_on_fact_ids(based_on: dict[str, Any] | None) -> list[str]:
     return ids
 
 
-def partition_retracted(based_on: dict[str, Any] | None, live_ids: set[str]) -> RetractedGrounding:
+def partition_retracted(
+    based_on: dict[str, Any] | None, live_ids: set[str], replaced: Collection[str] = ()
+) -> RetractedGrounding:
     """Split a stored ``based_on`` into the facts still live and those retracted.
 
     ``live_ids`` is the answer from ``Memories.live_memory_ids`` for
     :func:`based_on_fact_ids`. Anything memory-backed and absent from it is
     retracted; everything else — live facts, mental models, directives — is not
-    reported, because nothing about it has changed.
+    reported, because nothing about it has changed. ``replaced`` names the ids left out of
+    ``live_ids`` because they were superseded, not because they are gone.
     """
     retracted: list[dict[str, Any]] = []
     cited = 0
@@ -131,7 +138,9 @@ def partition_retracted(based_on: dict[str, Any] | None, live_ids: set[str]) -> 
             cited += 1
             if str(fact_id) not in live_ids:
                 retracted.append(fact)
-    return RetractedGrounding(facts=retracted, cited_count=cited)
+    return RetractedGrounding(
+        facts=retracted, cited_count=cited, replaced_count=sum(1 for f in retracted if str(f.get("id")) in replaced)
+    )
 
 
 def prune_based_on(based_on: dict[str, Any] | None, drop_ids: set[str]) -> dict[str, list[Any]]:
