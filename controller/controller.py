@@ -69,7 +69,7 @@ from lib.governance import (  # noqa: E402
     apply_recall_governance,
     requires_historical_bank_recall,
 )
-from lib import prompt_scope, receipt_pack, relevance_judge, semantic_rescue, speech_act  # noqa: E402
+from lib import prompt_scope, receipt_pack, relevance_judge, search_skip, semantic_rescue, speech_act  # noqa: E402
 from lib.quiet_failures import note as _note_quiet  # noqa: E402
 from lib.feature_outcomes import note_receipt as _note_outcomes  # noqa: E402
 from lib.admission_contract import CONTEXT_FIELDS, decision_key, make_decision  # noqa: E402
@@ -2975,6 +2975,13 @@ def build_plan(
             "reason": "Full Prompt 已由当前任务上下文解析为续办；直接沿用当前任务对象，避免对共享 Bank 发起无主题探测。",
             "context_resolved_continuation": True,
         })
+    signals = working_set.get("signals") or {}
+    judged_search = (client == "codex-hook"
+                     and not any(signals.get(k) for k in ("short_status_followup", "observed_status_followup", "internal_maintenance"))
+                     and search_skip.search_anyway(raw_user_prompt, semantic_query_text))
+    if judged_search and working_set["sufficient"]:
+        working_set = {**working_set, "sufficient": False, "decision": "search_and_let_judge_decide",
+                       "reason": "字词规则猜当前任务已经够用；照常检索，送不送由重排模型逐条判断。"}
     direct_policy_anchors = matched_direct_policy_anchors(query)
     # A resolved continuation may contain policy words copied from the active
     # task (for example "真实回执" inside the previous audit). Those words are
@@ -3775,7 +3782,7 @@ def build_plan(
     acceptance_followup=contextual_intent.get('intent_mode')=='contextual_acceptance_followup' and bool(contextual_intent.get('used_context'))
     task_followup=contextual_intent.get('intent_mode')=='contextual_followup' and bool(contextual_intent.get('used_context'))
     guidance_needed=not forbid_guidance and (bool(requested_guidance) or task_followup or stable_guidance_needed(semantic_query_text,shapes))
-    facts_needed=not forbid_guidance and plan.get('memory_action')!='source_first' and not acceptance_followup and (not bool(working_set.get('sufficient')) or historical_scope or 'timeline' in shapes)
+    facts_needed=not forbid_guidance and plan.get('memory_action')!='source_first' and (judged_search or not acceptance_followup) and (not bool(working_set.get('sufficient')) or historical_scope or 'timeline' in shapes)
     plan['memory_needs']={
         'facts':{'needed':facts_needed,'reason':'explicitly_forbidden' if forbid_guidance else 'current_task_facts_sufficient' if acceptance_followup else plan.get('memory_action')},
         'guidance':{'needed':guidance_needed,'requirements':requested_guidance,'reason':'explicitly_forbidden' if forbid_guidance else 'acceptance_and_execution_constraints' if acceptance_followup else 'task_applicability_check'},

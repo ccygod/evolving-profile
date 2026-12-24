@@ -157,11 +157,16 @@ def split_turn_lines(name: str, body: str) -> tuple[str, str]:
 
 
 def block_digest(name: str, body: str) -> str:
-    """固定块的内容标识。说明书只认版本与正文哈希：SessionStart 与每轮提问的同一份说明只差 host 属性。"""
+    """固定块的内容标识。说明书只认版本与正文哈希：SessionStart 与每轮提问的同一份说明只差 host 属性。
+    目录地图只认它列出的主题编号：条数、版本号、示例场景和裁剪长度随入库天天在变，编号没变就仍然能用。"""
     if name == INSTRUCTION:
         attrs = re.findall(r'\b(?:version|sha256)="[^"]*"', body.split(">", 1)[0])
         if attrs:
             return hashlib.sha256(" ".join(attrs).encode()).hexdigest()
+    if name == "evolving_profile_navigation_map" and slim_enabled():
+        topics = sorted(set(re.findall(r"^domain:[^｜：:\s]+", body, re.M)))
+        if topics:
+            return hashlib.sha256(" ".join(topics).encode()).hexdigest()
     return hashlib.sha256(body.encode()).hexdigest()
 
 

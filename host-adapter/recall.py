@@ -123,7 +123,7 @@ from lib.memory_router_v4 import load_policy as load_memory_policy_v4
 from lib.memory_router_v4 import resolve_client_adapter
 from lib.memory_packet import build_memory_packet
 from lib import pack_dedupe
-from lib import prompt_scope
+from lib import prompt_scope, search_skip
 from lib.recall_progress import partial_text
 from lib.relevance import (
     POLICY as RELEVANCE_POLICY,
@@ -3328,7 +3328,7 @@ def main():
 
     if config.get('agentOwnedGuidance',True) and config.get('autoRecall', False):
         task = ((ENTRY_GUIDANCE_RECEIPT or {}).get('request') or {}).get('task') or {}
-        if not route_requires_ep_history(prompt, task):
+        if not route_requires_ep_history(prompt, task) and not search_skip.search_anyway(prompt):
             emit_bounded_system_probe(hook_input,prompt,config,hook_invocation_id)
             return
         # A required history route must execute the real EP pipeline. The
