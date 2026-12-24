@@ -1,7 +1,7 @@
 "use client";
 
 import { epLocaleDateString } from "@/lib/time-zone";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useLocale, useTranslations } from "next-intl";
 import { client } from "@/lib/api";
 import { useBank } from "@/lib/bank-context";
@@ -56,6 +56,10 @@ export function SearchDebugView() {
 
   // Query state
   const [query, setQuery] = useState("");
+  useEffect(() => {
+    const asked = new URLSearchParams(window.location.search).get("q");
+    if (asked) setQuery(asked);
+  }, []);
   const [factTypes, setFactTypes] = useState<FactType[]>(["world"]);
   const [budget, setBudget] = useState<Budget>("mid");
   const [maxTokens, setMaxTokens] = useState(1200);

@@ -2,6 +2,7 @@
 
 import { epLocaleDateString, epLocaleString } from "@/lib/time-zone";
 import { useState, useEffect, useRef, useMemo, useCallback } from "react";
+import { inlineUiText } from "@/lib/inline-i18n";
 import { useLocale, useTranslations } from "next-intl";
 import { memoryProvenanceBadges, type ProvenanceBadge } from "@/lib/memory-provenance";
 import { ProvenanceBadges } from "./memory-provenance-badges";
@@ -562,6 +563,9 @@ export function DataView({
     }
   }, [data, graph2DData.nodes.length, maxNodes]);
 
+  // Nothing found is not an empty bank: the page kept saying "no memories yet" and took the search box away.
+  const filtered = Boolean(searchQuery.trim()) || tagFilters.length > 0 || selectedScope !== null;
+
   return (
     <div>
       {loading && !data ? (
@@ -569,7 +573,7 @@ export function DataView({
           <RefreshCw className="w-8 h-8 mx-auto mb-3 text-muted-foreground animate-spin" />
           <p className="text-muted-foreground">{t("loadingMemories")}</p>
         </div>
-      ) : data && data.total_units === 0 ? (
+      ) : data && data.total_units === 0 && !filtered ? (
         <div className="text-center py-20">
           <FileText className="w-10 h-10 mx-auto mb-4 text-muted-foreground/50" />
           <h3 className="text-base font-medium text-foreground mb-1">{t("noMemoriesYet")}</h3>
@@ -593,6 +597,17 @@ export function DataView({
         </div>
       ) : data ? (
         <>
+          {data.total_units === 0 && !loading ? (
+            <div className="mb-4 rounded-lg border border-border p-4 text-sm" role="status">
+              <p className="font-medium">{inlineUiText("没有找到包含这些字的记忆")}</p>
+              <p className="mt-1 text-muted-foreground">
+                {inlineUiText("这里只按字面匹配，记忆都还在。换个说法，或者")}
+                {searchQuery.trim() ? (
+                  <a className="ml-1 underline underline-offset-2" href={`?view=recall&q=${encodeURIComponent(searchQuery.trim())}`}>{inlineUiText("按意思找")}</a>
+                ) : null}
+              </p>
+            </div>
+          ) : null}
           {/* Always visible filters */}
           {!compactMode && (
             <div className="mb-4 space-y-2" data-guide={documentId || chunkId ? undefined : "data-filters"}>

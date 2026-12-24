@@ -21,7 +21,7 @@ export type PreferenceUnit = {
   applies_when?: string[];
   exceptions?: string[];
   effect_on_action?: string;
-  evidence_refs?: Array<{ id?: string }>;
+  evidence_refs?: Array<{ id?: string; quote?: string; event_at?: string; document_id?: string; chunk_id?: string }>;
   activated_at?: number | string;
   preference_audit?: { state?: string; reason?: string; validity_kind?: string };
 };

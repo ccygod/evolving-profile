@@ -1,7 +1,8 @@
 "use client";
 
 import { epLocaleString } from "@/lib/time-zone";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { PreferenceEvidence } from "@/components/preference-evidence";
 import { useLocale } from "next-intl";
 import { ActionButton } from "@/components/ui/action-button";
 import { Constellation } from "@/components/constellation";
@@ -108,6 +109,12 @@ export function PreferenceView() {
   const [editReason, setEditReason] = useState("");
   const [editSaving, setEditSaving] = useState(false);
   const [editError, setEditError] = useState<string | null>(null);
+  // In a narrow window the details stand below the whole table, so a click on a row seemed to do nothing.
+  const detailRef = useRef<HTMLElement>(null);
+  const selectedId = selectedNode?.id;
+  useEffect(() => {
+    if (selectedId && window.innerWidth < 1280) detailRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+  }, [selectedId]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -389,7 +396,7 @@ export function PreferenceView() {
               </ol>
             )}
           </div>
-          <aside className="min-w-0 rounded-lg border border-border bg-background p-4">
+          <aside ref={detailRef} className="min-w-0 rounded-lg border border-border bg-background p-4">
             <section className="border-b border-border pb-3">
               <h3 className="text-sm font-semibold">{copy.colors}</h3>
               <p className="mt-1 text-xs leading-5 text-muted-foreground">{copy.currentView} {selectionLabel}</p>
@@ -430,6 +437,7 @@ export function PreferenceView() {
                 {selectedDetail.exceptions?.length ? <p className="border-l-2 pl-3 text-xs leading-5 text-muted-foreground" style={{ borderColor: preferenceDimensionColor(selectedDetail.primary_category) }}>{copy.exceptions} {selectedDetail.exceptions.join("；")}</p> : null}
                 {selectedDetail.effect_on_action ? <p className="text-xs leading-5 text-muted-foreground">{copy.action} {selectedDetail.effect_on_action}</p> : null}
                 <p className="text-xs leading-5 text-muted-foreground">{copy.status}: {selectedDetail.preference_audit?.state === "approved" ? copy.approved : selectedDetail.preference_audit?.state === "needs_review" ? copy.pending : selectedDetail.preference_audit?.state ?? "—"} · {copy.evidence} {selectedDetail.evidence_refs?.length ?? 0}</p>
+                <PreferenceEvidence refs={selectedDetail.evidence_refs ?? []} />
               </div>
             )}
             {selectedModel && (
