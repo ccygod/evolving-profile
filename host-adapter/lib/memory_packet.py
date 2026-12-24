@@ -144,6 +144,7 @@ def _assemble_block(bundle: dict[str, Any], head: str, statements: list[str], ma
     near = bundle.get("near_dup")  # 只有 pack_near_dup_fold 打开且确有折叠时才有
     note = pack_dedupe.near_dup_note(near["count"], near["ids"]) if near else ""
     tail = f"\n    {memory_background.LABEL}：{bundle['background']}" if bundle.get("background") else ""
+    tail += f"\n    {memory_background.OUTCOME_LABEL}：{bundle['outcome']}" if bundle.get("outcome") else ""
     tail += f"\n  {note}" if note else ""
     rendered_statements = "\n".join(f"  - {statement}" for statement in statements)
     if max_chars is not None and len(head) + len(rendered_statements) + len(tail) > max_chars:
@@ -290,6 +291,8 @@ def build_memory_packet(
             about = memory_background.background(raw)
             if about:
                 bundle["background"] = about
+        if metadata.get(memory_background.OUTCOME_FIELD) and not bundle.get("outcome") and len(bundle["evidence_summaries"]) == 1:
+            bundle["outcome"] = str(metadata[memory_background.OUTCOME_FIELD])
         if occurred and occurred not in bundle["time_values"]:
             bundle["time_values"].append(occurred)
         for slot in _slot_values(raw, metadata, role):
@@ -359,6 +362,16 @@ def build_memory_packet(
             cost = len(explained[id(bundle)]) + len(memory_background.LABEL) + 6
             if spare >= cost or memory_background.is_fragment(bundle["summary"]):
                 bundle["background"] = explained[id(bundle)]
+                spare -= cost
+    # What came of a request likewise takes only what is left after every memory and background line.
+    answered = [bundle for bundle in bundles if bundle.get("outcome")]
+    if answered:
+        outcomes = {id(bundle): bundle.pop("outcome") for bundle in answered}
+        spare = budget - used - sum(len(render_block(bundle, quota)) + 2 for bundle in bundles)
+        for bundle in answered:
+            cost = len(outcomes[id(bundle)]) + len(memory_background.OUTCOME_LABEL) + 6
+            if spare >= cost:
+                bundle["outcome"] = outcomes[id(bundle)]
                 spare -= cost
     rendered: list[str] = []
     deferred: list[dict[str, Any]] = []

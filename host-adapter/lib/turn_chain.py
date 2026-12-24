@@ -10,6 +10,7 @@ import json
 import sqlite3
 from pathlib import Path
 
+from . import receipt_pack
 from .turn_trace import load_turn_trace, state_root
 
 STAGES = ("prompt", "retrieval", "delivery", "tool_calls", "answer", "memory_use", "correction")
@@ -34,7 +35,7 @@ def rows_with(path: Path, wanted: set):
                 except ValueError:
                     continue
                 if isinstance(row, dict):
-                    yield row
+                    yield receipt_pack.unpack(row)
 
 
 def audit_files(audit: Path, name: str, *, archives: int = 0) -> list[Path]:

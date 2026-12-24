@@ -69,7 +69,7 @@ from lib.governance import (  # noqa: E402
     apply_recall_governance,
     requires_historical_bank_recall,
 )
-from lib import prompt_scope, relevance_judge, semantic_rescue, speech_act  # noqa: E402
+from lib import prompt_scope, receipt_pack, relevance_judge, semantic_rescue, speech_act  # noqa: E402
 from lib.quiet_failures import note as _note_quiet  # noqa: E402
 from lib.feature_outcomes import note_receipt as _note_outcomes  # noqa: E402
 from lib.admission_contract import CONTEXT_FIELDS, decision_key, make_decision  # noqa: E402
@@ -1139,7 +1139,7 @@ def recent_jsonl_events(
         except (UnicodeDecodeError, ValueError):
             continue
         if isinstance(value, dict):
-            rows.append(value)
+            rows.append(receipt_pack.unpack(value))
         if len(rows) >= limit:
             break
     return rows
@@ -1181,7 +1181,7 @@ def events_for_execution_ids(
                 except ValueError:
                     continue
                 if isinstance(event, dict) and event_execution_id(event) in missing:
-                    rows.append(event)
+                    rows.append(receipt_pack.unpack(event))
     except OSError:
         return rows
     return rows
@@ -9436,7 +9436,7 @@ class ControllerHandler(BaseHTTPRequestHandler):
                     for row in recent_jsonl_events(self.app.effectiveness_path, limit=500)
                 )
                 if not duplicate:
-                    append_jsonl(self.app.effectiveness_path, event)
+                    append_jsonl(self.app.effectiveness_path, receipt_pack.pack(event))
                     if stage == "injection" and execution_mode == "production" and event.get("prompt_origin") != "test_probe":
                         _note_outcomes("recall", event)
                     with self.app.effectiveness_receipt_index_lock:

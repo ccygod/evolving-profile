@@ -4753,6 +4753,12 @@ def main():
     evidence_results = [canonical_pipeline_item(item) for item in evidence_results]
     mental_section_items = [canonical_pipeline_item(item) for item in mental_section_items]
     packet_source_items = list(results) + list(evidence_results) + list(mental_section_items)
+    try:
+        from lib import ask_outcome
+        packet_source_items, hook_relevance_summary["ask_outcome"] = ask_outcome.attach(
+            packet_source_items, session_id=str(session_id or ""))
+    except Exception as quiet_exc:  # noqa: BLE001
+        _note_quiet("recall.ask_outcome", quiet_exc)
     authority_packet_items = [
         {
             "id": f"authority:{snapshot.get('id') or hashlib.sha256(str(snapshot.get('text') or '').encode('utf-8')).hexdigest()[:16]}",

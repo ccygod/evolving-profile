@@ -5311,6 +5311,41 @@
       }
     },
     {
+      "id": "ask_outcome",
+      "name": "旧提问附上当时的答复",
+      "category": "读路径",
+      "locations": [
+        {
+          "file": "host-adapter/lib/ask_outcome.py",
+          "symbol": "attach"
+        }
+      ],
+      "does": "自动召回送出用户以前提的要求时，在下面附一行当时那轮最终答复的开头（最多 150 字、每轮最多 4 条），取自工作账本；同一会话、原话对得上才附；标明 AI 自述、未核实；只用剩余篇幅",
+      "compensates": "最相近的记忆往往是上次的提问，抽取出来的记忆里多半没有对应的结果",
+      "kind": "model_workaround",
+      "class": "crutch",
+      "class_basis": "rule:model_workaround",
+      "judgement": "限制",
+      "switch": {
+        "type": "env",
+        "key": "EVOLVING_PROFILE_ASK_OUTCOME",
+        "off": "off"
+      },
+      "default_on_tiers": [
+        "strong",
+        "medium",
+        "weak"
+      ],
+      "tier_note": "与模型无关",
+      "origin": "2026-12-24 架构复查",
+      "last_verified": "2026-12-24",
+      "verified_basis": "两批盲评 82 条真样本（另混 20 条假配对，全部被识破）：按现行规则留 58 条，22 条有用、35 条无用但无害、错配 0",
+      "fire_point": {
+        "wired": false,
+        "why": "每轮附了哪些写在送达回执 hook_relevance.ask_outcome"
+      }
+    },
+    {
       "id": "recall_prompt_scope",
       "name": "大段粘贴只取要点去检索",
       "category": "读路径",
