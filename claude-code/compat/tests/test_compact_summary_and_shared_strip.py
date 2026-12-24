@@ -86,7 +86,7 @@ class SharedStripTest(unittest.TestCase):
     def test_loader_returns_none_when_no_candidate_exists(self):
         import unittest.mock as m
         with m.patch.object(Path, "is_file", return_value=False):
-            self.assertIsNone(dr._load_shared_strip())
+            self.assertIsNone(dr._load_origin())
 
 
 if __name__ == "__main__":

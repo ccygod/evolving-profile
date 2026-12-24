@@ -24,7 +24,7 @@ from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import host_block_strip as _strip
+from . import host_block_strip as _strip, message_origin
 
 BASE = Path.home() / '.evolving-profile' / 'host-rollouts'
 OFF = BASE / 'rollout.off'
@@ -36,6 +36,9 @@ HOSTS = {'workbuddy': 'native_file', 'trae': 'hook_live', 'doubao': 'native_file
 # A Session opened by one is a teammate run (skipped, like Antigravity subagents); inside the lead's
 # Session the reports are not the user's requests and are left out.
 TEAMMATE = '<teammate-message'
+# Another agent operated the app and typed this request (ledger flag tool.entered_by). The answers are worth a
+# summary, but it must not read the request as the person's own words.
+TYPED_BY_AGENT = '[由另一个智能体操作电脑代为输入，不是用户本人的话]\n'
 NAMESPACE = uuid.UUID('6f1c5a2e-2b0f-4d8e-9f51-6c0a4d3e9b77')
 
 
@@ -97,7 +100,7 @@ def _target(root, rid, first_ts):
 
 
 def write_session(host, session_id, events, *, root, now=None, settle=SETTLE):
-    """events: dict rows (role, body, occurred_at, ingested_at, project_path) in ledger order. Never raises."""
+    """events: dict rows (role, body, occurred_at, ingested_at, project_path, tool) in ledger order. Never raises."""
     try:
         now = time.time() if now is None else now
         latest = max(max(_ts(e['occurred_at']), _ts(e.get('ingested_at') or e['occurred_at'])) for e in events)
@@ -107,7 +110,8 @@ def write_session(host, session_id, events, *, root, now=None, settle=SETTLE):
                     if e['role'] in ('user', 'assistant') and isinstance(e.get('body'), str) and e['body'].strip()]
         # Events stored before the adapters stripped EP blocks may still carry one at the start of a user text.
         messages = [(r, _strip.strip_host_blocks(t, delivered=None).strip() if r == 'user' else t, ts) for r, t, ts in messages]
-        messages = [m for m in messages if m[1]]
+        by_agent = {e['body'].strip() for e in events if e['role'] == 'user' and message_origin.entered_by_agent(e.get('tool'))}
+        messages = [(r, TYPED_BY_AGENT + t if r == 'user' and t in by_agent else t, ts) for r, t, ts in messages if t]
         first_user = next((text for role, text, _ in messages if role == 'user'), '')
         if first_user.startswith(TEAMMATE):
             return {'rollout': 'skipped_subagent'}
@@ -144,15 +148,15 @@ def _ts(value):
 def load_sessions(conn, host, source_kind):
     """{session_id: [event dict]} in ledger order (time, then capture sequence)."""
     cur = conn.cursor()
-    cur.execute("""SELECT session_id, role, body, occurred_at, ingested_at, project_path
+    cur.execute("""SELECT session_id, role, body, occurred_at, ingested_at, project_path, tool
                    FROM ep_events.events
                    WHERE host=%s AND source_kind=%s AND event_type IN ('user_message','assistant_message')
-                     AND NOT is_sidechain AND NOT coalesce(is_automated, false)
+                     AND NOT is_sidechain AND (NOT coalesce(is_automated, false) OR tool->>'entered_by' = 'another_agent')
                    ORDER BY session_id, occurred_at, seq""", (host, source_kind))
     sessions = {}
-    for sid, role, body, occurred, ingested, project in cur.fetchall():
+    for sid, role, body, occurred, ingested, project, tool in cur.fetchall():
         sessions.setdefault(sid, []).append({'role': role, 'body': body, 'occurred_at': occurred,
-                                             'ingested_at': ingested, 'project_path': project})
+                                             'ingested_at': ingested, 'project_path': project, 'tool': tool})
     return sessions
 
 

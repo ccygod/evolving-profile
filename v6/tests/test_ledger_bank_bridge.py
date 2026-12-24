@@ -113,7 +113,7 @@ class _FakeCur:
             return [("antigravity", "sess-1", 4, BATCH[-1][2], 60.0)]
         if "'tool_call'" in self.sql:
             return self.owner.typed
-        return list(self.owner.rows)
+        return [row if len(row) == 6 else (*row, None) for row in self.owner.rows]     # last column: tool
 
     def fetchone(self):
         return (None,)
@@ -173,6 +173,12 @@ class SubmissionTest(unittest.TestCase):
         self.assertEqual(kinds, ["source_repetition", "assistant_statement"])
         first = attribution.source_messages(item["content"])[0]["source_record"]
         self.assertEqual((first["entered_by"], first["host"], first["seq"]), ("another_agent", "antigravity", "3"))
+
+    def test_a_message_the_ledger_already_flags_needs_no_typing_action(self):
+        rows = [(*BATCH[0], {"entered_by": "another_agent"}), *BATCH[1:]]
+        item = self.run_bridge(rows=rows)[2][0]
+        self.assertIn("seq 为 3 的", item["context"])
+        self.assertIn('"entered_by": "another_agent"', item["content"])
 
     def test_the_persons_own_prompt_is_untouched(self):
         at = BATCH[0][2]

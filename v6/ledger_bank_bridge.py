@@ -26,7 +26,6 @@ import contextlib
 import hashlib
 import json
 import os
-import re
 import sys
 import urllib.error
 import urllib.request
@@ -43,12 +42,6 @@ MAX_BATCH_CHARS = 12000
 # Short assistant lines are progress chatter. Short user lines are decisions ("方案一，开工", "200万，写吧"):
 # they are kept, and only a stretch with nothing longer than this in it is not worth a submission.
 MIN_MSG_CHARS = 8
-# Another agent can operate these apps through computer use; the app then records the text it typed as a user
-# message. The ledger also holds that agent's typing action, moments before or (batched typing) just after.
-TYPED_BEFORE = timedelta(hours=1)
-TYPED_AFTER = timedelta(minutes=5)
-TYPED_HEAD_CHARS = 24       # compared without spaces and punctuation; the ledger keeps the head of a tool input
-TYPED_HEAD_MIN = 12
 HOST_LABEL = {"antigravity": "Antigravity", "doubao": "豆包", "workbuddy": "WorkBuddy"}
 # Hosts to add to DEFAULT_HOSTS without a code change (comma separated), e.g. ``workbuddy``.
 EXTRA_HOSTS_ENV = "EP_LEDGER_BRIDGE_EXTRA_HOSTS"
@@ -65,27 +58,38 @@ def role_attribution_enabled() -> bool:
     return os.environ.get("EP_LEDGER_BRIDGE_ROLE_ATTRIBUTION", "1").strip().lower() not in ("0", "false", "off", "no")
 
 
-def _letters(text: str) -> str:
-    return re.sub(r"[\W_]+", "", str(text or "").replace("\\n", ""))
+def _load_origin():
+    """host-adapter/lib/message_origin.py, which decides who said a message for every reader (loaded by path)."""
+    import importlib.util
+
+    root = Path(__file__).resolve().parents[1]      # the checkout, or <state root>/runtime
+    path = root / "host-adapter" / "lib" / "message_origin.py"
+    spec = importlib.util.spec_from_file_location("ep_message_origin", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
-def _typed_by_agent(cur, session_id: str, rows: list[tuple]) -> frozenset[int]:
-    """The seqs of user rows that another agent's computer-use action typed into the app."""
-    heads = {seq: _letters(text)[:TYPED_HEAD_CHARS] for seq, role, _at, text, _p in rows if role == "user"}
-    heads = {seq: head for seq, head in heads.items() if len(head) >= TYPED_HEAD_MIN}
+_ORIGIN = _load_origin()
+
+
+def _typed_by_agent(cur, session_id: str, rows: list[tuple], flagged: frozenset[int] = frozenset()) -> frozenset[int]:
+    """The seqs of user rows that another agent's computer-use action typed into the app.
+
+    ``flagged``: those the ledger already marks (events/agent_typed.py). The live look-up stays for sessions
+    whose typing action reached the ledger after that ran."""
+    messages = [(seq, at, text) for seq, role, at, text, _p in rows if role == "user" and seq not in flagged]
+    heads = _ORIGIN.typed_heads(messages)
     if not heads:
-        return frozenset()
-    times = {seq: at for seq, _r, at, _t, _p in rows if seq in heads}
+        return flagged
+    times = [at for seq, at, _text in messages if seq in heads]
     cur.execute(
         """SELECT occurred_at, tool->>'target' FROM ep_events.events
            WHERE event_type = 'tool_call' AND occurred_at BETWEEN %s AND %s AND session_id <> %s
-             AND tool->>'name' ~* 'computer.?use'""",
-        (min(times.values()) - TYPED_BEFORE, max(times.values()) + TYPED_AFTER, session_id),
+             AND tool->>'name' ~* %s""",
+        (min(times) - _ORIGIN.TYPED_BEFORE, max(times) + _ORIGIN.TYPED_AFTER, session_id, _ORIGIN.TYPING_TOOL_SQL),
     )
-    actions = [(at, _letters(target)) for at, target in cur.fetchall()]
-    return frozenset(seq for seq, head in heads.items()
-                     if any(times[seq] - TYPED_BEFORE <= at <= times[seq] + TYPED_AFTER and head in typed
-                            for at, typed in actions))
+    return flagged | _ORIGIN.typed_by_agent(messages, cur.fetchall())
 
 
 def build_content(src: dict[str, Any], batch: list[tuple], *, per_message_record: bool = True,
@@ -338,16 +342,19 @@ def _run(*, bank: str, hosts: tuple[str, ...], state_path: Path, api_base: str, 
                 summary["sessions_active_skipped"] += 1
                 continue
             cur.execute(
-                """SELECT seq, role, occurred_at, body, project_path
+                """SELECT seq, role, occurred_at, body, project_path, tool
                    FROM ep_events.events
                    WHERE host=%s AND session_id=%s AND seq > %s
                      AND event_type IN ('user_message','assistant_message')
-                     AND NOT coalesce(is_sidechain, false) AND NOT coalesce(is_automated, false)
+                     AND NOT coalesce(is_sidechain, false)
+                     AND (NOT coalesce(is_automated, false) OR tool->>'entered_by' = 'another_agent')
                      AND coalesce(body,'') <> ''
                    ORDER BY seq""",
                 (host, sid, int(rec["seq"])),
             )
-            rows = [(s, r, t, _truncate(b.strip(), MAX_MSG_CHARS), p) for s, r, t, b, p in cur.fetchall()
+            fetched = cur.fetchall()
+            flagged = frozenset(s for s, _r, _t, _b, _p, tool in fetched if _ORIGIN.entered_by_agent(tool))
+            rows = [(s, r, t, _truncate(b.strip(), MAX_MSG_CHARS), p) for s, r, t, b, p, _tool in fetched
                     if b and b.strip() and (r == "user" or len(b.strip()) >= MIN_MSG_CHARS)]
             if not any(len(row[3]) >= MIN_MSG_CHARS for row in rows):
                 rec["seq"] = int(max_seq)
@@ -355,7 +362,7 @@ def _run(*, bank: str, hosts: tuple[str, ...], state_path: Path, api_base: str, 
             summary["sessions_processed"] += 1
             project = next((p for *_x, p in rows if p), "") or ""
             attribute = role_attribution_enabled()
-            typed = _typed_by_agent(cur, sid, rows) if attribute else frozenset()
+            typed = _typed_by_agent(cur, sid, rows, flagged) if attribute else frozenset()
             ok = True
             for part, batch in enumerate(_batches(rows), 1):
                 if summary["submitted"] >= max_batches:

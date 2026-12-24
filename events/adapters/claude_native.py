@@ -2,7 +2,8 @@
 import json
 import os
 
-from adapters._common import UnmappedRowType, count, load_line, new_stats, unmapped  # noqa: F401
+from adapters._common import (UnmappedRowType, count, count_strip, load_line, new_stats, observed_blocks, origin,  # noqa: F401
+                              unmapped)
 
 from adapters import codex  # noqa: E402  (shared byte-level line splitter)
 from envelope import classify_error, error_head, tool_target
@@ -14,40 +15,6 @@ IGNORED_ROWS = {"system", "attachment", "summary", "file-history-snapshot", "que
                 "cost-state", "mode", "file-history-delta", "tools-used", "pr-link", "relocated",
                 "derived-from", "data-flow-records", "data-flow-incomplete"}
 IGNORED_BLOCKS = {"thinking", "redacted_thinking", "image"}
-COMPACT_SUMMARY_PREFIX = "This session is being continued from a previous conversation"
-
-
-def _load_block_strip():
-    """按路径加载 host-adapter/lib/host_block_strip.py（events 与 host-adapter 分开安装）；取不到返回 None，调用方不剥。"""
-    import importlib.util
-    here = os.path.dirname(os.path.abspath(__file__))
-    for path in (os.path.join(here, "..", "..", "host-adapter", "lib", "host_block_strip.py"),
-                 os.path.join(here, "..", "..", "runtime", "host-adapter", "lib", "host_block_strip.py"),
-                 os.path.expanduser("~/.evolving-profile/runtime/host-adapter/lib/host_block_strip.py")):
-        if os.path.isfile(path):
-            try:
-                spec = importlib.util.spec_from_file_location("ep_host_block_strip_claude_native", path)
-                module = importlib.util.module_from_spec(spec)
-                spec.loader.exec_module(module)
-                if hasattr(module, "Delivered"):
-                    return module
-            except Exception:  # noqa: BLE001
-                continue
-    return None
-
-
-_BLOCK_STRIP = _load_block_strip()
-
-
-def _is_task_notification(text):
-    return (text.startswith("<task-notification>") and "<task-id>" in text
-            and ("<status>" in text or "<event>" in text) and "</task-notification>" in text)
-
-
-def _is_subagent_hand_back(text):
-    return ((text.startswith("Another Claude session sent a message:") and "<agent-message " in text and "[Subagent hand-back]" in text)
-            or (text.startswith("<agent-message ") and "[Subagent hand-back]" in text))
-
 
 def _user_text_of(d):
     msg = d.get("message") or {}
@@ -59,19 +26,16 @@ def _user_text_of(d):
     return ""
 
 
-def _build_delivered(lines):
-    """本会话送达记录：同一转录里用户条目开头位置的注入块（注入总在最前面）。"""
-    if _BLOCK_STRIP is None:
-        return None
-    delivered = _BLOCK_STRIP.Delivered()
+def _user_texts(lines):
     for _lineno, line in lines:
         try:
             d = json.loads(line)
-        except (ValueError, TypeError):  # noqa: BLE001
+        except (ValueError, TypeError):
             continue
         if isinstance(d, dict) and d.get("type") == "user" and not d.get("isMeta"):
-            delivered.observe_leading(_user_text_of(d))
-    return delivered
+            yield _user_text_of(d)
+
+
 MAPPED_BLOCKS = {"user": {"text", "tool_result"}, "assistant": {"text", "tool_use"}}
 
 
@@ -102,7 +66,8 @@ def parse(path, strict=False, stats=None):
     # Two streamed passes instead of the whole file (100-200 MB for a long session) held three times over.
     # Both stop at the size seen first, so a transcript still being written gives both the same lines.
     size = os.path.getsize(path)
-    delivered = _build_delivered(_stream_lines(path, size))
+    delivered = observed_blocks(_user_texts(_stream_lines(path, size)))
+    own_session = os.path.splitext(os.path.basename(path))[0]
     if True:
         boundary_pending = False
         for lineno, line in _stream_lines(path, size):
@@ -116,11 +81,11 @@ def parse(path, strict=False, stats=None):
                 # What the person typed while the assistant was working; the desktop converter reads the same row.
                 queued = d.get("attachment") if isinstance(d.get("attachment"), dict) else {}
                 if queued.get("type") == "queued_command" and not d.get("isMeta"):
-                    typed = _block_text(queued.get("prompt")).strip()
-                    if typed.startswith("<") and not typed.startswith("<pasted_content"):
-                        count(stats["ignored"], "claude/queued_host_block")  # notifications and agent reports
+                    typed = origin.claude_user(d, _block_text(queued.get("prompt")), own_session=own_session, delivered=delivered)
+                    if not typed.by_person:
+                        count(stats["ignored"], "claude/queued/%s" % typed.reason)  # notifications and agent reports
                         continue
-                    typ, d = "user", {**d, "message": {"content": typed}}
+                    typ, d = "user", {**d, "message": {"content": typed.text}}
             if typ in IGNORED_ROWS:
                 count(stats["ignored"], typ)
                 continue
@@ -146,10 +111,10 @@ def parse(path, strict=False, stats=None):
             uuid = d.get("uuid")
             adjacent_to_boundary, boundary_pending = boundary_pending, False
 
-            def make(event_type, role, idx, body=None, tool=None):
+            def make(event_type, role, idx, body=None, tool=None, automated=False):
                 nonlocal seq
                 seq += 1
-                return {
+                row = {
                     "host": "claude-code", "source_kind": "native_file", "time_quality": "native",
                     "session_id": d.get("sessionId"), "seq": seq, "turn_key": turn,
                     "event_type": event_type, "role": role, "occurred_at": d.get("timestamp"),
@@ -157,6 +122,9 @@ def parse(path, strict=False, stats=None):
                     "is_sidechain": bool(d.get("isSidechain")), "source_uri": path,
                     "source_locator": str(lineno), "native_key": "%s:%d" % (uuid, idx),
                 }
+                if automated:
+                    row["is_automated"] = True
+                return row
 
             if isinstance(content, str):
                 content = [{"type": "text", "text": content}]
@@ -177,30 +145,22 @@ def parse(path, strict=False, stats=None):
                     if not txt:
                         count(stats["ignored"], "claude/empty_user_text")
                         continue
-                    # 用户角色不等于用户写的：先剥开头的宿主/EP 注入块（中段的块只剥对上送达记录的），再认信封与续接摘要
-                    if _BLOCK_STRIP is not None:
-                        part = {}
-                        txt = _BLOCK_STRIP.strip_host_blocks(txt, delivered=delivered, stats=part).strip()
-                        for key, value in part.items():
-                            if value:
-                                count(stats["ignored"], "claude/host_blocks/%s" % key, value)
-                        if txt and _BLOCK_STRIP.has_unclosed_leading_block(txt):
-                            count(stats["ignored"], "claude/WARN_unclosed_host_block_kept")
-                    if not txt:
+                    part = {}
+                    said = origin.claude_user(d, txt, own_session=own_session, delivered=delivered,
+                                              after_boundary=adjacent_to_boundary, stats=part)
+                    count_strip(stats, "claude", part)
+                    if said.reason == "unclosed_host_block":
+                        count(stats["ignored"], "claude/WARN_unclosed_host_block_kept")
+                    if not said.text:
                         count(stats["ignored"], "claude/empty_user_text")
-                        continue
-                    flag = d.get("isCompactSummary")
-                    summary = (flag is True) if flag is not None else (txt.startswith(COMPACT_SUMMARY_PREFIX) and adjacent_to_boundary)
-                    if summary:
-                        count(stats["ignored"], "claude/compact_summary")
-                        continue
-                    if _is_task_notification(txt):
-                        count(stats["ignored"], "claude/host_envelope/task_notification")
-                        continue
-                    if _is_subagent_hand_back(txt):
-                        yield make("assistant_message", "assistant", idx, txt)
-                        continue
-                    yield make("user_message", "user", idx, txt)
+                    elif said.reason in ("compact_summary", "task_notification"):
+                        count(stats["ignored"], "claude/%s" % said.reason)
+                    elif said.reason in ("hand_back", "peer_message"):
+                        yield make("assistant_message", "assistant", idx, said.text)
+                    else:
+                        if not said.by_person:   # kept: the work ledger still sees the turn
+                            count(stats["ignored"], "claude/host_generated_user/%s" % said.reason)
+                        yield make("user_message", "user", idx, said.text, automated=not said.by_person)
                 elif typ == "user" and bt == "tool_result":
                     text = _block_text(b.get("content"))
                     ok = not bool(b.get("is_error"))

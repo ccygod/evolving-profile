@@ -25,7 +25,7 @@ class Cur:
             return [("antigravity", "sess-1", 4, AT, 60.0)]
         if "'tool_call'" in self.sql:
             return []
-        return [r for r in ROWS if r[0] > self.params[2]]
+        return [(*r, None) for r in ROWS if r[0] > self.params[2]]
 
     def fetchone(self):
         return (self.stored if "seq_range" in self.sql else None,)

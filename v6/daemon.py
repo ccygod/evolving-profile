@@ -470,6 +470,8 @@ def _run_events_sync_py(py: str, root: Path) -> dict[str, Any]:
     # those summaries came out degraded with no goal and no "do not" items.
     summarize_env = {"EP_EPISODE_SIX_COLUMN": os.environ.get("EP_EPISODE_SIX_COLUMN") or "1"}
     for script, extra, limit, env in (
+        # Needs both sides in the ledger: the app's message and the agent's typing action (events/agent_typed.py).
+        ("agent_typed.py", ["--apply", "--since"], 300, None),
         ("ledger.py", ["--since"], 600, None),
         ("entity_state.py", [], 600, None),
         ("summarize.py", ["--level", "session", "--since"], 2400, summarize_env),

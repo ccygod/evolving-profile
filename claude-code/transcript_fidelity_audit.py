@@ -36,6 +36,9 @@ HOST_TEXT = re.compile('|'.join([
     r'Base directory for this skill:[^\n]*', r'<artifact-content-authored-by-others/>',
     # 宿主 isMeta 提示在 API 重放里丢了标记：额度告警与其解除通知
     r'\[Usage limit reached;[^\]]*\]', r'\[Earlier usage-limit notes no longer apply[^\]]*\]', r'(?m:^[ \t]*Tool loaded\.[ \t]*$)',
+    # sentences the app sends for the Continue button (message_origin: resume_notice)
+    r'(?m:^[^\n]{0,80}while you were working(?:, but it has reset now)?\. Please continue from where you left off\.[ \t]*$)',
+    r'(?m:^Permission granted for this exact command only, as one whole string:[^\n]*$)',
     # whole lines only: an unclosed reminder, another session's notice, a slash-command record
     r'(?m:^[ \t]*</?system-reminder[^>]*>[ \t]*$)', r'(?m:^Another Claude session sent a message[^\n]*$)',
     r'(?m:^This came from another Claude session[^\n]*$)', r'(?m:^That "other Claude session"[^\n]*$)',

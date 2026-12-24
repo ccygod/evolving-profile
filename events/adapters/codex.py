@@ -3,7 +3,8 @@ import json
 import re
 import subprocess
 
-from adapters._common import UnmappedRowType, clean_user_text, count, load_line, new_stats, unmapped  # noqa: F401
+from adapters._common import (UnmappedRowType, count, count_strip, load_line, new_stats, note_generated,  # noqa: F401
+                              origin, unmapped)
 from envelope import classify_error, error_head, redact, tool_target
 
 _EXIT_RE = re.compile(r"[Ee]xit code:? (\d+)")
@@ -18,16 +19,9 @@ MAPPED_RESPONSE = {"message", "function_call", "custom_tool_call", "function_cal
                    "tool_search_output", "image_generation_call", "compaction"}
 MAPPED_EVENT = {"task_complete", "turn_aborted", "task_started"}
 
-# Codex hands these to the model with role=user although nobody typed them (structure seen in real rollouts:
-# environment/plugin/app/browser context blocks, automation heartbeats, hook prompts, abort and subagent
-# notices, delegated tasks, skill bodies, the AGENTS.md block, the auto-review prompt). They stay in the ledger
-# (turns still anchor on them) but are marked is_automated so the handoff card and the host rollouts skip them.
-# Names ending in "_" are prefixes. <send_user_message_question_reply> is the user's own answer in an envelope:
-# not listed.
-CODEX_GENERATED_TAGS = ("environment_context", "external_codex_apps_", "recommended_plugins", "heartbeat",
-                        "in-app-browser-context", "hook_prompt", "turn_aborted", "subagent_notification",
-                        "codex_internal_context", "codex_delegation", "skill", "user_instructions")
-CODEX_GENERATED_PREFIXES = ("# AGENTS.md instructions", "The following is the Codex agent history")
+# Which user-role texts nobody typed: message_origin. They stay in the ledger (turns still anchor on them) but are
+# marked is_automated so the handoff card and the host rollouts skip them.
+CODEX_GENERATED_TAGS, CODEX_GENERATED_PREFIXES = origin.CODEX_TAGS, origin.CODEX_PREFIXES
 
 
 def _split(data):
@@ -92,6 +86,7 @@ def _jlen(x):
 def parse(path, strict=False, stats=None):
     stats = new_stats(stats)
     session_id = None
+    rollout = None      # what the first session_meta says; a copied history carries the parent's further down
     cwd = None
     current_turn = None
     seq = 0
@@ -144,6 +139,7 @@ def parse(path, strict=False, stats=None):
 
         if typ == "session_meta":
             session_id = p.get("session_id") or p.get("id")
+            rollout = rollout or origin.CodexSession(p)
             cwd = p.get("cwd") or cwd
             yield make("session_start", "system")
             continue
@@ -165,11 +161,13 @@ def parse(path, strict=False, stats=None):
                 yield make("turn_abort", "system")
         elif ptype == "message":
             if p["role"] == "user":
-                text, kind = clean_user_text(_text_of(p.get("content")), "codex", stats,
-                                             CODEX_GENERATED_TAGS, CODEX_GENERATED_PREFIXES)
-                if text is None:
+                part = {}
+                said = origin.codex_user(p, _text_of(p.get("content")), rollout, turn_id=turn, stats=part)
+                count_strip(stats, "codex", part)
+                if not said.text:
+                    count(stats["ignored"], "codex/injection_only_user_message")
                     continue
-                yield make("user_message", "user", text, automated=bool(kind))
+                yield make("user_message", "user", said.text, automated=bool(note_generated(said, "codex", stats)))
             else:
                 yield make("assistant_message", p["role"], _text_of(p.get("content")))
         elif ptype in ("function_call", "custom_tool_call"):

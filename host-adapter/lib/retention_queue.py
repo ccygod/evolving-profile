@@ -37,14 +37,17 @@ def _as_utc(value) -> datetime:
 _QUOTE_PATTERN = r'“[^”]*”|「[^」]*」|『[^』]*』|"[^"\n]*"|`[^`]*`|(?m:^\s*>.*$)'
 
 
-def non_testimony_ranges(role, text: str) -> list[list[int]]:
+def non_testimony_ranges(role, text: str, entered_by=None) -> list[list[int]]:
     """Spans of a message that are quoted or supplied, not the speaker's own claim.
 
     Explicit quotations count for every role. For a user-role message, material
     the user supplied alongside their words (pasted documents, tables, output,
     another agent's report) counts as well, so it is stored and retrievable but
-    never becomes independent user testimony.
+    never becomes independent user testimony. The whole text counts when someone
+    else wrote it (``entered_by``, e.g. the assignment of a session another one started).
     """
+    if entered_by and text:
+        return [[0, len(text)]]
     ranges = [[m.start(), m.end()] for m in re.finditer(_QUOTE_PATTERN, text)]
     if role == 'user':
         try:
@@ -247,6 +250,37 @@ class RetentionQueue:
                     anchors.pop(next(iter(anchors)))
                 self._write(state)
 
+    def captured_marks(self, session_id: str, bank_id: str, messages: list) -> set[str]:
+        """Marks of those ``messages`` of ``session_id`` that this queue has demonstrably captured.
+
+        The place is where the marks of the last captured messages are found. Without marks (a session not
+        captured since they exist) the stored count is taken, unless it points past the end: then the list was
+        renumbered and the count proves nothing."""
+        with self._locked():
+            state = self._read()
+        count = self._session_count(state, bank_id, session_id)
+        marks = [self._message_mark(m) for m in messages]
+        anchors = (state.get("anchors") or {}).get(f"{bank_id}::{session_id}") or []
+        if anchors:
+            place = {mark: i + 1 for i, mark in enumerate(marks)}
+            count = min(count, next((place[mark] for mark in reversed(anchors) if mark in place), 0))
+        elif count > len(messages):
+            count = 0
+        return set(marks[:count])
+
+    def pass_inherited(self, session_id: str, bank_id: str, project: str, message_count: int, record: dict) -> None:
+        """Move the cursor over messages another session already sent, and keep a line saying so (last 200 sessions)."""
+        with self._locked():
+            state = self._read()
+            if int(message_count) > self._session_count(state, bank_id, session_id):
+                state["sessions"][f"{self._project_id(bank_id, str(project or 'unknown'))}::{session_id}"] = int(message_count)
+            log = state.setdefault("inherited_skipped", {})
+            log.pop(session_id, None)
+            log[session_id] = {**record, "at": _utcnow().isoformat().replace("+00:00", "Z")}
+            while len(log) > 200:
+                log.pop(next(iter(log)))
+            self._write(state)
+
     def discard_project(self, project: str) -> int:
         """Remove queued probe content for one exact project path.
 
@@ -363,7 +397,7 @@ class RetentionQueue:
                                                                      'original_message_end':char_end,
                                                                      'original_message_length':len(text),
                                                                      'original_message_content_sha256':hashlib.sha256(text.encode()).hexdigest(),
-                                                                     'original_message_quoted_ranges':non_testimony_ranges(message.get('role'),text)}})
+                                                                     'original_message_quoted_ranges':non_testimony_ranges(message.get('role'),text,(message.get('source_record') or {}).get('entered_by'))}})
                     if source_messages:
                         pure_payload = [
                             (m.get("role"), " ".join(str(m.get("content") or "").split()))

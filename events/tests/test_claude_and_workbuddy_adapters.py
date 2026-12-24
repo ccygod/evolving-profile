@@ -88,7 +88,7 @@ def test_claude_native_host_text_is_not_a_user_message(tmp_path):
     assert [(e["event_type"], e["body"][:6]) for e in events] == [
         ("user_message", "第一个问题"), ("assistant_message", "Anothe"), ("user_message", "第二个问题")]
     assert stats["ignored"]["claude/compact_summary"] == 1
-    assert stats["ignored"]["claude/host_envelope/task_notification"] == 1
+    assert stats["ignored"]["claude/task_notification"] == 1
     assert stats["ignored"]["claude/host_blocks/leading_blocks"] == 2
 
 

@@ -408,12 +408,12 @@ def normalize_transcript(source, session_id):
         return str(target), 0, f'unreadable:{type(e).__name__}'
     records, seen = [], set()
     # One parser for both consumers: the Bank capture and the rollout used by scenario
-    # summaries read the transcript through desktop_rollout.read_messages, so a fix to
+    # summaries read the transcript through desktop_rollout.read_records, so a fix to
     # what counts as the person's words cannot reach one of them and miss the other.
     try:
         sys.path.insert(0, str(Path(__file__).resolve().parent))
         import desktop_rollout
-        shared = desktop_rollout.read_messages(source)
+        shared = desktop_rollout.read_records(source)
     except Exception as exc:
         shared = None
         # The fallback parser below is a degraded state: it has none of the shared converter's
@@ -421,16 +421,21 @@ def normalize_transcript(source, session_id):
         # never any transcript text).
         log('desktop_converter_fallback', error=type(exc).__name__, session=str(session_id)[:8])
     if shared is not None:
-        for role, content, said_at in shared:
+        for said in shared:
+            role, content, said_at = said['role'], said['content'], said['timestamp']
             # Task results and Monitor events stay out of the Bank, as before.
             if role == 'assistant' and content.startswith('<task-notification>'):
                 continue
-            key = (role, content)
+            # Within one conversation a repeat is a replay; "continue" said again after a fork is a new message.
+            key = (role, content, said.get('inherited_from'))
             if key in seen:
                 continue
             seen.add(key)
             # The time the message was said: without it every fact is dated by its submission.
-            records.append({'role': role, 'content': content, **({'timestamp': str(said_at)} if said_at else {})})
+            # inherited_from + message_id: a fork's copy of another session's message, which retain.py need not send again.
+            records.append({'role': role, 'content': content, **({'timestamp': str(said_at)} if said_at else {}),
+                            **({k: said[k] for k in ('message_id', 'inherited_from') if said.get(k)} if said.get('inherited_from') else {}),
+                            **({'origin': said['origin']} if said.get('origin') else {})})
         lines = ()
     else:
         lines = Path(source).read_text(encoding='utf-8').splitlines()   # only the degraded path needs the raw text

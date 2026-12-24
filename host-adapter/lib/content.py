@@ -533,6 +533,10 @@ def _read_transcript_text(transcript_path: str, max_tail_bytes=None) -> list:
                                 messages.append({"role": role, "content": text, 'source_record': source_record})
                     # Flat format (testing / future compatibility)
                     elif "role" in entry and "content" in entry:
+                        # Written by the desktop bridge (claude-code/hook_bridge_desktop.py normalize_transcript).
+                        for key, name in (('message_id', 'message_id'), ('inherited_from', 'inherited_from'), ('origin', 'entered_by')):
+                            if entry.get(key):
+                                source_record[name] = str(entry[key])
                         messages.append({"role": entry["role"], "content": entry["content"], 'source_record': source_record})
                 except json.JSONDecodeError:
                     continue

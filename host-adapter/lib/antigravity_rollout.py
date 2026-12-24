@@ -29,7 +29,7 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import host_block_strip as _strip
+from . import message_origin
 
 BRAIN = Path.home() / '.gemini' / 'antigravity' / 'brain'
 BASE = Path.home() / '.evolving-profile' / 'antigravity'
@@ -39,7 +39,6 @@ SETTLE = 1200
 MAX_TEXT = 400_000
 TRANSCRIPT = Path('.system_generated') / 'logs' / 'transcript.jsonl'
 TRANSCRIPT_FULL = TRANSCRIPT.with_name('transcript_full.jsonl')
-_USER_REQUEST = re.compile(r'<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>', re.DOTALL)
 _SKIP_DIRS = ('/.gemini/', '/.evolving-profile/', '/.cache/', '/tmp/', '/var/', '/.codex/', '/.claude/',
               '/.workbuddy/', '/.trae', '/.npm/', '/node_modules/', '/Library/', '/Applications/', '/opt/',
               '/Downloads', '/Desktop/截屏', '/.Trash/')
@@ -55,11 +54,6 @@ def _iso(value):
 
 def _clip(text):
     return text if len(text) <= MAX_TEXT else text[:MAX_TEXT] + '\n[truncated by antigravity_rollout]'
-
-
-def _user_text(content):
-    match = _USER_REQUEST.search(content)
-    return (match.group(1) if match else content).strip()
 
 
 def _tool_args(call):
@@ -125,11 +119,9 @@ def read_messages(transcript):
         if not ts or not isinstance(content, str):
             continue
         if entry.get('type') == 'USER_INPUT':
-            if entry.get('source') not in (None, 'USER_EXPLICIT'):
-                continue            # the user role is not always the user: only explicit input is a request
-            text = _strip.strip_host_blocks(_user_text(content), delivered=None).strip()   # EP blocks that rode along
-            if text:
-                messages.append(('user', text, ts))
+            said = message_origin.antigravity_user(entry)
+            if said.by_person:              # the user role is not always the user: only what the person wrote is a request
+                messages.append(('user', said.text, ts))
         elif entry.get('type') == 'PLANNER_RESPONSE' and content.strip():
             messages.append(('assistant', content.strip(), ts))
     return messages, entries

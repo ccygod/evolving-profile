@@ -134,17 +134,15 @@ class InjectionStrip(unittest.TestCase):
         self.assertIn(WORDS, users[0])
         self.assertEqual([w['event'] for w in real_warns(warns)], [dr.UNCLOSED_KEPT_EVENT])
 
-    def test_shared_module_missing_does_not_strip_and_warns_once(self):
-        saved = dr._SHARED_STRIP
-        dr._SHARED_STRIP = None
+    def test_shared_module_missing_is_an_error_the_bridge_reports(self):
+        """没有共用模块就不猜：读取报错，桥接退回自己的降级解析并写日志（test_bridge_fallback_degraded）。"""
+        saved = dr._ORIGIN
+        dr._ORIGIN = None
         try:
-            out, warns = run([user_entry(f'{BIND}\n{WORDS}'), user_entry(f'{WORDS}\n{PAIRED}')])
+            with self.assertRaisesRegex(RuntimeError, 'message_origin_unavailable'):
+                run([user_entry(WORDS)])
         finally:
-            dr._SHARED_STRIP = saved
-        self.assertEqual([w['event'] for w in warns].count(dr.STRIP_UNAVAILABLE_EVENT), 1)
-        texts = [t for _, t, _ in out]
-        self.assertNotIn(f'{BIND}\n{WORDS}', texts)   # 以宿主块起头的条目按旧规则整条跳过，不冒充"已剥离"
-        self.assertEqual(texts[-1], f'{WORDS}\n{PAIRED}')
+            dr._ORIGIN = saved
 
 
 if __name__ == '__main__':

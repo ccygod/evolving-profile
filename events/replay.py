@@ -18,6 +18,7 @@ if __name__ == "__main__":  # EP 自有开关文件（<状态根>/config/switche
     except Exception:
         pass
 import envelope  # noqa: E402
+from adapters._common import origin  # noqa: E402
 
 ROOTS = {
     "codex": [os.path.expanduser("~/.codex/sessions/**/*.jsonl"),
@@ -63,7 +64,19 @@ SAN = {"rows": 0, "nul_chars": 0, "surrogates": 0, "by_field": {}}
 RED = {"rows": 0, "by_rule": {}}
 
 
+_TEST_SESSIONS = None
+
+
+def in_test_session(session_id):
+    global _TEST_SESSIONS
+    if _TEST_SESSIONS is None:
+        _TEST_SESSIONS = origin.test_sessions()
+    return str(session_id) in _TEST_SESSIONS
+
+
 def finish_row(r, batch_id):
+    if r["event_type"] == "user_message" and in_test_session(r["session_id"]):
+        r["is_automated"] = True        # a probe's prompt is not something the person said
     r, cs = envelope.clean_row(r)
     if cs:
         SAN["rows"] += 1

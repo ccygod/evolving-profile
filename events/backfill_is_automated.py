@@ -49,7 +49,7 @@ from collections import Counter, defaultdict
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
-from adapters import _common, claude_native, codex, workbuddy  # noqa: E402
+from adapters import _common, codex, workbuddy  # noqa: E402
 from adapters._common import clean_user_text, new_stats  # noqa: E402
 
 #: hosts whose host rollouts (files under the host-rollouts directory) are built from these events
@@ -84,7 +84,7 @@ def decide(host, source_kind, body, tool, stats):
         return (True, kind) if kind else (False, None)
     if host == "claude-code" and source_kind == "native_file":
         text = str(body or "").strip()
-        if claude_native._is_task_notification(text):
+        if _common.origin.is_task_notification(text):
             return True, "claude_native:task_notification"
         _text, kind = clean_user_text(text, "claude-code", stats)
         return (True, kind) if kind else (False, None)
@@ -152,11 +152,9 @@ def dry_report(conn, schema, args):
     cur = conn.cursor()
     cur.execute("select current_database()")
     db = cur.fetchone()[0]
-    strip = _common.load_block_strip()
     sample = sorted(flagged, key=lambda r: r[0])[: max(args.sample, 0)]
     return {
         "mode": "dry-run", "database": db, "schema": schema,
-        "strip_module": "loaded" if strip is not None else "unavailable",
         "user_events_scanned": sum(seen.values()),
         "would_flag_total": len(flagged),
         "would_flag_by_host": dict(sorted(by_host.items())),
@@ -187,8 +185,6 @@ def apply_flags(conn, schema, args, flagged, db):
     batch_id = "events-flag-" + dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     if args.manifest is None:
         args.manifest = default_manifest(batch_id)
-    if _common.load_block_strip() is None:
-        raise SystemExit("the shared host_block_strip module is not available: the adapters' rules would differ; refusing to write")
     if os.path.exists(args.manifest):
         _append(args.manifest, [{"type": "resume", "database": db, "schema": schema}])
     else:

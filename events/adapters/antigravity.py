@@ -7,10 +7,8 @@ import os
 import re
 
 from adapters import codex
-from adapters._common import clean_user_text, count, load_line, new_stats
+from adapters._common import count, count_strip, load_line, new_stats, note_generated, origin
 from envelope import tool_target
-
-_USER_REQ_RE = re.compile(r"<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>", re.DOTALL)
 
 
 def _tool_args(tc):
@@ -48,11 +46,6 @@ def _tool_input(name, args):
     if isinstance(args, dict) and str(name).startswith("mcp__") and "Arguments" in args:
         return args["Arguments"]
     return args
-
-
-def _clean_user_input(text):
-    m = _USER_REQ_RE.search(text)
-    return m.group(1).strip() if m else text.strip()
 
 
 def _session_id_from_path(path):
@@ -117,7 +110,7 @@ def _has_real_user_input(lines):
             continue
         if isinstance(d, dict) and d.get("type") == "USER_INPUT":
             content = d.get("content")
-            if isinstance(content, str) and _clean_user_input(content):
+            if isinstance(content, str) and origin.antigravity_request(content):
                 return True
     return False
 
@@ -173,16 +166,14 @@ def parse(path, stats=None):
         if stype == "USER_INPUT":
             content = d.get("content")
             if isinstance(content, str) and content.strip():
-                cleaned = _clean_user_input(content)
-                if cleaned:
-                    # Real transcripts: every USER_INPUT is source USER_EXPLICIT and wrapped in <USER_REQUEST>.
-                    # Anything else (another source, EP block that slipped into the request) is not user-written.
-                    cleaned, generated = clean_user_text(cleaned, "antigravity", stats)
-                    explicit = source in (None, "USER_EXPLICIT")
-                    if not explicit:
-                        count(stats["ignored"], "antigravity/user_input_not_explicit/%s" % source)
-                    if cleaned is not None:
-                        yield make("user_message", "user", cleaned, automated=bool(generated) or not explicit)
+                if origin.antigravity_request(content):
+                    part = {}
+                    said = origin.antigravity_user(d, stats=part)
+                    count_strip(stats, "antigravity", part)
+                    if not said.text:
+                        count(stats["ignored"], "antigravity/injection_only_user_message")
+                    else:
+                        yield make("user_message", "user", said.text, automated=bool(note_generated(said, "antigravity", stats)))
                 else:
                     count(stats["ignored"], "antigravity/empty_user_input")
             else:

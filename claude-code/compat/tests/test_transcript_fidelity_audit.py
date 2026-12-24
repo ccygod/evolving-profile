@@ -107,12 +107,12 @@ class FidelityAuditTest(unittest.TestCase):
         # A future host format the parser does not understand yet.
         self.write([entry('user', '<new-host-wrapper>\n要用 haiku 跑\n</new-host-wrapper>'),
                     entry('user', '帮我整理'), entry('assistant', [{'type': 'text', 'text': '好'}])])
-        dr_skip = dr.SKIP_PREFIX
-        dr.SKIP_PREFIX = dr_skip + ('<new-host-wrapper>',)      # the parser drops it ...
+        tags = dr._ORIGIN.GENERIC_TAGS
+        dr._ORIGIN.GENERIC_TAGS = tags + ('new-host-wrapper',)      # the parser drops it ...
         try:
             report = self.run_audit(apply=False)
         finally:
-            dr.SKIP_PREFIX = dr_skip
+            dr._ORIGIN.GENERIC_TAGS = tags
         self.assertEqual(report['status'], 'attention')            # ... and the audit says so
         self.assertIn('要用 haiku 跑', ' '.join(report['unclassified'][SID]))
 

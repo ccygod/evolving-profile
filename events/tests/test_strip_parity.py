@@ -25,7 +25,7 @@ def _load(name, path):
 
 
 desktop = _load("parity_desktop_rollout", ROOT / "claude-code" / "desktop_rollout.py")
-from adapters import workbuddy  # noqa: E402
+from adapters import claude_native, workbuddy  # noqa: E402
 from lib import content as codex_content  # noqa: E402
 from lib import host_block_strip as shared  # noqa: E402
 
@@ -71,7 +71,7 @@ def _codex(text):
 
 
 def _workbuddy(text):
-    return workbuddy._extract_text(text, strip_reminders=True)
+    return workbuddy.origin.workbuddy_user({}, text).text
 
 
 def _shared(text):
@@ -105,8 +105,8 @@ def test_fenced_quote_is_kept_by_all_hosts():
 
 
 def test_workbuddy_adapter_uses_the_shared_module():
-    assert workbuddy._BLOCK_STRIP is not None
-    assert workbuddy._BLOCK_STRIP.strip_ep_blocks(f"{SELF}\n{U}") == U
+    assert workbuddy.origin.strip.strip_ep_blocks(f"{SELF}\n{U}") == U
+    assert len({Path(m.__file__).resolve() for m in (workbuddy.origin, claude_native.origin, desktop._ORIGIN)}) == 1
 
 
 def test_workbuddy_parse_strips_ep_blocks_and_keeps_user_words(tmp_path):
@@ -123,12 +123,6 @@ def test_workbuddy_parse_strips_ep_blocks_and_keeps_user_words(tmp_path):
     assert users == [U]
     assert stats["ignored"].get("workbuddy/empty_user_message") == 1
     assert not any("WARN_user_message_dropped" in key for key in stats["ignored"])
-
-
-def test_workbuddy_drop_guard_counts_when_residue_is_lost(monkeypatch):
-    monkeypatch.setattr(workbuddy, "_extract_text", lambda content, strip_reminders=False: "" if strip_reminders else str(content))
-    assert workbuddy._user_text_survives_strip(U) is True
-    assert workbuddy._user_text_survives_strip(f"{SELF}\n{PAIR}") is False
 
 
 # ---- A5：中段、结尾的块只在对上本会话送达记录时才剥；四处必须一致 ----
@@ -148,7 +142,7 @@ def _all_with(text, record):
         shared.reset_ambient_delivered(token)
     return {"desktop": desktop._strip_host_blocks_anywhere(text, record),
             "codex": codex,
-            "workbuddy": workbuddy._extract_text(text, strip_reminders=True, delivered=record),
+            "workbuddy": workbuddy.origin.workbuddy_user({}, text, delivered=record).text,
             "shared": shared.strip_host_blocks(text, delivered=record)}
 
 

@@ -423,10 +423,13 @@ def main():
     # already captured above, without borrowing the authority of nearby users.
     captured = False
     allowed_new_messages = []
+    # A fork's copy of what another session already sent is not sent again; anything unproven is (宁多勿漏).
+    from lib.inherited_messages import plan as inherited_plan
+    inherited, inherited_record = inherited_plan(queue, bank_id, session_id, all_messages, source_turns, transcript_path, cursor)
     # Derive from the full source window so a continuation inherits the prior
     # human prohibition even after the previous Stop advanced the cursor.
     for turn in source_turns:
-        if turn['end'] <= cursor:
+        if turn['end'] <= cursor or turn['start'] in inherited:
             continue
         if turn['write_policy']['knowledge_allowed']:
             allowed_new_messages.extend(all_messages[max(cursor,turn['start']):turn['end']])
@@ -448,6 +451,10 @@ def main():
                       'origin_agent':resolve_host_id('retain', hook_input)[:40], 'origin_model':resolve_model_id('retain', hook_input)[:80],
                       'project':project, 'priority_tail':str(_priority_short_task(turn_transcript, config)).lower()},
         ) or captured
+    if inherited:   # after the captures: a cursor moved past them first would refuse them
+        queue.pass_inherited(session_id, bank_id, project,
+                             max(turn['end'] for turn in source_turns if turn['start'] in inherited), inherited_record)
+        debug_log(config, f"Left out {inherited_record['messages']} messages already sent by {inherited_record['from']}")
     if all_messages:
         queue.remember_position(session_id, bank_id, all_messages)
     if captured:

@@ -10,6 +10,7 @@ import types
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import handoff as ho  # noqa: E402
+import pytest
 from adapters import antigravity, codex, doubao, document, ep_transcript, trae  # noqa: E402
 from adapters import _common  # noqa: E402
 
@@ -165,7 +166,7 @@ def test_antigravity_user_input_strip_and_source(tmp_path):
     us = users(evs)
     assert [e["body"] for e in us] == ["检查日志目录", "系统代发的一条"]
     assert [bool(e.get("is_automated")) for e in us] == [False, True]
-    assert stats["ignored"]["antigravity/user_input_not_explicit/SYSTEM"] == 1
+    assert stats["ignored"]["antigravity/host_generated_user/input_not_explicit"] == 1
     assert stats["ignored"]["antigravity/injection_only_user_message"] == 1
 
 
@@ -253,9 +254,6 @@ def test_event_ids_stable_when_a_row_is_dropped():
 
 
 # ------------------------------------------------------------------ shared module missing
-def test_strip_module_unavailable_keeps_text_and_warns(monkeypatch):
-    monkeypatch.setattr(_common, "_STRIP_MODULE", False)
-    stats = {"ignored": {}}
-    text, kind = _common.clean_user_text(EP_BLOCK + "\n你好", "codex", stats)
-    assert text.endswith("你好") and "evolving_profile_memories" in text and kind is None
-    assert stats["ignored"]["codex/WARN_strip_unavailable"] == 1
+def test_a_missing_origin_module_is_an_error_not_a_second_rule_set(tmp_path):
+    with pytest.raises(ImportError):
+        _common.load_message_origin([str(tmp_path / "message_origin.py")])

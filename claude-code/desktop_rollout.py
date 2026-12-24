@@ -38,65 +38,44 @@ OFF = BASE / 'desktop-rollout.off'
 SETTLE = 1200                            # seconds an existing rollout must stay quiet before it is rewritten
 RETRY_FAILED = 600                        # seconds before a marker whose write failed is tried again
 MAX_TEXT = 400_000          # chars per message; well under the 8 MiB line ceiling
+# 助手条目以这些开头的是宿主记录，不是回复。用户条目由 host-adapter/lib/message_origin.py 判断来源。
 SKIP_PREFIX = ('<system-reminder>', '<command-', '<local-command', '<ep_', '<evolving_profile',
                '<scheduled-task', '[SCHEDULED TASK - AUTOMATED FIRING')
 AUTOMATED_PREFIX = ('<scheduled-task', '[SCHEDULED TASK - AUTOMATED FIRING')
-# The desktop host puts its own context blocks in front of what the person typed, in the
-# same user entry ("<system-reminder>…</system-reminder>\n继续"). Skipping the entry by its
-# first characters dropped the person's words with them, so leading blocks are removed first.
-# 标签识别、围栏保护、"中段/结尾的块只在对上本会话送达记录时才剥"全部在共享模块 host_block_strip 里，
-# 本文件不再留第二份正则：共享模块加载失败时不剥并告警（宁可多留一段注入文字，也不静默改写用户原话）。
-HOST_BLOCK_PREFIX = ('<system-reminder', '<relevant_memories', '<ep_', '<evolving_profile')
 HOST_EVENT_PREFIX = ('<side-sessions-event', '<ci-monitor-event', '<task-notification>')
-# 压缩续接摘要：宿主在上下文用完后生成、以用户角色塞进转录的一段回顾。它是宿主（模型）写的衍生内容，
-# 不是用户原话；前半段真实对话本来就在转录里，摘要进库只会产生重复且被污染的记忆。与系统提醒一样整条跳过。
 COMPACT_SUMMARY_PREFIX = 'This session is being continued from a previous conversation'
 # 不变式自检的事件名（写进桥接日志，可检索）。
 DROP_WARNING_EVENT = 'desktop_user_message_dropped'
 UNCLOSED_KEPT_EVENT = 'desktop_unclosed_block_kept'
 STRIP_STATS_EVENT = 'desktop_host_blocks_stripped'
-STRIP_UNAVAILABLE_EVENT = 'desktop_strip_unavailable'
 COMPACT_PREFIX_KEPT_EVENT = 'desktop_compact_prefix_without_flag_kept'
 
 
-def _is_assistant_report(t):
-    """Claude's user-role task-delivery envelopes are assistant reports, not human requests."""
-    # Background-task results carry <status>; Monitor events carry <event> instead.
-    return ((t.startswith('<task-notification>') and '<task-id>' in t
-             and ('<status>' in t or '<event>' in t) and '</task-notification>' in t)
-            or (t.startswith('Another Claude session sent a message:')
-                and '<agent-message ' in t and '[Subagent hand-back]' in t)
-            # the same hand-back once its leading host reminder is removed
-            or (t.startswith('<agent-message ') and '[Subagent hand-back]' in t))
+def _load_origin():
+    """按路径加载 host-adapter/lib/message_origin.py：这条消息是谁说的，三条链路共用一处判断。
 
-
-def _load_shared_strip():
-    """加载 host-adapter/lib/host_block_strip.py（共享的注入块剥离，Codex、WorkBuddy 同用）。
-
-    本文件装在状态目录的 claude-code/，host-adapter 在 runtime/host-adapter 下，两者不在同一目录；
-    源码树里 host-adapter 是相邻目录。按路径加载（该模块只依赖标准库），拿不到就返回 None，
-    下面的内置实现（与共享模块同构的正则，无围栏保护）兜底，永不抛错。
+    本文件装在状态目录的 claude-code/，host-adapter 在 runtime/host-adapter 下；源码树里两者相邻。
+    拿不到返回 None：read_records 会报错，桥接退回它自己的降级解析并写日志，不在这里另留一份规则。
     """
     import importlib.util
     here = Path(__file__).resolve().parent
-    candidates = (here.parent / 'host-adapter' / 'lib' / 'host_block_strip.py',                 # 源码树
-                  here.parent / 'runtime' / 'host-adapter' / 'lib' / 'host_block_strip.py',     # 状态目录
-                  Path.home() / '.evolving-profile' / 'runtime' / 'host-adapter' / 'lib' / 'host_block_strip.py')
+    candidates = (here.parent / 'host-adapter' / 'lib' / 'message_origin.py',                 # 源码树
+                  here.parent / 'runtime' / 'host-adapter' / 'lib' / 'message_origin.py',     # 状态目录
+                  Path.home() / '.evolving-profile' / 'runtime' / 'host-adapter' / 'lib' / 'message_origin.py')
     for path in candidates:
         if path.is_file():
             try:
-                spec = importlib.util.spec_from_file_location('ep_host_block_strip', path)
+                spec = importlib.util.spec_from_file_location('ep_message_origin', path)
                 module = importlib.util.module_from_spec(spec)
                 spec.loader.exec_module(module)
-                if callable(getattr(module, 'strip_host_blocks', None)) and hasattr(module, 'Delivered'):
-                    return module
+                return module
             except Exception as quiet_exc:
-                _note_quiet("desktop_rollout._load_shared_strip", quiet_exc)
-                continue
+                _note_quiet("desktop_rollout._load_origin", quiet_exc)
     return None
 
 
-_SHARED_STRIP = _load_shared_strip()
+_ORIGIN = _load_origin()
+_SHARED_STRIP = _ORIGIN.strip if _ORIGIN is not None else None
 
 
 def _strip_leading_host_blocks(t):
@@ -118,16 +97,6 @@ def _strip_host_blocks_anywhere(t, delivered=None, stats=None):
         except Exception as quiet_exc:
             _note_quiet("desktop_rollout._strip_host_blocks_anywhere", quiet_exc)
     return str(t or '').strip()
-
-
-def _has_unclosed_leading_block(t):
-    if _SHARED_STRIP is None:
-        return False
-    try:
-        return bool(_SHARED_STRIP.has_unclosed_leading_block(t))
-    except Exception as quiet_exc:
-        _note_quiet("desktop_rollout._has_unclosed_leading_block", quiet_exc)
-        return False
 
 
 def _build_delivered(entries):
@@ -194,15 +163,6 @@ def _clip(t):
     return t if len(t) <= MAX_TEXT else t[:MAX_TEXT] + '\n[truncated by desktop_rollout]'
 
 
-def _note_drop(warnings, entry, original, stripped, delivered=None):
-    """不变式：整条用户消息被丢弃，而它去掉 EP 块之后还有非空内容（不是宿主事件信封）-> 记告警，不静默。"""
-    residue = _strip_host_blocks_anywhere(original, delivered)
-    if not residue or residue.startswith(HOST_EVENT_PREFIX + AUTOMATED_PREFIX):
-        return
-    warnings.append({'event': DROP_WARNING_EVENT, 'uuid': str(entry.get('uuid') or '')[:8],
-                     'ts': str(entry.get('timestamp') or ''), 'residue_chars': len(residue)})
-
-
 def _is_compact_boundary(e):
     return (e.get('type') == 'system' and e.get('subtype') == 'compact_boundary') or isinstance(e.get('compactMetadata'), dict)
 
@@ -213,7 +173,7 @@ def _merge_stats(total, part):
 
 
 _DROPPED_BLOCKS = ('tool_use', 'tool_result', 'thinking', 'redacted_thinking', 'image')
-_ENTRY_KEYS = ('type', 'subtype', 'role', 'isSidechain', 'isMeta', 'isCompactSummary', 'timestamp', 'uuid')
+_ENTRY_KEYS = ('type', 'subtype', 'role', 'isSidechain', 'isMeta', 'isCompactSummary', 'timestamp', 'uuid', 'sessionId', 'origin')
 
 
 def _slim_content(value):
@@ -224,7 +184,7 @@ def _slim_content(value):
 
 
 def _slim(e):
-    """The part of a transcript entry read_messages and _build_delivered look at; None when they skip it."""
+    """The part of a transcript entry read_records and _build_delivered look at; None when they skip it."""
     if not isinstance(e, dict):
         return None
     boundary = _is_compact_boundary(e)
@@ -242,7 +202,7 @@ def _slim(e):
     if isinstance(e.get('compactMetadata'), dict):
         out['compactMetadata'] = {}
     if isinstance(e.get('attachment'), dict):
-        out['attachment'] = {k: e['attachment'][k] for k in ('type', 'prompt') if k in e['attachment']}
+        out['attachment'] = {k: e['attachment'][k] for k in ('type', 'prompt', 'origin', 'isMeta', 'source_uuid') if k in e['attachment']}
     if msg is not None:
         out['message'] = {'role': msg.get('role'), 'content': _slim_content(msg.get('content'))}
     if 'content' in e:
@@ -250,13 +210,29 @@ def _slim(e):
     return out
 
 
-def read_messages(transcript_path):
-    """Return [(role, text, iso_ts)] in order from a Claude Code / Cowork JSONL transcript."""
+def read_records(transcript_path):
+    """read_messages with everything known about each message, not only (role, text, iso_ts)."""
+    return read_messages(transcript_path, records=True)
+
+
+def read_messages(transcript_path, records=False):
+    """[(role, text, iso_ts)] in order from a Claude Code / Cowork JSONL transcript.
+
+    With ``records`` each message is a dict: it has role, content, timestamp and message_id; ``inherited_from`` when a fork copied it from that
+    session, ``origin`` when a kept user-role text is not the person's own (message_origin kinds). Who said a
+    user-role text is decided in message_origin; here only what to do with the answer:
+      person / test session   user
+      agent                   assistant: a report, not a request (as in Bank capture). The assignment that opened
+                              a session started by another one stays the turn's request, marked with its origin
+      host                    left out
+    """
+    if _ORIGIN is None:
+        raise RuntimeError('message_origin_unavailable')
     out = []
-    automated_seen = False
     warnings = []
     read_messages.warnings = warnings
     read_messages.compact_summaries_skipped = 0
+    read_messages.automated_seen = False
     p = Path(transcript_path)
     now = _iso(p.stat().st_mtime, '1970-01-01T00:00:00.000Z')   # deterministic fallback: unchanged transcript -> identical rollout bytes
     entries = []
@@ -271,84 +247,75 @@ def read_messages(transcript_path):
             if e is not None:
                 entries.append(e)
     delivered = _build_delivered(entries)
-    totals, strip_messages, strip_unavailable = {}, 0, False
+    totals, strip_messages = {}, 0
     boundary_pending = False
     for e in entries:
         if _is_compact_boundary(e):
             boundary_pending = True
             continue
         attachment = e.get('attachment') if isinstance(e.get('attachment'), dict) else {}
-        if e.get('type') == 'attachment' and attachment.get('type') == 'queued_command' and not e.get('isSidechain'):
-            # A message the person typed while the assistant was working. Its only other copy
-            # sits in a tool_result replay, which is skipped below, so this is where it lives.
-            t = _strip_leading_host_blocks(_text(attachment.get('prompt')))
-            if t and _is_assistant_report(t):
-                out.append(('assistant', t, _iso(e.get('timestamp'), now)))
-            elif t and not t.startswith(SKIP_PREFIX + HOST_EVENT_PREFIX):
-                out.append(('user', t, _iso(e.get('timestamp'), now)))
-            continue
         msg = e.get('message') if isinstance(e.get('message'), dict) else None
-        role = e.get('role') or (msg or {}).get('role') or e.get('type')
-        if role not in ('user', 'assistant') or e.get('isSidechain') or e.get('isMeta'):
-            continue
-        if e.get('type') == 'api-request-blob':
-            # A replay of the conversation sent to the API before each call: every
+        if e.get('isSidechain') or e.get('isMeta') or e.get('type') == 'api-request-blob':
+            # An api-request-blob replays the conversation sent to the API before each call: every
             # message in it already has its own entry (or a queued_command attachment),
             # so reading it again duplicated earlier turns (2026-12-07: 2102 repeats).
             continue
-        adjacent_to_boundary, boundary_pending = boundary_pending, False
-        t = _text((msg or {}).get('content') if msg is not None else e.get('content'))
-        if t and t.startswith(AUTOMATED_PREFIX):
-            automated_seen = True
-        kept_unclosed = False
-        # Only the session's own user entries: api-request-blob replays repeat them.
-        if t and e.get('type') == 'user' and role == 'user' and (
-                t.startswith(HOST_BLOCK_PREFIX) or any(m in t for m in HOST_BLOCK_PREFIX)):
-            original = t
-            part = {}
-            t = _strip_host_blocks_anywhere(t, delivered, part)
-            if _SHARED_STRIP is None and not strip_unavailable:
-                strip_unavailable = True
-                warnings.append({'event': STRIP_UNAVAILABLE_EVENT, 'uuid': str(e.get('uuid') or '')[:8],
-                                 'detail': 'shared host_block_strip not loaded; user entries are not stripped'})
-            if any(part.values()):
-                strip_messages += 1
-                _merge_stats(totals, part)
-            if t.startswith(HOST_EVENT_PREFIX):
-                t = ''
-            if t and t.startswith(HOST_BLOCK_PREFIX) and _has_unclosed_leading_block(t):
-                # 未闭合的注入块位于消息开头：块的边界不可知，整条保留（宁可多留一段注入文字，不丢用户原话），记告警。
-                kept_unclosed = True
-                warnings.append({'event': UNCLOSED_KEPT_EVENT, 'uuid': str(e.get('uuid') or '')[:8],
-                                 'ts': str(e.get('timestamp') or ''), 'chars': len(t)})
-            elif not t or t.startswith(SKIP_PREFIX):
-                _note_drop(warnings, e, original, t, delivered)
-        if not t or (t.startswith(SKIP_PREFIX) and not kept_unclosed):
-            continue
-        if role == 'user':
-            flag = e.get('isCompactSummary')
-            if flag is not None:
-                is_summary = flag is True                        # 条目带该字段时只信该字段
-            elif t.startswith(COMPACT_SUMMARY_PREFIX):
-                # 没有标志位的旧转录：前缀只在紧邻压缩边界时才算续接摘要；否则可能是用户手动粘贴的，保留并告警
-                is_summary = adjacent_to_boundary
-                if not is_summary:
-                    warnings.append({'event': COMPACT_PREFIX_KEPT_EVENT, 'uuid': str(e.get('uuid') or '')[:8],
-                                     'ts': str(e.get('timestamp') or ''), 'chars': len(t)})
-            else:
-                is_summary = False
-            if is_summary:
-                read_messages.compact_summaries_skipped += 1
+        if e.get('type') == 'attachment':
+            if attachment.get('type') != 'queued_command':
                 continue
-        # Match Bank capture: Claude's user-role task-delivery envelopes are
-        # assistant reports, not human requests or confirmations.
-        if role == 'user' and _is_assistant_report(t):
-            role = 'assistant'
-        out.append((role, t, _iso(e.get('timestamp'), now)))
+            # What the person typed while the assistant was working. Its only other copy sits in a
+            # tool_result replay, which is never read, so this is where it lives.
+            role, t, adjacent_to_boundary = 'user', _text(attachment.get('prompt')), False
+        else:
+            role = e.get('role') or (msg or {}).get('role') or e.get('type')
+            if role not in ('user', 'assistant'):
+                continue
+            adjacent_to_boundary, boundary_pending = boundary_pending, False
+            t = _text((msg or {}).get('content') if msg is not None else e.get('content'))
+        if not t:
+            continue
+        if role == 'user' and e.get('isCompactSummary') is True:     # said by the flag alone; the text need not be read
+            read_messages.compact_summaries_skipped += 1
+            continue
+        record = {'role': role, 'content': t, 'timestamp': _iso(e.get('timestamp'), now),
+                  'message_id': _ORIGIN.claude_message_id(e)}
+        inherited = _ORIGIN.claude_inherited_from(e, p.stem)
+        if inherited:
+            record['inherited_from'] = inherited
+        if role == 'assistant':
+            if not t.startswith(SKIP_PREFIX):
+                out.append(record)
+            continue
+        part = {}
+        origin = _ORIGIN.claude_user(e, t, own_session=p.stem, delivered=delivered, after_boundary=adjacent_to_boundary, stats=part)
+        if any(part.values()):
+            strip_messages += 1
+            _merge_stats(totals, part)
+        seen = {'uuid': str(e.get('uuid') or '')[:8], 'ts': str(e.get('timestamp') or ''), 'chars': len(origin.text)}
+        if origin.reason == 'scheduled' or t.startswith(AUTOMATED_PREFIX):
+            read_messages.automated_seen = True
+        if origin.reason == 'compact_summary':
+            read_messages.compact_summaries_skipped += 1
+        elif origin.reason == 'unclosed_host_block':
+            # 未闭合的注入块位于消息开头：块的边界不可知，整条保留（宁可多留一段注入文字，不丢用户原话），记告警。
+            warnings.append({'event': UNCLOSED_KEPT_EVENT, **seen})
+        elif origin.kind == _ORIGIN.HUMAN and origin.text.startswith(COMPACT_SUMMARY_PREFIX):
+            # 没有标志位、也不紧邻压缩边界：可能是用户手动粘贴的，保留并告警
+            warnings.append({'event': COMPACT_PREFIX_KEPT_EVENT, **seen})
+        elif origin.reason == 'command_record' and part.get('leading_blocks'):
+            warnings.append({'event': DROP_WARNING_EVENT, 'uuid': seen['uuid'], 'ts': seen['ts'], 'residue_chars': seen['chars']})
+        if origin.kind == _ORIGIN.HOST or origin.reason == 'tag:task-notification':     # the latter: not a complete one
+            continue
+        record['content'] = origin.text
+        if origin.kind == _ORIGIN.AGENT:
+            if origin.reason == 'spawn_prompt':
+                record['origin'] = origin.kind
+            else:
+                record['role'] = 'assistant'
+        out.append(record)
     if totals:
         warnings.append({'event': STRIP_STATS_EVENT, 'messages': strip_messages, **totals})
-    read_messages.automated_seen = automated_seen
-    return out
+    return out if records else [(r['role'], r['content'], r['timestamp']) for r in out]
 
 
 def build_rows(session_id, cwd, messages, host=None):
