@@ -14,6 +14,7 @@ from mcp_runtime import load_repository
 from observation_rebuild import atomic, fetch_inputs, observation_fingerprint
 from llm_budget_guard import EX_TEMPFAIL
 from consolidate_units import consolidate_if_changed
+import evidence_gate
 
 
 STATE_ROOT = Path(os.environ.get("EVOLVING_PROFILE_STATE_ROOT", str(Path.home() / ".evolving-profile")))
@@ -151,6 +152,14 @@ def main():
         previous = json.loads(STATE.read_text()) if STATE.exists() else {}
         baseline = load_baseline(previous)
         changed = changed_observation_ids(current, baseline)
+        # Candidates no model could judge last time (budget spent, gateway down). The baseline already counts
+        # them as seen, so without this they would wait for an edit that never comes.
+        pending_path = ROOT / "preference-evidence-pending.json"
+        gone = {identifier for identifier in evidence_gate.load_pending(pending_path) if identifier not in current}
+        if gone:  # the observation itself was deleted: there is nothing left to publish
+            evidence_gate.save_pending(pending_path, {}, gone, now=time.time())
+        waiting = evidence_gate.due(pending_path, time.time())
+        changed = sorted({*changed, *waiting})
         now = dt.datetime.now(dt.timezone.utc)
         env = dict(os.environ, PYTHONPATH=str(SOURCE_ROOT), EVOLVING_PROFILE_STATE_ROOT=str(STATE_ROOT))
         env.setdefault("EVOLVING_PROFILE_SOURCE_MAP_CACHE", str(SOURCE_CACHE))
@@ -177,7 +186,7 @@ def main():
             if remaining < MIN_PUBLISH_SECONDS:
                 raise PartialProgress("publish_observation_guidance.py:no_time_left")
             _run("publish_observation_guidance.py", str(observation_dir / "observation-dispositions.json"), str(observation_dir / "source-map.json"),
-                 str(CONFIG), str(publication_dir), "--review-cache", str(REVIEW_CACHE),
+                 str(CONFIG), str(publication_dir), "--review-cache", str(REVIEW_CACHE), "--evidence-pending", str(pending_path),
                  "--run-seconds", str(round(min(PUBLISH_SECONDS, remaining), 1)), env=env)
             publication = json.loads((publication_dir / "publication-report.json").read_text())
             if publication.get("active_published"):

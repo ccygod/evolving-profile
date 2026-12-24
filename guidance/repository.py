@@ -374,7 +374,42 @@ class GuidanceRepository:
             if row["revision"] != expected_revision: raise RuntimeError("revision_conflict")
             payload = json.loads(row["payload_json"]); payload.update(status="withdrawn", withdrawal_reason=reason, withdrawn_at=time.time())
             db.execute("UPDATE unit_revisions SET active=0,payload_json=? WHERE unit_id=? AND revision=?", (json.dumps(payload, ensure_ascii=False), unit_id, expected_revision))
+            self._advance_active_revision(db, ["withdraw", unit_id, expected_revision])
         return {"state": "withdrawn", "unit_id": unit_id, "revision": expected_revision, "reason": reason}
+
+    def _advance_active_revision(self, db, basis: list) -> str:
+        """生效集合变了，全局 ``active_revision`` 就给一个新值：旧分页游标和按旧集合准备的发布随之失效。"""
+        fresh = "sha256:" + sha256(json.dumps([*basis, self._meta("active_revision") or "", time.time_ns()]).encode()).hexdigest()
+        self._set_meta("active_revision", fresh, db)
+        return fresh
+
+    def restore_withdrawn(self, unit_id: str, revision: str) -> dict:
+        """撤销一次 ``withdraw_unit``：去掉撤下标记，重新启用原修订。已有生效修订时拒绝，不覆盖后来的内容。"""
+        with self.transaction() as db:
+            if db.execute("SELECT 1 FROM unit_revisions WHERE unit_id=? AND active=1", (unit_id,)).fetchone():
+                raise RuntimeError("revision_conflict")
+            row = db.execute("SELECT payload_json FROM unit_revisions WHERE unit_id=? AND revision=?", (unit_id, revision)).fetchone()
+            if not row:
+                raise KeyError("revision_not_found")
+            payload = json.loads(row["payload_json"])
+            if payload.get("status") != "withdrawn":
+                raise ValueError("unit_not_withdrawn")
+            for key in ("status", "withdrawal_reason", "withdrawn_at"):
+                payload.pop(key, None)
+            db.execute("UPDATE unit_revisions SET active=1,payload_json=? WHERE unit_id=? AND revision=?",
+                       (json.dumps(payload, ensure_ascii=False), unit_id, revision))
+            fresh = self._advance_active_revision(db, ["restore_withdrawn", unit_id, revision])
+        return {"state": "active", "unit_id": unit_id, "revision": revision, "active_revision": fresh}
+
+    def withdrawn_units(self) -> list[dict]:
+        """撤下且目前没有生效修订的条目（发布时据此挡住同一内容重新进来）。"""
+        with self._conn() as db:
+            rows = db.execute("""
+              SELECT unit_id,revision,payload_json FROM unit_revisions
+              WHERE json_extract(payload_json,'$.status')='withdrawn'
+                AND unit_id NOT IN (SELECT unit_id FROM unit_revisions WHERE active=1)
+              ORDER BY created_at DESC""").fetchall()
+        return [{**json.loads(row["payload_json"]), "id": row["unit_id"], "revision": row["revision"]} for row in rows]
 
     def idempotent(self, key: str, operation: str, action):
         if not key: raise ValueError("idempotency_key_required")

@@ -7,6 +7,7 @@ import json
 import re
 from hashlib import sha256
 
+from evidence_gate import NOT_OWN, own_words
 from preference_review import content_origin
 
 ROLE = re.compile(
@@ -393,9 +394,6 @@ def _independent_origin(item: dict, witness: dict) -> str:
     raise ValueError("source_not_independent_user_evidence_unknown_origin")
 
 
-_HOST_TEXT = re.compile(r"\s*<(?!pasted_content\b)[a-z][\w-]*(?:\s[^>]*)?>")
-
-
 def verified_evidence_ref(
     item: dict, bank_id: str, witness_ref: str
 ) -> tuple[dict, str]:
@@ -403,7 +401,7 @@ def verified_evidence_ref(
     quote = item.get("quote")
     if not isinstance(quote, str) or not quote:
         raise ValueError("quote_source_authority_invalid_quote")
-    if _HOST_TEXT.match(quote):
+    if own_words(quote)[0] == NOT_OWN:
         # A hook's own instruction, stored under the user role, was published as something the user asked for.
         raise ValueError("quote_is_host_text")
     if "independent_user_evidence" in metadata and not _true(
@@ -421,6 +419,9 @@ def verified_evidence_ref(
     witness = _user_quote_witness(text, quote, metadata)
     if not witness:
         raise ValueError("quote_source_authority_not_in_complete_user_span")
+    if own_words(quote, witness["user_body"])[0] == NOT_OWN:
+        # The whole message came from the host or another agent (skill text, scheduled prompt, compaction summary).
+        raise ValueError("quote_is_host_text")
     origin = _independent_origin(item, witness)
     digest = sha256(text.encode()).hexdigest()
     ref = {

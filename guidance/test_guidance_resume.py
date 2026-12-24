@@ -237,6 +237,16 @@ def test_an_unfinished_publication_leaves_the_baseline_alone(worker):
     assert not (root / "worker-runs" / run / "observation-rebuild" / "source-map.json").exists()
 
 
+def test_a_candidate_no_model_could_judge_comes_back_by_itself(worker):
+    root = worker["root"]
+    w.main()                                       # everything is in the baseline now: a, b, c count as seen
+    pending = root / "preference-evidence-pending.json"
+    w.evidence_gate.save_pending(pending, {"b": "model_unavailable", "deleted": "model_unavailable"}, set(), now=0.0)
+    w.main()
+    assert worker["steps"]["rebuild_ids"] == [["a", "b", "c"], ["b"]]
+    assert set(w.evidence_gate.load_pending(pending)) == {"b"}   # the observation behind "deleted" is gone
+
+
 def test_a_legacy_state_file_baseline_is_still_read(worker):
     root = worker["root"]
     fingerprints = {row["id"]: rebuild.observation_fingerprint(row) for row in worker["observations"]["rows"][:2]}

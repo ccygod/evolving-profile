@@ -33,6 +33,12 @@ def prepare_publication(repo: GuidanceRepository, proposal: dict, review: dict, 
     if not accepted:
         repo.record_job("publication", "held", {"proposal": proposal, "reason": "review_contract_rejected"})
         raise PublicationError("review_contract_rejected")
+    # Every publishing route passes here, so a unit someone withdrew cannot return through a side door.
+    from evidence_gate import enabled, matching_withdrawn
+    quotes = [ref.get("quote") for ref in proposal["evidence_refs"]]
+    if enabled() and matching_withdrawn(proposal["text"], quotes, repo.withdrawn_units(), proposal.get("target_id")):
+        repo.record_job("publication", "held", {"proposal": proposal, "reason": "withdrawn_without_new_evidence"})
+        raise PublicationError("withdrawn_without_new_evidence")
     return repo.prepare(proposal, review, checked["proposal_sha256"], owner_token)
 
 

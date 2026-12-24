@@ -328,3 +328,10 @@ def test_batch_log_is_written_per_record_so_a_mid_batch_failure_still_has_a_mani
     repo.write_derived_revision = real
     bf.rollback(repo, work, logs[0].stem)
     assert {u["id"]: u["revision"] for u in repo.active_units()} == {f"u{i}": "v1" for i in range(4)}
+
+
+def test_guarding_against_forgetting_is_not_a_request_to_forget():
+    from preference_governance import detect_hard_predicate
+    unit = {"nature": "explicit_requirement", "text": "问题都写进文档，防止忘记。"}
+    assert detect_hard_predicate(unit) is None
+    assert detect_hard_predicate({**unit, "text": "忘掉以前那个项目代号。"})["type"] == "forget"
