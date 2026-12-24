@@ -14,7 +14,7 @@ if __name__ == "__main__":  # EP 自有开关文件（<状态根>/config/switche
     except Exception:
         pass
 
-from adapters._common import origin  # noqa: E402  (who said a message: host-adapter/lib/message_origin.py)
+from adapters._common import origin, outcome  # noqa: E402  (host-adapter/lib/message_origin.py, tool_outcome.py)
 from ordering import EVENT_ORDER_SQL, sort_events  # noqa: E402
 
 LEDGER_VERSION = 5
@@ -214,11 +214,34 @@ def _pair_results(events):
             cid = (e.get("tool") or {}).get("call_id")
             if cid and cid not in res:
                 res[cid] = e
-    for i, e in enumerate(events[:-1]):
-        if e.get("event_type") == "tool_call" and not (e.get("tool") or {}).get("call_id"):
-            nx = events[i + 1]
-            if nx.get("event_type") == "tool_result" and not (nx.get("tool") or {}).get("call_id"):
-                by_call[e["event_id"]] = nx
+    # Events without ids: a run of calls, then its results in the same order. Paired in order when every call has its
+    # result; otherwise only a result right behind its call is certain. A call that carries its own verdict waits for none.
+    calls, results, last = [], [], None
+
+    def flush():
+        if len(calls) == len(results):
+            by_call.update((c["event_id"], r) for c, r in zip(calls, results))
+        elif len(results) == 1 and adjacent:
+            by_call[calls[-1]["event_id"]] = results[0]
+        calls.clear()
+        results.clear()
+
+    adjacent = False
+    for e in events:
+        kind = e.get("event_type")
+        tool = e.get("tool") or {}
+        if kind in ("tool_call", "tool_result") and not tool.get("call_id") and not (kind == "tool_call" and "ok" in tool):
+            if kind == "tool_call":
+                if results:
+                    flush()
+                calls.append(e)
+            elif calls:
+                adjacent = last is calls[-1] if not results else adjacent
+                results.append(e)
+        elif kind == "user_message":
+            flush()
+        last = e
+    flush()
     return res, by_call
 
 
@@ -266,6 +289,12 @@ def build_turn(host, sid, turn_seq, evs, own, results, by_adj, is_last, last_eve
     fin = finals[-1] if finals else (msgs[-1] if msgs else None)
     row["final_answer"] = fin.get("body") if fin else None
     row["final_answer_event_id"] = fin["event_id"] if fin else None
+    if fin is None:     # files handed over without a word are an answer
+        handed = [e for e in own if e["event_type"] == "tool_call" and (e.get("tool") or {}).get("files")]
+        text = outcome.delivery_text([e["tool"] for e in handed])
+        if text:
+            fin = handed[-1]
+            row["final_answer"], row["final_answer_event_id"] = text, fin["event_id"]
     times = [e["occurred_at"] for e in evs if e.get("occurred_at") is not None]
     row["started_at"] = min(times) if times else None
     row["ended_at"] = max(times) if times else None
@@ -286,7 +315,8 @@ def build_turn(host, sid, turn_seq, evs, own, results, by_adj, is_last, last_eve
         t = e.get("tool") or {}
         r = results.get(t.get("call_id")) if t.get("call_id") else by_adj.get(e["event_id"])
         rt = (r.get("tool") or {}) if r else {}
-        ok = rt.get("ok") if r else None
+        # Codex's own search and image calls carry their verdict themselves.
+        ok = rt.get("ok") if r else t.get("ok")
         a = {"action_seq": len(actions) + 1, "tool_name": t.get("name"), "target": t.get("target"),
              "ok": ok, "exit_code": rt.get("exit_code"), "error_class": rt.get("error_class"),
              "error_head": rt.get("error_head") if ok is False else None,
@@ -297,6 +327,9 @@ def build_turn(host, sid, turn_seq, evs, own, results, by_adj, is_last, last_eve
         if a["tool_name"] in write_tools and a["target"]:
             artifacts.append({"action_seq": a["action_seq"], "path": a["target"],
                               "op": write_tools[a["tool_name"]]})
+        for path in dict.fromkeys(t.get("files") or []):
+            if path.startswith("/"):
+                artifacts.append({"action_seq": a["action_seq"], "path": path, "op": "create"})
     row["action_count"] = len(actions)
     row["error_count"] = sum(1 for a in actions if a["ok"] is False)
     row["tools_used"] = list(dict.fromkeys(a["tool_name"] for a in actions if a["tool_name"]))
@@ -339,6 +372,8 @@ def build_session(host, sid, events, as_of, write_tools):
 def fix_episodes(host, sid, turns, actions, artifacts):
     final_by_turn = {t["turn_seq"]: t["final_answer_event_id"] for t in turns}
     arts = sorted(artifacts, key=lambda a: (a["turn_seq"], a["action_seq"]))
+    delivered = {(a["turn_seq"], a["action_seq"]) for a in actions if a["tool_name"] in outcome.DELIVERY_TOOLS}
+    arts = [a for a in arts if (a["turn_seq"], a["action_seq"]) not in delivered]      # handing over is not editing
     pending, eps = {}, []
     for a in sorted(actions, key=lambda x: (x["turn_seq"], x["action_seq"])):
         if a["tool_name"] not in SHELL_TOOLS or not a["target"]:

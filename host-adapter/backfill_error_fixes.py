@@ -1,5 +1,8 @@
 """Replay past agent sessions of every host through lib.error_fix to seed the error -> fix ledger.
 
+Whether a command failed is read by lib/tool_outcome.py, the same reader the event ledger uses; a result without a verdict
+(unknown, still running, interrupted, rejected) is neither a mistake nor a fix and is left out.
+
 Usage: python backfill_error_fixes.py [--hosts claude,antigravity,workbuddy,doubao,codex] [--since-days 90] [--dry-run]
 
 Each reader turns a host's native transcript into Claude-hook-shaped inputs (shell tools become
@@ -7,13 +10,12 @@ Each reader turns a host's native transcript into Claude-hook-shaped inputs (she
 
 * claude       ~/.claude/projects/*/*.jsonl              tool_use / tool_result(is_error)
 * antigravity  ~/.gemini/antigravity/brain/*/.../transcript.jsonl  PLANNER_RESPONSE.tool_calls, then one
-               GENERIC step per call in order; "Command exited with code N"
-* workbuddy    ~/.workbuddy/projects/*/*.jsonl            function_call / function_call_result; "Exit Code: N"
+               GENERIC step per call in order
+* workbuddy    ~/.workbuddy/projects/*/*.jsonl            function_call / function_call_result
 * doubao       .../agent_mode/workspace/.sessions/*/agents/*/system/trajectory.jsonl  tool_calls / role=tool;
-               "exited with code N" (no timestamps: file mtime anchors a 1-second-per-step clock)
-* codex        ~/.codex/sessions/**/rollout-*.jsonl[.zst]  exec_command ("Process exited with code N"); code-mode
-               ``exec`` only when the output shows a failure ("Script failed", exit_code N), since its inner
-               exit codes are usually not printed
+               (no timestamps: file mtime anchors a 1-second-per-step clock)
+* codex        ~/.codex/sessions/**/rollout-*.jsonl[.zst]  exec_command; code-mode ``exec`` when it ran one
+               command, judged by the CLI's own record of that command
 Trae is not replayed: its hook records keep no tool output.
 
 Pending state goes to a throwaway directory; only finished pairs are persisted
@@ -23,6 +25,7 @@ from __future__ import annotations
 
 import argparse
 import glob
+import importlib
 import json
 import os
 import re
@@ -34,6 +37,7 @@ from datetime import datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from lib import tool_outcome as outcome  # noqa: E402
 
 HOME = Path.home()
 ZSTD = next((p for p in ("/opt/homebrew/bin/zstd", "/usr/local/bin/zstd", "/usr/bin/zstd") if os.path.exists(p)), "zstd")
@@ -69,6 +73,19 @@ def _lines(path: str):
         row = _json(line)
         if isinstance(row, dict):
             yield row
+
+
+def _records(path: str):
+    """The Codex adapter's view of a rollout: which recorded commands belong to which call (events/ is beside us or in
+    the state directory)."""
+    here = Path(__file__).resolve().parent
+    for events in (here.parent / "events", here.parents[1] / "events", HOME / ".evolving-profile" / "events"):
+        if (events / "adapters" / "codex.py").is_file():
+            if str(events) not in sys.path:
+                sys.path.append(str(events))
+            codex = importlib.import_module("adapters.codex")
+            return codex._Records(codex._lines(path))
+    raise ImportError("events/adapters/codex.py is not installed")
 
 
 def _result(failed: bool, text: str) -> dict:
@@ -108,13 +125,13 @@ def read_claude(since: float):
                     content_value = part.get("content")
                     text = ("\n".join(str(c.get("text") or "") for c in content_value if isinstance(c, dict))
                             if isinstance(content_value, list) else str(content_value or ""))
+                    found = outcome.claude(bool(part.get("is_error")), text)
+                    if found.ok is None:
+                        continue
                     yield _ts(row.get("timestamp")), {
                         "session_id": f"claude:{row.get('sessionId') or Path(path).stem}", "host_id": "claude-code",
                         "cwd": row.get("cwd") or "", "tool_name": name, "tool_input": tool_input,
-                        "tool_response": _result(bool(part.get("is_error")), text)}
-
-
-_AG_EXIT = re.compile(r"Command exited with code (\d+)")
+                        "tool_response": _result(not found.ok, text)}
 
 
 def read_antigravity(since: float):
@@ -141,22 +158,17 @@ def read_antigravity(since: float):
                 args = {k: (_json(v) if isinstance(v, str) and v[:1] in '"{[' else v)
                         for k, v in (call.get("args") or {}).items()}
                 at = _ts(output.get("created_at"))
-                text = str(output.get("content") or "")
+                found = outcome.antigravity(output.get("status"), call.get("name"), str(output.get("content") or ""))
                 if call.get("name") == "run_command":
-                    match = _AG_EXIT.search(text)
-                    if not match:
+                    if found.ok is None:
                         continue  # still running in the background: no verdict
-                    body = text.split("Command output:", 1)[-1]
                     yield at, _shell(session, "antigravity", args.get("Cwd") or "", str(args.get("CommandLine") or ""),
-                                     match.group(1) != "0", body)
-                elif call.get("name") in {"edit_file", "write_file", "multi_edit_file"}:
+                                     not found.ok, found.text)
+                elif found.ok and call.get("name") in {"edit_file", "write_file", "multi_edit_file"}:
                     target = args.get("Path") or args.get("TargetFile") or args.get("AbsolutePath")
                     if target:
                         yield at, _edit(session, "antigravity", str(target))
             i = j
-
-
-_WB_EXIT = re.compile(r"Exit Code: (\d+)")
 
 
 def read_workbuddy(since: float):
@@ -171,19 +183,13 @@ def read_workbuddy(since: float):
                 calls[row.get("callId")] = (row.get("name"), _json(row.get("arguments")) or {})
             elif kind == "function_call_result" and row.get("callId") in calls:
                 name, args = calls.pop(row["callId"])
-                output = row.get("output")
-                text = output.get("text") if isinstance(output, dict) else json.dumps(output, ensure_ascii=False)
-                text = str(text or "")
+                found = outcome.workbuddy(row)
                 at = _ts(row.get("timestamp"))
                 if name == "Bash":
-                    match = _WB_EXIT.search(text)
-                    if match:
-                        yield at, _shell(session, "workbuddy", "", str(args.get("command") or ""), match.group(1) != "0", text)
-                elif name in {"Edit", "Write", "MultiEdit"} and args.get("file_path"):
+                    if found.ok is not None:
+                        yield at, _shell(session, "workbuddy", "", str(args.get("command") or ""), not found.ok, found.text)
+                elif found.ok and name in {"Edit", "Write", "MultiEdit"} and args.get("file_path"):
                     yield at, _edit(session, "workbuddy", str(args["file_path"]))
-
-
-_DB_EXIT = re.compile(r"exited with code (\d+)")
 
 
 def read_doubao(since: float):
@@ -204,17 +210,14 @@ def read_doubao(since: float):
             if row.get("role") != "tool" or row.get("tool_call_id") not in calls:
                 continue
             name, args = calls.pop(row["tool_call_id"])
-            text = str(row.get("content") or "")
+            found = outcome.doubao(name, str(row.get("content") or ""), str(args.get("command") or ""))
             if name == "Bash":
-                match = _DB_EXIT.search(text)
-                if match:
-                    yield at, _shell(session, "doubao", "", str(args.get("command") or ""), match.group(1) != "0", text)
-            elif name in {"Edit", "Write", "MultiEdit"} and args.get("file_path"):
+                if found.ok is not None:
+                    yield at, _shell(session, "doubao", "", str(args.get("command") or ""), not found.ok, found.text)
+            elif found.ok and name in {"Edit", "Write", "MultiEdit"} and args.get("file_path"):
                 yield at, _edit(session, "doubao", str(args["file_path"]))
 
 
-_CX_EXIT = re.compile(r"Process exited with code (\d+)")
-_CX_INNER_EXIT = re.compile(r'exit_?code\W{0,4}(\d+)', re.I)
 _CX_FAILED_OUTPUT = re.compile(r'\\?"exit_code\\?":\s*([1-9]\d*)[^{}]*?\\?"output\\?":\s*\\?"((?:[^"\\]|\\.)*?)\\?"\s*[,}]')
 _CX_INNER_CMD =re.compile(r'exec_command\(\{\s*cmd\s*:\s*"((?:[^"\\]|\\.)*)"', re.S)
 
@@ -232,7 +235,7 @@ def read_codex(since: float):
              if p.endswith((".jsonl", ".zst")) and os.stat(p).st_mtime >= since]
     for path in paths:
         session = re.sub(r"\.jsonl(\.zst)?$", "", Path(path).name)[-36:]
-        calls, cwd = {}, ""
+        calls, cwd, records = {}, "", _records(path)
         for row in _lines(path):
             payload = row.get("payload") or {}
             if row.get("type") == "turn_context":
@@ -246,15 +249,15 @@ def read_codex(since: float):
             call = calls.pop(payload["call_id"])
             name = call.get("name")
             text = _codex_output_text(payload.get("output"))
+            found = records.result(payload["call_id"], payload.get("output"))
             at = _ts(row.get("timestamp"))
             if name in {"exec_command", "shell", "local_shell"}:
                 args = _json(call.get("arguments")) or {}
                 command = args.get("cmd") or args.get("command") or ""
                 if isinstance(command, list):
                     command = " ".join(map(str, command))
-                match = _CX_EXIT.search(text)
-                if match:
-                    yield at, _shell(session, "codex", args.get("workdir") or cwd, str(command), match.group(1) != "0", text)
+                if found.ok is not None:
+                    yield at, _shell(session, "codex", args.get("workdir") or cwd, str(command), not found.ok, text)
             elif name == "exec":
                 source = str(call.get("input") or call.get("arguments") or "")
                 if "write_stdin" in source and "exec_command" not in source:
@@ -263,14 +266,14 @@ def read_codex(since: float):
                     continue  # several commands share one output: the error cannot be tied to one of them
                 inner =_CX_INNER_CMD.search(source)
                 command = (_json(f'"{inner.group(1)}"') or inner.group(1)) if inner else source
-                inner_exit = _CX_INNER_EXIT.search(text)
-                failed = text.startswith("Script failed") or bool(inner_exit and inner_exit.group(1) != "0")
                 # Code mode prints the inner tool's JSON; the error lives in its "output" field.
                 inner_outputs = [(_json(f'"{body}"') or body) for code, body in _CX_FAILED_OUTPUT.findall(text)]
                 if inner_outputs:
                     text = "\n".join(str(o) for o in inner_outputs)
-                if failed or inner_exit or text.startswith("Script completed"):
-                    yield at, _shell(session, "codex", cwd, str(command), failed, text)
+                elif found.ok is False:
+                    text = found.text
+                if found.ok is not None:
+                    yield at, _shell(session, "codex", cwd, str(command), not found.ok, text)
             elif name == "apply_patch":
                 for target in re.findall(r"\*\*\* (?:Update|Add) File: (\S+)", str(call.get("input") or "")):
                     yield at, _edit(session, "codex", target)

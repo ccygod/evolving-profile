@@ -1,13 +1,11 @@
 """Codex rollout translator. Yields row dicts; replay.py adds hashes and batch fields."""
 import json
-import re
 import subprocess
+from datetime import datetime
 
 from adapters._common import (UnmappedRowType, count, count_strip, load_line, new_stats, note_generated,  # noqa: F401
-                              origin, unmapped)
-from envelope import classify_error, error_head, redact, tool_target
-
-_EXIT_RE = re.compile(r"[Ee]xit code:? (\d+)")
+                              origin, outcome, result_tool, unmapped)
+from envelope import redact, tool_target
 
 # Ignore list (WP-203 step 2). Counted by label, payload never read.
 IGNORED_TOP = {"world_state", "token_usage_record", "inter_agent_communication_metadata"}
@@ -48,27 +46,74 @@ def _text_of(content):
     return "".join(b["text"] for b in content or [] if isinstance(b, dict) and isinstance(b.get("text"), str))
 
 
-def _output_text(output):
-    if isinstance(output, str):
-        return output
-    return "" if output is None else json.dumps(output, ensure_ascii=False)
+class _Records:
+    """What the CLI recorded about the commands, patches and MCP calls behind each tool call.
+
+    ``item_completed`` rows carry the real exit code, which a code-mode script usually does not print. A row names its
+    call directly, or belongs to the script that was running when it started. It can follow the call's own output
+    (a command left running), so the file is read once ahead. With two scripts running at once a row counts for both:
+    its success proves nothing extra, and its failure is left undecided."""
+    KINDS = ('"CommandExecution"', '"FileChange"', '"McpToolCall"')
+
+    def __init__(self, lines):
+        self.names, self.sources, self.items, self.cells = {}, {}, {}, {}
+        spans, rows = {}, []
+        for _lineno, line in lines:
+            if '_call' not in line and not ("item_completed" in line and any(k in line for k in self.KINDS)):
+                continue
+            try:
+                d = json.loads(line)
+            except ValueError:
+                continue
+            p = d.get("payload") if isinstance(d, dict) and isinstance(d.get("payload"), dict) else {}
+            kind, cid = p.get("type"), p.get("call_id")
+            if kind in ("function_call", "custom_tool_call"):
+                raw = p.get("arguments") if kind == "function_call" else p.get("input")
+                self.names[cid], self.sources[cid] = p.get("name"), raw if isinstance(raw, str) else json.dumps(raw)
+                if p.get("name") == "exec":
+                    spans[cid] = [_ms(d.get("timestamp")), None]
+            elif kind in ("function_call_output", "custom_tool_call_output"):
+                self._close(cid, outcome.text_of(p.get("output")), _ms(d.get("timestamp")), spans)
+            elif kind == "item_completed" and isinstance(p.get("item"), dict):
+                if '"%s"' % p["item"].get("type") in self.KINDS:
+                    started = p.get("started_at_ms")
+                    rows.append((p["item"], started if isinstance(started, (int, float)) else _ms(d.get("timestamp"))))
+        for item, started in rows:
+            found = outcome.codex_item(item)
+            if item.get("id") in self.names:
+                self.items.setdefault(item["id"], []).append(found)
+                continue
+            owners = [c for c, (begin, end) in spans.items()
+                      if begin is not None and started is not None and begin <= started and (end is None or started <= end)]
+            if len(owners) > 1 and found.state != outcome.OK:
+                found = outcome.Outcome(outcome.UNKNOWN, None, found.text)
+            for c in owners:
+                self.items.setdefault(c, []).append(found)
+
+    def _close(self, cid, text, at, spans):
+        cell = outcome.codex_cell(text)
+        if cid in spans:
+            if cell:
+                self.cells[cell] = cid      # still running: a later ``wait`` reports its end
+            else:
+                spans[cid][1] = at
+        elif self.names.get(cid) == "wait":
+            args = outcome.as_json(self.sources.get(cid))
+            owner = self.cells.get(str(args.get("cell_id"))) if isinstance(args, dict) else None
+            if owner and not cell:
+                spans[owner][1] = at
+                self.sources[cid], self.items[cid] = self.sources[owner], self.items.setdefault(owner, [])
+
+    def result(self, cid, output):
+        """The wait that ends a script is judged by that script's own commands."""
+        return outcome.codex(self.names.get(cid), output, self.sources.get(cid) or "", self.items.get(cid) or ())
 
 
-def _exit_code(output):
-    obj = output
-    if isinstance(output, str):
-        try:
-            obj = json.loads(output)
-        except ValueError:
-            obj = None
-    if isinstance(obj, dict):
-        if isinstance(obj.get("exit_code"), int):
-            return obj["exit_code"]
-        md = obj.get("metadata")
-        if isinstance(md, dict) and isinstance(md.get("exit_code"), int):
-            return md["exit_code"]
-    m = _EXIT_RE.search(_output_text(output))
-    return int(m.group(1)) if m else None
+def _ms(timestamp):
+    try:
+        return datetime.fromisoformat(str(timestamp).replace("Z", "+00:00")).timestamp() * 1000
+    except ValueError:
+        return None
 
 
 def _status_ok(status):
@@ -90,6 +135,7 @@ def parse(path, strict=False, stats=None):
     cwd = None
     current_turn = None
     seq = 0
+    records = _Records(_lines(path))
     for lineno, line in _lines(path):
         d = load_line(line, path, lineno, stats)
         if d is None:
@@ -183,15 +229,10 @@ def parse(path, strict=False, stats=None):
                 "target": tool_target(p.get("name"), inp), "input_chars": _jlen(raw)})
         elif ptype in ("function_call_output", "custom_tool_call_output"):
             out = p.get("output")
-            text = _output_text(out)
-            code = _exit_code(out)
-            ok = None if code is None else code == 0
-            tool = {"call_id": p.get("call_id"), "output_chars": len(text), "ok": ok,
-                    "exit_code": code, "error_class": None}
-            if ok is False:
-                tool["error_class"] = classify_error(text)
-                tool["error_head"] = error_head(text)
-            yield make("tool_result", "tool", tool=tool)
+            chars = len(out) if isinstance(out, str) else 0 if out is None else len(json.dumps(out, ensure_ascii=False))
+            cid = p.get("call_id")
+            yield make("tool_result", "tool", tool=result_tool(records.result(cid, out), cid, chars, "codex",
+                                                               records.names.get(cid), stats))
         elif ptype == "web_search_call":
             act = p.get("action") if isinstance(p.get("action"), dict) else {}
             tgt = act.get("query") or act.get("url") or act.get("type") or ""
@@ -203,9 +244,9 @@ def parse(path, strict=False, stats=None):
                 "name": "tool_search", "call_id": p.get("call_id"),
                 "target": tool_target("tool_search", args), "input_chars": _jlen(args)})
         elif ptype == "tool_search_output":
-            yield make("tool_result", "tool", tool={
-                "call_id": p.get("call_id"), "output_chars": _jlen(p.get("tools")),
-                "ok": _status_ok(p.get("status"))})
+            found = outcome.Outcome({True: outcome.OK, False: outcome.FAILED}.get(_status_ok(p.get("status")), outcome.UNKNOWN))
+            yield make("tool_result", "tool", tool=result_tool(found, p.get("call_id"), _jlen(p.get("tools")), "codex",
+                                                               "tool_search", stats))
         elif ptype == "image_generation_call":
             yield make("tool_call", "assistant", tool={
                 "name": "image_generation", "call_id": p.get("id"),

@@ -102,3 +102,14 @@ def test_a_request_another_agent_typed_is_labelled_for_the_summary(tmp_path):
     source = read_session_source(lr.rollout_id('doubao', '7'), tmp_path, max_chars=100000)
     asked = [m['text'] for m in source['messages'] if m['role'] == 'user']
     assert asked == [lr.TYPED_BY_AGENT + '把讲义做成演示文稿', '第三页换张图']
+
+
+def test_a_turn_that_only_handed_over_files_has_an_answer(tmp_path):
+    def delivery(minutes, *files):
+        return {**event('assistant', None, minutes), 'tool': {'name': 'present_files', 'files': list(files)}}
+    events = [event('user', '做一份示例', 1), delivery(2, '/demo/a.docx'), delivery(3, '/demo/b.docx'),
+              event('user', '再改一下', 4), event('assistant', '改好了。', 5), delivery(6, '/demo/c.docx')]
+    assert lr.write_session('doubao', '9', events, root=tmp_path / 'd')['rollout'] == 'written'
+    rows = [json.loads(line)['payload'] for line in next((tmp_path / 'd').rglob('rollout-*.jsonl')).read_text(encoding='utf-8').splitlines()]
+    answers = [r['content'][0]['text'] for r in rows if r.get('role') == 'assistant']
+    assert answers == ['[交付文件，未附文字]\n/demo/a.docx\n/demo/b.docx', '改好了。']

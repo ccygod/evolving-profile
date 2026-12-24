@@ -3,6 +3,8 @@ import importlib.util
 import json
 import os
 
+from envelope import classify_error, error_head
+
 
 class UnmappedRowType(RuntimeError):
     """Raised only with strict=True (unit tests); normally unmapped types are counted."""
@@ -14,6 +16,7 @@ def new_stats(stats):
     stats.setdefault("unmapped", {})
     stats.setdefault("bad_lines", {})   # path -> [physical line numbers]
     stats.setdefault("lines_read", 0)
+    stats.setdefault("unknown_outcomes", {})   # "host/tool" -> results in a format tool_outcome.py does not know
     return stats
 
 
@@ -44,21 +47,37 @@ def unmapped(label, path, lineno, strict, stats):
 # Who said a user-role message is decided in host-adapter/lib/message_origin.py, shared with the desktop
 # converter and the ledger bridge (events/ is installed apart from host-adapter/, so it is loaded by path).
 # ---------------------------------------------------------------------------------------------
-def load_message_origin(paths=None):
+def load_message_origin(paths=None, name="message_origin"):
     """The shared module. Missing or broken it is an error: a second set of rules here is what made fixes miss a chain."""
     here = os.path.dirname(os.path.abspath(__file__))
-    for path in paths or (os.path.join(here, "..", "..", "host-adapter", "lib", "message_origin.py"),
-                          os.path.join(here, "..", "..", "runtime", "host-adapter", "lib", "message_origin.py"),
-                          os.path.expanduser("~/.evolving-profile/runtime/host-adapter/lib/message_origin.py")):
+    file = name + ".py"
+    for path in paths or (os.path.join(here, "..", "..", "host-adapter", "lib", file),
+                          os.path.join(here, "..", "..", "runtime", "host-adapter", "lib", file),
+                          os.path.expanduser("~/.evolving-profile/runtime/host-adapter/lib/" + file)):
         if os.path.isfile(path):
-            spec = importlib.util.spec_from_file_location("ep_message_origin", path)
+            spec = importlib.util.spec_from_file_location("ep_" + name, path)
             module = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(module)
             return module
-    raise ImportError("host-adapter/lib/message_origin.py is not installed next to events/")
+    raise ImportError("host-adapter/lib/%s is not installed next to events/" % file)
 
 
 origin = load_message_origin()
+outcome = load_message_origin(name="tool_outcome")   # whether a tool call succeeded, one reader per host
+
+
+def result_tool(found, call_id, output_chars, host, name, stats):
+    """Tool fields of a tool_result event from a tool_outcome.Outcome; unknown formats are counted per tool."""
+    tool = {"call_id": call_id, "output_chars": output_chars, "ok": found.ok, "exit_code": found.exit_code,
+            "error_class": None, "outcome": found.state}
+    if found.state == outcome.FAILED:
+        tool["error_class"] = classify_error(found.text)
+        tool["error_head"] = error_head(found.text)
+    elif found.state in outcome.UNDECIDED:
+        tool["error_class"] = found.state
+    elif found.state == outcome.UNKNOWN:
+        count(stats["unknown_outcomes"], "%s/%s" % (host, name))
+    return tool
 
 
 def count_strip(stats, host, part):
