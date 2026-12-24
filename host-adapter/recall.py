@@ -4767,6 +4767,12 @@ def main():
             packet_source_items, str(semantic_query or query or ""))
     except Exception as quiet_exc:  # noqa: BLE001
         _note_quiet("recall.ask_outcome", quiet_exc)
+    try:
+        from lib import delivery_value
+        packet_source_items, hook_relevance_summary["no_value_ids"] = delivery_value.hold(prompt, packet_source_items)
+        packet_source_items = delivery_value.mark_elsewhere(packet_source_items, str(hook_input.get("cwd") or ""))
+    except Exception as quiet_exc:  # noqa: BLE001
+        _note_quiet("recall.delivery_value", quiet_exc)
     authority_packet_items = [
         {
             "id": f"authority:{snapshot.get('id') or hashlib.sha256(str(snapshot.get('text') or '').encode('utf-8')).hexdigest()[:16]}",

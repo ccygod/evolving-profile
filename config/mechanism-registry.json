@@ -5346,6 +5346,41 @@
       }
     },
     {
+      "id": "delivery_value",
+      "name": "相关但没有信息的记忆不送",
+      "category": "读路径",
+      "locations": [
+        {
+          "file": "host-adapter/lib/delivery_value.py",
+          "symbol": "hold"
+        }
+      ],
+      "does": "自动召回排好后，按文字本身的特征（是不是用户自己的旧提问、有没有附答复、与本轮重合多少、多出多少新内容、是否重复前面一条）加重排分，估计每条有没有用；估计值低于 0.09 的不送，每轮至少留最好的一条；导入归档里的旧副本需 0.7 分以上；规则、长期要求、没有分数的条目和“找我原话”不受影响；别的工作目录里的要求或状态送出时加一行提醒",
+      "compensates": "重排模型奖励“像”，最像的往往是上次的同类提问，不含答案",
+      "kind": "model_workaround",
+      "class": "crutch",
+      "class_basis": "rule:model_workaround",
+      "judgement": "限制",
+      "switch": {
+        "type": "env",
+        "key": "EVOLVING_PROFILE_DELIVERY_VALUE",
+        "off": "off"
+      },
+      "default_on_tiers": [
+        "strong",
+        "medium",
+        "weak"
+      ],
+      "tier_note": "权重由人工标注拟合，换重排模型或标注增多后重新拟合",
+      "origin": "2026-12-24 架构复查",
+      "last_verified": "2026-12-24",
+      "verified_basis": "PENDING",
+      "fire_point": {
+        "wired": false,
+        "why": "没送的编号写在送达回执 hook_relevance.no_value_ids"
+      }
+    },
+    {
       "id": "ask_outcome",
       "name": "旧提问附上当时的答复",
       "category": "读路径",

@@ -15,15 +15,22 @@ M misleading, ``text`` the block as delivered.
 when that number rises by ``MIN_RISE`` a prompt, the share of useful ones falls by ``MIN_FALL``, and both hold in
 95 of 100 resamples of the prompts; anything less is reported as chance.
 
+``host-adapter/lib/delivery_value.py`` decides with the same facts about a text. A change to that module is
+therefore judged by the labelled rows only as far as they reach; label fresh prompts for it.
+
 Limits: the model is right about single rows only somewhat more often than not (about 0.7), so it speaks about
 sums over some dozens of prompts, never about one row; it does not see a kind of noise nobody has labelled; the
 labels are one reader's judgement of one period. Add labels after a real complaint (``hook-replay.py labels FILE``).
 """
 from __future__ import annotations
 
-import math
 import random
 import re
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "host-adapter"))
+from lib import delivery_value as value  # noqa: E402
 
 MIN_LABELS = 150
 MIN_PROMPTS = 15
@@ -34,33 +41,15 @@ RESAMPLES = 1000
 _HEAD = re.compile(r"^- \[([^\]]*)\]\n?")
 _ANSWER = "当时的答复（"
 _BACKGROUND = re.compile(r"^\s*背景（AI 概括，非原话）：.*$", re.M)
-_RETOLD = re.compile(r"\bInvolving: |\bWhen: |^\s*-?\s*(?:【|用户|助手|Assistant statement)")
-_LINK = re.compile(r"https?://\S+|(?:/[\w.\-]+){2,}")
-
-
-def pairs(text: str) -> set[str]:
-    flat = re.sub(r"\W+", "", _LINK.sub("", text)).casefold()
-    return {flat[i:i + 2] for i in range(len(flat) - 1)}
 
 
 def features(prompt: str, blocks: list[str]) -> list[list[float]]:
     """One row per block of the same answer."""
-    asked, rows, bodies = pairs(prompt), [], []
+    rows = []
     for block in blocks:
         head = (_HEAD.match(block) or [""])[0]
-        body = _BACKGROUND.sub("", block[len(head):]).split(_ANSWER)[0]
-        words = pairs(body)
-        observation = "观察" in head
-        speech = not observation and not _RETOLD.search(body) and bool(re.search(r"[你我咱]", body))
-        repeats = any(len(words & other) >= 0.65 * max(1, min(len(words), len(other))) for other in bodies)
-        bodies.append(words)
-        rows.append([1.0, float(speech), float(_ANSWER in block), float(observation), float(repeats),
-                     min(len(words & asked) / max(1, len(words)), 0.4) * 5, min(len(words - asked), 80) / 40])
-    return rows
-
-
-def _chance(weights: list[float], row: list[float]) -> float:
-    return 1 / (1 + math.exp(-max(-30.0, min(30.0, sum(w * x for w, x in zip(weights, row))))))
+        rows.append((_BACKGROUND.sub("", block[len(head):]).split(_ANSWER)[0], "观察" in head, _ANSWER in block))
+    return value.features(prompt, rows)
 
 
 def fit(rows: list[list[float]], useful: list[bool], steps: int = 1500, rate: float = 0.5, ridge: float = 0.004) -> list[float]:
@@ -68,7 +57,7 @@ def fit(rows: list[list[float]], useful: list[bool], steps: int = 1500, rate: fl
     for _ in range(steps):
         slope = [0.0] * len(weights)
         for row, truth in zip(rows, useful):
-            miss = _chance(weights, row) - truth
+            miss = value.chance(weights, row) - truth
             for i, x in enumerate(row):
                 slope[i] += miss * x
         weights = [w - rate * (s / len(rows) + (ridge * w if i else 0)) for i, (w, s) in enumerate(zip(weights, slope))]
@@ -85,7 +74,7 @@ class Yardstick:
         self.weights = fit(rows, useful) if len(rows) >= MIN_LABELS else None
 
     def useful(self, prompt: str, blocks: dict[str, str]) -> list[float]:
-        guessed = [_chance(self.weights, row) for row in features(prompt, list(blocks.values()))]
+        guessed = [value.chance(self.weights, row) for row in features(prompt, list(blocks.values()))]
         return [float(self.known[(prompt, k)] == "D") if (prompt, k) in self.known else p for k, p in zip(blocks, guessed)]
 
 

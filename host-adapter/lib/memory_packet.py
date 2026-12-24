@@ -148,6 +148,7 @@ def _assemble_block(bundle: dict[str, Any], head: str, statements: list[str], ma
     note = pack_dedupe.near_dup_note(near["count"], near["ids"]) if near else ""
     tail = f"\n    {memory_background.LABEL}：{bundle['background']}" if bundle.get("background") else ""
     tail += f"\n    {memory_background.OUTCOME_LABEL}：{bundle['outcome']}" if bundle.get("outcome") else ""
+    tail += f"\n    {memory_background.ELSEWHERE_NOTE}" if bundle.get("elsewhere") else ""
     tail += f"\n  {note}" if note else ""
     rendered_statements = "\n".join(f"  - {statement}" for statement in statements)
     if max_chars is not None and len(head) + len(rendered_statements) + len(tail) > max_chars:
@@ -294,6 +295,8 @@ def build_memory_packet(
             about = memory_background.background(raw)
             if about:
                 bundle["background"] = about
+        if metadata.get(memory_background.ELSEWHERE_FIELD):
+            bundle["elsewhere"] = True
         if metadata.get(memory_background.OUTCOME_FIELD) and not bundle.get("outcome") and len(bundle["evidence_summaries"]) == 1:
             bundle["outcome"] = str(metadata[memory_background.OUTCOME_FIELD])
         if occurred and occurred not in bundle["time_values"]:

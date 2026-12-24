@@ -25,6 +25,9 @@ LABEL = "背景（AI 概括，非原话）"
 # The line ``ask_outcome`` adds under a request; kept here because the packet also runs without the package.
 OUTCOME_FIELD = "_ep_outcome"
 OUTCOME_LABEL = "当时的答复（AI 自述，未核实）"
+# Set by ``delivery_value`` on a demand or a state that belonged to work in another folder.
+ELSEWHERE_FIELD = "_ep_elsewhere"
+ELSEWHERE_NOTE = "注意：这是另一项任务里的要求或当时的状态，未必适用于本轮"
 
 _WRAPPER = re.compile(r"^\s*(?:（弱关联\d+[^）]*）)?\s*(?:Source repetition \(not new user testimony\):)?\s*")
 # Classification chatter the extractor adds for itself; it says nothing about the subject.
