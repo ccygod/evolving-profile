@@ -118,6 +118,7 @@
         {"path": "switches.review_mode_scored", "kind": "key", "default": false, "absent_behavior": "沿用旧的六项全真才过"},
         {"path": "switches.review_recheck_queue", "kind": "key", "default": true, "absent_behavior": "代码默认开"},
         {"path": "switches.write_guards", "kind": "key", "default": true, "absent_behavior": "代码默认开"},
+        {"path": "switches.evidence_gate", "kind": "key", "default": true, "absent_behavior": "代码默认开"},
         {"path": "switches.conflict_auto_supersede", "kind": "key", "default": false, "absent_behavior": "关"},
         {"path": "switches.governance_view_fields", "kind": "key", "default": false, "absent_behavior": "读取结果没有 governance 字段"},
         {"path": "switches.hard_predicates_always", "kind": "key", "default": false, "absent_behavior": "没有 hard_predicates 字段"},

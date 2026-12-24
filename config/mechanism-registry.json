@@ -1479,6 +1479,45 @@
       }
     },
     {
+      "last_verified": "2026-12-23",
+      "verified_basis": "新增时登记（单元测试覆盖开与关）",
+      "id": "pref_evidence_gate",
+      "name": "偏好发布守门：本人原话与引文支持",
+      "category": "偏好治理",
+      "locations": [
+        {
+          "file": "guidance/evidence_gate.py",
+          "symbol": "judge"
+        }
+      ],
+      "does": "发布前判断引文是不是本人说的（规则）、引文是否支持条文（模型，写过头的收窄后复核），挡住已撤下内容的重新发布，重复的只给现有条目补证据；模型不可用时待定并自动重试。只影响新发布。",
+      "compensates": "提炼模型把说明文件、智能体转述、考题和一次性指令写成用户偏好，或把条文写得比原话宽",
+      "kind": "model_workaround",
+      "class": "crutch",
+      "class_basis": "rule:model_workaround",
+      "judgement": "限制",
+      "switch": {
+        "type": "config",
+        "file": "guidance/preference_governance.json",
+        "key": "switches.evidence_gate",
+        "off": "false",
+        "aliases": [
+          "EP_PREF_EVIDENCE_GATE"
+        ],
+        "family_prefix": "EP_PREF_"
+      },
+      "default_on_tiers": [
+        "strong",
+        "medium",
+        "weak"
+      ],
+      "origin": "2026-12-23 偏好库整理",
+      "fire_point": {
+        "wired": true,
+        "file": "guidance/publish_observation_guidance.py"
+      }
+    },
+    {
       "last_verified": "2026-12-17",
       "verified_basis": "M5 并入后补登（确认位置与开关存在）",
       "id": "pref_conflict_auto_supersede",

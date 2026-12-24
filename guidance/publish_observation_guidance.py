@@ -17,8 +17,9 @@ from mcp_runtime import load_repository
 from observation_publish import (
     _source_metadata,
     build_observation_proposal,
+    _user_quote_witness,
     publication_review,
-    quote_in_user_span,
+    verified_evidence_ref,
 )
 from observation_rebuild import atomic, load_env
 from publisher import commit_publication, prepare_publication
@@ -28,6 +29,7 @@ from preference_write_guards import HOLD_TEMPORARY, REJECT_ONE_OFF, guard_candid
 import preference_conflicts as conflicts
 from preference_promotion_rules import downgrade_if_one_off
 import preference_signals as outcome
+import evidence_gate as gate
 try:  # 机制触发计数（只记账）；桥没装到位时照常工作
     from mechanism_fire_bridge import fire as _fire
 except ImportError:
@@ -322,6 +324,7 @@ def _remember(entries: dict, touched: set[str], review: dict, key: str) -> None:
 
 
 DEFAULT_REVIEW_QUEUE = DEFAULT_REVIEW_CACHE.with_name("preference-review-queue.json")
+DEFAULT_EVIDENCE_PENDING = DEFAULT_REVIEW_CACHE.with_name("preference-evidence-pending.json")
 
 
 def save_review_queue(path: Path, entries: dict, resolved: set[str]) -> None:
@@ -355,6 +358,7 @@ def main(
     review_cache: str | Path | None = None,
     run_seconds: float | None = None,
     review_queue: str | Path | None = None,
+    evidence_pending: str | Path | None = None,
 ):
     """Review guidance candidates against original sources and publish the supported ones.
 
@@ -403,6 +407,8 @@ def main(
     queue_path = Path(review_queue) if review_queue and switch("review_recheck_queue", governance) else None
     recheck: dict[str, dict] = {}
     resolved: set[str] = set()
+    gate_on = gate.enabled(governance)
+    waiting: dict[str, str] = {}  # 模型没能判断的候选：下次自动重试
     cache_path = Path(review_cache) if review_cache else None
     cache_entries = load_review_cache(cache_path)
     touched: set[str] = set()
@@ -433,6 +439,7 @@ def main(
             # 网关/模型调用失败：未评审，下轮重试；不是“评审不通过”。
             state["reviews"].pop(review["id"], None)
             state["unreviewed"][review["id"]] = scored.unreviewed(review["id"], review.get("reason", ""))
+            waiting[review["id"]] = "provider_error"
             recheck[review["id"]] = scored.queue_entry(candidate, state["unreviewed"][review["id"]], keys.get(review["id"]))
             return
         locators = None
@@ -461,7 +468,7 @@ def main(
             return
         if payload is None:  # a cached supported review: read the sources again to check its quotes
             payload = source_payload(candidate, source_map, config["bank_id"])
-        selected = []
+        selected, not_own = [], []
         for ref in review.get("evidence") or []:
             source = next(
                 (
@@ -471,16 +478,23 @@ def main(
                 ),
                 None,
             )
-            if source and quote_in_user_span(
+            witness = source and _user_quote_witness(
                 source["source_text"],
                 str(ref.get("quote") or ""),
                 source.get("memory_metadata"),
-            ):
-                selected.append({**source, "quote": ref["quote"]})
+            )
+            if not witness:
+                continue
+            author, why = gate.own_words(ref["quote"], witness["user_body"]) if gate_on else (gate.OWN, "")
+            if author == gate.NOT_OWN:
+                not_own.append(why)
+            else:
+                selected.append({**source, "quote": ref["quote"], "author_flag": author})
         if len(selected) < int(governance["review"].get("min_publish_sources", 2)):
             state["held"][review["id"]] = {
                 "reason": "independent_source_review_not_supported" if not use_scored else "passed_needs_second_source",
                 "review": review,
+                **({"quotes_not_user_words": not_own} if not_own else {}),
             }
             if use_scored:  # 评审通过但只有一个可用来源：进队列等第二个独立信号，不丢弃
                 recheck[review["id"]] = scored.queue_entry(
@@ -516,8 +530,36 @@ def main(
                 recheck[review["id"]] = scored.queue_entry(candidate, {"status": downgraded["action"], "reasons": downgraded["reasons"], "missing": []},
                                                          keys.get(review["id"]))
                 return
+        duplicate_of = None
+        if gate_on:
+            withdrawn = repo.withdrawn_units()
+            quotes = [item["quote"] for item in selected]
+            blocked = gate.matching_withdrawn(candidate["text"], quotes, withdrawn, "observation-guidance:" + candidate["id"])
+            checked = ({"status": gate.HELD, "reason": "withdrawn_without_new_evidence:" + str(blocked["id"])} if blocked else
+                       gate.judge(candidate, [{"quote": item["quote"], "author_flag": item["author_flag"]} for item in selected], cfg,
+                                  withdrawn=withdrawn,
+                                  existing=[u for u in repo.active_units()
+                                            if (u.get("preference_audit") or {}).get("state") in {"approved", "restricted"}]))
+            _fire("pref_evidence_gate", checked["status"] != gate.PASS, host="background")
+            if checked["status"] in {gate.HELD, gate.PENDING}:
+                state["held"][review["id"]] = {"reason": "evidence_gate:" + checked["reason"], "gate": checked}
+                if checked["status"] == gate.PENDING:
+                    waiting[review["id"]] = checked["reason"]
+                recheck[review["id"]] = scored.queue_entry(
+                    candidate, {"status": "evidence_" + checked["status"], "reasons": [checked["reason"],
+                                str((checked.get("review") or {}).get("reason") or "")[:300]], "missing": []}, keys.get(review["id"]))
+                return
+            candidate = checked.get("candidate") or candidate
+            duplicate_of = checked.get("duplicate_of")
         try:
             revalidate_sources(selected, config["bank_id"])
+            if duplicate_of:  # 已有同一要求：只补证据，不再多占一条
+                refs = [verified_evidence_ref(item, config["bank_id"], "observation-rebuild:" + candidate["id"] + ":" + item["memory_id"])[0]
+                        for item in selected]
+                receipt = gate.add_evidence(repo, duplicate_of, refs)
+                state["held"][review["id"]] = {"reason": "duplicate_of:" + duplicate_of, "evidence_added": receipt}
+                resolved.add(review["id"])
+                return
             proposal = build_observation_proposal(
                 candidate, selected, config["bank_id"]
             )
@@ -554,12 +596,14 @@ def main(
                         auto_supersede=switch("conflict_auto_supersede", governance))
                 except BudgetPaused:
                     state["held"][review["id"]] = {"reason": "conflict_check_deferred:budget"}
+                    waiting[review["id"]] = "conflict_check_deferred"
                     recheck[review["id"]] = scored.queue_entry(
                         candidate, {"status": "conflict_check_deferred", "reasons": ["冲突配对因预算触线延后"], "missing": []},
                         keys.get(review["id"]))
                     return
                 except Exception as conflict_error:
                     state["held"][review["id"]] = {"reason": "conflict_check_deferred:" + type(conflict_error).__name__}
+                    waiting[review["id"]] = "conflict_check_deferred"
                     recheck[review["id"]] = scored.queue_entry(
                         candidate, {"status": "conflict_check_deferred", "reasons": ["冲突配对失败：" + str(conflict_error)[:120]],
                                     "missing": []}, keys.get(review["id"]))
@@ -729,6 +773,10 @@ def main(
         pool.shutdown(wait=False, cancel_futures=True)
     if cache_path is not None and touched:
         save_review_cache(cache_path, cache_entries, touched)
+    if evidence_pending:
+        no_longer_candidates = {row["id"] for row in report.get("results", []) if row.get("id") not in by_id}
+        settled = {*state["published"], *state["held"], *no_longer_candidates} - set(waiting)
+        gate.save_pending(evidence_pending, waiting, settled, now=time.time())
     if queue_path is not None and (recheck or resolved):
         save_review_queue(queue_path, recheck, resolved)
         _fire("pref_review_recheck_queue", bool(recheck), host="background")
@@ -782,7 +830,9 @@ if __name__ == "__main__":
                         help="stop starting new reviews after this many seconds (exit 79); 0 means no limit")
     parser.add_argument("--review-queue", default=str(DEFAULT_REVIEW_QUEUE),
                         help="可复审队列文件（开关 review_recheck_queue 打开时写入）；空字符串关闭")
+    parser.add_argument("--evidence-pending", default=str(DEFAULT_EVIDENCE_PENDING),
+                        help="模型没能判断、等待自动重试的候选；空字符串关闭")
     args = parser.parse_args()
     main(args.disposition_path, args.source_map_path, args.config_path, args.output_dir,
          review_cache=args.review_cache or None, run_seconds=args.run_seconds or None,
-         review_queue=args.review_queue or None)
+         review_queue=args.review_queue or None, evidence_pending=args.evidence_pending or None)

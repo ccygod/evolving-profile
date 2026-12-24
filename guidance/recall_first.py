@@ -22,6 +22,9 @@ VERSION='recall-first.v2-20260922'
 HOST_VISIBLE_FIELDS = ('id','revision','content_sha256','text','applies_when','exceptions','effect_on_action')
 DEFAULT_CANDIDATE_LIMIT = 6
 MAX_CANDIDATE_LIMIT = 20
+# Same rule in nearly the same words. Rewordings score far lower (reviewed duplicates 2026-12-23: median 0.06),
+# so those are caught at publication by evidence_gate, not here.
+SAME_RULE_SIMILARITY = 0.5
 INTENTS={
  'current_draft':('我改','我修改','改好的','当前底稿','用户修改','用户改','甲方修改','不要改回','原稿','最新版本','权威底稿','最小必要','修订'),
  'consistency':('附表','附件','预算','费用','金额','正文','一致','同步','联动','多文件','多文档','整体都调','所有文件'),
@@ -245,6 +248,10 @@ def rank(units,task):
 
 
 def _near_duplicate(unit, previous):
+    from preference_backfill import similarity
+    def specifics(value):return set(re.findall(r'[0-9a-z.]+',str(value.get('text') or '').casefold()))
+    # Two rules that differ only in a number or a product name are two rules.
+    if specifics(unit)==specifics(previous) and similarity(unit.get('text'),previous.get('text'))>=SAME_RULE_SIMILARITY:return True
     def norm(value):return re.sub(r'[^a-z0-9\u4e00-\u9fff]+','',str(value or '').casefold())
     quotes={norm(ref.get('quote')) for ref in unit.get('evidence_refs') or [] if len(norm(ref.get('quote')))>=20}
     previous_quotes={norm(ref.get('quote')) for ref in previous.get('evidence_refs') or [] if len(norm(ref.get('quote')))>=20}
@@ -405,7 +412,13 @@ def select(repo,request,char_budget=None):
     ranked=rank(active_units,task)+rank(task_local,task)
     # Prioritize hard_guardrail preferences within matching candidates while keeping relevance order
     _ENFORCEMENT_RANK = {'hard_guardrail': 0, 'default_policy': 1, 'soft_style': 2}
-    ranked.sort(key=lambda pair: (1 if is_task_local(pair[0]) else _ENFORCEMENT_RANK.get(pair[0].get('enforcement'), 1), -float(pair[1].get('score') or 0.0)))
+    # Only what the user demanded in their own words counts as a hard rule; an inferred one ranks as a default.
+    from evidence_gate import user_demanded
+    def _strength(unit):
+        enforcement=unit.get('enforcement')
+        if is_task_local(unit) or (enforcement=='hard_guardrail' and not user_demanded(unit)):return 1
+        return _ENFORCEMENT_RANK.get(enforcement,1)
+    ranked.sort(key=lambda pair: (_strength(pair[0]), -float(pair[1].get('score') or 0.0)))
     semantic_embed_many=request.get('_semantic_embed_many')
     semantic_status='not_configured'
     semantic_service=None
@@ -479,7 +492,7 @@ def select(repo,request,char_budget=None):
         # 禁令分档（WP-803）：全局红线每轮常驻、动作边界类只在本轮命中对应动作时整批带出。
         # 打开时取代下面 hard_predicates_always 的“全部禁令每轮都给”；关着时本分支不执行，结果逐字节不变。
         from prohibition_tiers import select_prohibitions
-        _bans=[u for u in active_units if _view(u).get('kind')=='hard_predicate'
+        _bans=[u for u in active_units if _view(u).get('kind')=='hard_predicate' and user_demanded(u)
                and (u.get('preference_audit') or {}).get('state') in {'approved','restricted'}]
         _chosen,_tier_meta=select_prohibitions(_bans,_view,task)
         result['hard_predicates']=[{'id':u['id'],'revision':u['revision'],'governance':_view(u),
@@ -491,7 +504,7 @@ def select(repo,request,char_budget=None):
         # 硬谓词：用户明确的禁令与“忘掉某事”，不参与相关度筛选，任何时候都给（只受审计状态与宿主可见性约束）。
         result['hard_predicates']=[{'id':u['id'],'revision':u['revision'],'governance':_view(u),
                                     'guidance_role':'user_hard_predicate','may_override_current_prompt':False}
-                                   for u in active_units if _view(u).get('kind')=='hard_predicate'
+                                   for u in active_units if _view(u).get('kind')=='hard_predicate' and user_demanded(u)
                                    and (u.get('preference_audit') or {}).get('state') in {'approved','restricted'}]
     result['preference_candidates']=[{**item,'status':'candidate_requires_agent_judgment'} for item in result['included']]
     allowed={(u['id'],u['revision']) for u in active_units if (u.get('preference_audit') or {}).get('state') in {'approved','restricted'}}

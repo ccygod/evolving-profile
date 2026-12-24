@@ -127,6 +127,7 @@ python3 host-adapter/mechanism-registry.py check     # 找"有开关没登记 / 
 | `review_mode_scored` | 关 | 分项打分评审（证据硬条件 + 三项 0–1 分，≥ 0.7 过）；打开后评审签名变化，缓存候选会重评一次（估算约 95 万 token） | 沿用旧的"六项全真才过"评审 |
 | `review_recheck_queue` | 开 | 不通过的候选写入可复审队列并注明缺什么 | 不写队列 |
 | `write_guards` | 开 | 写入三道防线：一次性不升格、"暂时"不记永久、推断型需独立信号 | 新发布不做这三项检查 |
+| `evidence_gate` | 开 | 发布前守门：引文是本人原话（规则）、引文支持条文（模型）、撤下的内容没有新原话不得再发；模型不可用时待定并自动重试 | 新发布不做这项检查 |
 | `conflict_auto_supersede` | 关 | 执行冲突配对（见下）给出的"取代"裁决：旧条目审计状态改为 `superseded`（正文不动，可回退）。只有 `conflict_pairing` 开着才有作用；关着时"取代"裁决降为"待定"并记日志 | 取代裁决按待定处理 |
 | `governance_view_fields` | 关 | 读取结果每条附 `governance` 字段（短句、适用条件、例外、作用域、层级、维度、证据强度等） | 读取结果没有该字段 |
 | `hard_predicates_always` | 关 | 读取结果顶层附 `hard_predicates`（"忘掉某事"类与用户明确禁令），不经相关度筛选 | 没有该字段 |

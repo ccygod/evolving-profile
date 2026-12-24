@@ -169,7 +169,8 @@ def detect_hard_predicate(unit: dict, config: dict | None = None) -> dict | None
     config = config or load_config()
     patterns = config["hard_predicate_patterns"]
     text = str(unit.get("text") or "")
-    if _hits(text, patterns["forget"]):
+    if any(not re.search(r"(?:防止|避免|以免|免得|容易|不要|别|怕|会)$", text[:match.start()][-3:])
+           for word in patterns["forget"] for match in re.finditer(re.escape(word), text, re.I)):  # “防止忘记”不是要求忘掉
         return {"type": "forget", "basis": "forget_phrase"}
     explicit = unit.get("nature") in {"explicit_requirement", "declared_preference"}
     strong = unit.get("polarity") == "forbid" or unit.get("enforcement") == "hard_guardrail"
