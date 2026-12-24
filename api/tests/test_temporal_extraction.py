@@ -130,6 +130,32 @@ def test_regenerate_golden() -> None:
     print(f"\nWrote {len(data)} golden cases to {GOLDEN_PATH}")
 
 
+# Answers the recorded implementation got wrong, corrected when the Chinese rules moved to time_phrases.
+# The golden file stays as recorded; a change of meaning is written down here, one phrase at a time.
+_WHOLE_2024 = ("2024-01-01", "2024-12-31")
+CORRECTED = {
+    "2024年": dict.fromkeys(("2024-02-29", "2026-01-01", "2026-08-03", "2026-08-09", "2026-08-12", "2026-12-31"), _WHOLE_2024),
+    # any number in a sentence with Han characters used to be dropped together with this real date
+    "2025年3月3日の会議": dict.fromkeys(
+        ("2024-02-29", "2026-01-01", "2026-08-03", "2026-08-09", "2026-08-12", "2026-12-31"), ("2025-03-03", "2025-03-03")
+    ),
+    # two to five years, like 几天前 and 几个月前
+    "几年前": {
+        "2024-02-29": ("2019-02-28", "2022-02-28"),
+        "2026-01-01": ("2021-01-01", "2024-01-01"),
+        "2026-08-03": ("2021-08-03", "2024-08-03"),
+        "2026-08-09": ("2021-08-09", "2024-08-09"),
+        "2026-08-12": ("2021-08-12", "2024-08-12"),
+        "2026-12-31": ("2021-12-31", "2024-12-31"),
+    },
+    # history: a half or a quarter that has not begun is last year's
+    "下半年": {"2024-02-29": ("2023-07-01", "2023-12-31"), "2026-01-01": ("2025-07-01", "2025-12-31")},
+    "第二季度": {"2024-02-29": ("2023-04-01", "2023-06-30"), "2026-01-01": ("2025-04-01", "2025-06-30")},
+    # said on a Sunday, 上周末 is not the weekend one is in
+    "上周末": {"2026-08-09": ("2026-08-01", "2026-08-02")},
+}
+
+
 @pytest.mark.skipif(bool(os.getenv("HS_REGEN_GOLDEN")), reason="regenerating")
 def test_golden_corpus_unchanged() -> None:
     """Every corpus query must produce exactly the recorded constraint."""
@@ -137,6 +163,10 @@ def test_golden_corpus_unchanged() -> None:
         pytest.fail(f"Golden file missing: {GOLDEN_PATH}. Regenerate with HS_REGEN_GOLDEN=1 on a known-good tree.")
     with GOLDEN_PATH.open() as fh:
         golden = json.load(fh)
+    for query, answers in CORRECTED.items():
+        for ref in REFERENCE_DATES:
+            if days := answers.get(ref.date().isoformat()):
+                golden[_key(query, ref)] = [f"{days[0]}T00:00:00", f"{days[1]}T23:59:59.999999"]
     actual = _compute_all()
 
     missing = sorted(set(golden) - set(actual))

@@ -14,6 +14,9 @@ with config/arch-baseline.json. deploy-runtime.py --apply refuses a commit that 
                      daily budget guard
   state_overwrite    a JSON state file written in place (``write_text(json.dumps``): a crash in the
                      middle leaves half a file, two writers lose one of the updates
+  time_phrases       a second reading of Chinese time phrases: a pattern that lists them (昨天|上周|本月) or takes
+                     dates apart (\\d月), or a function that turns them into days. What such a phrase means is
+                     decided in host-adapter/lib/time_phrases.py; three copies of it gave three answers
 
     arch-ratchet.py [--ref COMMIT]     compare; exit 1 when a count grew
     arch-ratchet.py --list KIND        show where they are
@@ -36,11 +39,15 @@ BASELINE = "config/arch-baseline.json"
 REGISTRY = "config/mechanism-registry.json"
 AREAS = ("api/evolving_profile_api/", "controller/", "host-adapter/", "guidance/", "v6/", "events/", "status/", "scripts/",
          "claude-code/")
-KINDS = ("silent_except", "unregistered_env", "dead_switch", "unguarded_model", "state_overwrite")
+KINDS = ("silent_except", "unregistered_env", "dead_switch", "unguarded_model", "state_overwrite", "time_phrases")
 ENV_NAME = re.compile(r"^(?:EP|EVOLVING_PROFILE)_[A-Z0-9_]+$")
 MODEL_ENDPOINT = re.compile(r"/chat/completions|/v1/messages\b")
 # The routed client: every call through it is already counted and capped.
 ROUTED = ("api/evolving_profile_api/engine/", "guidance/llm_budget_guard.py")
+# The owner of time phrases and its verbatim copy for the API (host-adapter/test_time_phrases.py compares them).
+TIME_OWNERS = ("host-adapter/lib/time_phrases.py", "api/evolving_profile_api/engine/time_phrases.py")
+TIME_WORD = re.compile(r"[昨今明][天日晚]|[前后]天|[上下本这]个?[周月]|[去今明前]年|星期|礼拜|季度|[上中下]旬|月[初底]|年[初底]")
+TIME_NUMBER = re.compile(r"\\d(?:\{\d,?\d?\}|\+)?\)?(?:\\s\*)?\[?[年月]")
 SELF = "scripts/arch-ratchet.py"
 
 
@@ -92,6 +99,23 @@ def _state_overwrite(node: ast.AST) -> bool:
     return any(isinstance(n, ast.Attribute) and n.attr == "dumps" for n in ast.walk(node.args[0]))
 
 
+def _lists_time_phrases(value: str) -> bool:
+    """A pattern, not prose: alternatives that name three or more time words, or digits followed by 年 / 月."""
+    listed = {w for part in value.split("|") for w in TIME_WORD.findall(part)[:1]} if "|" in value else set()
+    return len(listed) >= 3 or bool(TIME_NUMBER.search(value))
+
+
+def _computes_time_phrases(node: ast.AST) -> bool:
+    """A function that both knows the words (in any form, a dict of 昨天: -1 too) and moves dates."""
+    if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        return False
+    inside = list(ast.walk(node))
+    words = {n.value for n in inside if isinstance(n, ast.Constant) and isinstance(n.value, str)
+             and len(n.value) <= 6 and TIME_WORD.search(n.value)}
+    return len(words) >= 3 and any(isinstance(n, (ast.Name, ast.Attribute)) and getattr(n, "id", getattr(n, "attr", "")) == "timedelta"
+                                   for n in inside)
+
+
 def read_in_code(key: str, code: str) -> bool:
     """Whether some code names the switch; `enabled` says nothing by itself, the section above it does."""
     parts = key.split(".")
@@ -119,8 +143,12 @@ def scan(tree: dict[str, str]) -> dict[str, list[str]]:
             line = getattr(node, "lineno", 0)
             if isinstance(node, ast.ExceptHandler) and _broad(node) and _silent(node) and not excused(line):
                 found["silent_except"].append(f"{path}:{line}")
+            elif _computes_time_phrases(node) and path not in TIME_OWNERS and not excused(line):
+                found["time_phrases"].append(f"{path}:{line}")
             elif isinstance(node, ast.Constant) and isinstance(node.value, str):
                 every_string.add(node.value)
+                if path not in TIME_OWNERS and _lists_time_phrases(node.value) and not excused(line):
+                    found["time_phrases"].append(f"{path}:{line}")
                 if ENV_NAME.match(node.value) and node.value not in read_names:
                     read_names.add(node.value)
                     if node.value not in registry_text and not excused(line):
@@ -189,7 +217,7 @@ def main(argv: list[str] | None = None) -> int:
     for row in grew:
         print("  GREW " + row)
     if grew:
-        print("handle the failure, register the switch, use the routed client or write atomically; "
+        print("handle the failure, register the switch, use the routed client, write atomically or ask time_phrases; "
               "a case that is really needed says why in a `ratchet:` comment")
         return 1
     if args.update or known is None:

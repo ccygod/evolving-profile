@@ -44,6 +44,18 @@ def test_switches_model_calls_and_state_files():
     assert places("tmp.write_text(json.dumps(x))\n", "state_overwrite") == []
 
 
+def test_a_second_reading_of_time_phrases_is_refused():
+    assert places('X = re.compile(r"昨天|上周|本月")\n', "time_phrases") == [f"{F}:1"]
+    assert places('X = re.compile(r"(\\d{1,2})月(\\d{1,2})日")\n', "time_phrases") == [f"{F}:1"]
+    table = 'def day(w, now):\n    return now + timedelta(days={"昨天": -1, "今天": 0, "明天": 1}[w])\n'
+    assert places(table, "time_phrases") == [f"{F}:1"]
+    for harmless in ('HELP = "按时间区间（如昨天、上周、本月）先查这里"\n', 'X = re.compile(r"最近|近期|回顾")\n',
+                     'def label():\n    return "昨天"\n', 'X = r"昨天|上周|本月"  # ratchet: only chooses a layout\n'):
+        assert places(harmless, "time_phrases") == [], harmless
+    owner = {ratchet.TIME_OWNERS[0]: 'X = r"昨天|上周|本月"\n', ratchet.REGISTRY: '{"mechanisms": []}'}
+    assert ratchet.scan(owner)["time_phrases"] == []
+
+
 def test_counts_are_per_file_and_may_only_fall():
     found = {kind: [] for kind in ratchet.KINDS}
     found["silent_except"] = ["a.py:1", "a.py:9", "b.py:3"]
