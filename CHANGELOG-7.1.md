@@ -1,6 +1,6 @@
-# Evolving Profile 7.1.1
+# Evolving Profile 7.1.2
 
-## 未发布（7.1.1 之后的改动）
+## 7.1.2（2026-12-25）
 
 - **给 AI 助手的安装与排查手册**（[docs/AGENT-SETUP-中文.md](docs/AGENT-SETUP-中文.md)）：怎么看现状、安装、检测、按报错原文查处理办法、修复顺序、汇报格式。
   `AGENTS.md` 和 `CLAUDE.md` 直接指向它；装好后在 `~/.evolving-profile/AGENT-GUIDE.md` 也有一份。测试保证表里引用的报错原文真实存在。
@@ -170,6 +170,8 @@
 在发布时只经过自动测试与页面核对，尚无足够的真实作答数据来评价分诊规则的准确度。
 
 ## English summary
+
+**EP 7.1.2**, `2026-12-25`. A guide AI agents can install, check and repair from ([docs/AGENT-SETUP.md](docs/AGENT-SETUP.md)), also placed on the installed computer. Running the installer again now repairs an installation whose port was taken or whose supervisor was killed. `ep doctor` shows the telling log lines.
 
 **EP 7.1.1**, `2026-12-25`. One command installs everything (`./scripts/install.sh`, on Windows `scripts\install.ps1`): Python, the database, the embedding model, the console, background services, start at login, and the Claude Code and Codex connections. Earlier installers only built the code; ports, the bank name, the database, hook paths and start-up existed on the maintainer's computer alone. Busy ports are replaced everywhere at once, a chat model is optional, running the command again upgrades in place, and `ep doctor` checks the result. The installation is tested on clean macOS, Ubuntu and Windows machines.
 

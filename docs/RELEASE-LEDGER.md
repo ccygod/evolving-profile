@@ -1,5 +1,13 @@
 # Evolving Profile Release Ledger
 
+### 2026-12-25：7.1.2 给 AI 助手的安装与排查手册
+
+- 产品版本：`7.1.2`（[VERSION](../VERSION) 与 [release-manifest.json](../config/release-manifest.json) 的 `product_version`，`build_id` 为 `ep712`）。基线：`0536a78`（`v7.1.1`）。
+- 内容：`docs/AGENT-SETUP` 中英文重写为安装、检测、排查、修复手册；修复端口被占或总管被强杀后重装不成功；`--mirror cn` 覆盖 uv 与 Python 下载。详见 [CHANGELOG-7.1.md](../CHANGELOG-7.1.md) 的 7.1.2 一节。
+- 范围：无数据库迁移；不改检索、入库和注入。
+- 验证：发布前在 GitHub 的全新机器上完成安装、检测、卸载；本机隔离环境里制造端口被占、总管被强杀、重复启动安装，照手册修复成功；一个不了解项目的 AI 助手只看手册答 10 道故障题，处理方向都对。
+- 没有覆盖：Windows 10/11 家用电脑；没有让 AI 助手在真实故障电脑上从头到尾独立操作过。
+
 ### 2026-12-25：7.1.1 一条命令装好
 
 - 产品版本：`7.1.1`（[VERSION](../VERSION) 与 [release-manifest.json](../config/release-manifest.json) 的 `product_version`，`build_id` 为 `ep711`）。基线：`93cde45`。
