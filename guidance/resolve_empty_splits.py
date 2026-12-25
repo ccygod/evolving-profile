@@ -1,13 +1,15 @@
 """Resolve split decisions where review found only one semantic side."""
 from __future__ import annotations
-import os
+import os,sys
 from hashlib import sha256
 import datetime as dt,json
 from pathlib import Path
 import urllib.parse,urllib.request
 from observation_rebuild import atomic
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'host-adapter'))
+from lib.ep_paths import bank_id
 
-API=os.environ.get('EVOLVING_PROFILE_SOURCE_API_URL') or 'http://127.0.0.1:12088';BANK='personal-memory'
+API=os.environ.get('EVOLVING_PROFILE_SOURCE_API_URL') or 'http://127.0.0.1:12088';BANK=bank_id()
 def get(mid):
  with urllib.request.urlopen(API+'/v1/default/banks/'+urllib.parse.quote(BANK,safe='')+'/memories/'+mid,timeout=20) as r:return json.loads(r.read())
 def patch(mid,body):

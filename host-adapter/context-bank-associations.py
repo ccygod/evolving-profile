@@ -4,6 +4,7 @@ import argparse, concurrent.futures, hashlib, json, os, urllib.parse, urllib.req
 from datetime import datetime, timezone
 from pathlib import Path
 from lib.context_associations import write_association_snapshot
+from lib.ep_paths import bank_id
 from lib.context_summary import read_context_index
 
 def pkey(value):
@@ -13,7 +14,7 @@ def fetch(url, offset):
     with urllib.request.urlopen(url + '&offset=' + str(offset), timeout=30) as response:
         return json.load(response)
 
-parser=argparse.ArgumentParser(); parser.add_argument('--bank', default=os.environ.get('EVOLVING_PROFILE_BANK_ID') or 'personal-memory'); parser.add_argument('--index', default=os.path.expanduser('~/.evolving-profile/context/context-index.json')); parser.add_argument('--output', default=os.path.expanduser('~/.evolving-profile/context/context-bank-associations.json')); args=parser.parse_args()
+parser=argparse.ArgumentParser(); parser.add_argument('--bank', default=bank_id()); parser.add_argument('--index', default=os.path.expanduser('~/.evolving-profile/context/context-index.json')); parser.add_argument('--output', default=os.path.expanduser('~/.evolving-profile/context/context-bank-associations.json')); args=parser.parse_args()
 index=read_context_index(args.index,navigation=True)
 if index.get('status')=='unavailable_missing_index': print(json.dumps({'status':'idle','reason':'no summaries yet'})); raise SystemExit(0)
 if str(index.get('status')).startswith('unavailable'): raise SystemExit('context index '+index['status'])

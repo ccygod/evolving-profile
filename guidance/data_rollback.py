@@ -6,7 +6,6 @@ before changing the Hindsight database or official API objects.
 """
 from __future__ import annotations
 
-import os
 import argparse
 import asyncio
 import datetime as dt
@@ -20,7 +19,7 @@ from observation_rebuild import atomic
 
 
 BANK = "personal-memory"
-API = os.environ.get("EVOLVING_PROFILE_SOURCE_API_URL") or "http://127.0.0.1:12088"
+API = "http://127.0.0.1:8888"
 RELEASED_AT = "2026-09-10T07:57:00+00:00"
 CONFIRMATION = "ROLLBACK_GUIDANCE_V1_DATA"
 MODEL_IDS = [

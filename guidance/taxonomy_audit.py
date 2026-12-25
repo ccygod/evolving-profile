@@ -5,6 +5,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 import datetime as dt
 import json
 import os
+import sys
 from pathlib import Path
 import tempfile
 import time
@@ -16,7 +17,10 @@ from hashlib import sha256
 from rebuild import taxonomy_suspicion
 from observation_rebuild import atomic, call_qwen as _unused, load_env
 
-BANK = "personal-memory"
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'host-adapter'))
+from lib.ep_paths import bank_id
+
+BANK = bank_id()
 API = os.environ.get("EVOLVING_PROFILE_SOURCE_API_URL") or "http://127.0.0.1:12088"
 
 

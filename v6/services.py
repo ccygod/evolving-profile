@@ -97,6 +97,7 @@ def local_env(root: Path, setup: dict) -> dict[str, str]:
     return {
         "EVOLVING_PROFILE_STATE_ROOT": str(root), "EP_DATA_ROOT": str(root), "EP_CODE_ROOT": str(root / "runtime"),
         "EVOLVING_PROFILE_RUNTIME_ROOT": str(root / "runtime"), "EVOLVING_PROFILE_BANK_ID": setup["bank_id"],
+        "EVOLVING_PROFILE_GUIDANCE_BANK_ID": setup["bank_id"],
         "EVOLVING_PROFILE_API_URL": url(setup, "api"), "EVOLVING_PROFILE_SOURCE_API_URL": url(setup, "api"),
         "EP_API_BASE": url(setup, "api"), "EP_KB_ENCODER_URL": url(setup, "api"),
         "EVOLVING_PROFILE_GUIDANCE_SEMANTIC_API_BASE": url(setup, "api"),

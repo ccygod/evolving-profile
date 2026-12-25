@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 
@@ -14,6 +15,16 @@ _LEGACY_PREFIXES = ("~/.evolving-profile", "$HOME/.evolving-profile")
 
 def state_root() -> Path:
     return Path(os.environ.get(ENV_STATE_ROOT) or Path.home() / ".evolving-profile")
+
+
+def bank_id() -> str:
+    """The memory bank of this installation: the environment first, then codex.json."""
+    if os.environ.get("EVOLVING_PROFILE_BANK_ID"):
+        return os.environ["EVOLVING_PROFILE_BANK_ID"]
+    try:
+        return json.loads((state_root() / "codex.json").read_text(encoding="utf-8")).get("bankId") or "personal-memory"
+    except (OSError, ValueError, AttributeError):
+        return "personal-memory"
 
 
 def audit_root() -> Path:
