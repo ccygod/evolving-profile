@@ -2933,7 +2933,16 @@ def filter_timeline_evidence(query: str, results: list[dict]) -> tuple[list[dict
     timeline_explicit = timeline_explicit or len(date_signals) >= 2 or (
         "分别" in compact_query and "之前" in compact_query
     )
+    structural_terms = (
+        "系统", "架构", "机制", "记忆", "bank", "实体", "关系", "召回", "检索", "retain", "recall",
+        "reflect", "observation", "mentalmodel", "模型", "hook", "adapter", "controller", "api", "mcp",
+        "配置", "数据库", "治理", "审计", "注入", "图谱", "工作流", "控制平面", "版本",
+    )
     if not timeline_explicit:
+        return list(results or []), []
+    # What counts as a stage below is written in the words of a software system, so it can only judge a
+    # question about one. "Did we not write an outline before? Now I need another" is not such a question.
+    if not any(term in compact_query for term in structural_terms):
         return list(results or []), []
     anchors = [value.casefold() for value in re.findall(r"[a-z][a-z0-9_.-]{2,}", compact_query)]
     if not anchors:
@@ -2945,11 +2954,6 @@ def filter_timeline_evidence(query: str, results: list[dict]) -> tuple[list[dict
         "迁移", "重构", "升级", "替代", "切换", "改为", "扩展", "整合", "适配", "分层", "新增",
         "改动", "变更", "优化", "修复", "上线", "停用", "当前", "现在", "目前", "正式", "生产",
         "已启用", "已生效", "运行",
-    )
-    structural_terms = (
-        "系统", "架构", "机制", "记忆", "bank", "实体", "关系", "召回", "检索", "retain", "recall",
-        "reflect", "observation", "mentalmodel", "模型", "hook", "adapter", "controller", "api", "mcp",
-        "配置", "数据库", "治理", "审计", "注入", "图谱", "工作流", "控制平面", "版本",
     )
     narrative_prefixes = (
         "助手解释", "助理解释", "助手建议", "助理建议", "助手澄清", "助理澄清", "回答用户",
@@ -2982,6 +2986,10 @@ def filter_timeline_evidence(query: str, results: list[dict]) -> tuple[list[dict
         }
         blocked["metadata"] = metadata
         rejected.append(blocked)
+    # Nothing qualified: the rule does not fit this question. Handing over nothing would hide every record
+    # already judged relevant, so leave them as they were.
+    if not kept:
+        return list(results or []), []
     return kept, rejected
 
 
