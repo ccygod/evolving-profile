@@ -538,7 +538,7 @@ def install(args: argparse.Namespace) -> int:
 
 
 def wait_until_ready(seconds: float = 900) -> bool:
-    limit, waiting = time.monotonic() + seconds, None
+    limit, waiting, started = time.monotonic() + seconds, None, time.strftime("%Y-%m-%d %H:%M:%S")
     while time.monotonic() < limit:
         rows = services.status(ROOT)["services"]
         missing = [name for name, ready in rows.items() if not ready]
@@ -547,8 +547,21 @@ def wait_until_ready(seconds: float = 900) -> bool:
         if missing != waiting:
             say(f"  等待：{', '.join(missing)}")
             waiting = missing
+        for name in missing:
+            if ended(name, started) >= 4:
+                log = ROOT / "logs" / f"{name}.log"
+                tail = log.read_text(encoding="utf-8", errors="replace").splitlines()[-30:] if log.is_file() else []
+                raise Stop(f"{name} 一启动就退出，已经试了几次。它的日志最后几行：\n" + "\n".join(f"    {line[:300]}" for line in tail)
+                           + f"\n完整日志：{log}")
         time.sleep(3)
     return False
+
+
+def ended(name: str, since: str) -> int:
+    """How often the supervisor saw this service stop since the installer started it."""
+    log = ROOT / "logs" / "services.log"
+    lines = log.read_text(encoding="utf-8", errors="replace").splitlines() if log.is_file() else []
+    return sum(line[:19] >= since and f" {name} ended with " in line for line in lines)
 
 
 def uninstall() -> int:

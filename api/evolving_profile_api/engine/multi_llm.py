@@ -28,7 +28,6 @@ import atexit
 import contextlib
 import contextvars
 import datetime
-import fcntl
 import json
 import logging
 import os
@@ -40,6 +39,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from ..config import LLM_STRATEGY_FAILOVER, LLMStrategyConfig
+from ..file_lock import lock_exclusive
 from .llm_interface import ProviderRateLimitResetError
 from .llm_trace import reset_member_context, set_member_context
 from .llm_wrapper import LLMProvider, OutputTooLongError
@@ -152,7 +152,7 @@ class TokenLedger:
         try:
             self._path.parent.mkdir(parents=True, exist_ok=True)
             with open(str(self._path) + ".lock", "a+") as lock_file:
-                fcntl.flock(lock_file, fcntl.LOCK_EX)
+                lock_exclusive(lock_file)
                 merged = self._read(self._path, day)
                 for k, v in deltas.items():
                     merged[k] = merged.get(k, 0) + v
@@ -328,7 +328,7 @@ class PrimaryOutageState:
         try:
             self._path.parent.mkdir(parents=True, exist_ok=True)
             with open(str(self._path) + ".lock", "a+") as lock_file:
-                fcntl.flock(lock_file, fcntl.LOCK_EX)
+                lock_exclusive(lock_file)
                 try:
                     data = json.loads(self._path.read_text(encoding="utf-8"))
                     data = data if isinstance(data, dict) else {}

@@ -147,3 +147,22 @@ def test_no_part_still_uses_the_retired_ports():
                 if re.search(r"(127\.0\.0\.1|localhost):(8888|8879|9998)\b", line):
                     wrong.append(f"{path.relative_to(ROOT)}:{number}")
     assert not wrong
+
+
+def test_nothing_that_runs_needs_a_module_windows_does_not_have():
+    """``import fcntl`` at the top of one file kept the API from ever starting on Windows."""
+    import ast
+
+    repo = Path(__file__).resolve().parents[2]
+    # Jobs of the maintainer's launchd setup and tools run by hand; an installation starts none of them.
+    macos_only = {f"scripts/{n}.py" for n in ("ep-restore-drill", "ep-retention", "ep-trace-lifecycle", "backup-second-disk", "verify-hierarchical-review")}
+    found = []
+    for top in ("api/evolving_profile_api", "v6", "host-adapter", "controller", "status", "guidance", "events", "claude-code", "scripts"):
+        for path in (repo / top).rglob("*.py"):
+            name = path.relative_to(repo).as_posix()
+            if path.name.startswith("test_") or "/tests/" in name or name in macos_only or "site-packages" in name:
+                continue
+            for node in ast.parse(path.read_text(encoding="utf-8")).body:  # only what runs on import, outside try
+                names = [a.name for a in node.names] if isinstance(node, ast.Import) else [node.module] if isinstance(node, ast.ImportFrom) else []
+                found += [f"{name}:{node.lineno} {n}" for n in names if n in {"fcntl", "resource", "pwd", "grp", "termios", "uvloop"}]
+    assert not found, found

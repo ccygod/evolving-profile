@@ -58,6 +58,6 @@ jobs:
           "$uv" run --no-project --python 3.11 scripts/install.py --uninstall
           "$uv" run --no-project --python 3.11 scripts/verify-install.py --removed
       - name: Logs
-        if: failure()
+        if: failure() || cancelled()
         shell: bash
         run: tail -n 60 ~/.evolving-profile/logs/*.log || true
