@@ -21,11 +21,9 @@ jobs:
           - {os: windows-2022, node: missing}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
-    env:
-      PYTHONUTF8: "1"
     steps:
       - uses: actions/checkout@v4
-      - name: Pretend that Claude Code and Codex are here, and that one port is taken
+      - name: Pretend that Claude Code and Codex are here
         shell: bash
         run: |
           mkdir -p ~/.claude ~/.codex

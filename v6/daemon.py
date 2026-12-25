@@ -514,6 +514,7 @@ def _run_events_sync_py(py: str, root: Path) -> dict[str, Any]:
         ("summarize.py", ["--level", "session", "--since"], 2400, summarize_env),
     ):
         sp = ev_dir / script
+        # ratchet: set by v6/services.py for its own children, not a switch
         if script == "summarize.py" and os.environ.get("EP_SUPERVISED") == "1" and not _has_model(root):
             continue  # an installation without a chat model yet: nothing to summarize with, and no failure
         if sp.exists():
@@ -734,6 +735,7 @@ def build_production_jobs(data_root: str | Path, *, bank_id: str | None = None) 
         ScheduledJob("memory-tiering", 600.0, lambda: _run_cmd([py, "-m", "v6.memory_tiering", "admit"],
                                                                env=tiering_env, timeout=600), lane="bank-write"),
     ] if resolved_bank else [])
+    # ratchet: set by v6/services.py for its own children, not a switch
     if os.environ.get("EP_SUPERVISED") == "1":
         # Installed by scripts/install.py (v6/services.py runs this daemon). The maintainer's machine has
         # these four as launchd jobs of their own, and its backups in the format restore-drill knows.

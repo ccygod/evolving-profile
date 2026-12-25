@@ -101,9 +101,12 @@ def local_env(root: Path, setup: dict) -> dict[str, str]:
         "EP_API_BASE": url(setup, "api"), "EP_KB_ENCODER_URL": url(setup, "api"),
         "EVOLVING_PROFILE_GUIDANCE_SEMANTIC_API_BASE": url(setup, "api"),
         "EVOLVING_PROFILE_CONTROLLER_URL": url(setup, "controller"),
+        # ratchet: handed to a child process, not a switch
         "EVOLVING_PROFILE_CONTROLLER_API_URL": url(setup, "controller"),
         "EVOLVING_PROFILE_STATUS_API_URL": url(setup, "status"),
+        # ratchet: handed to a child process, not a switch
         "EVOLVING_PROFILE_WORKER_URL": url(setup, "worker"), "EVOLVING_PROFILE_SCHEDULER_URL": url(setup, "scheduler"),
+        # ratchet: handed to a child process, not a switch
         "EVOLVING_PROFILE_ROUTER_URL": url(setup, "model-router"), "EVOLVING_PROFILE_CONSOLE_URL": url(setup, "console"),
         "TIKTOKEN_CACHE_DIR": str(root / "models" / "tiktoken"),
         "EVOLVING_PROFILE_GUIDANCE_CONFIG": str(root / "guidance-v1" / "guidance-v1.json"),
@@ -129,12 +132,13 @@ def shared_env(root: Path, setup: dict) -> dict[str, str]:
     env.update(local_env(root, setup))
     if env.get("EVOLVING_PROFILE_API_EMBEDDINGS_ONNX_MODEL_ID") != EMBEDDING_MODEL:
         # Another model was chosen later: the files the installer downloaded are not that model's.
-        for name in ("MODEL_PATH", "TOKENIZER_NAME_OR_PATH"):
-            if env.get(f"EVOLVING_PROFILE_API_EMBEDDINGS_ONNX_{name}", "").startswith(str(embedding_folder(root))):
-                del env[f"EVOLVING_PROFILE_API_EMBEDDINGS_ONNX_{name}"]
+        for name in ("EVOLVING_PROFILE_API_EMBEDDINGS_ONNX_MODEL_PATH", "EVOLVING_PROFILE_API_EMBEDDINGS_ONNX_TOKENIZER_NAME_OR_PATH"):
+            if env.get(name, "").startswith(str(embedding_folder(root))):
+                del env[name]
     if env.get("EVOLVING_PROFILE_API_RERANKER_PROVIDER") == "local" and not find_spec("sentence_transformers"):
         env["EVOLVING_PROFILE_API_RERANKER_PROVIDER"] = "rrf"  # the settings page's default needs a 2 GB extra
     env.update({
+        # ratchet: handed to a child process, not a switch
         "EP_SUPERVISED": "1",  # settings pages: a saved change is applied by this supervisor
         "HAM_OS_STATE_ROOT": str(root / "memory-os"), "HAM_CONTRACT": str(root / "memory-contract-v5.json"),
         "HAM_CAPTURE_STATE_DIR": str(root / "memory-os" / "capture"),
@@ -187,8 +191,11 @@ def build_services(root: Path, setup: dict) -> list[Service]:
         parts.append(Service(
             "console", [setup["node"], "server.js"], server.parent,
             {"HOSTNAME": "127.0.0.1", "PORT": str(ports["console"]), "NODE_ENV": "production",
+             # ratchet: handed to a child process, not a switch
              "EVOLVING_PROFILE_DATAPLANE_API_URL": url(setup, "controller"), "EVOLVING_PROFILE_PYTHON": py,
+             # ratchet: handed to a child process, not a switch
              "EVOLVING_PROFILE_HOST_SOURCE_ROOT": str(runtime),
+             # ratchet: handed to a child process, not a switch
              "EVOLVING_PROFILE_RECOVERY_SCRIPT": str(runtime / "host-adapter" / "memory_recovery.py")},
             ready_port=ports["console"]))
     return parts
@@ -271,7 +278,9 @@ class Supervisor:
                 service.command, cwd=service.cwd, env={**self.env, **service.env},
                 stdin=subprocess.DEVNULL, stdout=stream, stderr=subprocess.STDOUT, **options)
         self.started_at[service.name] = time.monotonic()
-        self.pids_file.write_text(json.dumps({name: p.pid for name, p in self.running.items()}), encoding="utf-8")
+        fresh = self.pids_file.with_suffix(".tmp")
+        fresh.write_text(json.dumps({name: p.pid for name, p in self.running.items()}), encoding="utf-8")  # ratchet: replaced whole below
+        os.replace(fresh, self.pids_file)
         self.note(f"started {service.name}")
 
     def wait(self, service: Service) -> None:

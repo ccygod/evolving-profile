@@ -340,6 +340,7 @@ def ask_model(args: argparse.Namespace, saved: dict[str, str]) -> dict[str, str]
     prefix = "EVOLVING_PROFILE_API_LLM_"
     if saved.get(prefix + "API_KEY") and not args.llm_model:
         return {}
+    # ratchet: read once by the installer, not a switch
     base, model, key = args.llm_base_url, args.llm_model, os.environ.get("EP_LLM_API_KEY", "")
     if not model and not args.yes and sys.stdin.isatty():
         say("\n大模型用来把对话提炼成记忆，任何 OpenAI 兼容接口都可以。现在没有就直接回车，以后可在网页里补。")
@@ -357,6 +358,7 @@ def ask_model(args: argparse.Namespace, saved: dict[str, str]) -> dict[str, str]
 
 def test_model(base: str, model: str, key: str) -> None:
     body = json.dumps({"model": model, "messages": [{"role": "user", "content": "回复 OK"}]}).encode()
+    # ratchet: one test request, sent before EP is installed
     request = urllib.request.Request(base.rstrip("/") + "/chat/completions", data=body, method="POST", headers={
         "Content-Type": "application/json", "Authorization": f"Bearer {key}", "User-Agent": "installer"})
     try:

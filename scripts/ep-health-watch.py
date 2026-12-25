@@ -332,6 +332,8 @@ def newest_source_mtime():
 
 
 def ps_table():
+    if os.name == "nt":  # no ps there; the service checks ask the ports instead
+        return {}
     out = subprocess.run(["ps", "-axo", "pid=,ppid=,lstart=,command="], capture_output=True, text=True, timeout=20).stdout
     table = {}
     for line in out.splitlines():
@@ -495,6 +497,8 @@ def _important_free_bytes(path):
 
 
 def check_storage_budget(env):
+    if not REGISTRY.is_file():
+        return result("ok", [], note="no storage budgets are set on this computer")
     reg = json.loads(REGISTRY.read_text())
     budgets = reg.get("budgets", [])
     growth_cfg = reg.get("growth_alert", {})
@@ -1377,7 +1381,9 @@ def check_knowledge_base(root=None, now=None):
 
 SERVICES = {"api": API_URL + "/health",
             "controller": (os.environ.get("EVOLVING_PROFILE_CONTROLLER_URL") or "http://127.0.0.1:12079") + "/health",
+            # ratchet: a local address written by the installer, not a switch
             "worker": (os.environ.get("EVOLVING_PROFILE_WORKER_URL") or "http://127.0.0.1:12089") + "/health",
+            # ratchet: a local address written by the installer, not a switch
             "scheduler": (os.environ.get("EVOLVING_PROFILE_SCHEDULER_URL") or "http://127.0.0.1:12096") + "/health"}
 SERVICE_RUNS = 2                   # one missed answer is a restart or a busy moment
 
@@ -1682,7 +1688,8 @@ RESTORE_DRILL_MAX_DAYS = 40
 def restore_drill_problem(now=None):
     """(id, level, message) when nothing recent shows that a backup can be restored; None when it does or the drill
     is not installed. See ep-restore-drill.py; the v6 daemon runs it once a month."""
-    if not (EP / "bin" / "ep-restore-drill.py").is_file():
+    # ratchet: set by v6/services.py, whose own daily backup is read back instead of drilled
+    if os.environ.get("EP_SUPERVISED") == "1" or not (EP / "bin" / "ep-restore-drill.py").is_file():
         return None
     row = {}
     try:

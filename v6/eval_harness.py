@@ -32,7 +32,9 @@ def run_eval(data_root: str | Path | None = None, *, bank_id: str | None = None)
         "services": {
             "controller_12079": _http_ok((os.environ.get("EVOLVING_PROFILE_CONTROLLER_URL") or "http://127.0.0.1:12079") + "/health"),
             "memory_api_12088": _http_ok((os.environ.get("EVOLVING_PROFILE_API_URL") or "http://127.0.0.1:12088") + "/health"),
+            # ratchet: a local address written by the installer, not a switch
             "v6_router_12095": _http_ok((os.environ.get("EVOLVING_PROFILE_ROUTER_URL") or "http://127.0.0.1:12095") + "/health"),
+            # ratchet: a local address written by the installer, not a switch
             "v6_daemon_12096": _http_ok((os.environ.get("EVOLVING_PROFILE_SCHEDULER_URL") or "http://127.0.0.1:12096") + "/health"),
         },
         "db_metrics": {},

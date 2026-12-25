@@ -51,6 +51,7 @@ def conversation(folder: Path, session: str) -> Path:
     path = folder / f"rollout-{time.strftime('%Y-%m-%dT%H-%M-%S')}-{session}.jsonl"
     path.parent.mkdir(parents=True, exist_ok=True)
     stamp = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime())
+    # ratchet: a made-up conversation, new file
     path.write_text("".join(json.dumps({"timestamp": stamp, **row}, ensure_ascii=False) + "\n" for row in rows), encoding="utf-8")
     return path
 
@@ -70,6 +71,7 @@ def capture() -> str:
     # The scheduler stores a conversation once it has been quiet for ten minutes. Make it that old instead of waiting.
     settings = ROOT / "codex.json"
     before = settings.read_text(encoding="utf-8")
+    # ratchet: checks a fresh installation, nothing else writes here
     settings.write_text(json.dumps({**json.loads(before), "retainTailMinAgeSeconds": 0, "shortTaskTailMinAgeSeconds": 0}), encoding="utf-8")
     try:
         found("帮忙浇薄荷的邻居门牌是多少？", CODE, 180)

@@ -1216,6 +1216,7 @@ def get(base,path,timeout=3):
  with urllib.request.urlopen(base+path,timeout=timeout) as r:
   value=json.loads(r.read().decode() or '{}');return value if isinstance(value,dict) else {'items':value}
 def launch(label):
+ if sys.platform!='darwin':return {'label':label,'running':False,'pid':None,'loaded':False}
  out=subprocess.getoutput(f'launchctl print gui/{os.getuid()}/{label} 2>/dev/null');pid=next((x.split('=',1)[1].strip() for x in out.splitlines() if x.strip().startswith('pid =')),None)
  return {'label':label,'running':'state = running' in out,'pid':pid,'loaded':bool(out)}
 def backup():

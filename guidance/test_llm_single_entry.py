@@ -23,6 +23,7 @@ SKIP_DIRS = {".git", "node_modules", "backups", "__pycache__", ".next", "dist", 
 
 # Files that may mention a model endpoint, each with the reason it is not a call that needs the entry.
 ALLOWED = {
+    "scripts/install.py": "one test request that checks the address and key the user just typed, before EP is installed",
     "guidance/llm_budget_guard.py": "the single entry itself",
     "guidance/test_llm_single_entry.py": "this test names the markers it searches for",
     "api/evolving_profile_api/engine/llm_interface.py": "API process model layer (docstring of the batch interface); metered by the API itself",
@@ -54,6 +55,7 @@ _ENTRY_ROUTED = "the model request goes through llm_budget_guard.call_model; the
 _LOCAL_API = "talks to the local EP data plane / API with its own token; not a model endpoint"
 _API_INTERNAL = "inside the API process: model calls are metered by the API itself, other clients are embeddings / rerank / parsing / auth, not LLM calls"
 ALLOWED_AUTH_SENDS = {
+    "scripts/install.py": "one test request that checks the address and key the user just typed, before EP is installed",
     # routed through the entry (verified one by one: every model request in these files goes through call_model)
     "host-adapter/recall.py": "full-prompt resolver uses call_model; the remaining urlopen calls reach the local data plane with EP's own token (probe, hook ping)",
     "host-adapter/lib/context_incremental.py": _ENTRY_ROUTED + "; the guarded opener is only handed to call_model",
