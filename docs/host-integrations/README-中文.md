@@ -48,7 +48,7 @@ JSON损坏、重复key、链接路径、无归属已有条目或并发编辑均�
 一个网关启动配置只服务同一EP数据owner，多宿主可以共享该owner；混用其他owner必须
 独立配置核心，不能把进程隔离当Bank权限隔离。关闭/过期会话会释放归属记录与工作进程。
 使用的FastMCP4.0.4协议栈已做本机隔离测试，不能由此宣称旧框架或所有平台都已认证。
-Windows原生、WSL、远端单独记录；PowerShell入口不是完整后台服务安装器。
+Windows原生、WSL、远端单独记录；`scripts/ep-host.ps1` 只转发宿主命令；安装和后台服务用 `scripts/install.ps1`。
 
 ## 离线检查
 

@@ -1,6 +1,41 @@
-# Evolving Profile 7.1.0
+# Evolving Profile 7.1.1
 
-## 未发布（7.1.0 之后的改动）
+## 7.1.1（2026-12-25）
+
+这一版解决一个问题：**别人下载 EP 之后装不起来，要让 AI 助手调半天。**
+
+**原因**：以前的安装脚本只负责装依赖和编译。端口、记忆库名、数据库、钩子路径、后台服务怎么启动，都只存在作者自己的电脑上，
+没有随仓库发布；二十多处代码还写死了作者本机的端口。所以别人照着文档做，每一步都可能对不上。
+
+**安装（重做）**
+- 一条命令装好全部：macOS、Linux 用 `./scripts/install.sh`，Windows 用 `scripts\install.ps1`。Python、数据库、向量模型、网页、后台服务、
+  开机自启、Claude Code 和 Codex 的接入都包括在内；电脑上没有 Python 或 Node.js 也行，会装一份只给 EP 用的。
+- 端口被占用会自动换一个，所有组件一起跟着换。官方源下载慢或不通时改用国内源。
+- 装完自动存一条、查一条，再走一遍钩子和工具，全部通过才说装好；没通过会说明是哪一步、该怎么办。
+- 不填大模型也能先用：照常记录和检索原话。以后在网页里填上，相关服务自动重启生效。
+- 重复运行就是升级，记忆和设置保留。`--uninstall` 停止服务并断开接入，记忆留着不删。
+- 新命令 `ep status`、`ep doctor`、`ep start / stop / restart`、`ep connect / disconnect`、`ep backup`。
+- 所有服务由一个总管进程启动和看护，崩溃后自动拉起。每天自动备份，保留 7 份，附恢复步骤。
+- 每次推送发布分支都会在全新的 macOS、Ubuntu、Windows 机器上真装一遍（`.github/workflows/install.yml`）。
+
+**从旧版升级**：手工搭过服务的，先停掉自己登记的后台服务再运行安装命令；记忆库可以继续用原来的数据库
+（见 [部署说明](docs/DEPLOYMENT-中文.md)）。
+
+**文档**：部署、接入、给 AI 助手的安装说明按新流程重写，README 的“快速开始”改成一条命令。
+
+**同时发布的其他改动（7.1.0 之后）**
+
+**自动召回与检索**
+- 相关性由本机重排模型最后裁定，看着无关的不送；短句附背景说明，旧提问附当时的答复。时间过滤只用于“怎么演变”类提问，不再把相关记忆清空。
+- 应用代发的“请继续”之类句子不再混进检索词，也不算用户本人说的话。
+- 记忆日期按本地时区显示和计算；盘点、检索、定期限共用一套时间说法。
+- 自动召回改动上线前，用真实提问对比新旧代码，少送相关记忆就不放行。
+
+**知识库**
+- 入库前由程序核对原文、去重、保护考题；读规则文档默认不带历史条目。没动过的文件不再重读。
+
+**巡检与网页**
+- 能看出“运行正常但没有产出”的任务；通知改成中文并合并成一条。网页能看到每次送了哪些记忆和偏好依据的原话。
 
 **注入与偏好**
 - 注入按宿主的 UTF-8 字节上限压缩，硬约束与交接卡受保护；每个宿主有总时限，查不成时照发入口指引并说明“不代表没有记录”
@@ -33,6 +68,8 @@
 
 **隐私**
 - 控制器里写死的一个私人称呼移到本机别名表；发布扫描会读取本机私有名单 `<状态目录>/config/private-names.txt`。
+
+## 7.1.0（2026-12-19）
 
 **EP 7.1 更新日志**
 
@@ -124,6 +161,8 @@
 在发布时只经过自动测试与页面核对，尚无足够的真实作答数据来评价分诊规则的准确度。
 
 ## English summary
+
+**EP 7.1.1**, `2026-12-25`. One command installs everything (`./scripts/install.sh`, on Windows `scripts\install.ps1`): Python, the database, the embedding model, the console, background services, start at login, and the Claude Code and Codex connections. Earlier installers only built the code; ports, the bank name, the database, hook paths and start-up existed on the maintainer's computer alone. Busy ports are replaced everywhere at once, a chat model is optional, running the command again upgrades in place, and `ep doctor` checks the result. The installation is tested on clean macOS, Ubuntu and Windows machines.
 
 **EP 7.1.0**, `2026-12-19`, baseline EP 7.0.1. No database migration.
 

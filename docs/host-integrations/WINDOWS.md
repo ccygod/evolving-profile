@@ -1,5 +1,7 @@
 # Windows preparation, not native-runtime certification
 
+> Installing EP itself takes one command, see [Deployment](../DEPLOYMENT.md). This page covers host discovery and integration tests.
+
 [中文](WINDOWS-中文.md) · [Overview](README.md)
 
 Windows native, Windows-to-WSL and Windows-to-remote are separate modes. Do not mix Windows

@@ -64,6 +64,8 @@ The result is written to `origin_agent` in the Bank, to `host_id` in recall rece
 
 ## 3. Install
 
+> Since 7.1.1 the [one-command installation](../DEPLOYMENT.md) connects the Claude Code CLI by itself. This section is only for the Claude Desktop plugin and for manual installations older than 7.1.1.
+
 Prerequisites: a working EP 5.1-or-later install (API on `127.0.0.1:12079`), Python 3, and – for Desktop only – `sudo` once.
 
 ```bash

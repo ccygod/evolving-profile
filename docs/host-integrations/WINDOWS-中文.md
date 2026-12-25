@@ -1,5 +1,7 @@
 # Windows接入准备，不是原生运行认证
 
+> 安装 EP 本身只要一条命令，见[部署说明](../DEPLOYMENT-中文.md)。本页讲的是宿主识别和接入测试的细节。
+
 [English](WINDOWS.md) · [总说明](README-中文.md)
 
 Windows原生、Windows到WSL、Windows到远端分别配置和验收。不能混用路径，不能默认
