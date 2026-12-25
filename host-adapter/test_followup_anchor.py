@@ -109,3 +109,17 @@ def test_long_follow_up_without_an_earlier_request_stays_as_typed():
     from lib.context_coordination import build_contextual_intent_envelope as envelope
     asked = "继续看，把剩下的几项也都一起检查完，然后详细告诉我每一项的结果"
     assert envelope(asked, [{"role": "user", "content": "接着做"}], {})["full_prompt"] == asked
+
+
+def test_the_apps_own_continue_sentence_is_not_the_request():
+    from lib.context_coordination import build_contextual_intent_envelope as envelope
+    from lib.content import extract_task_user_request
+    for notice in ("The app was quit while you were working. Please continue from where you left off.",
+                   "<system-reminder>host</system-reminder>\n\nSomething new broke while you were working. Please continue from where you left off.",
+                   "Claude Code restarted while your background agents were working, which stopped them. Please resume each one from where it left off."):
+        rows = said("乱推修好了，已在本机上线。") + [{"role": "user", "content": notice}]
+        assert fa.build_anchor("接着修", rows)["parts"]["request"].startswith("把全部备份都检查一遍")
+        assert "while you" not in envelope("继续看，把剩下的几项也都一起检查完，然后详细告诉我每一项的结果", rows, {})["full_prompt"]
+        assert extract_task_user_request(notice) == ""
+    kept = "The export stopped while you were working. Please continue from where you left off, but use the new template"
+    assert fa.said_by_person(kept) and extract_task_user_request(kept)

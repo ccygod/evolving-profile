@@ -91,10 +91,11 @@ _AGENT_TAGS = {"task-notification", "agent-message", "teammate-message", "cross-
 _SCHEDULED = ("<scheduled-task", "[SCHEDULED TASK - AUTOMATED FIRING")
 _SPAWN_BACKGROUND = "Background (from the session that started this one):"
 _INTERRUPTED = re.compile(r"\[Request interrupted by user(?: for tool use)?\]\s*$")
-# Fixed sentences the Claude app sends when the person presses Continue or allows one command.
+# Fixed sentences the Claude app sends when the person presses Continue or allows one command. The reason in front
+# varies ("I hit my usage limit", "Something went wrong", "The app was quit"), so the frame is what is matched.
 _RESUME = re.compile(
-    r"\s*(?:(?:I hit my usage limit while you were working, but it has reset now|Something went wrong while you were working"
-    r"|The app was quit while you were working)\. Please continue from where you left off\.\s*$"
+    r"\s*(?:[^\n]{1,80} while you were working(?:, but it has reset now)?\. Please continue from where you left off\.\s*$"
+    r"|Claude Code restarted while your background agents were working, which stopped them\. Please resume each one\b"
     r"|Permission granted for this exact command only, as one whole string:)")
 _COMMAND_NAME = re.compile(r"<command-name>\s*(/?[^<\s]+)\s*</command-name>")
 _COMMAND_ARGS = re.compile(r"<command-args>(.*?)</command-args>", re.S)
@@ -108,6 +109,12 @@ _RUNNER_PROMPT = re.compile(r"^请读取文件夹\s*[^\n]{1,400}里的\s*[\"“]
 _USER_QUERY_TAG = re.compile(r"</?user_query>", re.I)
 _USER_REQUEST = re.compile(r"<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>", re.S)
 _PASTE_TAG = re.compile(r"</?pasted_content\b[^>]*>")
+
+
+def is_resume_notice(text) -> bool:
+    """The app's own "please continue" sentence (reminders around it ignored): it resumes work and names no goal."""
+    text = strip.strip_host_blocks(str(text or "").strip(), delivered=None, stats={}).strip()
+    return bool(_RESUME.match(text))
 
 
 def is_task_notification(text) -> bool:

@@ -32,6 +32,7 @@ from datetime import datetime, timezone
 from pathlib import PureWindowsPath
 
 from . import host_block_strip as _host_block_strip
+from . import message_origin
 from .quiet_failures import note as _note_quiet
 
 # Maximum length for tool output content in JSON format.
@@ -372,16 +373,9 @@ def _strip_leading_task_metadata(content: str) -> str:
     return value.strip()
 
 
-# Claude 桌面端点“继续”或单次放行时替用户发出的固定句子：恢复运行，不是新目标。
-_HOST_RESUME_NOTICE = re.compile(
-    r"^\s*(?:I hit my usage limit while you were working, but it has reset now\. Please continue from where you left off\.\s*$"
-    r"|Something went wrong while you were working\. Please continue from where you left off\.\s*$"
-    r"|Permission granted for this exact command only, as one whole string:)")
-
-
 def extract_task_user_request(content: str) -> str:
     """Semantic task text, with native metadata excluded at a structural seam."""
-    if _HOST_RESUME_NOTICE.match(str(content or "")):
+    if message_origin.is_resume_notice(content):  # 点“继续”或单次放行时应用代发的句子：恢复运行，不是新目标
         return ""
     return extract_user_request(content, structural_context_only=True)
 

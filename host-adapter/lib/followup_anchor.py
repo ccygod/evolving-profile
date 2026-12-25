@@ -10,6 +10,8 @@ import json
 import os
 import re
 
+from . import message_origin
+
 MAX_SHORT_CHARS = 24
 TAIL_BYTES = 1024 * 1024
 MAX_ASK_CHARS = 160
@@ -62,8 +64,9 @@ def antigravity_tail(path, max_bytes=TAIL_BYTES):
 
 
 def said_by_person(text):
-    """False for what a host puts into the user's role itself: reminders, task notices, relayed agent reports."""
-    return bool(_HOST_BLOCK.sub("", str(text or "")).strip())
+    """False for what a host puts into the user's role itself: reminders, task notices, relayed agent reports,
+    the app's own "please continue"."""
+    return bool(_HOST_BLOCK.sub("", str(text or "")).strip()) and not message_origin.is_resume_notice(text)
 
 
 def compact(value):
