@@ -139,7 +139,7 @@ def main():
             try: config = load_provider(provider_path,Path(args.state_root)/'config/runtime-settings.json')
             except (OSError, ValueError):
                 print(json.dumps({'status':'waiting_provider_configuration', 'progress':worker.progress(), 'model_calls':0}))
-                if not args.watch: return 2
+                if not args.watch: return 0  # no model yet is a choice, not a failure
             else:
                 started = time.monotonic()
                 # Long Sessions yield at the budget and resume from stored reviews next run.

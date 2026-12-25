@@ -875,7 +875,7 @@ def session_recall_state_name(session_id: str) -> str:
 
 def post_memory_feedback(config: dict, payload: dict) -> bool:
     """Submit local audit feedback; never block the user prompt on failure."""
-    url = str(config.get("memoryEffectivenessFeedbackUrl") or "http://127.0.0.1:12079/v1/feedback")
+    url = str(config.get("memoryEffectivenessFeedbackUrl") or os.environ.get("EVOLVING_PROFILE_CONTROLLER_URL", "http://127.0.0.1:12079") + "/v1/feedback")
     headers = {"Content-Type": "application/json", "X-Memory-Client": "codex-hook"}
     if is_shadow_replay():
         headers["X-Memory-Execution-Mode"] = "shadow_replay"
@@ -905,7 +905,7 @@ def ham_shadow_canary(hook_input: dict, query: str, v1_results: int) -> None:
             return
         cwd = str(hook_input.get("cwd") or "unknown")
         payload = {"execution_id": "canary-" + hashlib.sha256((session + query).encode()).hexdigest()[:24], "task_id": hashlib.sha256((session + "|" + cwd).encode()).hexdigest()[:24], "user_request": query[:4000], "remaining_context_tokens": 1200}
-        request = urllib.request.Request("http://127.0.0.1:12079/v2/memory-os/query", data=json.dumps(payload, ensure_ascii=False).encode("utf-8"), headers={"Content-Type": "application/json", "X-HAM-Adapter": "codex"}, method="POST")
+        request = urllib.request.Request(os.environ.get("EVOLVING_PROFILE_CONTROLLER_URL", "http://127.0.0.1:12079") + "/v2/memory-os/query", data=json.dumps(payload, ensure_ascii=False).encode("utf-8"), headers={"Content-Type": "application/json", "X-HAM-Adapter": "codex"}, method="POST")
         with urllib.request.urlopen(request, timeout=0.75) as response:
             value = json.loads(response.read().decode("utf-8"))
         record = {"at": datetime.now(timezone.utc).isoformat(), "schema": "ham.canary.shadow.v1", "bucket": bucket, "percent": percent, "v1_result_count": v1_results, "v2_evidence_count": value.get("progress", {}).get("available_evidence_count"), "v2_execution_status": value.get("execution_status"), "v2_coverage_status": value.get("coverage_status"), "trace_id": value.get("trace_id")}
@@ -3709,9 +3709,8 @@ def main():
                 memory_role,
                 intent_query,
                 query_policy,
-                controller_url=config.get(
-                    "evolvingProfileControllerUrl", "http://127.0.0.1:12079"
-                ),
+                controller_url=config.get("evolvingProfileControllerUrl")
+                or os.environ.get("EVOLVING_PROFILE_CONTROLLER_URL", "http://127.0.0.1:12079"),
                 timeout=float(config.get("memoryQueryControllerPlanTimeout", 0.8)),
                 client=memory_client,
                 bank_id=bank_id,

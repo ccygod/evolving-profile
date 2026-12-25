@@ -172,7 +172,7 @@ flowchart LR
     end
 
     subgraph Storage["EP 存储引擎 (PostgreSQL 18 + pgvector 0.8 halfvec)"]
-        API["Memory API (:8888)<br/>Retain · Recall · Reflect"]
+        API["Memory API (:12088)<br/>Retain · Recall · Reflect"]
         DB["PostgreSQL + halfvec HNSW<br/>用户事实 · 双时态状态 · Agent 经验 · 温层归档"]
     end
 
@@ -196,56 +196,41 @@ flowchart LR
 
 ## 快速开始
 
-### 环境要求
-- **Python 3.11+**、[`uv`](https://docs.astral.sh/uv/)、**Node.js 20.9+**、`npm`、`git`
-- **PostgreSQL + pgvector**（推荐 pgvector 0.8+ 以启用 `halfvec` 与迭代 HNSW 扫描）
-- 你自己的对话模型与向量（Embedding）模型 API 配置（无云端绑定）
+一条命令装好全部：Python、数据库、本机向量模型、七个后台服务和网页，接入电脑上已有的 Claude Code 和 Codex，最后自己体检。
+**不需要预先准备任何东西**，也不需要管理员权限。首次约 5 到 15 分钟，中断了再运行一次会接着装。
 
-### 1. 克隆并一键安装（macOS / Linux / Windows PowerShell）
+**macOS / Linux**
 
 ```bash
-git clone https://github.com/ccygod/evolving-profile.git
-cd evolving-profile
-uv run --python 3.11 scripts/install.py --mode local
+git clone https://github.com/ccygod/evolving-profile.git && cd evolving-profile && ./scripts/install.sh
 ```
 
-**Windows PowerShell**（无需 WSL，自动注册静默开机自启）：
+**Windows PowerShell**（不需要 WSL）
+
 ```powershell
-.\scripts\install.ps1
+git clone https://github.com/ccygod/evolving-profile.git; cd evolving-profile; powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1
 ```
 
-> 传入 `--no-autostart` / `-NoAutostart` 可仅构建不注册开机自启；`--dry-run` 可零写入预览安装步骤。
+在中国大陆网络慢，就在末尾加 `--mirror cn`。大模型接口可以装的时候填，也可以以后在网页里补：没有它，对话照常记录、能查到原文，只是不会提炼成结论。
 
-### 2. 配置 `.env`
-参考 [api/README.md](api/README.md) 填写生成的 `.env` 中的数据库和模型配置。确保 API、Controller 与宿主配置使用同一个 Bank ID。
+装完后：
 
-### 3. 启动 API 与 Web 控制台
+- 网页在 **`http://127.0.0.1:9999/zh-CN`**（端口被占用会自动换，安装结束时会写明）。
+- 用 Codex 的话，输入 `/hooks` 把 EP 的 5 项设为信任。这一步 Codex 只允许你本人做。
+- 出任何问题先运行 `~/.evolving-profile/bin/ep doctor`，它会指出是哪一部分、为什么。
 
-```bash
-# 终端 1 — Memory API
-uv run --project api --env-file .env evolving-profile-api --host 127.0.0.1 --port 8888 --workers 1
-
-# 终端 2 — Web 控制台
-node --env-file=.env console/bin/cli.js --hostname 127.0.0.1 --port 9999 --api-url http://127.0.0.1:8888
-```
-
-打开 **`http://127.0.0.1:9999`** 创建你的 Bank 并体验控制台。完整的 Controller、Hook、后台调度与宿主接入步骤，请看 **[完整部署指南](docs/DEPLOYMENT-中文.md)** 与 **[宿主配置指南](docs/HOST-SETUP-中文.md)**。
+参数、更新、备份、卸载和常见问题见 **[安装与维护](docs/DEPLOYMENT-中文.md)**。
 
 <a id="ep-agent-setup"></a>
 
-<details>
-<summary><strong>让你的 AI 助手帮你自动配好（按宿主复制一句话指令）</strong></summary>
+### 让 AI 助手替你装
 
-| AI 宿主 | 一句话安装指令 |
-| :--- | :--- |
-| **Codex 桌面端 / CLI** | 使用我提供的 EP 仓库，先读 `docs/DEPLOYMENT-中文.md` 和 `docs/AGENT-USAGE-中文.md`，启动后端与控制台，为我注册一次 EP 并验收真实读取与自动捕获。 |
-| **Claude Code CLI** | 按 `docs/DEPLOYMENT-中文.md` 和 `docs/host-integrations/CLAUDE-DESKTOP-CLI-中文.md` 启动本地后端和控制台，用 `claude mcp add` 注册 stdio MCP 并验收真实读取。 |
-| **Claude Desktop** | 按 `docs/HOST-SETUP-中文.md` 将当前会话接入我本机已运行的 EP 服务并验证读取工具。 |
-| **Antigravity / Hermes / 其他 MCP** | 阅读 `docs/AGENT-SETUP-中文.md` 和 `docs/AGENT-USAGE-中文.md`，注册受控 stdio MCP 服务并执行一次 `user_recall` / `user_preference` 真实读取验收。 |
+把这段原样发给 Claude Code 或 Codex：
 
-完整宿主指令清单：**[docs/AGENT-SETUP-中文.md](docs/AGENT-SETUP-中文.md)** · 日常使用规范：**[docs/AGENT-USAGE-中文.md](docs/AGENT-USAGE-中文.md)**。
-
-</details>
+```text
+请在这台电脑上安装 https://github.com/ccygod/evolving-profile ：克隆后按 docs/AGENT-SETUP-中文.md 里的步骤做。
+只运行它的安装脚本，不要手工拆开做、不要改端口或代码；没通过体检就把 ep doctor 的结果给我看。
+```
 
 ---
 

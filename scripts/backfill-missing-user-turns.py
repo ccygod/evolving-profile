@@ -285,7 +285,7 @@ def main(argv=None, client_factory=None, converter=None, policy_module=None) -> 
     p.add_argument("--manifest", type=Path)
     p.add_argument("--projects-dir", type=Path, default=Path.home() / ".claude" / "projects")
     p.add_argument("--scope", choices=["confirmed", "upper"], default="confirmed")
-    p.add_argument("--api-url", default="http://127.0.0.1:12088")
+    p.add_argument("--api-url", default=os.environ.get("EVOLVING_PROFILE_API_URL") or "http://127.0.0.1:12088")
     p.add_argument("--bank-id")
     p.add_argument("--out-dir", type=Path, default=STATE / "backfill-missing-turns")
     p.add_argument("--apply", action="store_true")

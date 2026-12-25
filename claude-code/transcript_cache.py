@@ -8,12 +8,16 @@ Kept per transcript: ``<key>.jsonl`` (one reduced entry a line) and ``<key>.json
 done whenever the kept part cannot be proven to be the start of this file: another inode, a shorter file, another
 beginning, another end of the part already read, other parser code.
 """
-import fcntl
 import hashlib
 import json
 import os
 import time
 from pathlib import Path
+
+try:
+    import fcntl
+except ImportError:  # Windows: an overlapping write costs one full parse, nothing else
+    fcntl = None
 
 MIN_BYTES = 4_000_000   # below this a full parse is as fast
 EDGE = 65536            # bytes compared at the beginning of the file and before the offset
@@ -99,7 +103,8 @@ def _keep(folder, meta_path, data_path, blob, found, meta):
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
     with (folder / ".lock").open("w") as lock:
         try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            if fcntl:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             return  # another hook is writing; what it keeps is as good
         added = _dump(found)

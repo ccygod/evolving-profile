@@ -12,8 +12,8 @@ export const dynamic = "force-dynamic";
 const OVERLAY = epStatePath("config/local-models.env");
 const run = promisify(execFile);
 const SERVICES = [
-  { id: "api", label: "com.evolving-profile.api-shadow", health: "http://127.0.0.1:12088/health" },
-  { id: "worker", label: "com.evolving-profile.worker", health: "http://127.0.0.1:12089/health" },
+  { id: "api", label: "com.evolving-profile.api-shadow", health: `${process.env.EVOLVING_PROFILE_API_URL || "http://127.0.0.1:12088"}/health` },
+  { id: "worker", label: "com.evolving-profile.worker", health: `${process.env.EVOLVING_PROFILE_WORKER_URL || "http://127.0.0.1:12089"}/health` },
 ] as const;
 const target = (label: string) => `gui/${process.getuid?.() ?? 501}/${label}`;
 
@@ -80,6 +80,7 @@ export async function POST(request: Request) {
     await unlink(temp).catch(() => undefined);
     return NextResponse.json({ error: "local_models_not_saved" }, { status: 500 });
   }
+  if (process.env.EP_SUPERVISED === "1") return NextResponse.json({ settings: next, saved: true, applied: true });
   if (!EP_MANAGED_MAC_HOST) return NextResponse.json({ settings: next, saved: true, applied: false });
   let applied = true;
   for (const service of SERVICES) {

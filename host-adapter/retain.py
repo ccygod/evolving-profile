@@ -170,7 +170,7 @@ def _latest_assistant_text(messages: list[dict]) -> str:
 
 
 def post_memory_feedback(config: dict, payload: dict) -> bool:
-    url = str(config.get("memoryEffectivenessFeedbackUrl") or "http://127.0.0.1:12079/v1/feedback")
+    url = str(config.get("memoryEffectivenessFeedbackUrl") or os.environ.get("EVOLVING_PROFILE_CONTROLLER_URL", "http://127.0.0.1:12079") + "/v1/feedback")
     request = urllib.request.Request(
         url,
         data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),

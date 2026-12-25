@@ -1,6 +1,7 @@
 """Migrate a reviewed starter view into the control registry without writing Bank content."""
 from __future__ import annotations
 
+import os
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -15,7 +16,7 @@ def _get(base: str, path: str) -> dict:
         return json.loads(response.read())
 
 
-def migrate_starter_view(repo, manifest_path: str | Path, owner_token: str, api_url: str = "http://127.0.0.1:8888") -> list[dict]:
+def migrate_starter_view(repo, manifest_path: str | Path, owner_token: str, api_url: str = os.environ.get("EVOLVING_PROFILE_SOURCE_API_URL") or "http://127.0.0.1:12088") -> list[dict]:
     manifest = json.loads(Path(manifest_path).read_text())
     if manifest.get("schema") != 1 or manifest.get("bank") != repo.bank_id:
         raise ValueError("starter_manifest_bank_or_schema_mismatch")

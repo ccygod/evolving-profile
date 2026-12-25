@@ -17,7 +17,7 @@ from rebuild import taxonomy_suspicion
 from observation_rebuild import atomic, call_qwen as _unused, load_env
 
 BANK = "personal-memory"
-API = "http://127.0.0.1:8888"
+API = os.environ.get("EVOLVING_PROFILE_SOURCE_API_URL") or "http://127.0.0.1:12088"
 
 
 def get(path: str, timeout: int = 60) -> dict:

@@ -7,13 +7,10 @@ Summary workers and host delivery receipts are separate integrations.
 
 ## Install from this checkout
 
-See [Local setup](../docs/LOCAL-SETUP.md). Use the checked-out source, not an
-assumed public PyPI package or an upstream Docker image with a similar name.
-The product version is `../VERSION`; internal component versions are separate.
-
-```bash
-./scripts/install-ep51.sh --mode local --no-launch
-```
+To use EP, run the [installer](../docs/DEPLOYMENT.md): it installs and configures this API as well.
+The rest of this page is for running the API alone, by hand, from a checkout.
+Use the checked-out source, not an assumed public PyPI package or an upstream
+Docker image with a similar name. The product version is `../VERSION`.
 
 Base `uv sync --project api` does not install embedded PostgreSQL or local ML.
 Install only the extras needed by the selected route:
@@ -32,7 +29,7 @@ proof that a selected model path exists or loads successfully.
 
 ## Configure before launch
 
-Edit the generated local `.env` from the repository root. Never commit it.
+Copy `../.env.example` to `.env` in the repository root and edit it. Never commit it.
 
 | Variable | Meaning |
 | --- | --- |
@@ -52,20 +49,20 @@ Edit the generated local `.env` from the repository root. Never commit it.
 From the repository root, after configuration, in terminal 1:
 
 ```bash
-uv run --project api evolving-profile-api --host 127.0.0.1 --port 8888 --workers 1
+uv run --project api --env-file .env evolving-profile-api --host 127.0.0.1 --port 12088 --workers 1
 ```
 
-In terminal 2, after building:
+In terminal 2, after `npm ci && npm run build --workspace=@evolving-profile/client && npm run build --workspace=@evolving-profile/console`:
 
 ```bash
-node --env-file=.env console/bin/cli.js --hostname 127.0.0.1 --port 9999 --api-url http://127.0.0.1:8888
+node --env-file=.env console/bin/cli.js --hostname 127.0.0.1 --port 9999 --api-url http://127.0.0.1:12088
 ```
 
 Open `http://127.0.0.1:9999` and create an empty Bank of your own. Check:
 
 ```bash
-curl --fail http://127.0.0.1:8888/health
-curl --fail http://127.0.0.1:8888/v1/default/banks
+curl --fail http://127.0.0.1:12088/health
+curl --fail http://127.0.0.1:12088/v1/default/banks
 ```
 
 Health and Bank listing prove startup, not semantic quality. Model connection,

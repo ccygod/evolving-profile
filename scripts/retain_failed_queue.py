@@ -185,7 +185,7 @@ def main(argv=None, client_factory=None) -> int:
     p.add_argument("entry", nargs="?")
     p.add_argument("--id")
     p.add_argument("--reason", default="")
-    p.add_argument("--api-url", default="http://127.0.0.1:12088")
+    p.add_argument("--api-url", default=os.environ.get("EVOLVING_PROFILE_API_URL") or "http://127.0.0.1:12088")
     p.add_argument("--root", type=Path)
     p.add_argument("--apply", action="store_true")
     a = p.parse_args(argv)

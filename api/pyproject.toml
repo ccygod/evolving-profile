@@ -137,6 +137,10 @@ local-onnx = [
 embedded-db = [
     "pg0-embedded>=0.15.0",
 ]
+topics = [
+    # guidance/bank_hierarchy.py groups the topic map with it
+    "scikit-learn>=1.5",
+]
 oracle = [
     "oracledb>=2.5.0",
 ]

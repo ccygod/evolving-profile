@@ -1,9 +1,11 @@
 """Cross-platform OS Auto-Start Manager for Evolving Profile 6.1+ (macOS / Windows / Linux).
 
-Ensures EP services survive reboots automatically:
-- macOS:   ~/Library/LaunchAgents/com.evolving-profile.<service>.plist (RunAtLoad + KeepAlive)
-- Windows: Task Scheduler ONLOGON tasks (silent hidden execution, no console window popup)
-- Linux:   ~/.config/systemd/user/evolving-profile-<service>.service (systemd --user enable)
+One entry, the supervisor (v6/services.py); it starts and restarts everything else:
+- macOS:   ~/Library/LaunchAgents/com.evolving-profile.services.plist
+- Windows: a hidden launcher in the user's Startup folder (a logon task would need administrator rights)
+- Linux:   ~/.config/systemd/user/evolving-profile-services.service
+
+Where none of these exists (a container, WSL without systemd) the supervisor is started once and the result says so.
 
 Usage:
   python -m v6.autostart status
@@ -18,60 +20,41 @@ import os
 import platform
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Any
+from xml.sax.saxutils import escape
 
-
-def _resolve_python(data_root: Path) -> str:
-    candidates = [
-        data_root / "runtime" / "python-3.11" / "bin" / "python",
-        data_root / "runtime" / "python-3.11" / "python.exe",
-        data_root / ".venv-test" / "bin" / "python",
-        data_root / ".venv-test" / "Scripts" / "python.exe",
-    ]
-    for c in candidates:
-        if c.is_file():
-            return str(c)
-    return sys.executable
+from v6.services import python_of
 
 
 def build_service_specs(code_root: Path, data_root: Path) -> list[dict[str, Any]]:
-    """Define the core cross-platform EP v6 services to auto-start on login/boot."""
-    py = _resolve_python(data_root)
-    logs_dir = data_root / "logs"
-    return [
-        {
-            "id": "v6-model-router",
-            "label": "com.evolving-profile.v6-model-router",
-            "program": [py, "-m", "v6.model_router", "--data-root", str(data_root), "--port", "12095"],
-            "cwd": str(code_root),
-            "env": {"PYTHONPATH": str(code_root), "EP_DATA_ROOT": str(data_root), "EP_CODE_ROOT": str(code_root), "PYTHONUTF8": "1"},
-            "log": str(logs_dir / "v6-model-router.log"),
-        },
-        {
-            "id": "v6-daemon",
-            "label": "com.evolving-profile.v6-daemon",
-            "program": [py, "-m", "v6.daemon", "--data-root", str(data_root), "--port", "12096"],
-            "cwd": str(code_root),
-            "env": {"PYTHONPATH": str(code_root), "EP_DATA_ROOT": str(data_root), "EP_CODE_ROOT": str(code_root), "PYTHONUTF8": "1"},
-            "log": str(logs_dir / "v6-daemon.log"),
-        },
-    ]
+    py = python_of(data_root / "runtime")
+    return [{
+        "id": "services",
+        "label": "com.evolving-profile.services",
+        "program": [str(py if py.is_file() else sys.executable), "-m", "v6.services", "run", "--state-root", str(data_root)],
+        "cwd": str(code_root),
+        "env": {"PYTHONPATH": str(code_root), "PYTHONUTF8": "1", "PATH": os.environ.get("PATH", "")},
+        "log": str(data_root / "logs" / "services.log"),
+    }]
 
 
 def render_macos_plist(spec: dict[str, Any]) -> str:
-    args_xml = "\n".join(f"    <string>{a}</string>" for a in spec["program"])
-    env_xml = "\n".join(f"    <key>{k}</key><string>{v}</string>" for k, v in spec["env"].items())
+    args_xml = "\n".join(f"    <string>{escape(a)}</string>" for a in spec["program"])
+    env_xml = "\n".join(f"    <key>{k}</key><string>{escape(v)}</string>" for k, v in spec["env"].items())
     return (
         '<?xml version="1.0" encoding="UTF-8"?>\n'
         '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n'
         '<plist version="1.0">\n<dict>\n'
         f'  <key>Label</key><string>{spec["label"]}</string>\n'
         f'  <key>ProgramArguments</key>\n  <array>\n{args_xml}\n  </array>\n'
-        f'  <key>WorkingDirectory</key><string>{spec["cwd"]}</string>\n'
+        f'  <key>WorkingDirectory</key><string>{escape(spec["cwd"])}</string>\n'
         f'  <key>EnvironmentVariables</key>\n  <dict>\n{env_xml}\n  </dict>\n'
         '  <key>RunAtLoad</key><true/>\n'
-        '  <key>KeepAlive</key><true/>\n'
+        # A clean exit is a requested stop; anything else is started again.
+        '  <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>\n'
+        '  <key>ExitTimeOut</key><integer>90</integer>\n'
         '  <key>ThrottleInterval</key><integer>10</integer>\n'
         f'  <key>StandardOutPath</key><string>{spec["log"]}</string>\n'
         f'  <key>StandardErrorPath</key><string>{spec["log"]}</string>\n'
@@ -91,7 +74,10 @@ def render_systemd_unit(spec: dict[str, Any]) -> str:
         f"WorkingDirectory={spec['cwd']}\n"
         f"{env_lines}\n"
         f"ExecStart={exec_start}\n"
-        "Restart=always\n"
+        "Restart=on-failure\n"
+        "KillMode=mixed\n"
+        f"StandardOutput=append:{spec['log']}\n"
+        f"StandardError=append:{spec['log']}\n"
         "RestartSec=5\n\n"
         "[Install]\n"
         "WantedBy=default.target\n"
@@ -99,16 +85,39 @@ def render_systemd_unit(spec: dict[str, Any]) -> str:
 
 
 def render_windows_launcher_vbs(spec: dict[str, Any]) -> str:
-    """Silent VBScript wrapper so Windows ONLOGON tasks run without popping up a console window."""
-    cmd = " ".join(f'""{a}""' for a in spec["program"])
-    env_set = "\n".join(f'WshEnv("{k}") = "{v}"' for k, v in spec["env"].items())
+    """Runs hidden: without this a console window stays open. Save as UTF-16, or a non-English user name breaks it."""
+    command = " ".join(f'""{a}""' for a in spec["program"]) + f' >> ""{spec["log"]}"" 2>&1'
+    env_set = "\n".join(f'WshEnv("{k}") = "{v}"' for k, v in spec["env"].items() if k != "PATH")
     return (
         'Set WshShell = CreateObject("WScript.Shell")\n'
         'Set WshEnv = WshShell.Environment("PROCESS")\n'
         f"{env_set}\n"
         f'WshShell.CurrentDirectory = "{spec["cwd"]}"\n'
-        f'WshShell.Run "{cmd}", 0, False\n'
+        f'WshShell.Run "cmd /c ""{command}""", 0, False\n'
     )
+
+
+def windows_startup_file() -> Path:
+    base = Path(os.environ.get("APPDATA") or Path.home() / "AppData" / "Roaming")
+    return base / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "Startup" / "EvolvingProfile.vbs"
+
+
+def _call(*command: str) -> tuple[bool, str]:
+    try:
+        done = subprocess.run(command, capture_output=True, text=True, check=False)
+    except OSError as error:
+        return False, str(error)
+    return done.returncode == 0, (done.stderr or done.stdout).strip()[:300]
+
+
+def _start_detached(spec: dict[str, Any]) -> None:
+    options: dict[str, Any] = {"start_new_session": True}
+    if os.name == "nt":
+        options = {"creationflags": subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP}
+    Path(spec["log"]).parent.mkdir(parents=True, exist_ok=True)
+    with open(spec["log"], "ab") as log:
+        subprocess.Popen(spec["program"], cwd=spec["cwd"], env={**os.environ, **spec["env"]}, stdin=subprocess.DEVNULL,
+                         stdout=log, stderr=log, **options)
 
 
 def install_autostart(
@@ -122,89 +131,61 @@ def install_autostart(
     c_root = Path(code_root).expanduser().resolve()
     d_root = Path(data_root).expanduser().resolve()
     specs = build_service_specs(c_root, d_root)
-    installed: list[dict[str, Any]] = []
-
+    spec = specs[0]
+    entry: dict[str, Any] = {"service": spec["id"], "platform": os_name, "dry_run": dry_run}
+    if os_name == "darwin":
+        target, content, encoding = _macos_file(spec), render_macos_plist(spec), "utf-8"
+    elif os_name == "windows":
+        target, content, encoding = windows_startup_file(), render_windows_launcher_vbs(spec), "utf-16"
+    else:
+        target, content, encoding = _systemd_file(), render_systemd_unit(spec), "utf-8"
+    entry["path"] = str(target)
+    registered, detail = True, ""
     if not dry_run:
         (d_root / "logs").mkdir(parents=True, exist_ok=True)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content, encoding=encoding)
+        if os_name == "darwin":
+            domain = f"gui/{os.getuid()}"
+            _call("launchctl", "bootout", f"{domain}/{spec['label']}")
+            for _ in range(10):  # the old job needs a moment to leave; until then bootstrap reports an I/O error
+                registered, detail = _call("launchctl", "bootstrap", domain, str(target))
+                if registered:
+                    break
+                time.sleep(2)
+        elif os_name == "windows":
+            registered, detail = _call("wscript.exe", "//B", str(target))
+        else:
+            registered, detail = _call("systemctl", "--user", "daemon-reload")
+            if registered:
+                registered, detail = _call("systemctl", "--user", "enable", unit_name := target.name)
+                if registered:
+                    registered, detail = _call("systemctl", "--user", "restart", unit_name)
+        if not registered:
+            _start_detached(spec)
+    entry.update({"registered": registered, "detail": detail})
+    return {"status": "ok", "platform": os_name, "autostart_enabled": registered, "services": [entry]}
 
-    if os_name == "darwin":
-        agents_dir = Path.home() / "Library" / "LaunchAgents"
-        uid = os.getuid() if hasattr(os, "getuid") else 501
-        for spec in specs:
-            plist_path = agents_dir / f"{spec['label']}.plist"
-            content = render_macos_plist(spec)
-            entry = {"service": spec["id"], "platform": "darwin", "path": str(plist_path), "dry_run": dry_run}
-            if not dry_run:
-                agents_dir.mkdir(parents=True, exist_ok=True)
-                plist_path.write_text(content, encoding="utf-8")
-                subprocess.run(["launchctl", "bootout", f"gui/{uid}/{spec['label']}"], capture_output=True, check=False)
-                subprocess.run(["launchctl", "bootstrap", f"gui/{uid}", str(plist_path)], capture_output=True, check=False)
-            installed.append(entry)
-    elif os_name == "windows":
-        startup_dir = d_root / "autostart-win"
-        for spec in specs:
-            vbs_path = startup_dir / f"{spec['id']}.vbs"
-            task_name = f"EvolvingProfile_{spec['id'].replace('-', '_')}"
-            entry = {"service": spec["id"], "platform": "windows", "task": task_name, "launcher": str(vbs_path), "dry_run": dry_run}
-            if not dry_run:
-                startup_dir.mkdir(parents=True, exist_ok=True)
-                vbs_path.write_text(render_windows_launcher_vbs(spec), encoding="utf-8")
-                subprocess.run(
-                    ["schtasks", "/Create", "/F", "/SC", "ONLOGON", "/RL", "LIMITED", "/TN", task_name, "/TR", f'wscript.exe "{vbs_path}"'],
-                    capture_output=True,
-                    check=False,
-                )
-            installed.append(entry)
-    else:
-        unit_dir = Path.home() / ".config" / "systemd" / "user"
-        for spec in specs:
-            unit_name = f"evolving-profile-{spec['id']}.service"
-            unit_path = unit_dir / unit_name
-            entry = {"service": spec["id"], "platform": "linux", "path": str(unit_path), "dry_run": dry_run}
-            if not dry_run:
-                unit_dir.mkdir(parents=True, exist_ok=True)
-                unit_path.write_text(render_systemd_unit(spec), encoding="utf-8")
-                subprocess.run(["systemctl", "--user", "daemon-reload"], capture_output=True, check=False)
-                subprocess.run(["systemctl", "--user", "enable", "--now", unit_name], capture_output=True, check=False)
-            installed.append(entry)
 
-    return {"status": "ok", "platform": os_name, "autostart_enabled": True, "services": installed}
+def _macos_file(spec: dict[str, Any]) -> Path:
+    return Path.home() / "Library" / "LaunchAgents" / f"{spec['label']}.plist"
+
+
+def _systemd_file() -> Path:
+    return Path.home() / ".config" / "systemd" / "user" / "evolving-profile-services.service"
 
 
 def uninstall_autostart(data_root: str | Path, *, system: str | None = None, dry_run: bool = False) -> dict[str, Any]:
     os_name = (system or platform.system()).lower()
-    d_root = Path(data_root).expanduser().resolve()
-    specs = build_service_specs(Path(__file__).resolve().parents[1], d_root)
-    removed: list[str] = []
-
-    if os_name == "darwin":
-        agents_dir = Path.home() / "Library" / "LaunchAgents"
-        uid = os.getuid() if hasattr(os, "getuid") else 501
-        for spec in specs:
-            plist_path = agents_dir / f"{spec['label']}.plist"
-            if not dry_run:
-                subprocess.run(["launchctl", "bootout", f"gui/{uid}/{spec['label']}"], capture_output=True, check=False)
-                if plist_path.exists():
-                    plist_path.unlink()
-            removed.append(spec["label"])
-    elif os_name == "windows":
-        for spec in specs:
-            task_name = f"EvolvingProfile_{spec['id'].replace('-', '_')}"
-            if not dry_run:
-                subprocess.run(["schtasks", "/Delete", "/F", "/TN", task_name], capture_output=True, check=False)
-            removed.append(task_name)
-    else:
-        unit_dir = Path.home() / ".config" / "systemd" / "user"
-        for spec in specs:
-            unit_name = f"evolving-profile-{spec['id']}.service"
-            unit_path = unit_dir / unit_name
-            if not dry_run:
-                subprocess.run(["systemctl", "--user", "disable", "--now", unit_name], capture_output=True, check=False)
-                if unit_path.exists():
-                    unit_path.unlink()
-            removed.append(unit_name)
-
-    return {"status": "ok", "platform": os_name, "removed": removed, "dry_run": dry_run}
+    spec = build_service_specs(Path(__file__).resolve().parents[1], Path(data_root).expanduser().resolve())[0]
+    target = {"darwin": _macos_file(spec), "windows": windows_startup_file()}.get(os_name, _systemd_file())
+    if not dry_run:
+        if os_name == "darwin":
+            _call("launchctl", "bootout", f"gui/{os.getuid()}/{spec['label']}")
+        elif os_name != "windows":
+            _call("systemctl", "--user", "disable", "--now", target.name)
+        target.unlink(missing_ok=True)
+    return {"status": "ok", "platform": os_name, "removed": [str(target)], "dry_run": dry_run}
 
 
 def main() -> int:

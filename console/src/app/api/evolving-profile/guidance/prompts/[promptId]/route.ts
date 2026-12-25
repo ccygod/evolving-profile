@@ -60,7 +60,7 @@ export async function GET(
   context: { params: Promise<{ promptId: string }> }
 ) {
   const { promptId } = await context.params;
-  const statusUrl = process.env.EVOLVING_PROFILE_STATUS_API_URL || "http://127.0.0.1:9998";
+  const statusUrl = process.env.EVOLVING_PROFILE_STATUS_API_URL || "http://127.0.0.1:12098";
   const upstream = new URL(`/api/guidance/prompts/${encodeURIComponent(promptId)}`, statusUrl);
   request.nextUrl.searchParams.forEach((value, key) => upstream.searchParams.append(key, value));
   let response: Response;

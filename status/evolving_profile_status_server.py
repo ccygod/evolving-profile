@@ -25,6 +25,7 @@ sys.path.insert(1,str((ROOT/'controller') if (ROOT/'controller').is_dir() else (
 import recent_index
 from topic_catalog import TopicCatalog,knowledge_review,redact_unreviewed_page
 from lib.memory_policy import classify_memory_policy
+CONSOLE_ORIGIN=os.environ.get('EVOLVING_PROFILE_CONSOLE_URL') or 'http://127.0.0.1:9999'
 API=os.environ.get('EVOLVING_PROFILE_API_URL','http://127.0.0.1:12088')
 CONTROLLER=os.environ.get('EVOLVING_PROFILE_CONTROLLER_URL','http://127.0.0.1:12079')
 BANK='personal-memory'
@@ -2441,7 +2442,7 @@ class H(BaseHTTPRequestHandler):
  def do_OPTIONS(self):
   origin=self.headers.get('Origin')
   self.send_response(204)
-  if origin in ('http://127.0.0.1:9999','http://localhost:12000'):
+  if origin in (CONSOLE_ORIGIN,'http://localhost:12000'):
    self.send_header('Access-Control-Allow-Origin',origin);self.send_header('Vary','Origin')
   self.send_header('Access-Control-Allow-Methods','GET, OPTIONS');self.send_header('Access-Control-Allow-Headers','Content-Type');self.send_header('Content-Length','0');self.end_headers()
  def _guidance_admin(self):
@@ -2449,7 +2450,7 @@ class H(BaseHTTPRequestHandler):
   except Exception:return None
   origin=self.headers.get('Origin')
   local=self.client_address[0] in ('127.0.0.1','::1')
-  origin_ok=not origin or origin in ('http://127.0.0.1:12098','http://localhost:12098')
+  origin_ok=not origin or origin in tuple(f"http://{h}:{os.environ.get('EVOLVING_PROFILE_STATUS_PORT','12098')}" for h in ('127.0.0.1','localhost'))
   token_ok=self.headers.get('X-Guidance-Admin-Token')==cfg.get('owner_token')
   return cfg if local and origin_ok and token_ok else None
  def do_POST(self):
@@ -2549,7 +2550,7 @@ class H(BaseHTTPRequestHandler):
     self.send_header('X-Snapshot-Error',info.get('error') or 'none')
    self.send_header('Content-Type',ctype);self.send_header('Content-Length',str(0 if unchanged else len(body)));self.send_header('Cache-Control','no-cache');self.send_header('X-Content-Type-Options','nosniff')
    origin=self.headers.get('Origin')
-   if origin in ('http://127.0.0.1:9999','http://localhost:12000'):
+   if origin in (CONSOLE_ORIGIN,'http://localhost:12000'):
     self.send_header('Access-Control-Allow-Origin',origin);self.send_header('Vary','Origin')
    self.end_headers()
    if not unchanged:self.wfile.write(body)

@@ -258,7 +258,7 @@ export async function GET(request?: Request) {
     services: [
       { name: "Evolving Profile API", ...api },
       { name: "Query Controller", ...controller },
-      { name: "Recovery Service", url: "http://127.0.0.1:12079", status: controller.status, detail: controller.status === "healthy" ? "Controller recovery lanes + runtime guidance refresh" : "recovery unavailable" },
+      { name: "Recovery Service", url: process.env.EVOLVING_PROFILE_CONTROLLER_API_URL || "http://127.0.0.1:12079", status: controller.status, detail: controller.status === "healthy" ? "Controller recovery lanes + runtime guidance refresh" : "recovery unavailable" },
       { name: "Console", url: resolveConsoleOrigin(request?.url ?? "http://127.0.0.1:9999", process.env.PORT), status: "healthy", detail: "current request origin" },
     ],
     hostIntegration: {

@@ -107,7 +107,7 @@ class FileStore:
         self._cache = None  # (sig, rows, log)
 
     def _append(self, rec):
-        import fcntl
+        import platform_lock as fcntl
         os.makedirs(os.path.dirname(self.path), exist_ok=True)
         with open(self.path, "a", encoding="utf-8") as fh:
             fcntl.flock(fh, fcntl.LOCK_EX)

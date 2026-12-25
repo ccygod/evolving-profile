@@ -96,6 +96,7 @@ except ImportError:  # pragma: no cover - production runtime includes tiktoken
 VERSION = "1.50.0"
 VERSION_LABEL = "1.50.0-prompt-scope"
 HOME = Path.home()
+CONSOLE_ORIGIN = os.environ.get("EVOLVING_PROFILE_CONSOLE_URL") or "http://127.0.0.1:9999"
 DEFAULT_CONTRACT = STATE_ROOT / "memory-contract-v5.json"
 DEFAULT_CODEX_RUNTIME_CONFIG = STATE_ROOT / "codex.json"
 DEFAULT_POLICY = STATE_ROOT / "memory-access-policy-v3.json"
@@ -9323,7 +9324,7 @@ class ControllerHandler(BaseHTTPRequestHandler):
         if parsed.path == "/ccy/observation-timeline":
             query = urllib.parse.parse_qs(parsed.query)
             bank_id = (query.get("bank") or [""])[0].strip()
-            headers = {"Access-Control-Allow-Origin": "http://127.0.0.1:9999", "Cache-Control": "no-store", "Vary": "Origin"}
+            headers = {"Access-Control-Allow-Origin": CONSOLE_ORIGIN, "Cache-Control": "no-store", "Vary": "Origin"}
             if not bank_id or not re.fullmatch(r"[A-Za-z0-9._-]{1,200}", bank_id):
                 self.send_json(400, {"schema": 1, "error": "valid bank is required", "items": []}, headers=headers)
                 return
@@ -9341,12 +9342,12 @@ class ControllerHandler(BaseHTTPRequestHandler):
         if parsed.path == "/ccy/token-savings":
             try:
                 self.send_json(200, token_savings_payload(urllib.parse.parse_qs(parsed.query)), headers={
-                    "Access-Control-Allow-Origin": "http://127.0.0.1:9999",
+                    "Access-Control-Allow-Origin": CONSOLE_ORIGIN,
                     "Cache-Control": "no-store", "Vary": "Origin",
                 })
             except Exception as error:
                 self.send_json(500, {"schema": 1, "error": repr(error)}, headers={
-                    "Access-Control-Allow-Origin": "http://127.0.0.1:9999", "Cache-Control": "no-store",
+                    "Access-Control-Allow-Origin": CONSOLE_ORIGIN, "Cache-Control": "no-store",
                 })
             return
         if parsed.path == "/v1/traces":
@@ -9578,7 +9579,7 @@ class ControllerHandler(BaseHTTPRequestHandler):
     def do_OPTIONS(self) -> None:
         if urllib.parse.urlparse(self.path).path in {"/ccy/token-savings", "/ccy/observation-timeline"}:
             self.send_bytes(204, b"", headers={
-                "Access-Control-Allow-Origin": "http://127.0.0.1:9999",
+                "Access-Control-Allow-Origin": CONSOLE_ORIGIN,
                 "Access-Control-Allow-Methods": "GET, OPTIONS",
                 "Access-Control-Allow-Headers": "Content-Type",
                 "Access-Control-Max-Age": "600",
@@ -9609,8 +9610,8 @@ def main() -> int:
     apply_once()
     parser = argparse.ArgumentParser()
     parser.add_argument("--host", default="127.0.0.1")
-    parser.add_argument("--port", type=int, default=8879)
-    parser.add_argument("--upstream", default="http://127.0.0.1:8888")
+    parser.add_argument("--port", type=int, default=12079)
+    parser.add_argument("--upstream", default="http://127.0.0.1:12088")
     parser.add_argument("--contract", type=Path, default=DEFAULT_CONTRACT)
     parser.add_argument("--policy", type=Path, default=DEFAULT_POLICY)
     parser.add_argument("--audit", type=Path, default=DEFAULT_AUDIT)

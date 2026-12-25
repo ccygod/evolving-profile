@@ -454,6 +454,11 @@ def _events_since(marks: dict[str, Any], step: str, now: datetime) -> datetime:
     return max(since, now - timedelta(days=EVENTS_MAX_WINDOW_DAYS))
 
 
+def _has_model(root: Path) -> bool:
+    from .services import has_model
+    return has_model(root)
+
+
 def _run_events_sync_py(py: str, root: Path) -> dict[str, Any]:
     """Cross-platform pure-Python events sync (no zsh / BSD date dependency)."""
     import os
@@ -509,6 +514,8 @@ def _run_events_sync_py(py: str, root: Path) -> dict[str, Any]:
         ("summarize.py", ["--level", "session", "--since"], 2400, summarize_env),
     ):
         sp = ev_dir / script
+        if script == "summarize.py" and os.environ.get("EP_SUPERVISED") == "1" and not _has_model(root):
+            continue  # an installation without a chat model yet: nothing to summarize with, and no failure
         if sp.exists():
             # Sessions a catching-up adapter just brought in are older than this step's own window.
             start = min(earliest, _events_since(marks, script, now))
@@ -727,6 +734,17 @@ def build_production_jobs(data_root: str | Path, *, bank_id: str | None = None) 
         ScheduledJob("memory-tiering", 600.0, lambda: _run_cmd([py, "-m", "v6.memory_tiering", "admit"],
                                                                env=tiering_env, timeout=600), lane="bank-write"),
     ] if resolved_bank else [])
+    if os.environ.get("EP_SUPERVISED") == "1":
+        # Installed by scripts/install.py (v6/services.py runs this daemon). The maintainer's machine has
+        # these four as launchd jobs of their own, and its backups in the format restore-drill knows.
+        jobs = [job for job in jobs if job.name != "restore-drill"] + [
+            ScheduledJob("backup", 86400.0, lambda: _run_cmd([py, "-m", "v6.backup"], timeout=3600, whole_json=True), lane=MAINTENANCE),
+            ScheduledJob("log-rotate", 86400.0, lambda: _run_cmd([py, str(root / "bin" / "ep-rotate-logs.py")], timeout=300), lane=MAINTENANCE),
+            ScheduledJob("health-watch", 1200.0, lambda: _run_cmd([py, str(root / "bin" / "ep-health-watch.py")], timeout=300), lane=MAINTENANCE),
+        ]
+        jobs.append(ScheduledJob("summarize-pending", 86400.0, lambda: _run_cmd(
+            [py, str(root / "events" / "summarize_pending.py"), "--budget-tokens", "300000", "--max-sessions", "40"],
+            env={"EP_EPISODE_SIX_COLUMN": "1", "EP_EPISODE_ROLLUP": "1", "EP_FORWARD_INTENTS": "1"}, timeout=7200) if _has_model(root) else {"status": "idle", "reason": "no model"}, lane="episodes"))
     for job in jobs:
         job.reads = job_evidence.READS.get(job.name)
     return jobs

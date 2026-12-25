@@ -1,6 +1,7 @@
 """Rebuild official mental models from active GuidanceUnit revisions only."""
 from __future__ import annotations
 
+import os
 from hashlib import sha256
 import datetime as dt
 import json
@@ -15,6 +16,7 @@ from models import publish_model
 from observation_rebuild import atomic, load_env
 
 
+API = os.environ.get("EVOLVING_PROFILE_SOURCE_API_URL") or "http://127.0.0.1:12088"
 LEGACY_MODEL_TARGETS = [
     ("ep-user-ai-operating-system", "AI使用、记忆权威与个人认知基础设施"),
     ("ep-user-work-project-architecture", "工作与项目推进的边界模型"),
@@ -183,12 +185,12 @@ def compile_proposals(units: list[dict], proposals: list[dict], existing_models:
 
 def official_get(bank_id: str, model_id: str) -> dict:
     path = "/v1/default/banks/" + urllib.parse.quote(bank_id, safe="") + "/mental-models/" + urllib.parse.quote(model_id, safe="")
-    with urllib.request.urlopen("http://127.0.0.1:8888" + path, timeout=20) as response: return json.loads(response.read())
+    with urllib.request.urlopen(API + path, timeout=20) as response: return json.loads(response.read())
 
 
 def official_patch(bank_id: str, model_id: str, payload: dict) -> dict:
     path = "/v1/default/banks/" + urllib.parse.quote(bank_id, safe="") + "/mental-models/" + urllib.parse.quote(model_id, safe="")
-    request = urllib.request.Request("http://127.0.0.1:8888" + path, data=json.dumps(payload, ensure_ascii=False).encode(),
+    request = urllib.request.Request(API + path, data=json.dumps(payload, ensure_ascii=False).encode(),
                                      headers={"Content-Type": "application/json"}, method="PATCH")
     try:
         with urllib.request.urlopen(request, timeout=60) as response: return json.loads(response.read())

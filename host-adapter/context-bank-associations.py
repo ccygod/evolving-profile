@@ -13,11 +13,12 @@ def fetch(url, offset):
     with urllib.request.urlopen(url + '&offset=' + str(offset), timeout=30) as response:
         return json.load(response)
 
-parser=argparse.ArgumentParser(); parser.add_argument('--bank', default='personal-memory'); parser.add_argument('--index', default=os.path.expanduser('~/.evolving-profile/context/context-index.json')); parser.add_argument('--output', default=os.path.expanduser('~/.evolving-profile/context/context-bank-associations.json')); args=parser.parse_args()
+parser=argparse.ArgumentParser(); parser.add_argument('--bank', default=os.environ.get('EVOLVING_PROFILE_BANK_ID') or 'personal-memory'); parser.add_argument('--index', default=os.path.expanduser('~/.evolving-profile/context/context-index.json')); parser.add_argument('--output', default=os.path.expanduser('~/.evolving-profile/context/context-bank-associations.json')); args=parser.parse_args()
 index=read_context_index(args.index,navigation=True)
+if index.get('status')=='unavailable_missing_index': print(json.dumps({'status':'idle','reason':'no summaries yet'})); raise SystemExit(0)
 if str(index.get('status')).startswith('unavailable'): raise SystemExit('context index '+index['status'])
 sessions={str(x.get('session_id')):x for x in index.get('sessions',[]) if x.get('session_id')}; projects={str(x.get('project_key')):x for x in index.get('projects',[]) if x.get('project_key')}
-base='http://127.0.0.1:12088/v1/default/banks/'+urllib.parse.quote(args.bank,safe='')+'/memories/list?limit=1000'
+base=os.environ.get('EVOLVING_PROFILE_SOURCE_API_URL','http://127.0.0.1:12088')+'/v1/default/banks/'+urllib.parse.quote(args.bank,safe='')+'/memories/list?limit=1000'
 with urllib.request.urlopen(base+'&offset=0',timeout=30) as response: first=json.load(response)
 total=int(first.get('total') or 0); pages={0:first}; offsets=list(range(1000,total,1000))
 with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:

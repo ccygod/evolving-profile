@@ -30,7 +30,7 @@ is historical; actual product version is read from VERSION. `--skip-deps` is onl
 provisioned dependencies. Do not use it to conceal a failed first install.
 
 Next supply your own database/chat/embedding configuration safely, then use
-[the documented API, QueryController and Console commands](DEPLOYMENT.md#4-start-backend-and-web-ui).
+[the documented API, QueryController and Console commands](DEPLOYMENT.md).
 The Console launcher preserves the colocated EP script root after entering standalone; an
 operator-provided `EVOLVING_PROFILE_HOST_SOURCE_ROOT` still wins. When starting `standalone/server.js`
 directly or deploying Console separately, explicitly set that root to the full preparation package

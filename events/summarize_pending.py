@@ -119,7 +119,7 @@ class FileLock:
         self.path, self.fd = path, None
 
     def acquire(self) -> bool:
-        import fcntl
+        import platform_lock as fcntl
         self.fd = os.open(self.path, os.O_CREAT | os.O_RDWR, 0o644)
         try:
             fcntl.flock(self.fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -131,7 +131,7 @@ class FileLock:
 
     def release(self):
         if self.fd is not None:
-            import fcntl
+            import platform_lock as fcntl
             fcntl.flock(self.fd, fcntl.LOCK_UN)
             os.close(self.fd)
             self.fd = None

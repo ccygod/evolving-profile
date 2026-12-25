@@ -21,7 +21,7 @@ export async function GET(_request: Request, context: { params: Promise<{ resour
   if (!(EP7_RESOURCES as readonly string[]).includes(resource)) {
     return NextResponse.json({ error: "Unknown EP 7.0 projection" }, { status: 404 });
   }
-  const statusUrl = process.env.EVOLVING_PROFILE_STATUS_API_URL || "http://127.0.0.1:9998";
+  const statusUrl = process.env.EVOLVING_PROFILE_STATUS_API_URL || "http://127.0.0.1:12098";
   try {
     const response = await fetch(new URL(`/api/ep7/${resource}`, statusUrl), { cache: "no-store", signal: AbortSignal.timeout(8000) });
     if (response.status === 404) {

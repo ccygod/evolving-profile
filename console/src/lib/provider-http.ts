@@ -235,6 +235,9 @@ export async function syncProvidersToEnvAndRestart(providers: any, envPath: stri
       await unlink(tempPath).catch(() => undefined);
     }
 
+    // An installation made by scripts/install.py is run by v6/services.py, which restarts on a changed file.
+    if (process.env.EP_SUPERVISED === "1") return { env_synced: true, services_restarted: true, changed: true };
+
     const uid = typeof process.getuid === "function" ? process.getuid() : 501;
     let restarted = false;
     try {

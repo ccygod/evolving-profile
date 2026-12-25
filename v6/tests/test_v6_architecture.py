@@ -419,17 +419,17 @@ def test_autostart_renders_for_macos_windows_and_linux(tmp_path):
     )
 
     specs = build_service_specs(tmp_path / "code", tmp_path / "data")
-    assert {s["id"] for s in specs} == {"v6-model-router", "v6-daemon"}
+    assert {s["id"] for s in specs} == {"services"}
     plist = render_macos_plist(specs[0])
-    assert "<key>RunAtLoad</key><true/>" in plist and "<key>KeepAlive</key><true/>" in plist
-    vbs = render_windows_launcher_vbs(specs[1])
+    assert "<key>RunAtLoad</key><true/>" in plist and "<key>SuccessfulExit</key><false/>" in plist
+    vbs = render_windows_launcher_vbs(specs[0])
     assert 'WshShell.Run' in vbs and ', 0, False' in vbs
-    unit = render_systemd_unit(specs[1])
-    assert "Restart=always" in unit and "WantedBy=default.target" in unit
+    unit = render_systemd_unit(specs[0])
+    assert "Restart=on-failure" in unit and "WantedBy=default.target" in unit
 
     for os_name in ("Darwin", "Windows", "Linux"):
         res = install_autostart(tmp_path / "code", tmp_path / "data", system=os_name, dry_run=True)
-        assert res["status"] == "ok" and res["autostart_enabled"] is True and len(res["services"]) == 2
+        assert res["status"] == "ok" and res["autostart_enabled"] is True and len(res["services"]) == 1
 
 
 def test_model_router_telemetry_names_the_chain_member_and_marks_fallbacks(tmp_path):

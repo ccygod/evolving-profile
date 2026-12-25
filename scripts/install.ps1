@@ -1,26 +1,14 @@
-# Cross-platform Windows PowerShell entry point for Evolving Profile 6.1+
-# Uses `uv` to auto-provision Python 3.11+ without touching system Python (e.g. 3.8).
-param(
-    [switch]$DryRun,
-    [switch]$SkipDeps,
-    [switch]$NoLaunch,
-    [switch]$NoAutostart
-)
-
+# One command for Windows: gets uv when it is missing, then runs scripts/install.py (see its --help).
+# Saved as ASCII on purpose: Windows PowerShell 5 reads other files in the local code page.
 $ErrorActionPreference = "Stop"
-$Root = Split-Path -Parent $PSScriptRoot
-
-$uv = Get-Command uv -ErrorAction SilentlyContinue
-if (-not $uv) {
-    Write-Error "uv is required on Windows to auto-provision Python 3.11+. Install via: powershell -ExecutionPolicy ByPass -c `"irm https://astral.sh/uv/install.ps1 | iex`""
-    exit 1
+$env:Path = "$env:USERPROFILE\.local\bin;$env:Path"
+if (-not (Get-Command uv -ErrorAction SilentlyContinue)) {
+    Write-Host "Installing uv (the Python installer from astral.sh)"
+    powershell -NoProfile -ExecutionPolicy ByPass -Command "irm https://astral.sh/uv/install.ps1 | iex"
+    if (-not (Get-Command uv -ErrorAction SilentlyContinue)) {
+        Write-Host "uv could not be installed. Check the network, or install it from https://docs.astral.sh/uv/ and run this again."
+        exit 1
+    }
 }
-
-$pyArgs = @("run", "--python", "3.11", (Join-Path $Root "scripts\install.py"), "--mode", "local")
-if ($DryRun) { $pyArgs += "--dry-run" }
-if ($SkipDeps) { $pyArgs += "--skip-deps" }
-if ($NoLaunch) { $pyArgs += "--no-launch" }
-if ($NoAutostart) { $pyArgs += "--no-autostart" }
-
-& $uv.Source @pyArgs
+& uv run --no-project --python 3.11 (Join-Path $PSScriptRoot "install.py") @args
 exit $LASTEXITCODE

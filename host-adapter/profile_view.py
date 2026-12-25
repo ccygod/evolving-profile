@@ -8,6 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 import datetime as dt
 import hashlib
 import json
+import os
 from pathlib import Path
 import time
 import urllib.parse
@@ -81,7 +82,7 @@ def load_view(bank,manifest_path=DEFAULT_MANIFEST,get=None):
     if manifest_path.stat().st_size>256*1024:raise ValueError('oversize profile manifest')
     deadline=time.monotonic()+2.0
     def local_get(path):
-        with urllib.request.urlopen('http://127.0.0.1:12088'+path,timeout=min(0.8,max(0.01,deadline-time.monotonic()))) as r:data=r.read(256*1024+1)
+        with urllib.request.urlopen(os.environ.get('EVOLVING_PROFILE_SOURCE_API_URL','http://127.0.0.1:12088')+path,timeout=min(0.8,max(0.01,deadline-time.monotonic()))) as r:data=r.read(256*1024+1)
         if len(data)>256*1024:raise ValueError('oversize profile source')
         return json.loads(data)
     transport=get or local_get

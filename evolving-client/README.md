@@ -15,7 +15,7 @@ yarn add @evolving-profile/client
 ```typescript
 import { EvolvingProfileClient } from "@evolving-profile/client";
 
-const client = new EvolvingProfileClient({ baseUrl: "http://localhost:8888" });
+const client = new EvolvingProfileClient({ baseUrl: "http://localhost:12088" });
 
 // Retain information
 await client.retain("my-bank", "Alice works at Google in Mountain View.");

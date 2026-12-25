@@ -236,6 +236,7 @@ def refresh_hierarchy(catalog_path, output, bank_id, *, force=False, workers=3):
     sys.path.insert(0,str(Path(__file__).resolve().parent.parent/'host-adapter'))
     from topic_catalog import TopicCatalog
     cfg=load_env();output=Path(output);output.parent.mkdir(parents=True,exist_ok=True)
+    if not cfg.get('EVOLVING_PROFILE_API_LLM_API_KEY'):return {'status':'idle','reason':'no chat model to name the topics with'}
     catalog=TopicCatalog(Path(catalog_path));meta=catalog.metadata()
     previous=json.loads(output.read_text()) if output.exists() else {}
     incomplete=bool(previous.get('failures') or (previous.get('coverage') or {}).get('unassigned_memory_count')
@@ -372,7 +373,7 @@ def refresh_hierarchy(catalog_path, output, bank_id, *, force=False, workers=3):
     # Failed changes keep old clues visibly pending until the next successful
     # semantic pass; do not claim the new sources were semantically reviewed.
     for key in groups:
-        if key not in leaves and key in cache:leaves[key]={**cache[key]['value'],'pending_update':True}
+        if key not in leaves and 'value' in cache.get(key,{}):leaves[key]={**cache[key]['value'],'pending_update':True}
     leaf_digest=sha256(json.dumps(leaves,sort_keys=True,ensure_ascii=False).encode()).hexdigest()
     roots=previous.get('roots',[])
     if leaves and (force or previous.get('leaf_digest')!=leaf_digest or not roots):

@@ -19,7 +19,9 @@ TOOL_MATCH_EP = "^mcp__evolving_profile_controller__(user_recall|user_research|r
 
 def build(py, bridge):
     def cmd(ev):
-        return f'"{py}" "{bridge}" {ev}'
+        # On Windows the line may be read by Git Bash or PowerShell: forward slashes, quotes only where needed.
+        parts = [str(p).replace("\\", "/") if os.name == "nt" else str(p) for p in (py, bridge)]
+        return " ".join(p if os.name == "nt" and " " not in p else f'"{p}"' for p in parts) + f" {ev}"
 
     def entry(ev, timeout, matcher=None):
         e = {"hooks": [{"type": "command", "command": cmd(ev), "timeout": timeout}]}

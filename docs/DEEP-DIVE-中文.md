@@ -371,87 +371,8 @@ Session、后续纠正和原话，再单独参考最终文档的呈现偏好。�
 
 ## 快速开始
 
-### 第一次安装的验收顺序
-
-完整本机链路要分开验收：
-
-1. **构建：**运行安装器，确认它从 `VERSION` 报出的版本与你要安装的一致。
-2. **API：**启动 `8888`，要求 `curl --fail http://127.0.0.1:8888/health` 成功。
-3. **Controller：**启动 `12079`，要求 `curl --fail http://127.0.0.1:12079/v1/status` 成功。
-4. **Console：**启动 `9999`，打开所选语言页面，创建/选择自己的 Bank，并实际点击健康和配置页面。
-5. **宿主：**给实际宿主只注册一个 MCP/Hook，做一次真实读取和一次允许记录的自然任务。
-6. **恢复：**分别核对回执、队列终态、本地备份校验，以及（若启用）云端回读。
-
-网页变绿不代表后面几道验收都通过。完整命令、macOS 自动任务、云备份边界、
-升级和回退步骤见[部署说明](DEPLOYMENT-中文.md)。
-
-**第一次安装看这里：**[后端与网页完整部署](DEPLOYMENT-中文.md) →
-[选择具体宿主](HOST-SETUP-中文.md) → [复制对应 Agent 提示词](AGENT-SETUP-中文.md)。
-**安装本候选包：**先看[候选版安装入口](CANDIDATE-SETUP.md)。
-**给 Agent 读：**接入不等于会使用，继续阅读[Agent 日常操作协议](AGENT-USAGE-中文.md)。
-产品版本始终读 [VERSION](../VERSION)；
-旧的 `v5.1.x` 标签仅作历史归档，不能根据旧 Tag 判断最新版。
-
-### 环境要求
-
-- Python **3.11+**、`uv`、Node.js **20.9+**、npm 和 Git。
-- 完整 API 需要 PostgreSQL/pgvector；内嵌数据库路线须明确安装 `embedded-db` extra。
-- 可用的聊天模型与向量模型路线；聊天 Coding Plan 不一定提供向量服务。
-- 本机实际验证平台为 macOS；Linux 需核对平台依赖，未认证 Windows 原生安装。
-
-### 1. 一键安装构建
-
-**跨平台推荐（macOS / Linux / Windows PowerShell 通用；`uv` 自动托管 Python 3.11+，默认自动注册开机自启，重启电脑后自动恢复后台采集与检索；无需折腾 WSL）：**
-
-```bash
-git clone https://github.com/gtkj/evolving-profile.git
-cd evolving-profile
-uv run --python 3.11 scripts/install.py --mode local
-```
-
-**Windows PowerShell 也可直接运行（自动注册登录静默自启，无黑框弹窗）：**
-
-```powershell
-.\scripts\install.ps1
-```
-
-如仅构建不注册开机自启，可加 `--no-autostart` / `-NoAutostart`；随时可用 `uv run --python 3.11 -m v6.autostart install|uninstall|status` 管理开机自启（macOS LaunchAgents / Windows 任务计划程序 / Linux `systemd --user`）。macOS / Linux / WSL 仍保留兼容脚本 `./scripts/install-ep51.sh --mode local --no-launch`。
-
-脚本执行预检与来源文本扫描，安装基础依赖，**先构建 SDK 再构建 Console**，
-并生成本地启动清单；只在 `.env` 不存在时创建模板。
-**它不会启动服务，也不会自动注册 MCP/Hook。**
-
-`--dry-run` 用于不写文件的预演；`--skip-deps` 只用于这个目录已经装好依赖时，
-首次安装不要使用。
-
-### 2. 配置自己的服务
-
-按 [API 配置说明](../api/README.md) 填写本地 `.env`，准备数据库与向量服务。
-基础安装不包含内嵌 PostgreSQL 或本地 ML，按选定路线安装相应 extra。
-API、Controller 和宿主配置应使用同一个 Bank ID；只切换网页下拉菜单，
-不等于已配置宿主的记忆命名空间。
-
-发行包不包含作者的生产 Bank、私有对话、凭据或模型权重。
-安装也不会默认开启 JEV、云备份和外部 RAG。
-
-### 3. 启动 API 与网页
-
-在仓库根目录、分别打开两个终端：
-
-```bash
-uv run --project api --env-file .env evolving-profile-api --host 127.0.0.1 --port 8888 --workers 1
-```
-
-```bash
-node --env-file=.env console/bin/cli.js --hostname 127.0.0.1 --port 9999 --api-url http://127.0.0.1:8888
-```
-
-打开[本地控制台](http://127.0.0.1:9999)，创建自己的 Bank，验证健康接口、实际页面点击
-及所选模型路线。详见[完整安装、升级与回退](LOCAL-SETUP.md)。
-
-接宿主工具还要启动 **QueryController**，最小合约、访问策略和完整命令见
-[部署第4步](DEPLOYMENT-中文.md#4-拉起后端和网页)。复制路线使用 `personal-memory`；
-当前 stdio 适配器不会仅因 `EP_BANK_ID` 或网页选择器变化就改用其他 Bank。
+安装只需要一条命令，见[安装与维护](DEPLOYMENT-中文.md)；接入各个软件见[接入说明](HOST-SETUP-中文.md)；
+让 AI 助手代装见[给助手的指令](AGENT-SETUP-中文.md)；助手日常怎么用见[日常操作协议](AGENT-USAGE-中文.md)。
 
 **API/Console 能启动，不等于宿主已完整接入。** Controller、Hook、Guidance 和后台
 Worker 有独立配置与就绪要求。API 的 HTTP MCP 握手不能证明宿主 `user_recall`、
@@ -518,7 +439,7 @@ Worker 有独立配置与就绪要求。API 的 HTTP MCP 握手不能证明宿�
 不是原生实测得分，不宣称与Codex同等验证。
 
 网页的模块、相关度、Provider/fallback、模型与索引、RAG/JEV 和备份建议见
-[配置怎么调](DEPLOYMENT-中文.md#5-网页配置怎么调)。
+[配置怎么调](DEPLOYMENT-中文.md)。
 **网页保存的 Provider profile 和手动 API 的 `.env` 不自动相等，必须核对后端实际读取的配置。**
 
 ## 可靠性、隐私与边界

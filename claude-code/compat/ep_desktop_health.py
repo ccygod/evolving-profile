@@ -53,7 +53,7 @@ def parse_ts(s):
 def check_api():
     try:
         op = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-        with op.open("http://127.0.0.1:12079/health", timeout=5) as r:
+        with op.open((os.environ.get("EVOLVING_PROFILE_CONTROLLER_URL") or "http://127.0.0.1:12079") + "/health", timeout=5) as r:
             d = json.loads(r.read(4000).decode())
         up_ok = d.get("status") == "healthy"
         func = d.get("functional_status", "healthy")

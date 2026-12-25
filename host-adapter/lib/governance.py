@@ -472,7 +472,7 @@ def is_current_version_query(query: str, contextual_intent: dict | None = None) 
 def _controller_health_snapshot() -> dict[str, str]:
     """Read the tiny live Controller health receipt for version arbitration."""
     try:
-        with urllib.request.urlopen("http://127.0.0.1:12079/health", timeout=0.45) as response:
+        with urllib.request.urlopen(os.environ.get("EVOLVING_PROFILE_CONTROLLER_URL", "http://127.0.0.1:12079") + "/health", timeout=0.45) as response:
             payload = json.loads(response.read().decode("utf-8") or "{}")
         if not isinstance(payload, dict):
             return {}

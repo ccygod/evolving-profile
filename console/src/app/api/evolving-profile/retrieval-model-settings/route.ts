@@ -244,6 +244,7 @@ export async function POST(request: Request) {
       await unlink(settingsTemp).catch(() => undefined);
       await unlink(envTemp).catch(() => undefined);
     }
+    if (process.env.EP_SUPERVISED === "1") return NextResponse.json({ ...mask(models), saved: true, applied: true, message: "设置已保存，后台服务会在一分钟内自动重启并生效。" });
     if (!EP_MANAGED_MAC_HOST) return NextResponse.json({ ...mask(models), saved: true, applied: false, apply_status: "unsupported", message: "Configuration saved. Automatic service restart is unavailable for this installation; apply it using this installation's service manager." });
     if (!retrievalChanged) return NextResponse.json({ ...mask(models), saved: true, applied: true, message: "JEV 设置已保存，新调用生效；检索模型未变化，无需重启 API。" });
     let applied = false;
@@ -254,7 +255,7 @@ export async function POST(request: Request) {
       let health: Response | null = null;
       while (Date.now() < deadline) {
         try {
-          health = await fetch("http://127.0.0.1:12088/health", { cache: "no-store", signal: AbortSignal.timeout(2500) });
+          health = await fetch(`${process.env.EVOLVING_PROFILE_API_URL || "http://127.0.0.1:12088"}/health`, { cache: "no-store", signal: AbortSignal.timeout(2500) });
           if (health.ok) break;
         } catch { /* API is still loading the selected local model. */ }
         await new Promise((resolve) => setTimeout(resolve, 750));

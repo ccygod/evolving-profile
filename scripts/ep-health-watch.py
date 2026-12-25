@@ -63,7 +63,8 @@ from pathlib import Path
 HOME = Path.home()
 EP = HOME / ".evolving-profile"
 AUDIT = EP / "audit"
-TOKEN_BUDGET_URL = "http://127.0.0.1:12088/v1/default/daily-token-budget"
+API_URL = os.environ.get("EVOLVING_PROFILE_API_URL") or "http://127.0.0.1:12088"
+TOKEN_BUDGET_URL = API_URL + "/v1/default/daily-token-budget"
 OUT = EP / "control-plane" / "health-alerts.json"
 LOG = EP / "logs" / "health-watch.log"
 ENV_FILE = EP / "profiles" / "evolving-profile-api.env"
@@ -77,7 +78,7 @@ TOOL_MIN_CALLS, TOOL_FAIL_RATE = 3, 0.5
 TOOL_ALLFAIL_WINDOW_H, TOOL_ALLFAIL_MIN_CALLS = 6, 2
 MM_STALE_DAYS = 7
 MM_DUE_GRACE_DAYS = 2              # on_demand: an unread model falls due at MM_STALE_DAYS, then waits for a consolidation
-MENTAL_MODELS_URL = "http://127.0.0.1:12088/v1/default/banks/{bank}/mental-models?detail=content&limit=1000"
+MENTAL_MODELS_URL = API_URL + "/v1/default/banks/{bank}/mental-models?detail=content&limit=1000"
 OP_RETRY_FAR_DAYS = 7
 OP_FAILED_CRITICAL = 20
 AUDIT_WARN_GB, AUDIT_CRIT_GB = 3.0, 6.0
@@ -1374,8 +1375,10 @@ def check_knowledge_base(root=None, now=None):
     return result(worst(alerts), alerts, **details)
 
 
-SERVICES = {"api": "http://127.0.0.1:12088/health", "controller": "http://127.0.0.1:12079/health",
-            "worker": "http://127.0.0.1:12089/health", "scheduler": "http://127.0.0.1:12096/health"}
+SERVICES = {"api": API_URL + "/health",
+            "controller": (os.environ.get("EVOLVING_PROFILE_CONTROLLER_URL") or "http://127.0.0.1:12079") + "/health",
+            "worker": (os.environ.get("EVOLVING_PROFILE_WORKER_URL") or "http://127.0.0.1:12089") + "/health",
+            "scheduler": (os.environ.get("EVOLVING_PROFILE_SCHEDULER_URL") or "http://127.0.0.1:12096") + "/health"}
 SERVICE_RUNS = 2                   # one missed answer is a restart or a busy moment
 
 

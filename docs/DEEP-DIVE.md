@@ -428,95 +428,8 @@ and `... diff before.json after.json` measure your own bank on frozen questions.
 
 ## Quick start
 
-**Start here:** [complete backend/web deployment](DEPLOYMENT.md) →
-[choose your host](HOST-SETUP.md) → [copy its Agent request](AGENT-SETUP.md).
-**Installing this candidate?** Start with [candidate setup](CANDIDATE-SETUP.md).
-**Agent reading this repository:** installation alone is not usage; read
-[the Agent operating guide](AGENT-USAGE.md) before choosing memory tools.
-The product version is read from [VERSION](../VERSION);
-older `v5.1.x` tags are historical archives only.
-
-### First-run acceptance path
-
-For a complete local run, treat these as separate gates:
-
-1. **Build:** run the installer and confirm the version it reports from `VERSION` is the one you meant to install.
-2. **API:** start port `8888` and require `curl --fail http://127.0.0.1:8888/health`.
-3. **Controller:** start port `12079` and require `curl --fail http://127.0.0.1:12079/v1/status`.
-4. **Console:** start port `9999`, open the selected language route, create or select your own Bank, and click through the health/configuration pages.
-5. **Host:** register exactly one MCP/Hook entry for the actual host, then make one real read and one permitted capture task.
-6. **Recovery:** inspect the receipt, queue terminal state, local backup checksum and (if enabled) cloud readback separately.
-
-A green Console page alone proves none of the later gates. The full commands,
-macOS scheduler, cloud-backup boundary, upgrade and rollback steps are in
-[Deployment](DEPLOYMENT.md).
-
-### Requirements
-
-- Python **3.11+**, `uv`, Node.js **20.9+**, npm and Git.
-- PostgreSQL with pgvector for the full API, or the explicitly installed
-  `embedded-db` extra for a supported embedded route.
-- A configured chat provider and a working embedding route; a chat-only plan
-  does not necessarily include embeddings.
-- macOS was exercised locally. Linux is a target with platform prerequisites;
-  Windows-native installation is not certified here.
-
-### 1. Install and build
-
-**Cross-platform (macOS / Linux / Windows PowerShell — recommended; `uv` auto-provisions Python 3.11+ and registers OS auto-start by default so EP resumes automatically after reboot):**
-
-```bash
-git clone https://github.com/gtkj/evolving-profile.git
-cd evolving-profile
-uv run --python 3.11 scripts/install.py --mode local
-```
-
-On **Windows PowerShell** (registers silent `ONLOGON` Task Scheduler entries with no console popup):
-
-```powershell
-.\scripts\install.ps1
-```
-
-Pass `--no-autostart` / `-NoAutostart` for build-only installation, or manage boot auto-start anytime via `uv run --python 3.11 -m v6.autostart install|uninstall|status` (macOS LaunchAgents / Windows Task Scheduler / Linux `systemd --user`). Legacy Bash wrapper (`./scripts/install-ep51.sh --mode local --no-launch`) remains available for macOS/Linux/WSL.
-
-This runs preflight and a release text-source scan, installs base dependencies,
-builds the SDK **before** the Console and writes a local launch manifest.
-It creates `.env` only when absent. **It does not start services or register MCP/Hook.**
-
-Use `--dry-run` for zero-write inspection. Use `--skip-deps` only when this
-checkout's dependencies already exist—not for the first install.
-
-### 2. Configure your own services
-
-Fill the generated local `.env` using [API configuration](../api/README.md).
-Prepare your database and embedding service. Base dependencies do not include
-embedded PostgreSQL or local ML; select the required extras explicitly.
-Use the same Bank ID in the API, Controller and host configuration. Changing a
-Console selector alone does not configure a host's memory namespace.
-
-No production Bank, private transcript, credentials or local model weights are
-provided. JEV, cloud backup and external RAG are not enabled by installation.
-
-### 3. Start API and Console
-
-From the repository root, in separate terminals:
-
-```bash
-uv run --project api --env-file .env evolving-profile-api --host 127.0.0.1 --port 8888 --workers 1
-```
-
-```bash
-node --env-file=.env console/bin/cli.js --hostname 127.0.0.1 --port 9999 --api-url http://127.0.0.1:8888
-```
-
-Open [the local Console](http://127.0.0.1:9999). Create your own Bank and verify
-health, real page interactions and the chosen model route.
-See [complete setup, upgrade and rollback](LOCAL-SETUP.md).
-
-For host tools also start the **QueryController**, using the fresh-install
-contract/policy and exact command in [deployment step4](DEPLOYMENT.md#4-start-backend-and-web-ui).
-The copyable route uses `personal-memory`; the current stdio adapter does not
-switch Banks merely because `EP_BANK_ID` or a Console selector changes.
+Installation is one command: [installation and upkeep](DEPLOYMENT.md). Connecting apps: [host setup](HOST-SETUP.md).
+Having an agent install it: [the request to send](AGENT-SETUP.md). How agents use it day to day: [usage guide](AGENT-USAGE.md).
 
 **API/Console startup is not full host integration.** Controller, Hook, Guidance
 and background workers have separate setup and readiness requirements. An API
@@ -589,7 +502,7 @@ See the [generated capability matrix](host-integrations/MATRIX.md). It records
 documented capabilities, not a native acceptance score. No equal-validation claim is made.
 
 For recommended modules, relevance, Provider/fallback, model/index matching,
-RAG/JEV and backup settings, read [web configuration guidance](DEPLOYMENT.md#5-configuration-recommendations-in-the-web-ui).
+RAG/JEV and backup settings, read [web configuration guidance](DEPLOYMENT.md).
 **A saved UI Provider profile and the manual API's `.env` are not automatically
 the same configuration.** Verify the effective profile before claiming changes applied.
 

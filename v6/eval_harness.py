@@ -30,10 +30,10 @@ def run_eval(data_root: str | Path | None = None, *, bank_id: str | None = None)
         "schema": "evolving-profile.v6-eval.v1",
         "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "services": {
-            "controller_12079": _http_ok("http://127.0.0.1:12079/health"),
-            "memory_api_12088": _http_ok("http://127.0.0.1:12088/health"),
-            "v6_router_12095": _http_ok("http://127.0.0.1:12095/health"),
-            "v6_daemon_12096": _http_ok("http://127.0.0.1:12096/health"),
+            "controller_12079": _http_ok((os.environ.get("EVOLVING_PROFILE_CONTROLLER_URL") or "http://127.0.0.1:12079") + "/health"),
+            "memory_api_12088": _http_ok((os.environ.get("EVOLVING_PROFILE_API_URL") or "http://127.0.0.1:12088") + "/health"),
+            "v6_router_12095": _http_ok((os.environ.get("EVOLVING_PROFILE_ROUTER_URL") or "http://127.0.0.1:12095") + "/health"),
+            "v6_daemon_12096": _http_ok((os.environ.get("EVOLVING_PROFILE_SCHEDULER_URL") or "http://127.0.0.1:12096") + "/health"),
         },
         "db_metrics": {},
     }

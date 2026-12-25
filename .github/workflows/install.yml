@@ -1,0 +1,65 @@
+name: Install on a clean computer
+# What a new user does, on machines that have never seen EP: one command, then the installation's own check-up.
+on:
+  workflow_dispatch:
+  push:
+    branches: ["release/**", "install-check/**"]
+  pull_request:
+    paths: ["scripts/install*", "v6/**", "api/uv.lock", "api/pyproject.toml", "package-lock.json", ".github/workflows/install.yml"]
+permissions:
+  contents: read
+jobs:
+  install:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: macos-15, node: system}
+          - {os: ubuntu-24.04, node: system}
+          - {os: ubuntu-22.04, node: missing}
+          - {os: windows-2025, node: system}
+          - {os: windows-2022, node: missing}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Pretend that Claude Code and Codex are here, and that one port is taken
+        shell: bash
+        run: |
+          mkdir -p ~/.claude ~/.codex
+          printf '{"theme":"dark"}' > ~/.claude/settings.json
+          printf 'model = "keep-me"\n' > ~/.codex/config.toml
+      - name: Hide Node.js
+        if: matrix.node == 'missing'
+        shell: bash
+        run: |
+          for name in node npm npx node.exe npm.cmd npx.cmd npm npx; do
+            while found=$(command -v "$name" 2>/dev/null); do sudo mv "$found" "$found.hidden" 2>/dev/null || mv "$found" "$found.hidden"; hash -r; done
+          done
+      - name: Install (macOS, Linux)
+        if: runner.os != 'Windows'
+        run: ./scripts/install.sh --yes
+      - name: Install (Windows)
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install.ps1 --yes
+      - name: Check what a user would notice
+        shell: bash
+        run: |
+          uv="$(command -v uv || echo "$HOME/.local/bin/uv")"
+          "$uv" run --no-project --python 3.11 scripts/verify-install.py
+      - name: Install again over it
+        if: matrix.os == 'ubuntu-24.04'
+        run: ./scripts/install.sh --yes --no-console
+      - name: Remove
+        shell: bash
+        run: |
+          uv="$(command -v uv || echo "$HOME/.local/bin/uv")"
+          "$uv" run --no-project --python 3.11 scripts/install.py --uninstall
+          "$uv" run --no-project --python 3.11 scripts/verify-install.py --removed
+      - name: Logs
+        if: failure()
+        shell: bash
+        run: tail -n 60 ~/.evolving-profile/logs/*.log || true

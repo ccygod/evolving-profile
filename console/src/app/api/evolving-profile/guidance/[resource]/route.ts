@@ -141,7 +141,7 @@ export async function GET(
     if (local) return local;
   }
 
-  const statusUrl = process.env.EVOLVING_PROFILE_STATUS_API_URL || "http://127.0.0.1:9998";
+  const statusUrl = process.env.EVOLVING_PROFILE_STATUS_API_URL || "http://127.0.0.1:12098";
   const upstream = new URL(`/api/guidance/${resource}`, statusUrl);
   request.nextUrl.searchParams.forEach((value, key) => upstream.searchParams.append(key, value));
   let response: Response;
