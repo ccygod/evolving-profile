@@ -20,10 +20,10 @@ import urllib.request
 from observation_rebuild import atomic
 
 
-BANK = bank_id()
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "host-adapter"))
 from lib.ep_paths import bank_id
 
+BANK = bank_id()
 API = os.environ.get("EVOLVING_PROFILE_SOURCE_API_URL") or "http://127.0.0.1:12088"
 RELEASED_AT = "2026-09-10T07:57:00+00:00"
 CONFIRMATION = "ROLLBACK_GUIDANCE_V1_DATA"
