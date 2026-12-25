@@ -99,7 +99,8 @@ def set_json_server(path: Path, entry: dict | None) -> None:
 
 def command_line(root: Path, script: Path) -> str:
     """Forward slashes and no needless quotes: the same line works in sh, Git Bash, cmd and PowerShell."""
-    parts = [python_of(root / "runtime").as_posix(), script.as_posix()]
+    utf8 = ["-X", "utf8"] if os.name == "nt" else []  # Windows reads and writes in the local code page otherwise
+    parts = [python_of(root / "runtime").as_posix(), *utf8, script.as_posix()]
     return " ".join(f'"{part}"' if " " in part else part for part in parts)
 
 

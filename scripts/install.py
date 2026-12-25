@@ -441,10 +441,10 @@ def write_command(python: Path) -> Path:
     """``ep``: one short command for everything after the installation."""
     if os.name == "nt":
         path = ROOT / "bin" / "ep.cmd"
-        write(path, f'@echo off\r\nset "PYTHONPATH={RUNTIME}"\r\n"{python}" -m v6.ep %*\r\n')
+        write(path, f'@echo off\r\nset "PYTHONPATH={RUNTIME}"\r\nset "PYTHONUTF8=1"\r\n"{python}" -P -m v6.ep %*\r\n')
         return path
     path = ROOT / "bin" / "ep"
-    write(path, f'#!/bin/sh\nPYTHONPATH="{RUNTIME}" exec "{python}" -m v6.ep "$@"\n')
+    write(path, f'#!/bin/sh\nPYTHONPATH="{RUNTIME}" exec "{python}" -P -m v6.ep "$@"\n')
     path.chmod(0o755)
     return path
 

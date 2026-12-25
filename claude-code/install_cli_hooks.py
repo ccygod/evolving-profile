@@ -21,7 +21,10 @@ def build(py, bridge):
     def cmd(ev):
         # On Windows the line may be read by Git Bash or PowerShell: forward slashes, quotes only where needed.
         parts = [str(p).replace("\\", "/") if os.name == "nt" else str(p) for p in (py, bridge)]
-        return " ".join(p if os.name == "nt" and " " not in p else f'"{p}"' for p in parts) + f" {ev}"
+        quoted = [p if os.name == "nt" and " " not in p else f'"{p}"' for p in parts]
+        if os.name == "nt":
+            quoted.insert(1, "-X utf8")  # the local code page cannot carry every character
+        return " ".join(quoted) + f" {ev}"
 
     def entry(ev, timeout, matcher=None):
         e = {"hooks": [{"type": "command", "command": cmd(ev), "timeout": timeout}]}

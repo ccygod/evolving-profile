@@ -10,6 +10,8 @@ from pathlib import Path
 
 
 def load() -> None:
+    if os.name == "nt":  # Python programs started from here exchange Chinese text with this one
+        os.environ.setdefault("PYTHONUTF8", "1")
     # <state root>/runtime/python-3.11 is this interpreter's prefix.
     root = Path(sys.prefix).parents[1]
     chosen = os.environ.get("EVOLVING_PROFILE_STATE_ROOT")
