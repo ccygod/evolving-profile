@@ -1,5 +1,13 @@
 # Evolving Profile Release Ledger
 
+### 2026-12-25：7.1.1 一条命令装好
+
+- 产品版本：`7.1.1`（[VERSION](../VERSION) 与 [release-manifest.json](../config/release-manifest.json) 的 `product_version`，`build_id` 为 `ep711`）。基线：`93cde45`。
+- 内容：安装器重做，一条命令装好全部组件并自检；总管进程启动和看护所有服务；写死的端口和记忆库名改为读设置；Windows 上接口服务第一次能运行。同时发布 7.1.0 之后的检索、知识库、巡检改动。详见 [CHANGELOG-7.1.md](../CHANGELOG-7.1.md) 的 7.1.1 一节。
+- 范围：数据库迁移沿用已有链，安装时自动执行；手工搭建的旧安装不会被安装器改动。
+- 验证：在 GitHub 提供的全新机器上完成安装、存取记忆、钩子记录对话、打开网页、后台任务、卸载：macOS 15、Ubuntu 24.04 与 22.04、Windows Server 2025 与 2022（各有一台没有 Node.js）。本机另测覆盖安装、端口被占、服务被杀后自愈、网页改模型后自动重启、备份后恢复。单元测试、去敏扫描、34 条真实提问前后对比通过。
+- 没有覆盖：没有在 Windows 10/11 家用电脑上由真人装过；Claude Code 与 Codex 是按它们的配置格式和钩子命令测的，没有在真实客户端里登录使用；大模型用的是假接口，只验证设置会生效；Linux ARM 与 Intel Mac 未测。
+
 ### 2026-12-19：7.1.0 人工体检队列、裁判体检、封印题与机制三分类
 
 - 产品版本：`7.1.0`（[VERSION](../VERSION) 与 [release-manifest.json](../config/release-manifest.json) 的 `product_version`，`build_id` 为 `ep710`）。
