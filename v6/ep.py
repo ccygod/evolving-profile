@@ -54,7 +54,9 @@ def doctor(root) -> int:
         show("记忆读写", True, memory_round_trip(setup))
     except (OSError, ValueError, RuntimeError) as error:
         detail = error.read().decode(errors="replace")[:300] if isinstance(error, urllib.error.HTTPError) else error
-        show("记忆读写", False, f"{type(error).__name__}: {detail}")
+        model_failed = "Fact extraction failed" in str(detail)
+        show("记忆读写", False, ("大模型没有回应或拒绝了请求。检查网页“记忆库配置”里的接口地址、密钥和余额；"
+                              "对话仍在照常记录。原始报错：" if model_failed else "") + f"{type(error).__name__}: {detail}")
     # The probe that also runs every half hour: the real hooks with a made-up prompt, and the MCP server.
     spec = importlib.util.spec_from_file_location("ep_injection_probe", root / "bin" / "ep-injection-probe.py")
     probe = importlib.util.module_from_spec(spec)
