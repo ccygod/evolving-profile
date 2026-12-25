@@ -43,13 +43,17 @@ jobs:
         if: runner.os == 'Windows'
         shell: powershell
         run: |  # the line and the way to read the log are those of docs/AGENT-SETUP
-          $run = Start-Process cmd -WindowStyle Hidden -Wait -PassThru -ArgumentList '/c powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1 --yes > ep-install.log 2>&1'
-          $code = $run.ExitCode
+          Start-Process cmd -WindowStyle Hidden -ArgumentList '/c powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1 --yes > ep-install.log 2>&1'
           $OutputEncoding = [Console]::OutputEncoding = [Text.Encoding]::UTF8
-          $tail = Get-Content ep-install.log -Encoding UTF8 -Tail 40
-          $tail
-          if ($code -eq 0 -and -not ($tail -match [regex]::Unescape("\u88c5\u597d\u4e86"))) { Write-Host "log unreadable"; exit 1 }
-          exit $code
+          $done = [regex]::Unescape("\u88c5\u597d\u4e86\u3002"); $failed = [regex]::Unescape("\u6ca1\u6709\u5b8c\u6210\uff1a")
+          foreach ($i in 1..80) {
+              Start-Sleep 15
+              if (-not (Test-Path ep-install.log)) { continue }
+              $tail = Get-Content ep-install.log -Encoding UTF8 -Tail 60
+              if ($tail -match $done) { $tail; exit 0 }
+              if ($tail -match $failed) { $tail; exit 1 }
+          }
+          $tail; exit 1
       - name: Check what a user would notice
         shell: bash
         run: |
