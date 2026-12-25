@@ -94,6 +94,17 @@ def _waiting_session_ids(queue_path: Path) -> set[str]:
     return {str(item.get("session_id") or "").split(":", 1)[0] for item in data.get("items") or []}
 
 
+def untrusted_hooks(codex_home: Path | None = None) -> list[str]:
+    """EP's Codex hooks that the user has not approved yet; empty when Codex is not connected."""
+    home = codex_home or Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+    try:
+        keys = _ep_hook_keys(home / "hooks.json")
+        trusted = ((_load_toml(home / "config.toml").get("hooks") or {}).get("state") or {}).keys()
+    except (OSError, ValueError):
+        return []
+    return [key for key in keys if key not in trusted]
+
+
 def _record_path(state_root: Path) -> Path:
     return state_root / "state" / "host-capture-missing.json"
 

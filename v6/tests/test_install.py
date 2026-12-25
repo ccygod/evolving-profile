@@ -5,6 +5,7 @@ import os
 import re
 import subprocess
 import sys
+import threading
 import tomllib
 from pathlib import Path
 
@@ -39,11 +40,11 @@ def setup(**over):
 def test_a_taken_port_moves_and_every_address_follows(installer, monkeypatch):
     monkeypatch.setattr(installer, "port_free", lambda port: port not in (9999, 12088))
     ports = installer.choose_ports({})
-    assert ports["console"] == 10009 and ports["api"] == 12098 and ports["status"] != 12098
+    assert ports["console"] == 10009 and ports["api"] == 12108 and ports["status"] == 12098
     assert len(set(ports.values())) == len(ports)
     assert installer.choose_ports({"console": 9500})["console"] == 9500  # an update stays where it was
     environment = services.local_env(Path("/ep"), setup(ports=ports))
-    assert environment["EVOLVING_PROFILE_SOURCE_API_URL"] == environment["EVOLVING_PROFILE_API_URL"] == "http://127.0.0.1:12098"
+    assert environment["EVOLVING_PROFILE_SOURCE_API_URL"] == environment["EVOLVING_PROFILE_API_URL"] == "http://127.0.0.1:12108"
 
 
 def test_settings_agree_on_one_bank_and_one_address_and_keep_what_was_set(installer):
@@ -166,3 +167,78 @@ def test_nothing_that_runs_needs_a_module_windows_does_not_have():
                 names = [a.name for a in node.names] if isinstance(node, ast.Import) else [node.module] if isinstance(node, ast.ImportFrom) else []
                 found += [f"{name}:{node.lineno} {n}" for n in names if n in {"fcntl", "resource", "pwd", "grp", "termios", "uvloop"}]
     assert not found, found
+
+
+def test_the_guide_for_agents_quotes_messages_that_exist():
+    """An agent looks a message up in the table: a reworded message would never be found."""
+    import ast
+
+    said = []
+    for name in ("scripts/install.py", "v6/ep.py", "v6/services.py", "v6/host_connect.py", "scripts/ep-injection-probe.py"):
+        for node in ast.walk(ast.parse((ROOT / name).read_text(encoding="utf-8"))):
+            if isinstance(node, ast.Constant) and isinstance(node.value, str):
+                said.append(node.value)
+    said = "\n".join(said) + (ROOT / "scripts/install.sh").read_text(encoding="utf-8") + (ROOT / "scripts/install.ps1").read_text(encoding="utf-8")
+    foreign = {"Operation not permitted", "Permission denied", "address already in use", "WinError 10048", "No space left on device",
+               "ModuleNotFoundError", "ImportError", "password authentication failed", "connection refused"}  # system, Python, PostgreSQL
+    for guide in ("AGENT-SETUP-中文.md", "AGENT-SETUP.md"):
+        text = (ROOT / "docs" / guide).read_text(encoding="utf-8")
+        table = text[text.index("### 安装时" if "中文" in guide else "### While installing"):text.index("### 都通过了" if "中文" in guide else "### Everything passes")]
+        quoted = [q for line in table.splitlines() if line.startswith("|") for q in re.findall(r"`([^`]+)`", line.split("|")[1])]
+        assert len(quoted) > 25
+        for quote in quoted:
+            quote = quote.replace("ended with -9", " ended with ")
+            assert quote in said or quote in foreign or quote in ("services.log",), f"{guide}: {quote}"
+
+
+def test_untrusted_codex_hooks_are_named(home):
+    from v6.host_capture_check import untrusted_hooks
+
+    assert untrusted_hooks() == []
+    codex = home / ".codex"
+    codex.mkdir()
+    (codex / "hooks.json").write_text(json.dumps({"hooks": {"Stop": [{"hooks": [{"command": "py /x/host-adapter/retain.py"}]}]}}))
+    (codex / "config.toml").write_text("")
+    assert len(untrusted_hooks()) == 1
+    (codex / "config.toml").write_text(f"[hooks.state.{json.dumps(str(codex / 'hooks.json') + ':stop:0:0')}]\ntrusted_hash = 'x'\n")
+    assert untrusted_hooks() == []
+
+
+def test_the_check_for_test_machines_refuses_to_run_elsewhere(home):
+    done = subprocess.run([sys.executable, str(ROOT / "scripts" / "verify-install.py")], capture_output=True, env={**os.environ})
+    assert done.returncode == 2 and not (home / ".codex").exists()
+
+
+def test_another_programs_port_does_not_look_like_a_running_installation(tmp_path):
+    """It did: the installer then said EP could not be stopped, in just the case it was asked to repair."""
+    import socket
+
+    with socket.socket() as other:
+        other.bind(("127.0.0.1", 0))
+        other.listen()
+        (tmp_path / "state").mkdir()
+        (tmp_path / "state" / "setup.json").write_text(json.dumps(setup(ports={**services.DEFAULT_PORTS, "api": other.getsockname()[1]})))
+        assert services.request_stop(tmp_path, seconds=1)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="uses a POSIX process")
+def test_what_a_killed_supervisor_left_is_ended_even_when_it_does_not_answer(tmp_path):
+    (tmp_path / "state").mkdir()
+    (tmp_path / "state" / "setup.json").write_text(json.dumps(setup()))
+    left = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", str(tmp_path)])
+    stranger = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    try:
+        (tmp_path / "state" / "services.pids.json").write_text(json.dumps({"controller": left.pid, "api": stranger.pid}))
+        threading.Thread(target=left.wait, daemon=True).start()  # a real leftover has no parent that must collect it
+        assert services.request_stop(tmp_path)
+        assert left.poll() is not None and stranger.poll() is None
+    finally:
+        left.kill()
+        stranger.kill()
+
+
+def test_one_part_that_moves_does_not_push_another_off_its_port(installer, monkeypatch):
+    before = {**services.DEFAULT_PORTS, "status": services.DEFAULT_PORTS["api"] + 10}
+    monkeypatch.setattr(installer, "port_free", lambda port: port != before["api"])
+    ports = installer.choose_ports(before)
+    assert ports["status"] == before["status"] and ports["api"] not in before.values()

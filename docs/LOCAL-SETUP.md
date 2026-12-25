@@ -18,7 +18,7 @@ Checks / 检查：
 
 ```bash
 uv run --project api --extra test pytest v6/tests -q      # installer, supervisor, scheduler
-python3 scripts/verify-install.py                         # a real installation, from the outside
+HOME=/tmp/ep-try python3 scripts/verify-install.py --throwaway   # writes made-up memories: test HOME only
 ```
 
 `.github/workflows/install.yml` does the whole installation on clean macOS, Ubuntu and Windows machines.

@@ -1,11 +1,17 @@
 #!/usr/bin/env python3
 """After scripts/install.py on a clean computer: does a new user really have a working EP? (Used by CI.)
 
+ONLY for a computer or HOME that is thrown away afterwards: it puts made-up facts and a made-up conversation into the
+memory bank. On a computer somebody uses, run ``ep doctor`` instead; that one leaves nothing behind.
+
+    verify-install.py --throwaway [--removed]
+
 Goes further than ``ep doctor``: a conversation goes in through the real Stop hook and comes out through the MCP
 server, the console page and its scripts load, and settings that were there before are still there.
 """
 from __future__ import annotations
 
+import argparse
 import json
 import os
 import re
@@ -169,7 +175,15 @@ def removed() -> str:
 
 
 def main() -> int:
-    checks = [removed, untouched] if "--removed" in sys.argv else [claude_mcp, recall, capture, console, untouched, scheduled]
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--throwaway", action="store_true", help="confirms that this HOME is only for testing")
+    parser.add_argument("--removed", action="store_true", help="after --uninstall: is everything disconnected?")
+    args = parser.parse_args()
+    if not args.throwaway or (ROOT / "state" / "runtime-deploy.json").exists():
+        print("没有运行：这个检查会往记忆库里写假内容，只能用在测试专用的电脑或家目录（加 --throwaway）。"
+              "平时检查请用 ep doctor。", file=sys.stderr)
+        return 2
+    checks = [removed, untouched] if args.removed else [claude_mcp, recall, capture, console, untouched, scheduled]
     failed = 0
     for check in checks:
         try:

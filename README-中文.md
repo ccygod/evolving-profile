@@ -225,11 +225,11 @@ git clone https://github.com/ccygod/evolving-profile.git; cd evolving-profile; p
 
 ### 让 AI 助手替你装
 
-把这段原样发给 Claude Code 或 Codex：
+把这段原样发给 Claude Code 或 Codex。怎么装、怎么检测、每种报错怎么处理，都写在[给 AI 助手的手册](docs/AGENT-SETUP-中文.md)里，它自己会看：
 
 ```text
-请在这台电脑上安装 https://github.com/ccygod/evolving-profile ：克隆后按 docs/AGENT-SETUP-中文.md 里的步骤做。
-只运行它的安装脚本，不要手工拆开做、不要改端口或代码；没通过体检就把 ep doctor 的结果给我看。
+请在这台电脑上安装 Evolving Profile：https://github.com/ccygod/evolving-profile
+克隆后先完整读 docs/AGENT-SETUP-中文.md，按里面的步骤安装、检测；没通过就按排查表处理，最后按里面的格式向我汇报。
 ```
 
 ---

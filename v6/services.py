@@ -17,6 +17,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import signal
 import socket
 import subprocess
@@ -244,11 +245,39 @@ def start_database(root: Path, setup: dict) -> None:
     raise RuntimeError("the database did not start listening")
 
 
+TROUBLE = re.compile(r"error|exception|denied|refused|already in use|no space|not found|fatal|killed", re.IGNORECASE)
+
+
+def telling_lines(log: Path, tail: int = 4) -> list[str]:
+    """What went wrong according to a log: a service says it, then writes many more lines while closing."""
+    lines = log.read_text(encoding="utf-8", errors="replace").splitlines()[-120:] if log.is_file() else []
+    kept = {i for i in range(len(lines)) if TROUBLE.search(lines[i])}
+    chosen = sorted({*sorted(kept)[-6:], *range(max(0, len(lines) - tail), len(lines))})
+    return [lines[i][:300] for i in chosen]
+
+
 def status(root: Path) -> dict:
     setup = read_setup(root)
     rows = {} if setup.get("database_url") else {"database": port_open(setup["ports"]["database"])}
     rows.update({service.name: is_ready(service) for service in build_services(root, setup)})
-    return {"ok": all(rows.values()), "services": rows}
+    version = root / "runtime" / "VERSION"
+    return {"ok": all(rows.values()), "services": rows,
+            "version": version.read_text(encoding="utf-8").strip() if version.is_file() else "",
+            "web": f"{url(setup, 'console')}/zh-CN" if "console" in rows else ""}
+
+
+def still_ours(pid: int, root: Path) -> bool:
+    """Is this process still the one started from here? A number may have been given to another program since.
+
+    Asked of the process, not of its address: the controller, for one, answers "not ready" as soon as the API is gone.
+    """
+    command = ["tasklist", "/FI", f"PID eq {pid}", "/NH"] if WINDOWS else ["ps", "-ww", "-p", str(pid), "-o", "command="]
+    try:
+        seen = subprocess.run(command, capture_output=True, text=True, errors="replace", timeout=20, check=False).stdout
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return any(name in seen.lower() for name in ("python", "node")) if WINDOWS else (
+        str(root) in seen or seen.startswith("next-server"))  # the console renames itself
 
 
 class Supervisor:
@@ -361,17 +390,20 @@ class Supervisor:
             left = json.loads(self.pids_file.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return
-        for service in self.services:
-            if left.get(service.name) and is_ready(service):
-                self.note(f"ending {service.name} left by an earlier run")
-                try:
-                    os.kill(left[service.name], signal.SIGTERM)
-                except OSError:
-                    continue
-                for _ in range(20):
-                    if not is_ready(service):
+        for name, pid in left.items():
+            if not still_ours(pid, self.root):
+                continue
+            self.note(f"ending {name} left by an earlier run")
+            try:
+                os.kill(pid, signal.SIGTERM)
+                for step in range(40):
+                    if not still_ours(pid, self.root):
                         break
+                    if step == 30:
+                        os.kill(pid, getattr(signal, "SIGKILL", signal.SIGTERM))
                     time.sleep(0.5)
+            except OSError:
+                continue  # it has just ended
 
     def supervise(self) -> int:
         self.stop_file.unlink(missing_ok=True)
@@ -416,18 +448,52 @@ class Supervisor:
         self.note("stopped")
 
 
-def request_stop(root: Path, seconds: float = 120) -> bool:
-    """Ask the supervisor to end; True once nothing of this installation answers any more."""
-    ports = read_setup(root)["ports"].values()
-    if not any(map(port_open, ports)):
-        return True
-    (root / "state" / "services.stop").write_text("stop\n", encoding="utf-8")
-    limit = time.monotonic() + seconds
-    while time.monotonic() < limit:
-        if not any(map(port_open, ports)):
+def supervisor_running(root: Path) -> bool:
+    sys.path.append(str(Path(__file__).resolve().parents[1] / "guidance"))
+    import ep_platform_lock
+
+    path = root / "state" / "services.lock"
+    if not path.is_file():
+        return False
+    with path.open("a+b") as lock:
+        try:
+            ep_platform_lock.flock(lock, ep_platform_lock.LOCK_EX | ep_platform_lock.LOCK_NB)
+        except OSError:
             return True
-        time.sleep(1)
+        ep_platform_lock.flock(lock, ep_platform_lock.LOCK_UN)
     return False
+
+
+def stop_leftover_database(root: Path, setup: dict) -> bool:
+    """The built-in database outlives a supervisor that was killed. True when it is not running afterwards."""
+    data = root / "runtime" / "postgres" / "data"
+    if setup.get("database_url") or not (data / "postmaster.pid").is_file():
+        return True
+    for folder in database_programs():
+        program = Path(folder) / ("pg_ctl.exe" if WINDOWS else "pg_ctl")
+        if program.is_file():
+            subprocess.run([str(program), "-D", str(data), "-m", "fast", "-w", "-t", "60", "stop"], stdin=subprocess.DEVNULL,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+            break
+    return not (data / "postmaster.pid").is_file() or not port_open(setup["ports"]["database"])
+
+
+def request_stop(root: Path, seconds: float = 120) -> bool:
+    """End this installation's own processes; True once they are gone.
+
+    Not judged by the ports: another program may have taken one of them, which is just when a repair is needed.
+    """
+    limit = time.monotonic() + seconds
+    if supervisor_running(root):
+        (root / "state" / "services.stop").write_text("stop\n", encoding="utf-8")
+        while supervisor_running(root):
+            if time.monotonic() > limit:
+                return False
+            time.sleep(1)
+    supervisor = Supervisor(root)  # only for what a killed supervisor left behind
+    supervisor.end_leftovers()
+    supervisor.pids_file.unlink(missing_ok=True)
+    return stop_leftover_database(root, supervisor.setup)
 
 
 def main(argv: list[str] | None = None) -> int:

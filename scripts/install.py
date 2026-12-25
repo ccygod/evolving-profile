@@ -20,11 +20,13 @@ Running it again repairs or updates; memories are never touched.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import getpass
 import hashlib
 import json
 import os
 import platform
+import re
 import secrets
 import shutil
 import socket
@@ -47,6 +49,7 @@ from v6 import autostart, host_connect, services  # noqa: E402
 ROOT = Path.home() / ".evolving-profile"
 RUNTIME = ROOT / "runtime"
 BANK = "personal-memory"
+DOCS_URL = "https://github.com/ccygod/evolving-profile/blob/main/docs"
 # The same places scripts/deploy-runtime.py keeps up to date.
 LAYOUT = {"host-adapter": RUNTIME / "host-adapter", "controller": RUNTIME / "controller", "guidance": RUNTIME / "guidance",
           "status": RUNTIME / "status", "ham-os": RUNTIME / "ham-os", "config": RUNTIME / "config",
@@ -152,9 +155,10 @@ def port_free(port: int) -> bool:
 
 def choose_ports(before: dict[str, int]) -> dict[str, int]:
     chosen: dict[str, int] = {}
+    kept = {**services.DEFAULT_PORTS, **before}  # one part that has to move does not push another off its port
     for name, default in services.DEFAULT_PORTS.items():
         wanted = before.get(name, default)
-        port = next((p for p in range(wanted, wanted + 2000, 10) if p not in chosen.values() and port_free(p)), None)
+        port = next((p for p in range(wanted, wanted + 2000, 10) if (p == wanted or p not in kept.values()) and p not in chosen.values() and port_free(p)), None)
         if port is None:
             raise Stop(f"找不到给 {name} 用的空闲端口（从 {wanted} 开始）。")
         if port != wanted:
@@ -183,7 +187,7 @@ def install_python(uv: str, mirror: bool) -> Path:
     python = services.python_of(RUNTIME)
     if not python.is_file():
         run([uv, "venv", "--python", "3.11", "--clear", folder],
-            hint="uv 需要联网下载 Python 3.11；国内可先设置 UV_PYTHON_INSTALL_MIRROR 或代理再运行。")
+            hint="Python 3.11 没有下载下来，重新运行会接着装。国内可加 --mirror cn，或先设置 https_proxy 代理。")
     listing = ROOT / "state" / "requirements.txt"
     listing.parent.mkdir(parents=True, exist_ok=True)
     run([uv, "export", "--quiet", "--frozen", "--project", SOURCE / "api", "--no-dev", "--no-emit-project",
@@ -219,6 +223,10 @@ def install_code() -> None:
         shutil.rmtree(target, ignore_errors=True)
         fresh.replace(target)
     shutil.copy2(SOURCE / "VERSION", RUNTIME / "VERSION")
+    # The source folder may be deleted; whoever repairs this installation later, person or agent, finds the guide here.
+    for name, target in (("AGENT-SETUP-中文.md", "AGENT-GUIDE.md"), ("AGENT-SETUP.md", "AGENT-GUIDE-EN.md")):
+        text = (SOURCE / "docs" / name).read_text(encoding="utf-8")
+        write(ROOT / target, re.sub(r"\]\((?!https?:|#)([^)]+)\)", rf"]({DOCS_URL}/\1)", text))
 
 
 def download(url: str, target: Path, digest: str) -> None:
@@ -550,8 +558,8 @@ def wait_until_ready(seconds: float = 900) -> bool:
         for name in missing:
             if ended(name, started) >= 4:
                 log = ROOT / "logs" / f"{name}.log"
-                tail = log.read_text(encoding="utf-8", errors="replace").splitlines()[-30:] if log.is_file() else []
-                raise Stop(f"{name} 一启动就退出，已经试了几次。它的日志最后几行：\n" + "\n".join(f"    {line[:300]}" for line in tail)
+                raise Stop(f"{name} 一启动就退出，已经试了几次。它的日志里的关键几行：\n"
+                           + "\n".join(f"    {line}" for line in services.telling_lines(log, 12))
                            + f"\n完整日志：{log}")
         time.sleep(3)
     return False
@@ -577,6 +585,22 @@ def uninstall() -> int:
     return 0
 
 
+@contextlib.contextmanager
+def only_one():
+    """An agent whose command was cut off by a time limit starts the installer again while the first still runs."""
+    sys.path.append(str(SOURCE / "guidance"))
+    import ep_platform_lock
+
+    path = Path.home() / ".evolving-profile-install.lock"
+    with path.open("a+b") as lock:
+        try:
+            ep_platform_lock.flock(lock, ep_platform_lock.LOCK_EX | ep_platform_lock.LOCK_NB)
+        except OSError as error:
+            raise Stop("另一个安装正在进行。等它结束，不要重复启动；它的进度在它自己的输出里。") from error
+        yield
+    path.unlink(missing_ok=True)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--llm-base-url", default="")
@@ -591,9 +615,11 @@ def main() -> int:
     parser.add_argument("--uninstall", action="store_true")
     args = parser.parse_args()
     try:
-        return uninstall() if args.uninstall else install(args)
+        with only_one():
+            return uninstall() if args.uninstall else install(args)
     except Stop as problem:
         say(f"\n没有完成：{problem}")
+        say(f"处理办法见 {SOURCE / 'docs' / 'AGENT-SETUP-中文.md'} 的“排查表”。")
         return 1
     except KeyboardInterrupt:
         say("\n已中断。重新运行同一条命令会接着装。")

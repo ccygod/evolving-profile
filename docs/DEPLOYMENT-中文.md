@@ -17,7 +17,7 @@ git clone https://github.com/ccygod/evolving-profile.git; cd evolving-profile; p
 ```
 
 在中国大陆网络慢，就在末尾加 `--mirror cn`。不需要管理员权限，也不需要预先准备 Python、Node.js、数据库或向量服务。
-要求：约 6 GB 空闲磁盘；macOS 13+、较新的 Linux（glibc）或 Windows 10/11。首次约 5 到 15 分钟，主要花在下载上。
+要求：约 6 GB 空闲磁盘；macOS 14+、较新的 Linux（glibc）或 Windows 10/11。首次约 5 到 15 分钟，主要花在下载上。
 
 它依次做这些事，最后自己体检，没通过会写明是哪一项、为什么：
 

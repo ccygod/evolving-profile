@@ -16,6 +16,7 @@ import urllib.request
 import uuid
 
 from v6 import autostart, backup, host_connect, services
+from v6.host_capture_check import untrusted_hooks
 
 
 def call(method: str, address: str, body: dict | None = None, timeout: float = 120) -> dict:
@@ -49,7 +50,10 @@ def doctor(root) -> int:
         print(f"  {'通过  ' if ok else '没通过'} {name}：{detail}", flush=True)
 
     for name, ready in services.status(root)["services"].items():
-        show(name, ready, "在运行" if ready else f"没有应答，看 {root / 'logs' / (name + '.log')}")
+        log = root / "logs" / f"{name}.log"
+        show(name, ready, "在运行" if ready else f"没有应答，日志 {log}")
+        for line in [] if ready else services.telling_lines(log):
+            print(f"           {line}")
     try:
         show("记忆读写", True, memory_round_trip(setup))
     except (OSError, ValueError, RuntimeError) as error:
@@ -66,7 +70,10 @@ def doctor(root) -> int:
     config["workspace"].mkdir(exist_ok=True)
     for name, row in probe.run_checks(config).items():
         show(name, row["ok"], row["detail"])
-    print("全部通过" if not problems else f"{problems} 项没通过")
+    waiting = untrusted_hooks()
+    if waiting:
+        print(f"  要你做 codex：{len(waiting)} 个钩子还没有被信任，Codex 不会自动记录和送记忆。打开 Codex 输入 /hooks，把 EP 的几项设为信任")
+    print("全部通过" if not problems else f"{problems} 项没通过。每一项的原因和处理办法：{root / 'AGENT-GUIDE.md'}")
     return 1 if problems else 0
 
 

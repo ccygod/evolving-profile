@@ -17,7 +17,7 @@ git clone https://github.com/ccygod/evolving-profile.git; cd evolving-profile; p
 ```
 
 No administrator rights, and nothing to prepare: no Python, Node.js, database or embedding service.
-You need about 6 GB of free disk space and macOS 13+, a recent Linux (glibc) or Windows 10/11. The first run takes about 5 to 15 minutes, mostly downloads.
+You need about 6 GB of free disk space and macOS 14+, a recent Linux (glibc) or Windows 10/11. The first run takes about 5 to 15 minutes, mostly downloads.
 The installer speaks Chinese for now; the steps below are what it reports.
 
 It does these things and then checks itself; whatever does not pass is named, with the reason:

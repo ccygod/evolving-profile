@@ -1,5 +1,14 @@
 # Evolving Profile 7.1.1
 
+## 未发布（7.1.1 之后的改动）
+
+- **给 AI 助手的安装与排查手册**（[docs/AGENT-SETUP-中文.md](docs/AGENT-SETUP-中文.md)）：怎么看现状、安装、检测、按报错原文查处理办法、修复顺序、汇报格式。
+  `AGENTS.md` 和 `CLAUDE.md` 直接指向它；装好后在 `~/.evolving-profile/AGENT-GUIDE.md` 也有一份。测试保证表里引用的报错原文真实存在。
+- 修复：别的程序占了 EP 的端口时，重新运行安装命令会误报“停不下来”；总管被强杀后残留的进程清不干净。
+- `ep doctor` 直接带出日志里的关键报错行，并能看出 Codex 的钩子还没被信任；`ep status` 显示网页地址和版本。
+- `--mirror cn` 现在也管 uv 和 Python 本身的下载。重复启动安装会被拦下。
+- `scripts/verify-install.py` 会写入假记忆，没加 `--throwaway` 一律不运行。
+
 ## 7.1.1（2026-12-25）
 
 这一版解决一个问题：**别人下载 EP 之后装不起来，要让 AI 助手调半天。**

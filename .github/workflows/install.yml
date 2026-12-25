@@ -42,12 +42,19 @@ jobs:
       - name: Install (Windows)
         if: runner.os == 'Windows'
         shell: powershell
-        run: powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install.ps1 --yes
+        run: |  # the line and the way to read the log are those of docs/AGENT-SETUP
+          $run = Start-Process cmd -WindowStyle Hidden -Wait -PassThru -ArgumentList '/c powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1 --yes > ep-install.log 2>&1'
+          $code = $run.ExitCode
+          $OutputEncoding = [Console]::OutputEncoding = [Text.Encoding]::UTF8
+          $tail = Get-Content ep-install.log -Encoding UTF8 -Tail 40
+          $tail
+          if ($code -eq 0 -and -not ($tail -match [regex]::Unescape("\u88c5\u597d\u4e86"))) { Write-Host "log unreadable"; exit 1 }
+          exit $code
       - name: Check what a user would notice
         shell: bash
         run: |
           uv="$(command -v uv || echo "$HOME/.local/bin/uv")"
-          "$uv" run --no-project --python 3.11 scripts/verify-install.py
+          "$uv" run --no-project --python 3.11 scripts/verify-install.py --throwaway
       - name: Install again over it
         if: matrix.os == 'ubuntu-24.04'
         run: ./scripts/install.sh --yes --no-console
@@ -56,7 +63,7 @@ jobs:
         run: |
           uv="$(command -v uv || echo "$HOME/.local/bin/uv")"
           "$uv" run --no-project --python 3.11 scripts/install.py --uninstall
-          "$uv" run --no-project --python 3.11 scripts/verify-install.py --removed
+          "$uv" run --no-project --python 3.11 scripts/verify-install.py --throwaway --removed
       - name: Logs
         if: failure() || cancelled()
         shell: bash

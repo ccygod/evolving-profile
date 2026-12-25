@@ -1,5 +1,12 @@
 # Repository Guidance
 
+**Asked to install, update, check, repair, connect or remove EP on this computer?** Read
+[docs/AGENT-SETUP-中文.md](docs/AGENT-SETUP-中文.md) ([English](docs/AGENT-SETUP.md)) from start to end and follow it:
+one installer, `ep doctor` to check, a table of messages with what to do about each. Nothing below applies to that.
+On a computer where EP is already installed the same guide is at `~/.evolving-profile/AGENT-GUIDE.md`.
+
+The rest is for people who change or release EP itself.
+
 When asked to update, package, contribute, or release Evolving Profile:
 
 1. Read `docs/RELEASING.md`, `docs/RELEASE-LEDGER.md`, `NOTICE.md`, and the current `CHANGELOG-*.md` before acting. Treat `VERSION` as the product version; component package versions may differ.

@@ -225,11 +225,11 @@ Options, updates, backups, removal and troubleshooting: **[Installation and upke
 
 ### Let an AI agent install it
 
-Send this to Claude Code or Codex as it is:
+Send this to Claude Code or Codex as it is. How to install, how to check and what to do about each message is in the [guide for agents](docs/AGENT-SETUP.md), which it reads by itself:
 
 ```text
-Install https://github.com/ccygod/evolving-profile on this computer: clone it and follow docs/AGENT-SETUP.md.
-Only run its installer; do not do the steps by hand and do not change ports or code. If the check-up does not pass, show me what `ep doctor` says.
+Install Evolving Profile on this computer: https://github.com/ccygod/evolving-profile
+After cloning, read docs/AGENT-SETUP.md completely and follow it to install and check. If something does not pass, use its table; at the end report to me in its format.
 ```
 
 ---
